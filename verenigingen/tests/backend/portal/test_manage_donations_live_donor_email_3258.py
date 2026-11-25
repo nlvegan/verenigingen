@@ -188,13 +188,20 @@ class TestManageDonationsLiveDonorEmail3258(EnhancedTestCase):
 
     def test_member_holding_the_old_address_cannot_act(self):
         """A member who inherits the donor's abandoned address matched the snapshot; not any more."""
+        # One donation per endpoint, created BEFORE the address change so each snapshot is the OLD
+        # address (a donation made after the change would snapshot the new one and the old-address
+        # holder could never match it). Separate rows: a cancel that wrongly succeeds would
+        # otherwise make the update refuse for an unrelated reason (already cancelled).
+        donations = {endpoint: self._donation_3258() for endpoint in _ENDPOINTS}
         self._change_owner_address_3258()
         self._make_stranger_hold_old_address_3258()
-        for endpoint in _ENDPOINTS:
+        for endpoint, donation in donations.items():
             with self.subTest(endpoint=endpoint):
-                # A fresh donation per endpoint: a cancel that wrongly succeeds would otherwise make
-                # the update refuse for an unrelated reason (already cancelled).
-                donation = self._donation_3258()
+                self.assertEqual(
+                    frappe.db.get_value("Donation", donation.name, "donor_email"),
+                    self.old_email,
+                    "precondition: the snapshot must hold the address the stranger now holds",
+                )
                 res = self._observe_3258(self.stranger_user, endpoint, donation.name)
                 self.assertIsNotNone(res["raised"], f"the old-address holder must be refused: {res}")
                 donation.reload()
