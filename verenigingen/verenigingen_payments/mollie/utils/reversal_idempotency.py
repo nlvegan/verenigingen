@@ -86,7 +86,7 @@ def total_reversed(payment_id: str) -> float:
     escaped = escape_sql_like_wildcards(payment_id)
     prefix = f"{escaped}\\_%"
 
-    total = 0.0
+    amounts = {}
     for doctype, key_field, amount_field in (
         ("Journal Entry", "cheque_no", "total_debit"),
         ("Payment Entry", "reference_no", "paid_amount"),
@@ -96,11 +96,27 @@ def total_reversed(payment_id: str) -> float:
             filters={key_field: ["like", prefix], "docstatus": ["!=", 2]},
             fields=[amount_field, key_field],
         ):
-            # A counter-entry (a chargeback Mollie reversed, #638) gives the amount back.
-            sign = -1 if (row.get(key_field) or "").endswith(COUNTER_SUFFIX) else 1
-            total += sign * flt(row.get(amount_field))
+            key = row.get(key_field) or ""
+            amounts[key] = amounts.get(key, 0.0) + flt(row.get(amount_field))
+
+    total = 0.0
+    for key, amount in amounts.items():
+        if not key.endswith(COUNTER_SUFFIX):
+            total += amount
+        elif key[: -len(COUNTER_SUFFIX)] in amounts:
+            # A counter-entry (a chargeback Mollie reversed, #638) gives the amount back -- but only
+            # while the chargeback it counters is live. If an operator cancelled that booking and left
+            # the counter, subtracting would take the total negative and let a later reversal exceed the
+            # payment by that amount (#3419).
+            total -= amount
 
     return flt(total, 2)
+
+
+def forward_payment_amount(doctype: str, name: str) -> float:
+    """What the forward booking took in: the cap a payment's reversals may not exceed (#3419)."""
+    field = "paid_amount" if doctype == "Payment Entry" else "total_debit"
+    return flt(frappe.db.get_value(doctype, name, field), 2)
 
 
 def _resolve_draft(reference: str, expected_amount: Optional[float]) -> Optional[str]:

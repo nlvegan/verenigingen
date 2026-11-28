@@ -34,7 +34,9 @@ from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_mana
 )
 
 
-def _booked(forward=("donation", "Payment Entry", "PE-FORWARD-001"), reversal=None, amounts=None):
+def _booked(
+    forward=("donation", "Payment Entry", "PE-FORWARD-001"), reversal=None, amounts=None, forward_amount=100.0
+):
     """Patch what the reversal path asks about existing bookings.
 
     `process_reversal_webhook` no longer asks the idempotency manager whether a
@@ -63,6 +65,8 @@ def _booked(forward=("donation", "Payment Entry", "PE-FORWARD-001"), reversal=No
         ri,
         find_booked_payment=lambda payment_id: forward,
         find_booked_reversal=_find_booked_reversal,
+        # The stubbed forward artefact does not exist; its amount is the #3419 over-reversal cap.
+        forward_payment_amount=lambda doctype, name: forward_amount,
     )
 
 

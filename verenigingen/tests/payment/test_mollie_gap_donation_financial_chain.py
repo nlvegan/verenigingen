@@ -696,3 +696,105 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
             },
         )
         self.assertEqual(sum(by_status.values()), float(original[0].amount))
+
+    # ---- #3419: the cumulative reversed amount may not exceed the payment ---------------------
+    # Fault injection: Mollie never announces more than it took, so a refund / chargeback larger
+    # than the payment is INJECTED through the fake SDK boundary. Everything downstream is real.
+
+    def _announce_refund_3419(self, amount):
+        refund_id = f"re_{frappe.generate_hash(length=10)}"
+        self.fake_payment.refunds = SimpleNamespace(
+            list=lambda: {
+                "_embedded": {
+                    "refunds": [
+                        {
+                            "id": refund_id,
+                            "status": "refunded",
+                            "amount": {"value": f"{amount:.2f}", "currency": "EUR"},
+                            "createdAt": "2025-04-22T09:00:00+00:00",
+                        }
+                    ]
+                }
+            }
+        )
+        return refund_id
+
+    def _refund_jes_3419(self, refund_id):
+        return frappe.get_all(
+            "Journal Entry",
+            filters={"cheque_no": f"{self.payment_id}_refund_{refund_id}", "docstatus": ["!=", 2]},
+            pluck="name",
+        )
+
+    def test_a_refund_that_would_take_the_cumulative_reversal_above_the_payment_is_refused(self):
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback(amount=self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        refund_id = self._announce_refund_3419(10.00)  # 20 + 10 > 25
+        self.expectErrorLog("Mollie Reversal Over Payment")
+
+        result = self._run_webhook()
+
+        self.assertEqual(result["status"], "error", f"an over-reversal answered success: {result}")
+        self.assertIn("exceeds", str(result), result)
+        self.assertEqual(self._refund_jes_3419(refund_id), [])
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1)
+        self.assertEqual(len(self._donation_rows_with_status("Refunded")), 0)
+
+    def test_a_refund_that_exactly_reaches_the_payment_still_books(self):
+        """Control: the boundary is inclusive (a full reversal in two parts must book)."""
+        self._forward_booked()
+        self._announce_chargeback(amount=self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        refund_id = self._announce_refund_3419(5.00)  # 20 + 5 == 25
+
+        result = self._run_webhook()
+
+        self.assertEqual(result["status"], "success", f"unexpected: {result}")
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+
+    def test_the_refund_sweep_route_refuses_an_over_reversal_too(self):
+        """``_process_pending_refunds`` books donation refunds without going through
+        ``process_reversal_webhook``; it needs the same guard."""
+        self._forward_booked()
+        self._announce_chargeback(amount=self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        refund_id = f"re_{frappe.generate_hash(length=10)}"
+        self.expectErrorLog("Mollie Reversal Over Payment")
+
+        with self.set_user("Administrator"):
+            results = self.service._process_pending_refunds(
+                frappe.get_doc("Donation", self.donation_name),
+                self.payment_id,
+                [{"refund_id": refund_id, "amount": 10.00, "refund_date": "2025-04-22T09:00:00+00:00"}],
+            )
+
+        self.assertEqual([r["status"] for r in results], ["error"], results)
+        self.assertEqual(self._refund_jes_3419(refund_id), [])
+
+    def test_a_counter_entry_whose_chargeback_was_cancelled_does_not_lower_the_total(self):
+        """The manual-cancel edge: an operator cancels the chargeback Journal Entry but leaves its
+        counter live. The counter must then stop subtracting, or a later reversal exceeds the payment.
+
+        Probe shortcut: the cancel uses ``ignore_links`` (the counter references the original); an
+        operator would have to cancel the counter first, which is the opposite order."""
+        from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import total_reversed
+
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback(amount=10.00)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self._announce_chargeback(chargeback_id=chargeback_id, amount=10.00, reversed_at=self.REVERSED_AT)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self.assertEqual(total_reversed(self.payment_id), 0.0, "control: a live pair nets to zero")
+        original = frappe.get_doc("Journal Entry", self._reversal_jes(chargeback_id)[0])
+        original.flags.ignore_links = True
+        with self.set_user("Administrator"):
+            original.cancel()
+
+        self.assertEqual(total_reversed(self.payment_id), 0.0, "the orphaned counter went negative")
+
+        refund_id = self._announce_refund_3419(30.00)  # above the 25 payment; fits only if the total is -10
+        self.expectErrorLog("Mollie Reversal Over Payment")
+        result = self._run_webhook()
+        self.assertEqual(result["status"], "error", f"an over-reversal answered success: {result}")
+        self.assertEqual(self._refund_jes_3419(refund_id), [])
