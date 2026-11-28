@@ -758,6 +758,14 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
         # payment, forward amount, already reversed, this amount
         for expected in (self.payment_id, "25.0", "20.0", "10.0"):
             self.assertIn(expected, logs[0])
+        self.assertEqual(
+            frappe.get_all(
+                "Error Log",
+                filters={"method": self.OVER_TITLE_3419, "error": ["like", f"%{self.payment_id}%"]},
+                fields=["reference_doctype", "reference_name"],
+            ),
+            [{"reference_doctype": "Donation", "reference_name": self.donation_name}],
+        )
 
     def test_a_refund_over_the_payment_books_and_is_flagged_via_the_sweep_route(self):
         self._forward_booked()
@@ -835,3 +843,53 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
         self.assertEqual(result["status"], "success", result)
         self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
         self.assertEqual(len(self._over_logs_3419()), 1, "30 on a 25 payment was not flagged")
+
+    def test_a_failed_booking_flags_nothing_over_the_payment(self):
+        """The flag is written ONLY after a booking succeeded. Fault: the books are frozen AFTER the
+        forward booking and a refund of 20 (booked), so the over-cap chargeback of 10 is refused by
+        ERPNext. No retry step (a retry fails for a pre-existing reason, #2626)."""
+        self._forward_booked()
+        self._announce_refunds_3419(self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        chargeback_id = self._announce_chargeback(amount=10.00)  # 20 + 10 > 25
+        self.expectErrorLog(
+            "Mollie Reversal Booking Failed", "Secure Operation Failed", "Mollie Journal Entry", "financial_entry_error"
+        )
+        frappe.db.set_value("Company", COMPANY, "accounts_frozen_till_date", frappe.utils.today())
+        try:
+            result = self._run_webhook()
+        finally:
+            frappe.db.set_value("Company", COMPANY, "accounts_frozen_till_date", None)
+
+        self.assertEqual(result["status"], "error", result)
+        self.assertEqual(self._reversal_jes(chargeback_id), [])
+        self.assertEqual(self._over_logs_3419(), [], "an over-payment flag was written for a booking that failed")
+
+    def test_a_failing_over_reversal_flag_does_not_strand_the_donation_history_row(self):
+        """Fault injected: ``frappe.log_error`` raises for the over-payment title ONLY. The booked
+        chargeback's Donation history row must exist regardless: redelivery is answered 'already
+        processed' and would never repair a missing row."""
+        self._forward_booked()
+        self._announce_refunds_3419(self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        chargeback_id = self._announce_chargeback(amount=10.00)  # 20 + 10 > 25
+        real_log_error = frappe.log_error
+
+        def log_error_raising_for_over_title(*args, **kwargs):
+            if kwargs.get("title", args[0] if args else None) == self.OVER_TITLE_3419:
+                raise RuntimeError("log_error is down")
+            return real_log_error(*args, **kwargs)
+
+        with patch.object(frappe, "log_error", side_effect=log_error_raising_for_over_title):
+            try:
+                self._run_webhook()
+            except RuntimeError:
+                pass
+
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1, "control: the chargeback was booked")
+        rows = [
+            p
+            for p in frappe.get_doc("Donation", self.donation_name).payments
+            if p.payment_status == "Chargeback" and p.mollie_payment_id == chargeback_id
+        ]
+        self.assertEqual(len(rows), 1, "the booked chargeback has no Donation history row")
