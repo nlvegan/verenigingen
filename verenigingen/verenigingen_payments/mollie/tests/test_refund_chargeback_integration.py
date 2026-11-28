@@ -436,6 +436,62 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
 
         print("✅ Negative amount validation test passed")
 
+    # ---- #3419: the cap for a donation forward-booked as a PAYMENT ENTRY (100.0 here) ----
+    # Over-reversal books and is flagged (maintainer ruling 2026-11-28). The Journal Entry cap is
+    # covered by the donation chain tests; this is the Payment Entry (``paid_amount``) cap.
+
+    def _pe_reverse_3419(self, reversal_id, amount, reversal_type="refund"):
+        return self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=reversal_id,
+            amount=amount,
+            reversal_type=reversal_type,
+            reversal_date="2025-01-15",
+        )
+
+    def _pe_over_logs_3419(self):
+        return frappe.get_all(
+            "Error Log",
+            filters={"method": "Mollie Reversal Over Payment", "error": ["like", f"%{self.test_payment_id}%"]},
+            pluck="error",
+        )
+
+    def test_an_over_reversal_of_a_payment_entry_donation_books_and_is_flagged(self):
+        first = self._pe_reverse_3419("re_cap_a", 90.0)
+        self.assertEqual(first["status"], "success", first)
+        self.assertEqual(self._pe_over_logs_3419(), [], "control: 90 of 100 is not over")
+        self.expectErrorLog("Mollie Reversal Over Payment")
+
+        second = self._pe_reverse_3419("re_cap_b", 20.0)  # 90 + 20 > 100
+
+        self.assertEqual(second["status"], "success", f"an over-reversal must book: {second}")
+        self.assertEqual(
+            frappe.db.count(
+                "Payment Entry",
+                {"reference_no": f"{self.test_payment_id}_refund_re_cap_b", "docstatus": 1},
+            ),
+            1,
+        )
+        logs = self._pe_over_logs_3419()
+        self.assertEqual(len(logs), 1, logs)
+        for expected in (self.test_payment_id, "100.0", "90.0", "20.0"):
+            self.assertIn(expected, logs[0])
+
+    def test_reversals_summing_exactly_to_a_payment_entry_donation_are_not_flagged(self):
+        """Control, real rows: 60 + 40 == the 100 forward Payment Entry, refund then chargeback."""
+        self.assertEqual(self._pe_reverse_3419("re_cap_c", 60.0)["status"], "success")
+        result = self._pe_reverse_3419("chb_cap_d", 40.0, reversal_type="chargeback")
+
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(
+            frappe.db.count(
+                "Payment Entry",
+                {"reference_no": f"{self.test_payment_id}_chargeback_chb_cap_d", "docstatus": 1},
+            ),
+            1,
+        )
+        self.assertEqual(self._pe_over_logs_3419(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

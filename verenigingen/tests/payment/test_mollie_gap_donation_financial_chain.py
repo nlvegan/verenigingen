@@ -697,12 +697,15 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
         )
         self.assertEqual(sum(by_status.values()), float(original[0].amount))
 
-    # ---- #3419: the cumulative reversed amount may not exceed the payment ---------------------
-    # Fault injection: Mollie never announces more than it took, so a refund / chargeback larger
-    # than the payment is INJECTED through the fake SDK boundary. Everything downstream is real.
+    # ---- #3419: a reversal that takes the reversed total above the payment BOOKS and is FLAGGED ----
+    # Maintainer ruling (2026-11-28): Mollie documents that ``amountRefunded`` may exceed the payment,
+    # so the reversal is booked as reported and an Error Log "Mollie Reversal Over Payment" flags it.
+    # Fault injection: an over-payment reversal is INJECTED through the fake SDK; downstream is real.
 
-    def _announce_refund_3419(self, amount):
-        refund_id = f"re_{frappe.generate_hash(length=10)}"
+    OVER_TITLE_3419 = "Mollie Reversal Over Payment"
+
+    def _announce_refunds_3419(self, *amounts):
+        ids = [f"re_{frappe.generate_hash(length=10)}" for _ in amounts]
         self.fake_payment.refunds = SimpleNamespace(
             list=lambda: {
                 "_embedded": {
@@ -713,11 +716,12 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
                             "amount": {"value": f"{amount:.2f}", "currency": "EUR"},
                             "createdAt": "2025-04-22T09:00:00+00:00",
                         }
+                        for refund_id, amount in zip(ids, amounts)
                     ]
                 }
             }
         )
-        return refund_id
+        return ids
 
     def _refund_jes_3419(self, refund_id):
         return frappe.get_all(
@@ -726,58 +730,90 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
             pluck="name",
         )
 
-    def test_a_refund_that_would_take_the_cumulative_reversal_above_the_payment_is_refused(self):
+    def _over_logs_3419(self):
+        """Error Log rows flagging THIS payment (Error Log is MyISAM, so count rows, not a delta)."""
+        return frappe.get_all(
+            "Error Log",
+            filters={"method": self.OVER_TITLE_3419, "error": ["like", f"%{self.payment_id}%"]},
+            pluck="error",
+        )
+
+    def test_a_chargeback_over_the_payment_books_and_is_flagged_via_process_reversal_webhook(self):
+        """S1: the CHARGEBACK route (``process_reversal_webhook``) has its own check; a refund first
+        (booked by the sweep route), then a chargeback that crosses the cap."""
         self._forward_booked()
-        chargeback_id = self._announce_chargeback(amount=self.amount - 5)
+        (refund_id,) = self._announce_refunds_3419(self.amount - 5)
         self.assertEqual(self._run_webhook()["status"], "success")
-        refund_id = self._announce_refund_3419(10.00)  # 20 + 10 > 25
-        self.expectErrorLog("Mollie Reversal Over Payment")
+        self.assertEqual(self._over_logs_3419(), [], "control: 20 of 25 is not over")
+        chargeback_id = self._announce_chargeback(amount=10.00)  # 20 + 10 > 25
+        self.expectErrorLog(self.OVER_TITLE_3419)
 
         result = self._run_webhook()
 
-        self.assertEqual(result["status"], "error", f"an over-reversal answered success: {result}")
-        self.assertIn("exceeds", str(result), result)
-        self.assertEqual(self._refund_jes_3419(refund_id), [])
-        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1)
-        self.assertEqual(len(self._donation_rows_with_status("Refunded")), 0)
+        self.assertEqual(result["status"], "success", f"an over-reversal must book, not error: {result}")
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1, "the chargeback was not booked")
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        logs = self._over_logs_3419()
+        self.assertEqual(len(logs), 1, logs)
+        # payment, forward amount, already reversed, this amount
+        for expected in (self.payment_id, "25.0", "20.0", "10.0"):
+            self.assertIn(expected, logs[0])
 
-    def test_a_refund_that_exactly_reaches_the_payment_still_books(self):
-        """Control: the boundary is inclusive (a full reversal in two parts must book)."""
+    def test_a_refund_over_the_payment_books_and_is_flagged_via_the_sweep_route(self):
         self._forward_booked()
         self._announce_chargeback(amount=self.amount - 5)
         self.assertEqual(self._run_webhook()["status"], "success")
-        refund_id = self._announce_refund_3419(5.00)  # 20 + 5 == 25
+        (refund_id,) = self._announce_refunds_3419(10.00)  # 20 + 10 > 25
+        self.expectErrorLog(self.OVER_TITLE_3419)
+
+        result = self._run_webhook()
+
+        self.assertEqual(result["status"], "success", f"an over-reversal must book, not error: {result}")
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1, "the refund was not booked")
+        self.assertEqual(len(self._over_logs_3419()), 1)
+        self.assertEqual(len(self._donation_rows_with_status("Refunded")), 1)
+
+    def test_a_redelivered_over_reversal_books_nothing_and_flags_nothing_more(self):
+        """Redelivery is answered ('already processed') before the check, so no second Error Log."""
+        self._forward_booked()
+        self._announce_chargeback(amount=self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        (refund_id,) = self._announce_refunds_3419(10.00)
+        self.expectErrorLog(self.OVER_TITLE_3419)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self.assertEqual(len(self._over_logs_3419()), 1, "control: the first delivery flagged once")
+
+        again = self._run_webhook()
+
+        self.assertEqual(again["status"], "success", again)
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        self.assertEqual(len(self._over_logs_3419()), 1, "the redelivery flagged a second time")
+
+    def test_reversals_summing_exactly_to_the_payment_book_without_a_flag(self):
+        """Control, real rows: a chargeback plus two refunds summing EXACTLY to the 25 payment (the
+        boundary is inclusive), across both routes. Nothing is flagged."""
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback(amount=10.00)
+        refund_a, refund_b = self._announce_refunds_3419(10.00, 5.00)
 
         result = self._run_webhook()
 
         self.assertEqual(result["status"], "success", f"unexpected: {result}")
-        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1)
+        self.assertEqual(len(self._refund_jes_3419(refund_a)), 1)
+        self.assertEqual(len(self._refund_jes_3419(refund_b)), 1)
+        from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import total_reversed
 
-    def test_the_refund_sweep_route_refuses_an_over_reversal_too(self):
-        """``_process_pending_refunds`` books donation refunds without going through
-        ``process_reversal_webhook``; it needs the same guard."""
-        self._forward_booked()
-        self._announce_chargeback(amount=self.amount - 5)
-        self.assertEqual(self._run_webhook()["status"], "success")
-        refund_id = f"re_{frappe.generate_hash(length=10)}"
-        self.expectErrorLog("Mollie Reversal Over Payment")
-
-        with self.set_user("Administrator"):
-            results = self.service._process_pending_refunds(
-                frappe.get_doc("Donation", self.donation_name),
-                self.payment_id,
-                [{"refund_id": refund_id, "amount": 10.00, "refund_date": "2025-04-22T09:00:00+00:00"}],
-            )
-
-        self.assertEqual([r["status"] for r in results], ["error"], results)
-        self.assertEqual(self._refund_jes_3419(refund_id), [])
+        self.assertEqual(total_reversed(self.payment_id), self.amount, "control: the fixture really sums to the cap")
+        self.assertEqual(self._over_logs_3419(), [])
 
     def test_a_counter_entry_whose_chargeback_was_cancelled_does_not_lower_the_total(self):
-        """The manual-cancel edge: an operator cancels the chargeback Journal Entry but leaves its
-        counter live. The counter must then stop subtracting, or a later reversal exceeds the payment.
+        """Defends a state ERPNext itself refuses: cancelling the original chargeback entry while its
+        counter is live raises LinkExistsError. It is only reachable through ``ignore_links`` (used
+        here) or a raw write, so this is hardening of the total, not a reachable operator flow.
 
-        Probe shortcut: the cancel uses ``ignore_links`` (the counter references the original); an
-        operator would have to cancel the counter first, which is the opposite order."""
+        Without it the orphaned counter subtracts and the total goes negative (-10), letting a later
+        reversal exceed the payment unnoticed."""
         from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import total_reversed
 
         self._forward_booked()
@@ -793,8 +829,9 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
 
         self.assertEqual(total_reversed(self.payment_id), 0.0, "the orphaned counter went negative")
 
-        refund_id = self._announce_refund_3419(30.00)  # above the 25 payment; fits only if the total is -10
-        self.expectErrorLog("Mollie Reversal Over Payment")
+        (refund_id,) = self._announce_refunds_3419(30.00)  # above the 25 payment; unflagged only if total is -10
+        self.expectErrorLog(self.OVER_TITLE_3419)
         result = self._run_webhook()
-        self.assertEqual(result["status"], "error", f"an over-reversal answered success: {result}")
-        self.assertEqual(self._refund_jes_3419(refund_id), [])
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        self.assertEqual(len(self._over_logs_3419()), 1, "30 on a 25 payment was not flagged")

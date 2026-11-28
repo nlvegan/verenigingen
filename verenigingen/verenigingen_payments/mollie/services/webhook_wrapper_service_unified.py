@@ -238,14 +238,11 @@ class UnifiedWebhookWrapperService:
                     )
                     continue
 
-                refusal = (
-                    self._donation_over_reversal_refusal(payment_id, refund_amount, booked[1], booked[2])
+                over_note = (
+                    self._donation_over_reversal_note(payment_id, refund_amount, booked[1], booked[2])
                     if booked
                     else None
                 )
-                if refusal:
-                    refund_results.append({"status": "error", "refund_id": refund_id, "message": refusal})
-                    continue
 
                 # Book it the same way process_reversal_webhook does, so the
                 # reversal mirrors the artefact the FORWARD payment created.
@@ -280,6 +277,7 @@ class UnifiedWebhookWrapperService:
                     continue
 
                 reversal_doctype, reversal_name = booking
+                self._flag_donation_over_reversal(over_note)
                 self.logger.info(f"✅ Booked refund as {reversal_doctype} {reversal_name}")
 
                 # Collect payment history entry (don't save yet). Donation Payment
@@ -1563,13 +1561,14 @@ class UnifiedWebhookWrapperService:
                 "duration_seconds": duration,
             }
 
-    def _donation_over_reversal_refusal(
+    def _donation_over_reversal_note(
         self, payment_id: str, amount: float, forward_doctype: str, forward_name: str
     ) -> Optional[str]:
-        """Why this donation reversal may not book: it would take the reversed total above the payment.
+        """Describe this donation reversal if it takes the reversed total above the payment, else None.
 
-        Refund and chargeback keys differ, so both book; per-delivery checks cannot see their sum.
-        The cap is the forward artefact's own amount, as on the dues side (#3419).
+        Read BEFORE booking (the total then excludes this reversal); flagged after it booked. The
+        reversal is booked as Mollie reports it: Mollie documents that ``amountRefunded`` may exceed
+        the payment amount, and a refusal would leave a real bank outflow unbooked (#3419 ruling).
         """
         from ..utils.reversal_idempotency import forward_payment_amount, total_reversed
 
@@ -1577,13 +1576,16 @@ class UnifiedWebhookWrapperService:
         already = total_reversed(payment_id)
         if flt(already + flt(amount), 2) <= paid:
             return None
-        message = (
-            f"Cannot book reversal for payment {payment_id}: amount {flt(amount, 2)} plus {already} "
-            f"already reversed exceeds the payment's {paid}"
+        return (
+            f"Reversal of {flt(amount, 2)} on payment {payment_id} takes the reversed total above the "
+            f"payment: forward {forward_doctype} {forward_name} amount {paid}, already reversed {already}, "
+            f"this reversal {flt(amount, 2)}"
         )
-        self.logger.error(f"❌ {message}")
-        frappe.log_error(title="Mollie Reversal Over Payment", message=message)
-        return message
+
+    def _flag_donation_over_reversal(self, note: Optional[str]) -> None:
+        if note:
+            self.logger.error(f"⚠️ {note}")
+            frappe.log_error(title="Mollie Reversal Over Payment", message=note)
 
     def _book_donation_reversal(
         self,
@@ -2337,24 +2339,19 @@ class UnifiedWebhookWrapperService:
                     frappe.log_error(title="Mollie Reversal Orphaned Booking", message=message)
                     return standardized_webhook_response("ignored", message, payment_id=payment_id)
 
-                booking_failure = self._donation_over_reversal_refusal(
-                    payment_id, amount, booked_doctype, booked_name
-                )
-                booking = (
-                    None
-                    if booking_failure
-                    else self._book_donation_reversal(
-                        donation_doc=donation_doc,
-                        payment_id=payment_id,
-                        reversal_type=reversal_type,
-                        reversal_id=reversal_id,
-                        amount=amount,
-                        reversal_date=reversal_date,
-                        description=description,
-                        forward_doctype=booked_doctype,
-                    )
+                over_note = self._donation_over_reversal_note(payment_id, amount, booked_doctype, booked_name)
+                booking = self._book_donation_reversal(
+                    donation_doc=donation_doc,
+                    payment_id=payment_id,
+                    reversal_type=reversal_type,
+                    reversal_id=reversal_id,
+                    amount=amount,
+                    reversal_date=reversal_date,
+                    description=description,
+                    forward_doctype=booked_doctype,
                 )
                 if booking:
+                    self._flag_donation_over_reversal(over_note)
                     reversal_ref_doctype, reversal_ref_name = booking
             elif booked_type == "dues":
                 # Dues reverse against a Sales Invoice, which needs a Journal Entry
