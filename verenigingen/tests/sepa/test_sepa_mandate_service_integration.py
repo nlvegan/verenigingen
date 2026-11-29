@@ -109,8 +109,11 @@ class TestSEPAMandateServiceIntegration(VereningingenTestCase):
         # Step 4: Test member integration service
         # Check that member now has the mandate linked
         updated_member = frappe.get_doc("Member", self.test_member.name)
-        self.assertTrue(hasattr(updated_member, 'sepa_mandates') or
-                       frappe.db.exists("SEPA Mandate", {"member": self.test_member.name}))
+        self.assertIn(
+            mandate_doc.name,
+            [row.sepa_mandate for row in updated_member.sepa_mandates],
+            "saving a mandate should link it into the member's sepa_mandates table",
+        )
 
     def test_mandate_id_uniqueness_across_services(self):
         """Test that mandate ID generation ensures uniqueness across multiple mandates"""
@@ -306,10 +309,11 @@ class TestSEPAMandateServiceIntegration(VereningingenTestCase):
         """Test error handling across all services"""
 
         # Test identity service error handling
+        self.expectErrorLog("SEPA Mandate ID Generation")
         with patch('frappe.get_single', side_effect=Exception("Settings error")):
-            # Should fallback to default pattern
-            mandate_id = sepa_mandate_identity_service.generate_mandate_id()
-            self.assertTrue(mandate_id.startswith("MANDATE-"))
+            # #2627: refuses instead of falling back to the default pattern
+            with self.assertRaises(frappe.ValidationError):
+                sepa_mandate_identity_service.generate_mandate_id()
 
         # Test validation service rejection paths, against the REAL iban_validator.
         #
