@@ -141,7 +141,6 @@ verenigingen/services/communication/email_configuration_service.py::EmailConfigu
 verenigingen/services/communication/email_service.py::EmailService._create_communication_record::1
 verenigingen/services/communication/email_service.py::EmailService._get_template::1
 verenigingen/services/communication/email_service.py::EmailService._has_active_email_account::1
-verenigingen/services/csv_import/membership_import_service.py::MembershipImportService.create_membership_from_csv::1
 verenigingen/services/customer_handling_service.py::CustomerHandlingService.update_member_customer_reference::1
 verenigingen/services/customer_handling_service.py::CustomerHandlingService.validate_configuration::1
 verenigingen/services/donation/donor_service.py::DonationDonorService.link_donor_to_customer::1
@@ -152,7 +151,6 @@ verenigingen/services/member/account/user_role_profile_calculator.py::auto_sync_
 verenigingen/services/member/account/user_role_profile_calculator.py::is_active_board_member::1
 verenigingen/services/member/account/user_role_profile_calculator.py::is_active_volunteer::1
 verenigingen/services/member/account/user_role_profile_calculator.py::is_team_leader::1
-verenigingen/services/member/approval/application_helpers.py::activate_pending_chapter_membership::1
 verenigingen/services/member/approval/application_helpers.py::create_active_chapter_membership::1
 verenigingen/services/member/approval/application_helpers.py::create_pending_chapter_membership::1
 verenigingen/services/member/approval/application_helpers.py::create_volunteer_record::1
@@ -294,7 +292,6 @@ verenigingen/utils/security/authorization.py::SEPAAuthorizationManager._check_co
 verenigingen/utils/security/authorization.py::SEPAAuthorizationManager._check_ip_restrictions::1
 verenigingen/utils/security/authorization.py::SEPAAuthorizationManager.get_user_permissions::1
 verenigingen/utils/security/authorization.py::SEPAAuthorizationManager.has_permission::1
-verenigingen/utils/security/authorization_engine.py::AuthorizationEngine.get_user_role_profiles::1
 verenigingen/utils/security/rate_limit_engine.py::RateLimitEngine.get_rate_limit_headers::1
 verenigingen/utils/settings_utils.py::get_brand_settings::1
 verenigingen/utils/settings_utils.py::get_domain_settings::1
