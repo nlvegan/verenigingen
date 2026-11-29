@@ -110,6 +110,19 @@ class TestWithdrawBoardAccessOnPersonRemoval2471(VereningingenTestCase):
         self._assert_unseated_2471(leaver)
         self._assert_seated_2471(bystander)
 
+    def test_deleting_a_second_seated_volunteer_in_the_same_chapter_still_ends_its_seat(self):
+        """The first delete leaves its ENDED row behind pointing at a Volunteer that is gone
+        (the delete is forced, so links are not enforced). The seat-ending Chapter save for the
+        NEXT leaver must not be refused over that unrelated dangling row."""
+        first, second = self._two_holders_2471()
+        frappe.delete_doc("Volunteer", first.volunteer, force=1)
+        self._assert_unseated_2471(first)
+
+        frappe.delete_doc("Volunteer", second.volunteer, force=1)
+
+        self.assertFalse(frappe.db.exists("Volunteer", second.volunteer), "control: really deleted")
+        self._assert_unseated_2471(second)
+
     def test_deleting_a_seated_member_ends_the_seat_and_withdraws_the_role(self):
         leaver, bystander = self._two_holders_2471()
 

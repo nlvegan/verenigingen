@@ -676,6 +676,9 @@ def end_board_positions_safe(
                 if ignore_permissions:
                     # Security: only the #2471 delete/disable triggers pass this; termination keeps False
                     chapter_doc.flags.ignore_permissions = True
+                    # Ended rows stay, and the delete is forced, so an earlier leaver's row can point
+                    # at a Volunteer/Role that is gone. Ending THIS seat must not be refused over it.
+                    chapter_doc.flags.ignore_links = True
                 chapter_doc.save()
                 frappe.db.release_savepoint(savepoint_name)
                 frappe.logger().info(f"Saved Chapter {chapter_name} with ended board positions")
