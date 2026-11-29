@@ -161,7 +161,7 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
             fy_doc.save(ignore_permissions=True)
             return
 
-    def _real_invoice_name(self, amount=25.00):
+    def _real_invoice_name(self, amount=25.00, customer=None):
         """Create and return the name of a real, submitted EUR Sales Invoice.
 
         The batch's `invoice` child field is a reqd Link to Sales Invoice and
@@ -170,76 +170,74 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
         # Unconditional: `self._eur_company` is the owned company `setUp` resolved by
         # name, so there is no "no EUR company found" case left to fall through.
         kwargs = {
-            "customer": self._invoice_member.name,
+            "customer": customer or self._invoice_member.name,
             "grand_total": amount,
             "company": self._eur_company,
         }
         invoice = self.create_test_sales_invoice(**kwargs)
         return invoice.name
 
-    def _ensure_mandate(self, mandate_reference, iban, recurring=False):
-        """Idempotently ensure an active SEPA Mandate with this reference exists.
+    def _mandate_backed_row(self, mandate_reference, amount, recurring=False):
+        """The debtor fields of a batch row, all taken from ONE new Active SEPA Mandate.
 
-        Direct Debit Batch.validate_sequence_types() requires an active SEPA
-        Mandate whose mandate_id matches each row's mandate_reference. These are
-        not seeded on fresh CI-mirror sites, so create them here. SEPA Mandate
-        validates the IBAN checksum, so generate a valid test IBAN rather than
-        relying on the batch row's (possibly synthetic) IBAN.
+        Direct Debit Batch.validate requires the row's mandate to be an Active mandate of
+        the row's member and the row's IBAN to be that mandate's IBAN (#3048, maintainer
+        ruling: a row's bank data always comes from its mandate). So each row gets its
+        own member, a membership and a real Sales Invoice for that member, and the
+        mandate's own IBAN. This used to hang every mandate off a fresh member while the
+        rows named ``_invoice_member`` and carried an unrelated IBAN, premised on the
+        batch having "no member cross-check"; that premise is what the ruling removed.
+
+        Since #584 a member may hold one Active mandate per purpose, hence one member
+        per mandate. SEPA Mandate validates the IBAN checksum, so the IBAN is a
+        generated, checksum-valid test IBAN with a per-mandate account number.
 
         When ``recurring`` is True, a prior "Collected" usage row is recorded so
-        get_mandate_sequence_type() returns RCUR (otherwise first use → FRST,
-        which makes a RCUR batch row a critical SEPA compliance violation).
-
-        Each mandate gets its OWN member. A batch has one row per debtor in
-        reality, and since #584 a member may hold at most one Active mandate per
-        purpose -- so hanging every mandate off ``_invoice_member`` (as this used to)
-        is both unrealistic and now rejected. ``validate_sequence_types`` resolves
-        the mandate by ``mandate_id`` + ``status`` alone
-        (``direct_debit_batch.py:109-111``), with no member cross-check, so the batch
-        rows can keep naming ``_invoice_member`` as the debtor.
+        get_mandate_sequence_type() returns RCUR (otherwise first use is FRST, which
+        makes a RCUR batch row a critical SEPA compliance violation).
         """
         from verenigingen.utils.validation.iban_validator import generate_test_iban
 
-        if not frappe.db.exists("SEPA Mandate", {"mandate_id": mandate_reference}):
-            # One member per mandate -- see the docstring.
-            mandate_member = self.create_test_member(
-                first_name="XMLMandate", last_name=frappe.generate_hash(length=6)
-            )
-            # Date the mandate in the past so a prior usage can legitimately
-            # post after sign_date (renewal logic would otherwise force FRST).
-            sign_date = frappe.utils.add_days(frappe.utils.today(), -60)
-            mandate = frappe.get_doc(
+        member = self.create_test_member(first_name="XMLMandate", last_name=frappe.generate_hash(length=6))
+        membership = self.create_test_membership(member_name=member.name)
+        # Date the mandate in the past so a prior usage can legitimately post after
+        # sign_date (renewal logic would otherwise force FRST).
+        sign_date = frappe.utils.add_days(frappe.utils.today(), -60)
+        mandate = frappe.get_doc(
+            {
+                "doctype": "SEPA Mandate",
+                "mandate_id": mandate_reference,
+                "member": member.name,
+                "account_holder_name": f"{member.first_name} {member.last_name}",
+                "iban": generate_test_iban(
+                    "TEST", account_number=str(abs(hash(mandate_reference)) % (10**10)).zfill(10)
+                ),
+                "status": "Active",
+                "mandate_type": "RCUR",
+                "scheme": "SEPA",
+                "sign_date": sign_date,
+            }
+        )
+        if recurring:
+            mandate.append(
+                "usage_history",
                 {
-                    "doctype": "SEPA Mandate",
-                    "mandate_id": mandate_reference,
-                    "member": mandate_member.name,
-                    "account_holder_name": f"{mandate_member.first_name} {mandate_member.last_name}",
-                    # Unique account number per mandate: a fixed test IBAN would
-                    # collide on the second mandate for the same member ("already
-                    # has an active SEPA mandate ... for memberships").
-                    "iban": generate_test_iban(
-                        "TEST", account_number=str(abs(hash(mandate_reference)) % (10**10)).zfill(10)
-                    ),
-                    "status": "Active",
-                    "mandate_type": "RCUR",
-                    "scheme": "SEPA",
-                    "sign_date": sign_date,
-                }
+                    "usage_date": frappe.utils.add_days(frappe.utils.today(), -30),
+                    "reference_doctype": "Other",
+                    "sequence_type": "FRST",
+                    "amount": 25.00,
+                    "status": "Collected",
+                },
             )
-            if recurring:
-                mandate.append(
-                    "usage_history",
-                    {
-                        "usage_date": frappe.utils.add_days(frappe.utils.today(), -30),
-                        "reference_doctype": "Other",
-                        "sequence_type": "FRST",
-                        "amount": 25.00,
-                        "status": "Collected",
-                    },
-                )
-            mandate.insert(ignore_permissions=True)
-            self._track_test_document("SEPA Mandate", mandate.name)
-        return mandate_reference
+        mandate.insert()
+        self._track_test_document("SEPA Mandate", mandate.name)
+        return {
+            "invoice": self._real_invoice_name(amount, customer=member.name),
+            "member": member.name,
+            "membership": membership.name,
+            "iban": mandate.iban,
+            "mandate_reference": mandate.mandate_id,
+        }
 
     def tearDown(self):
         """Clean up test data"""
@@ -607,7 +605,9 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
         # "Transaction Build Error"s by the adapter -- so a 3-invoice batch
         # only ever produced 1 transaction in the generated XML, and every
         # test in this module that swallowed its own assertions never noticed.
-        # Regenerated with generate_test_iban() so all three pass the checksum.
+        # Regenerated with generate_test_iban() so all three pass the checksum. Since #3048
+        # the row IBAN is the mandate's (see _mandate_backed_row), so the "iban" values
+        # below are no longer written to the rows.
         test_data = [
             {"name": "Jan de Vries", "iban": "NL91ABNA0417164300", "amount": 25.00, "mandate": "MAND-001"},
             {
@@ -623,15 +623,11 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
             batch_doc.append(
                 "invoices",
                 {
-                    "invoice": self._real_invoice_name(data["amount"]),
+                    **self._mandate_backed_row(data["mandate"], data["amount"]),
                     "customer": f"CUST-{i+1:03d}",
-                    "member": self._invoice_member.name,
-                    "membership": self._membership.name,
                     "member_name": data["name"],
                     "amount": data["amount"],
                     "currency": "EUR",
-                    "iban": data["iban"],
-                    "mandate_reference": self._ensure_mandate(data["mandate"], data["iban"]),
                     "status": "Pending",
                 },
             )
@@ -657,19 +653,13 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
             batch_doc.append(
                 "invoices",
                 {
-                    "invoice": self._real_invoice_name(25.00),
+                    **self._mandate_backed_row(
+                        f"MAND-{seq_type}-{i+1:03d}", 25.00, recurring=(seq_type == "RCUR")
+                    ),
                     "customer": f"CUST-SEQ-{i+1:03d}",
-                    "member": self._invoice_member.name,
-                    "membership": self._membership.name,
                     "member_name": f"Test Member {seq_type}",
                     "amount": 25.00,
                     "currency": "EUR",
-                    "iban": f"NL{91+i:02d}ABNA041716{4300+i:04d}",
-                    "mandate_reference": self._ensure_mandate(
-                        f"MAND-{seq_type}-{i+1:03d}",
-                        f"NL{91+i:02d}ABNA041716{4300+i:04d}",
-                        recurring=(seq_type == "RCUR"),
-                    ),
                     "sequence_type": seq_type,
                     "status": "Pending",
                 },
@@ -709,17 +699,11 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
             batch_doc.append(
                 "invoices",
                 {
-                    "invoice": self._real_invoice_name(30.00),
+                    **self._mandate_backed_row(f"MAND-ADDR-{i+1:03d}", 30.00),
                     "customer": f"CUST-ADDR-{i+1:03d}",
-                    "member": self._invoice_member.name,
-                    "membership": self._membership.name,
                     "member_name": addr["name"],
                     "amount": 30.00,
                     "currency": "EUR",
-                    "iban": f"NL{91+i:02d}ABNA041716{4300+i:04d}",
-                    "mandate_reference": self._ensure_mandate(
-                        f"MAND-ADDR-{i+1:03d}", f"NL{91+i:02d}ABNA041716{4300+i:04d}"
-                    ),
                     "status": "Pending",
                 },
             )
@@ -751,17 +735,11 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
             batch_doc.append(
                 "invoices",
                 {
-                    "invoice": self._real_invoice_name(40.00),
+                    **self._mandate_backed_row(f"MAND-DUTCH-{i+1:03d}", 40.00),
                     "customer": f"CUST-DUTCH-{i+1:03d}",
-                    "member": self._invoice_member.name,
-                    "membership": self._membership.name,
                     "member_name": name,
                     "amount": 40.00,
                     "currency": "EUR",
-                    "iban": f"NL{91+i:02d}ABNA041716{4300+i:04d}",
-                    "mandate_reference": self._ensure_mandate(
-                        f"MAND-DUTCH-{i+1:03d}", f"NL{91+i:02d}ABNA041716{4300+i:04d}"
-                    ),
                     "status": "Pending",
                 },
             )

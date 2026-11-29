@@ -64,6 +64,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
@@ -269,17 +270,13 @@ class DirectDebitBatch(Document):
                         "to the row's member. Use the member's own active mandate."
                     ).format(idx, row.invoice)
                 )
-            if mandate and self._compact_iban(row.iban) != self._compact_iban(mandate.iban):
+            if mandate and normalize_iban(row.iban) != normalize_iban(mandate.iban):
                 frappe.throw(
                     _(
                         "Row {0} (invoice {1}): the IBAN on this row does not match the IBAN of its "
                         "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
                     ).format(idx, row.invoice)
                 )
-
-    @staticmethod
-    def _compact_iban(iban):
-        return str(iban or "").replace(" ", "").upper()
 
     @staticmethod
     def _invoice_member(invoice):

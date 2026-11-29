@@ -78,6 +78,7 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
+from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import normalize_iban
 from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_financial_admin_emails
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
@@ -784,14 +785,16 @@ def _refill_row_from_active_mandate(entry):
     """
     choice = unambiguous_active_mandate(entry.member, "SEPA Batch conflict resolution: ambiguous mandate")
     mandate = choice.mandate
-    if choice.is_ambiguous or not mandate or not mandate.iban or not mandate.mandate_id:
+    expired = bool(mandate and mandate.expiry_date and getdate(mandate.expiry_date) < getdate(today()))
+    if choice.is_ambiguous or not mandate or expired or not mandate.iban or not mandate.mandate_id:
         raise ValidationError(
             _(
-                "Invoice {0}: the row's member has no single active SEPA mandate to take bank "
-                "details from. Correct or add the member's mandate, or exclude the entry."
+                "Invoice {0}: the row's member has no single active SEPA mandate that has not "
+                "expired to take bank details from. Correct or add the member's mandate, or "
+                "exclude the entry."
             ).format(entry.invoice)
         )
-    entry.iban = str(mandate.iban).replace(" ", "").upper()
+    entry.iban = normalize_iban(mandate.iban)
     entry.bic = mandate.bic or ""
     entry.mandate_reference = mandate.mandate_id
     entry.mandate_sign_date = mandate.sign_date

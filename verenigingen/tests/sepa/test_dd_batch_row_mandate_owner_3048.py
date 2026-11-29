@@ -18,6 +18,7 @@ be reached with a foreign mandate already on a saved draft.
 """
 
 import frappe
+from frappe.utils import add_days, today
 
 from verenigingen.tests.sepa.test_dd_batch_duplicate_invoice_guard import _DuplicateInvoiceBase
 from verenigingen.verenigingen_payments.api import dd_batch_api
@@ -418,6 +419,77 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
 
         self.assertFalse(outcome["success"])
         self.assertEqual(self._row_values(entry_id), before)
+
+    def test_update_mandate_moves_the_row_to_a_new_mandate_issued_after_the_old_one_ended(self):
+        """The ruled remedy is "issue a new mandate, then refill": the old mandate is
+        Cancelled, a new Active one (new id, new IBAN) exists, and the row must take BOTH
+        from it. A refill that kept the old `mandate_reference` would leave the row on a
+        Cancelled mandate. Probe shortcut: the old mandate is cancelled with db.set_value."""
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        old_name = self._mandate_name(row)
+        member = frappe.db.get_value("SEPA Mandate", old_name, "member")
+        frappe.db.set_value("SEPA Mandate", old_name, "status", "Cancelled")
+        new = self._sepa.create_test_sepa_mandate(member=member, status="Active")
+        self.assertNotEqual(new.mandate_id, row["mandate_reference"])
+        self.assertNotEqual(new.iban.replace(" ", "").upper(), row["iban"].replace(" ", "").upper())
+
+        result, outcome = self._resolve(batch, {"action": "update_mandate", "entry_id": entry_id})
+
+        self.assertTrue(outcome["success"], outcome)
+        self.assertTrue(result["applied"])
+        values = self._row_values(entry_id)
+        self.assertEqual(values.mandate_reference, new.mandate_id)
+        self.assertEqual(values.iban, new.iban.replace(" ", "").upper())
+
+    def test_a_donation_mandate_alongside_the_membership_mandate_is_not_ambiguous(self):
+        """A member may hold one Active mandate per purpose. The refill resolves the
+        MEMBERSHIP mandate, so an Active donation mandate beside it must neither refuse
+        the refill nor be the one written onto the row."""
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        membership_mandate = frappe.get_doc("SEPA Mandate", self._mandate_name(row))
+        donation = self._sepa.create_test_sepa_mandate(
+            member=membership_mandate.member,
+            status="Active",
+            used_for_memberships=0,
+            used_for_donations=1,
+        )
+        self.assertEqual(
+            frappe.db.count("SEPA Mandate", {"member": membership_mandate.member, "status": "Active"}), 2
+        )
+        self.assertNotEqual(donation.iban, membership_mandate.iban)
+        frappe.db.set_value("Direct Debit Batch Invoice", entry_id, "iban", "NL91ABNA0417164300")
+
+        _result, outcome = self._resolve(batch, {"action": "update_mandate", "entry_id": entry_id})
+
+        self.assertTrue(outcome["success"], outcome)
+        values = self._row_values(entry_id)
+        self.assertEqual(values.mandate_reference, membership_mandate.mandate_id)
+        self.assertEqual(values.iban, membership_mandate.iban.replace(" ", "").upper())
+
+    def test_update_iban_is_refused_when_the_active_mandate_has_expired(self):
+        """`sepa_batch_ui` refuses an expired mandate; the refill must too. Probe shortcut:
+        the expiry is planted with db.set_value."""
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        before = self._row_values(entry_id)
+        frappe.db.set_value("SEPA Mandate", self._mandate_name(row), "expiry_date", add_days(today(), -1))
+
+        _result, outcome = self._resolve(batch, {"action": "update_iban", "entry_id": entry_id})
+
+        self.assertFalse(outcome["success"])
+        self.assertIn("expired", outcome["message"])
+        self.assertEqual(self._row_values(entry_id), before)
+
+    def test_control_update_iban_with_a_not_yet_expired_mandate_refills(self):
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        frappe.db.set_value("SEPA Mandate", self._mandate_name(row), "expiry_date", add_days(today(), 30))
+
+        _result, outcome = self._resolve(batch, {"action": "update_iban", "entry_id": entry_id})
+
+        self.assertTrue(outcome["success"], outcome)
 
     def _plant_foreign_mandate(self, batch, mandate_reference):
         """Probe shortcut (see module docstring): a direct write, no validate."""
