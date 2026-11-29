@@ -18,13 +18,18 @@ Uses the existing membership_duration_service utility functions for core calcula
 from typing import TYPE_CHECKING, Optional
 
 import frappe
-from frappe.exceptions import QueryDeadlockError
+from frappe.exceptions import QueryDeadlockError, QueryTimeoutError
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.utils.membership_duration_service import (
     calculate_total_membership_days,
     format_duration_human_readable,
     update_member_duration_fields,
+)
+from verenigingen.utils.transaction_errors import (
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
 )
 
 if TYPE_CHECKING:
@@ -140,6 +145,10 @@ class MemberDurationService(StatelessService):
         Returns:
             dict: Result with success status and calculated values
         """
+        # Same ruling as Membership.update_member_duration (#3203): a 1205 must not propagate, but
+        # it can leave the Member save half-applied, so the update runs inside a savepoint.
+        savepoint = safe_savepoint_name("member_duration", frappe.generate_hash(length=8))
+        frappe.db.savepoint(savepoint)
         try:
             # Use extracted utility to update duration fields
             result = update_member_duration_fields(member_doc)
@@ -151,17 +160,25 @@ class MemberDurationService(StatelessService):
                 # Save the record - proper validation maintained
                 member_doc.save()
 
+            release_savepoint_if_present(savepoint)
             return result
 
         except QueryDeadlockError:
-            # 1213 rolled the whole transaction back; log_error below would write on the dead
-            # transaction and the failure dict would read as an ordinary error (#3203). 1205 is
-            # left to the handler below pending a maintainer ruling.
+            # 1213 rolled the whole transaction back, savepoints included; rolling back to ours
+            # would raise 1305 and log_error below would write on the dead transaction (#3203).
             raise
+        except QueryTimeoutError as e:
+            # 1205 leaves the transaction and this savepoint intact: undo the partial save.
+            rollback_to_savepoint(savepoint)
+            frappe.log_error(
+                title="Member Duration Service: lock wait timeout",
+                message=f"Rolled back the duration update for {member_doc.name}: {str(e)}",
+            )
+            return {"success": False, "error": str(e)}
         except Exception as e:
             frappe.log_error(
-                f"Error updating membership duration for {member_doc.name}: {str(e)}",
-                "Member Duration Service",
+                title="Member Duration Service",
+                message=f"Error updating membership duration for {member_doc.name}: {str(e)}",
             )
             return {"success": False, "error": str(e)}
 

@@ -6,8 +6,8 @@ lock error raised by ``update_member_duration_fields`` (which #2817 now lets esc
 value. A 1213 has rolled the whole transaction back, so carrying on is wrong. Ordinary errors keep
 being swallowed ("don't fail the membership submission").
 
-1205 is deliberately NOT asserted either way: whether a lock-wait timeout aborts a membership
-submit is a maintainer choice (#3203 "Not established"). ``test_1205_*`` only records today's behaviour.
+A 1205 does NOT abort the submit (maintainer ruling on #3203): the duration update runs in a
+savepoint that is rolled back, and an Error Log row is written. ``test_1205_*`` pin that.
 
 The fault is injected at the DRIVER (``frappe.db.execute_query`` raises a real OperationalError and
 frappe's own dispatch converts 1213/1205 into QueryDeadlockError/QueryTimeoutError), below every
@@ -34,6 +34,34 @@ def _fault_inside_frame_3203(frame_name, errno, hits):
         names = [f.name for f in traceback.extract_stack()]
         if frame_name in names and "log_error" not in names and "`tabMember" in str(query):
             hits.append(errno)
+            raise frappe.db.OperationalError(errno, f"{DUPLICATE_MARKER} {errno}")
+        return real(query, values)
+
+    return patch.object(frappe.db, "execute_query", execute_query)
+
+
+def _fault_after_member_write_3203(frame_name, errno, snapshots):
+    """Let the first ``UPDATE tabMember`` issued under ``frame_name`` run (it really writes), then
+    fail the NEXT statement naming tabMember/tabMembership. Models a 1205 that lands inside
+    ``Member.save()`` after it has already written the row. ``snapshots`` receives the Member's
+    ``modified`` as read just BEFORE that write (``"before"``) and at the moment the fault fires
+    (``"at_fault"``), read through the unpatched driver call."""
+    real = frappe.db.execute_query
+    state = {"wrote": False}
+
+    def read_modified():
+        real("select modified from `tabMember` where name=%s", (frappe.flags._fault_member_3203,))
+        return frappe.db._cursor.fetchone()[0]
+
+    def execute_query(query, values=None):
+        names = [f.name for f in traceback.extract_stack()]
+        if frame_name in names and "log_error" not in names and "`tabMember" in str(query):
+            if not state["wrote"]:
+                if str(query).lstrip().upper().startswith("UPDATE `TABMEMBER`"):
+                    state["wrote"] = True
+                    snapshots["before"] = read_modified()
+                return real(query, values)
+            snapshots["at_fault"] = read_modified()
             raise frappe.db.OperationalError(errno, f"{DUPLICATE_MARKER} {errno}")
         return real(query, values)
 
@@ -104,16 +132,49 @@ class TestMembershipDurationLockErrors3203(VereningingenTestCase):
         self.assertTrue(hits)
         self.assertEqual(frappe.db.get_value("Membership", membership.name, "docstatus"), 1)
 
-    def test_1205_during_member_duration_update_is_swallowed_today(self):
-        """Characterisation of UNRULED behaviour (#3203): a 1205 does not abort the submit today.
-        If the maintainer rules that it should, flip this test together with the handler."""
+    def test_1205_during_member_duration_update_does_not_abort_the_submit(self):
+        """Fault: the FIRST statement naming tabMember/tabMembership under ``update_member_duration``
+        (the Member load) raises a real 1205, so the handler runs with nothing partly applied."""
         membership = self._draft_membership()
         self.expectErrorLog(DUPLICATE_MARKER)
+        logged_before = self._error_log_count("Membership duration update timed out")
         hits = []
         with _fault_inside_frame_3203("update_member_duration", 1205, hits):
             membership.submit()
         self.assertTrue(hits)
         self.assertEqual(frappe.db.get_value("Membership", membership.name, "docstatus"), 1)
+        self.assertGreater(self._error_log_count("Membership duration update timed out"), logged_before)
+
+    def test_1205_inside_member_save_rolls_back_the_partial_write_and_submit_succeeds(self):
+        """Fault: ``_fault_after_member_write_3203`` lets the first ``UPDATE tabMember`` under
+        ``update_member_duration`` (Member.save()'s row write, which sets
+        cumulative_membership_duration) execute for real, then raises a real 1205 on the next
+        tabMember/tabMembership statement of that save. The savepoint must undo the write."""
+        membership = self._draft_membership()
+        frappe.flags._fault_member_3203 = self.member.name
+        self.addCleanup(frappe.flags.pop, "_fault_member_3203", None)
+        self.expectErrorLog(DUPLICATE_MARKER)
+        snapshots = {}
+        logged_before = self._error_log_count("Membership duration update timed out")
+        with _fault_after_member_write_3203("update_member_duration", 1205, snapshots):
+            membership.submit()
+        self.assertIn("at_fault", snapshots, "the 1205 never fired after a Member write")
+        self.assertNotEqual(
+            snapshots["at_fault"],
+            snapshots["before"],
+            "control: the partial write was not visible when the fault fired, so the test proves nothing",
+        )
+        self.assertEqual(frappe.db.get_value("Membership", membership.name, "docstatus"), 1)
+        self.assertEqual(
+            frappe.db.get_value("Member", self.member.name, "modified"),
+            snapshots["before"],
+            "the partly-applied Member save survived the 1205",
+        )
+        self.assertGreater(self._error_log_count("Membership duration update timed out"), logged_before)
+
+    @staticmethod
+    def _error_log_count(title_prefix):
+        return frappe.db.count("Error Log", {"method": ["like", f"{title_prefix}%"]})
 
     # ---------------------------------------------------------------- MemberDurationService.update_duration
 
@@ -134,12 +195,28 @@ class TestMembershipDurationLockErrors3203(VereningingenTestCase):
         self.assertTrue(hits, "the injected 2013 never fired inside update_duration")
         self.assertFalse(result["success"])
 
-    def test_1205_in_service_update_duration_returns_failure_today(self):
-        """Characterisation of UNRULED behaviour (#3203): 1205 still becomes a failure dict."""
+    def test_1205_in_service_update_duration_returns_failure_and_logs(self):
+        """Fault: first tabMember statement under ``update_duration`` raises a real 1205."""
         member_doc = frappe.get_doc("Member", self.member.name)
         self.expectErrorLog(DUPLICATE_MARKER)
+        logged_before = self._error_log_count("Member Duration Service: lock wait timeout")
         hits = []
         with _fault_inside_frame_3203("update_duration", 1205, hits):
             result = MemberDurationService().update_duration(member_doc)
         self.assertTrue(hits)
         self.assertFalse(result["success"])
+        self.assertGreater(self._error_log_count("Member Duration Service: lock wait timeout"), logged_before)
+
+    def test_1205_inside_service_member_save_rolls_back_the_partial_write(self):
+        """Fault: as above, injected after Member.save()'s first real ``UPDATE tabMember``."""
+        member_doc = frappe.get_doc("Member", self.member.name)
+        frappe.flags._fault_member_3203 = self.member.name
+        self.addCleanup(frappe.flags.pop, "_fault_member_3203", None)
+        self.expectErrorLog(DUPLICATE_MARKER)
+        snapshots = {}
+        with _fault_after_member_write_3203("update_duration", 1205, snapshots):
+            result = MemberDurationService().update_duration(member_doc)
+        self.assertIn("at_fault", snapshots, "the 1205 never fired after a Member write")
+        self.assertNotEqual(snapshots["at_fault"], snapshots["before"], "control: no partial write seen")
+        self.assertFalse(result["success"])
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "modified"), snapshots["before"])
