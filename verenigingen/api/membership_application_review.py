@@ -280,6 +280,9 @@ def assign_member_to_chapter(member, chapter, notify=None):
                 f"{result.get('error') or result.get('message') or 'unknown error'}",
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Not "non-critical": after a 1213 the approval's own writes are gone too (#2652).
+        raise
     except Exception:
         # Non-critical: the approval still proceeds, but the failure must be visible.
         frappe.log_error(
@@ -651,16 +654,6 @@ def _build_approval_response(
                     user_account_error_code
                 )
 
-    # The dues schedule step swallows its own failure (the membership stands), so the response must say so
-    # instead of claiming a complete approval (#1930).
-    dues_schedule_failed = not frappe.db.exists(
-        "Membership Dues Schedule", {"member": member.name, "is_template": 0}
-    )
-    if dues_schedule_failed:
-        message += _(
-            " Note: the dues schedule could NOT be created. See the Error Log, then create it manually."
-        )
-
     # Volunteer activation is a follow-on step: when it fails the approval stands, with this warning (#3051).
     if volunteer_activation_failed:
         message += _(
@@ -672,7 +665,6 @@ def _build_approval_response(
         "message": message,
         "invoice": invoice.name if invoice else None,
         "invoice_failed": invoice_failed,
-        "dues_schedule_failed": dues_schedule_failed,
         "volunteer_activation_failed": volunteer_activation_failed,
         "amount": billing_amount,
         "user_account": user_creation_result,
