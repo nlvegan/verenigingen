@@ -1649,10 +1649,12 @@ def can_view_financial_info(doctype, name=None, user=None):
         target_member_chapters = frappe.get_all(
             "Chapter Member",
             filters={"member": target_member.name, "enabled": 1},
-            fields=["parent"],
-            order_by="chapter_join_date desc",
-            limit=1,
+            fields=["parent", "chapter_join_date"],
         )
+        # The primary chapter: latest join date, the applied chapter on a tie (#2966).
+        from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+        target_member_chapters = order_chapters_primary_first(target_member.name, target_member_chapters)
     except Exception as e:
         frappe.logger().error(f"Permission check query failed for member {target_member.name}: {str(e)}")
         return False
@@ -1696,10 +1698,12 @@ def check_member_payment_access(member_name, user=None):
     member_chapters = frappe.get_all(
         "Chapter Member",
         filters={"member": member.name, "enabled": 1},
-        fields=["parent"],
-        order_by="chapter_join_date desc",
-        limit=1,
+        fields=["parent", "chapter_join_date"],
     )
+    # Latest join date, the applied chapter on a tie (#2966).
+    from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+    member_chapters = order_chapters_primary_first(member.name, member_chapters)
     if member_chapters:
         chapter = frappe.get_doc("Chapter", member_chapters[0].parent)
         return chapter.can_view_member_payments(viewer_member)
@@ -1970,7 +1974,8 @@ def has_membership_termination_request_permission(doc, user=None, ptype=None):
 
 def get_user_chapter_board_positions(user_member):
     """
-    Get all active board positions for a user across all chapters
+    Get all active board positions for a user across all chapters.
+    A seat on a deactivated Chapter Role confers nothing (#2958).
     Returns list of dicts with chapter_name, chapter_role, and permissions_level
     """
     try:
@@ -1986,6 +1991,7 @@ def get_user_chapter_board_positions(user_member):
             JOIN `tabVolunteer` v ON cbm.volunteer = v.name
             WHERE v.member = %s
             AND cbm.is_active = 1
+            AND cr.is_active = 1
             ORDER BY cbm.parent, cr.permissions_level
         """,
             user_member,
