@@ -82,7 +82,9 @@ class TestAPISecurityDecorators(EnhancedTestCase):
             self.test_users['manager'].email: ["Verenigingen Staff"],  # HIGH
         }
 
-        def _resolve_profiles(user=None):
+        def _resolve_profiles(user=None, raise_on_error=False):
+            # authorize() asks with raise_on_error=True (#3095); a stub that rejects the kwarg
+            # raises TypeError there, which authorize now fails closed on (deny for every tier).
             resolved = user or frappe.session.user
             return profiles_by_user.get(resolved, [])
 
