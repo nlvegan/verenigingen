@@ -13,6 +13,7 @@ from frappe.modules import patch_handler
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.setup import patch_fragments
+from verenigingen.tests.setup import ensure_root_supplier_group
 
 PATCH = "verenigingen.patches.v2_2.move_suppliers_off_group_nodes_2549"
 ROOT = "All Supplier Groups"
@@ -24,6 +25,7 @@ def _run_move_patch_2549():
 
 class TestMoveSuppliersOffGroupNodes(FrappeTestCase):
     def setUp(self):
+        ensure_root_supplier_group()
         suffix = frappe.generate_hash(length=6)
         self.mid_group_2549 = frappe.get_doc(
             {
