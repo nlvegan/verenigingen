@@ -646,13 +646,13 @@ class MemberManager(BaseManager):
                 chapter_name=self.chapter_name,
                 assignment_type="Member",
                 start_date=today(),
-                # WHY: add_membership_history accepts neither `end_date=` nor
-                # `new_status=`. Both unsupported kwargs raised a swallowed
-                # TypeError, so rejections returned a failure result and recorded
-                # no history. "Rejected" is also not a valid status option for the
-                # Chapter Membership History child table (Active/Pending/Completed/
+                # WHY: "Rejected" is not a valid status option for the Chapter
+                # Membership History child table (Active/Pending/Completed/
                 # Inactive/Quit), so the rejection is recorded as Inactive -- the
-                # request was declined and the relationship did not start.
+                # request was declined and the relationship did not start. It is
+                # an audit record, so it is closed on the rejection date rather
+                # than left open (#2500).
+                end_date=today(),
                 reason=f"Membership request rejected: {reason or 'No reason provided'}",
                 status="Inactive",
             )
@@ -792,6 +792,7 @@ class MemberManager(BaseManager):
             # No need to clear a specific primary_chapter field
 
             # Save chapter
+            # Security: acting_as_member is True only when the caller was already proved to be this member (#2166); see the docstring.
             self.chapter_doc.save(ignore_permissions=acting_as_member)
 
             # Update membership history tracking
@@ -1073,13 +1074,16 @@ class MemberManager(BaseManager):
         try:
             for member in enabled_members:
                 # Check if this is the member's primary chapter (first/most recent)
+                member_name = member.member
                 member_chapters = frappe.get_all(
                     "Chapter Member",
-                    filters={"member": member.member, "enabled": 1},
-                    fields=["parent"],
-                    order_by="chapter_join_date desc",
-                    limit=1,
+                    filters={"member": member_name, "enabled": 1},
+                    fields=["parent", "chapter_join_date"],
                 )
+                # Latest join date, the applied chapter on a tie (#2966).
+                from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+                member_chapters = order_chapters_primary_first(member_name, member_chapters)
                 if member_chapters and member_chapters[0].parent == self.chapter_name:
                     primary_members += 1
         except Exception:
