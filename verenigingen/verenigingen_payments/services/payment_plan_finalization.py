@@ -13,6 +13,8 @@ import json
 import frappe
 from frappe.utils import flt, today
 
+from verenigingen.utils.db_advisory_lock import advisory_lock
+
 # #1330: failed finalization attempts for ONE gateway payment id before finance staff are alerted.
 # Mollie's and Pay.nl's retry counts are not established here, so this is kept low.
 PE_FAILURE_ALERT_THRESHOLD = 3
@@ -23,6 +25,8 @@ MISMATCH_LOG_TITLE = "Payment Plan Payment Amount Mismatch"
 DOUBLE_PAYMENT_LOG_TITLE = "Payment Plan Payment Double Payment"
 # One row per refused gateway payment id once its finance alert reached someone (#3076 F1).
 REFUSED_ALERT_LOG_TITLE = "Payment Plan Payment Refused Payment Alert"
+REFUSED_ALERT_LOCK_BUSY_LOG_TITLE = "Payment Plan Payment Refused Alert Lock Busy"
+REFUSED_ALERT_LOCK_WAIT = 10  # seconds
 ALERT_NOTIFICATION_KEY = "payment_alert_failure"
 
 
@@ -173,9 +177,9 @@ def _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount):
         f"installment is EUR {flt(row.amount):.2f}. NOT BOOKED -> MANUAL REVIEW NEEDED."
     )
     frappe.log_error(title=MISMATCH_LOG_TITLE, message=mismatch_message)
-    # Alert BEFORE the commit: the intent row's FOR UPDATE lock is still held, so a concurrent
-    # delivery of the same exchange waits here and then sees the marker (#3076 N2). The commit
-    # releases the lock; the Error Log row is non-transactional anyway.
+    # Alert BEFORE the commit so the intent row's FOR UPDATE lock is held while the alert is sent.
+    # That row lock is NOT what serializes two deliveries: the alert's own commit releases it before
+    # the marker exists. The named advisory lock inside `_alert_refused_payment` is the serializer.
     _alert_refused_payment(intent_name, payment_reference, "Amount mismatch: not booked", mismatch_message)
     frappe.db.commit()
     return {"status": "refused", "message": "paid amount does not match the installment"}
@@ -263,48 +267,57 @@ def _alert_refused_payment(intent_name, payment_reference, headline, cause):
     transaction while the marker is a MyISAM row that survives a rollback, so a marker written
     first and a crash before the commit would silence the alert for good. The commit also releases
     the intent row lock, so a session-level named lock (not released by a commit) covers the
-    check, the send, the commit and the marker; a delivery that cannot take it leaves the
-    alerting to the one that holds it.
+    check, the send, the commit and the marker (`utils/db_advisory_lock`, whose release never
+    raises). A delivery that cannot take it within REFUSED_ALERT_LOCK_WAIT logs an Error Log row
+    and sends anyway: a duplicate mail beats a lost alert.
     """
     lock_name = "ppp-refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1]
-    locked = False
     try:
-        locked = bool(frappe.db.sql("SELECT GET_LOCK(%s, 10)", lock_name)[0][0])
-        if not locked:
-            return
-        delivered_rows = _error_log_lines(REFUSED_ALERT_LOG_TITLE, payment_reference, from_end=2)
-        if any(r.error.splitlines()[-1] == "Mail delivered: yes" for r in delivered_rows):
-            return
-        delivered = _send_staff_alert(
-            subject=f"URGENT: payment {_payment_id_display(payment_reference)} was collected but NOT booked ({headline})",
-            body=(
-                "<p>Gateway payment <strong>{payment}</strong> (payment plan intent {intent}) was "
-                "collected from the member but refused by the finalizer: {headline}. No Payment Entry "
-                "was created for it.</p><p><strong>Detail:</strong></p><pre>{cause}</pre>"
-                "<p>Check the payment at the gateway, then book it by hand or refund the member.</p>"
-            ),
-            fields={
-                "payment": _payment_id_display(payment_reference),
-                "intent": intent_name,
-                "headline": headline,
-                "cause": cause,
-            },
-            scope="refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1],
-        )
-        frappe.db.commit()
-        frappe.log_error(
-            title=REFUSED_ALERT_LOG_TITLE,
-            message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): {headline}\n"
-            f"{_payment_id_line(payment_reference)}\nMail delivered: {'yes' if delivered else 'no'}",
-        )
+        # raise_on_timeout=False: a busy lock must never lose the alert (see below).
+        with advisory_lock(lock_name, timeout=REFUSED_ALERT_LOCK_WAIT, raise_on_timeout=False) as locked:
+            if not locked:
+                # A duplicate mail beats a lost alert (maintainer ruling, #3076 review round 3): the
+                # holder may have died after taking the lock, so send anyway and say so.
+                frappe.log_error(
+                    title=REFUSED_ALERT_LOCK_BUSY_LOG_TITLE,
+                    message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): the "
+                    f"alert lock was busy for {REFUSED_ALERT_LOCK_WAIT}s; sending the alert anyway.",
+                )
+            _send_refused_alert_once(intent_name, payment_reference, headline, cause)
     except Exception as alert_error:
         frappe.log_error(
             title=f"{REFUSED_ALERT_LOG_TITLE} Failed",
             message=f"Payment {_payment_id_display(payment_reference)}: the alert could not be sent ({alert_error}). Cause: {cause}",
         )
-    finally:
-        if locked:
-            frappe.db.sql("SELECT RELEASE_LOCK(%s)", lock_name)
+
+
+def _send_refused_alert_once(intent_name, payment_reference, headline, cause):
+    """The check-send-commit-marker body of `_alert_refused_payment`, run under its named lock."""
+    delivered_rows = _error_log_lines(REFUSED_ALERT_LOG_TITLE, payment_reference, from_end=2)
+    if any(r.error.splitlines()[-1] == "Mail delivered: yes" for r in delivered_rows):
+        return
+    delivered = _send_staff_alert(
+        subject=f"URGENT: payment {_payment_id_display(payment_reference)} was collected but NOT booked ({headline})",
+        body=(
+            "<p>Gateway payment <strong>{payment}</strong> (payment plan intent {intent}) was "
+            "collected from the member but refused by the finalizer: {headline}. No Payment Entry "
+            "was created for it.</p><p><strong>Detail:</strong></p><pre>{cause}</pre>"
+            "<p>Check the payment at the gateway, then book it by hand or refund the member.</p>"
+        ),
+        fields={
+            "payment": _payment_id_display(payment_reference),
+            "intent": intent_name,
+            "headline": headline,
+            "cause": cause,
+        },
+        scope="refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1],
+    )
+    frappe.db.commit()
+    frappe.log_error(
+        title=REFUSED_ALERT_LOG_TITLE,
+        message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): {headline}\n"
+        f"{_payment_id_line(payment_reference)}\nMail delivered: {'yes' if delivered else 'no'}",
+    )
 
 
 def _send_failure_alert(intent_name, payment_reference, cause):
