@@ -35,6 +35,9 @@ PARTY_CONFIG = {
     },
 }
 
+# Sentinel: the name matched several uncoded parties (#3189); distinct from "nothing matched"
+_AMBIGUOUS_PARTY = object()
+
 
 class EBoekhoudenPartyResolver:
     """Intelligent party resolution with API integration and provisional management"""
@@ -119,6 +122,14 @@ class EBoekhoudenPartyResolver:
 
             return existing["name"]
 
+        # Step 3b (#3189): adopt an existing party with the same name before creating a twin
+        if relation_details:
+            adopted = self._adopt_party_by_name(party_type, relation_id, relation_details, debug_info)
+            if adopted is _AMBIGUOUS_PARTY:
+                return None  # callers read a falsy party as "unassigned"
+            if adopted:
+                return adopted
+
         # Step 4: Create new party from API data if available
         if relation_details:
             return self._create_party_from_relation(party_type, relation_details, debug_info)
@@ -128,6 +139,58 @@ class EBoekhoudenPartyResolver:
             f"API unavailable for relation {relation_id}, creating provisional {party_type.lower()}"
         )
         return self._create_provisional_party(party_type, relation_id, debug_info)
+
+    def _adopt_party_by_name(self, party_type: str, relation_id, relation_details: Dict, debug_info: List):
+        """
+        Match an existing party by name when no party carries this relation code (#3189).
+
+        e-Boekhouden relation names are NOT unique (the API only makes ``code`` unique), so
+        a name match is only trusted when it is unambiguous. Exact name wins over the
+        case-insensitive/trimmed match; no fuzzy matching. Parties that already carry a
+        relation code belong to a different relation and are never adopted (the caller then
+        creates the relation under the ``(id)`` suffix, as before).
+
+        Returns the adopted party name, ``_AMBIGUOUS_PARTY`` when several uncoded parties
+        match (nothing is created), or None when there is nothing to adopt.
+        """
+        config = PARTY_CONFIG[party_type]
+        doctype = config["doctype"]
+        name_field = config["name_field"]
+        party_name, _entity_type = self._extract_party_name_and_type(relation_details, party_type, debug_info)
+        wanted = party_name.strip()
+        if not wanted:
+            return None
+
+        candidates = frappe.get_all(
+            doctype,
+            filters=[[name_field, "is", "set"]],
+            fields=["name", name_field, "eboekhouden_relation_code"],
+            limit_page_length=0,
+        )
+        matches = [c for c in candidates if (c[name_field] or "").strip().lower() == wanted.lower()]
+        exact = [c for c in matches if c[name_field] == wanted]
+        matches = exact or matches
+        uncoded = [c for c in matches if not c.get("eboekhouden_relation_code")]
+
+        if len(uncoded) > 1:
+            names = ", ".join(sorted(c["name"] for c in uncoded))
+            frappe.log_error(
+                title=f"E-Boekhouden relation {relation_id}: ambiguous {party_type} name match",
+                message=(
+                    f"Relation {relation_id} ('{wanted}') matches several {party_type}s without a "
+                    f"relation code: {names}. Nothing was created or assigned; link one of them to "
+                    f"relation {relation_id} by hand and re-run."
+                ),
+            )
+            debug_info.append(f"Ambiguous {party_type.lower()} name '{wanted}' for relation {relation_id}")
+            return _AMBIGUOUS_PARTY
+        if not uncoded:
+            return None
+
+        adopted = uncoded[0]["name"]
+        frappe.db.set_value(doctype, adopted, "eboekhouden_relation_code", str(relation_id))
+        debug_info.append(f"Adopted existing {party_type.lower()} {adopted} for relation {relation_id}")
+        return adopted
 
     def fetch_relation_details(self, relation_id, debug_info=None):
         """Fetch relation details from E-Boekhouden REST API"""
