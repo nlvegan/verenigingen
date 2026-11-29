@@ -12,12 +12,14 @@ Driven with real Payment Plan / Payment Plan Payment rows: the ING webhook entry
 The compared field (``amount`` vs ``capturedAmount``, F2) is NOT touched here.
 """
 
+from unittest.mock import patch
+
 import frappe
+import frappe.database
 from frappe.utils import flt
 
 from verenigingen.tests.payment import test_ing_payment_plan_webhook as _hook_tests
 from verenigingen.tests.payment.test_payment_plan_pe_failure_alert_1330 import (
-    ALERT_KEY,
     _cleanup_committed,
     _create_alert_mail_state,
     _create_user_with_role,
@@ -25,6 +27,7 @@ from verenigingen.tests.payment.test_payment_plan_pe_failure_alert_1330 import (
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.reminder_mail_state import clear_email_cooldowns, ensure_outgoing_email_account
 from verenigingen.verenigingen_payments.ing_checkout.api import webhook as webhook_api
+from verenigingen.verenigingen_payments.services import payment_plan_finalization as finalization
 from verenigingen.verenigingen_payments.services.payment_plan_finalization import (
     DOUBLE_PAYMENT_LOG_TITLE,
     MISMATCH_LOG_TITLE,
@@ -140,8 +143,6 @@ class TestRefusedPaymentAlert3076(VereningingenTestCase):
         self.assertIn(self.order_id, frappe.db.get_value("Email Queue", mails[0], "message"))
         self.assertIn(self.finance_email, self._refused_alert_recipients())
         self.assertIn("Mail delivered: yes", self._refused_marker_rows()[0].error)
-        # same channel as #1330: the registry key it is gated by
-        self.assertEqual(ALERT_KEY, "payment_alert_failure")
 
     def test_the_same_mismatch_redelivered_alerts_only_once(self):
         for _ in range(3):
@@ -191,7 +192,9 @@ class TestRefusedPaymentAlert3076(VereningingenTestCase):
         self.assertIn(self.finance_email, self._refused_alert_recipients())
         self.assertIn("Double payment", frappe.db.get_value("Email Queue", mails[0], "message"))
 
-    def test_the_double_payment_redelivered_alerts_only_once(self):
+    def test_a_second_delivery_of_a_double_payment_stops_at_the_already_paid_guard(self):
+        """Pins the ORDER, not the alert's own dedup: the second intent is already Paid after the
+        first delivery, so later deliveries return at the Paid guard and never reach the alert."""
         second = self._paid_duplicate_of_installment_one()
 
         for _ in range(3):
@@ -227,6 +230,67 @@ class TestRefusedPaymentAlert3076(VereningingenTestCase):
 
         self._deliver_paid_exchange_3076(self.row_cents - 1500)
         self.assertEqual(len(self._refused_alert_mails()), 1)
+
+    def _create_committed_fixture_rows(self):
+        frappe.db.commit()
+
+    def test_the_intent_row_lock_is_held_while_the_alert_is_sent(self):
+        """#3076 N2: a concurrent delivery of the same exchange must wait on the intent row while
+        the alert is being sent, so it sees the marker instead of mailing a second time.
+
+        Real code throughout; the send is wrapped (called through) only to look, from a SECOND
+        database connection, whether the intent row is locked at that instant.
+        """
+        self._create_committed_fixture_rows()
+        observed = []
+        real_send = finalization._send_staff_alert
+
+        def spy(*args, **kwargs):
+            other = frappe.database.get_db(
+                socket=frappe.db.socket,
+                host=frappe.db.host,
+                user=frappe.db.user,
+                password=frappe.db.password,
+                port=frappe.db.port,
+                cur_db_name=frappe.db.cur_db_name,
+            )
+            other.connect()
+            try:
+                other.sql("SET SESSION innodb_lock_wait_timeout = 1")
+                other.sql("SELECT name FROM `tabPayment Plan Payment` WHERE name=%s FOR UPDATE", self.intent.name)
+                observed.append("free")
+            except Exception as error:
+                observed.append("locked" if "1205" in str(error) or "Lock wait" in str(error) else repr(error))
+            finally:
+                other.close()
+            return real_send(*args, **kwargs)
+
+        with patch.object(finalization, "_send_staff_alert", spy):
+            self._deliver_paid_exchange_3076(self.row_cents - 1500)
+
+        self.assertEqual(observed, ["locked"])
+        self.assertEqual(len(self._refused_alert_mails()), 1)
+
+    def test_the_mail_is_committed_before_the_marker_is_written(self):
+        """#3076 N3: a crash between the Email Queue insert (transactional) and the marker (MyISAM,
+        survives a rollback) must not leave a marker for a mail that rolled back. Fault injection:
+        writing the marker raises; the mail must already be committed, i.e. survive a rollback."""
+        self._create_committed_fixture_rows()
+        real_log_error = frappe.log_error
+
+        def marker_write_fails(*args, **kwargs):
+            if kwargs.get("title") == REFUSED_ALERT_LOG_TITLE:
+                raise RuntimeError("injected: crash while writing the marker")
+            return real_log_error(*args, **kwargs)
+
+        self.expectErrorLog(f"{REFUSED_ALERT_LOG_TITLE} Failed")
+        # Called directly: the finalizer's own caller commits afterwards, which would hide the window.
+        with patch.object(finalization.frappe, "log_error", marker_write_fails):
+            finalization._alert_refused_payment(self.intent.name, self.order_id, "Amount mismatch", "detail")
+        frappe.db.rollback()
+
+        self.assertEqual(len(self._refused_alert_mails()), 1, "the mail was committed before the marker")
+        self.assertEqual(self._refused_marker_rows(), [])
 
     def _cleanup_set_finance_holders(self, enabled):
         for user in self.finance_holders:

@@ -173,8 +173,11 @@ def _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount):
         f"installment is EUR {flt(row.amount):.2f}. NOT BOOKED -> MANUAL REVIEW NEEDED."
     )
     frappe.log_error(title=MISMATCH_LOG_TITLE, message=mismatch_message)
-    frappe.db.commit()  # release the row lock; the Error Log row is non-transactional anyway
+    # Alert BEFORE the commit: the intent row's FOR UPDATE lock is still held, so a concurrent
+    # delivery of the same exchange waits here and then sees the marker (#3076 N2). The commit
+    # releases the lock; the Error Log row is non-transactional anyway.
     _alert_refused_payment(intent_name, payment_reference, "Amount mismatch: not booked", mismatch_message)
+    frappe.db.commit()
     return {"status": "refused", "message": "paid amount does not match the installment"}
 
 
@@ -249,12 +252,26 @@ def _alert_refused_payment(intent_name, payment_reference, headline, cause):
     installment already Paid): money was collected and nothing is booked, so tell finance staff,
     once per gateway payment id, through the same channel as `_alert_after_repeated_failure`.
 
-    Pay.nl redelivers a paid exchange it did not get a clean answer for, and a mismatch is
-    refused again on every delivery, so a marker Error Log row (non-transactional, same device as
-    #1330) records that the alert reached someone; later deliveries stay silent. Delivery is
-    retried while nobody has been reached. Never raises: the refusal itself already happened.
+    A refusal answers the gateway 200, so Pay.nl does NOT redeliver on its own; a repeat delivery
+    (a manual re-send, a duplicate) is refused again, and a marker Error Log row (non-transactional,
+    same device as #1330) records that the alert reached someone so it is mailed once. There is no
+    retry loop: the Double Payment branch marks its intent Paid, so it can never reach here a
+    second time, and with no finance recipient at all the alert is LOST and only the Error Log
+    rows remain. Never raises: the refusal itself already happened.
+
+    Order: send, commit, THEN write the marker (#3076 N3). The mail is an Email Queue row in the
+    transaction while the marker is a MyISAM row that survives a rollback, so a marker written
+    first and a crash before the commit would silence the alert for good. The commit also releases
+    the intent row lock, so a session-level named lock (not released by a commit) covers the
+    check, the send, the commit and the marker; a delivery that cannot take it leaves the
+    alerting to the one that holds it.
     """
+    lock_name = "ppp-refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1]
+    locked = False
     try:
+        locked = bool(frappe.db.sql("SELECT GET_LOCK(%s, 10)", lock_name)[0][0])
+        if not locked:
+            return
         delivered_rows = _error_log_lines(REFUSED_ALERT_LOG_TITLE, payment_reference, from_end=2)
         if any(r.error.splitlines()[-1] == "Mail delivered: yes" for r in delivered_rows):
             return
@@ -274,17 +291,20 @@ def _alert_refused_payment(intent_name, payment_reference, headline, cause):
             },
             scope="refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1],
         )
+        frappe.db.commit()
         frappe.log_error(
             title=REFUSED_ALERT_LOG_TITLE,
             message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): {headline}\n"
             f"{_payment_id_line(payment_reference)}\nMail delivered: {'yes' if delivered else 'no'}",
         )
-        frappe.db.commit()
     except Exception as alert_error:
         frappe.log_error(
             title=f"{REFUSED_ALERT_LOG_TITLE} Failed",
             message=f"Payment {_payment_id_display(payment_reference)}: the alert could not be sent ({alert_error}). Cause: {cause}",
         )
+    finally:
+        if locked:
+            frappe.db.sql("SELECT RELEASE_LOCK(%s)", lock_name)
 
 
 def _send_failure_alert(intent_name, payment_reference, cause):
