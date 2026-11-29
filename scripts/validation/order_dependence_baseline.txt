@@ -136,7 +136,6 @@ COMMIT tests/e_boekhouden/test_transaction_utils_invoice_lines.py::1  # order-de
 COMMIT tests/email/test_email_newsletter_system.py::1  # order-dependence
 COMMIT tests/email/test_email_system_edge_cases_unit.py::1  # order-dependence
 COMMIT tests/financial/test_mollie_financial_safeguards.py::4  # order-dependence
-COMMIT tests/fixtures/anbi_test_personas.py::1  # order-dependence
 COMMIT tests/fixtures/enhanced_test_factory.py::8  # order-dependence
 COMMIT tests/fixtures/singleton_backup.py::1  # order-dependence
 COMMIT tests/fixtures/test_data_factory.py::1  # order-dependence
@@ -154,7 +153,7 @@ COMMIT tests/integration/test_canonical_approval_chapter_activation.py::2  # ord
 COMMIT tests/integration/test_chapter_membership_approval_integration.py::2  # order-dependence
 COMMIT tests/integration/test_employee_user_link_security.py::1  # order-dependence
 COMMIT tests/integration/test_membership_approval.py::2  # order-dependence
-COMMIT tests/integration/test_monitoring_system.py::3  # order-dependence
+COMMIT tests/integration/test_monitoring_system.py::2  # order-dependence
 COMMIT tests/integration/test_portal_authentication_security.py::1  # order-dependence
 COMMIT tests/integration/test_sepa_mandate_authentication_security.py::1  # order-dependence
 COMMIT tests/integration/test_team_background_jobs.py::6  # order-dependence
@@ -163,13 +162,12 @@ COMMIT tests/member/test_bulk_account_creation.py::5  # order-dependence
 COMMIT tests/member/test_donor.py::1  # order-dependence
 COMMIT tests/member/test_donor_auto_creation_management.py::1  # order-dependence
 COMMIT tests/member/test_member_merge.py::3  # order-dependence
-COMMIT tests/member/test_member_status_transitions_enhanced.py::2  # order-dependence
+COMMIT tests/member/test_member_status_transitions_enhanced.py::1  # order-dependence
 COMMIT tests/member/test_user_member_image_sync.py::6  # order-dependence
 COMMIT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dependence
 COMMIT tests/payment/test_bank_transaction_reconciliation.py::1  # order-dependence
 COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::4  # order-dependence
 COMMIT tests/payment/test_chapter_dues_domain_model.py::3  # order-dependence
-COMMIT tests/payment/test_collection_run_not_lost_silently.py::1  # order-dependence
 COMMIT tests/payment/test_donation_subscription_activation.py::1  # order-dependence
 COMMIT tests/payment/test_event_driven_payment_history.py::2  # order-dependence
 COMMIT tests/payment/test_fee_change_settled_invoice_isolation.py::5  # order-dependence
@@ -243,6 +241,7 @@ COMMIT tests/services/test_member_financial_services_realdb.py::3  # order-depen
 COMMIT tests/services/test_member_import_service.py::2  # order-dependence
 COMMIT tests/services/test_member_lookup_service.py::1  # order-dependence
 COMMIT tests/setup/__init__.py::16  # order-dependence
+COMMIT tests/support/batcher_commit_release.py::1  # order-dependence
 COMMIT tests/support/eur_company_decoy.py::1  # order-dependence
 COMMIT tests/support/mollie_settings.py::2  # order-dependence
 COMMIT tests/support/sepa_test_company.py::5  # order-dependence
@@ -268,9 +267,7 @@ COMMIT tests/utils/test_config.py::1  # order-dependence
 COMMIT tests/utils/test_history_manager_utils.py::2  # order-dependence
 COMMIT tests/utils/test_orphaned_child_table_cleanup.py::5  # order-dependence
 COMMIT tests/utils/test_setup.py::5  # order-dependence
-COMMIT tests/utils/test_utils.py::1  # order-dependence
 COMMIT tests/verenigingen_payments/test_bank_transaction_reference_backfill.py::2  # order-dependence
-COMMIT tests/volunteer/test_volunteer_skills_api.py::1  # order-dependence
 COMMIT tests/workflows/test_performance_comprehensive.py::3  # order-dependence
 COMMIT tests/www/test_eboekhouden_www_pages_coverage.py::4  # order-dependence
 COMMIT tests/www/test_mollie_www_pages_coverage.py::1  # order-dependence
@@ -328,13 +325,13 @@ COMMIT_EXEMPT services/billing/test_sales_invoice_account_handler.py::1  # order
 COMMIT_EXEMPT services/billing/test_sales_invoice_hooks.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_template_services.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/csv_import/test_member_import_service.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/api/test_admin_cleanup_tools_prod_3086.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/api/test_bool_flags_over_http_2377.py::4  # order-dep-exempt
 COMMIT_EXEMPT tests/api/test_bool_flags_over_http_2385.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/api/test_email_template_manager.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/api/test_unlink_donor_customer_remove_flag_2327.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/components/test_chapter_assignment_edge_cases.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/components/test_history_audit_improvements.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/backend/components/test_membership_analytics_permissions.py::4  # order-dep-exempt
+COMMIT_EXEMPT tests/backend/components/test_membership_analytics_permissions.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/components/test_membership_application.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/components/test_sepa_reconciliation.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/components/test_setup_add_settings_fields.py::1  # order-dep-exempt
@@ -361,7 +358,6 @@ COMMIT_EXEMPT tests/chapter/test_chapter_board_document.py::1  # order-dep-exemp
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_flow.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_row_atomicity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/e2e/test_workflow_validation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_parsing.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_ui_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_create_custom_fields_coverage.py::1  # order-dep-exempt
@@ -406,6 +402,7 @@ COMMIT_EXEMPT tests/payment/test_ponto_paused_executed_payment_2125_unit.py::2  
 COMMIT_EXEMPT tests/payment/test_ponto_payment_request_paid_after_pe.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_submitted_documents.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_recurring_donation_charge.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_rollback_manager.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_shipped_template_context_2018_2020.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/repositories/test_dues_schedule_repository.py::3  # order-dep-exempt
@@ -416,7 +413,7 @@ COMMIT_EXEMPT tests/security/test_csrf_ratelimit_cache_coverage.py::1  # order-d
 COMMIT_EXEMPT tests/security/test_link_sanitizer.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_permissions_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/security/test_security_penetration.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_pipeline_coverage.py::1  # order-dep-exempt
@@ -441,10 +438,12 @@ COMMIT_EXEMPT tests/services/test_field_sync_integration.py::1  # order-dep-exem
 COMMIT_EXEMPT tests/services/test_member_cleanup_service.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_member_lookup_service.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/setup/__init__.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/support/linked_donor_fixture.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/support/test_sepa_test_company.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/support/wsgi_http_session.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_enhanced_test_factory_drain.py::7  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_cleanup_tracked_docs_dangling_link.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/test_harness_drains_employees_of_tracked_users.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_drains_survive_setup_failure.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_leak_attribution.py::18  # order-dep-exempt
 COMMIT_EXEMPT tests/test_invoice_price_list_2810.py::1  # order-dep-exempt
@@ -452,6 +451,7 @@ COMMIT_EXEMPT tests/test_member_import_cleanup_engine.py::4  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_seed_leak_2053.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_sender_keys_registered_1999.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_public_document_creator_setup.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/base.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/factories.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/reminder_mail_state.py::1  # order-dep-exempt
@@ -516,7 +516,6 @@ REUSE tests/member/test_dutch_business_logic_integration.py::2  # order-dependen
 REUSE tests/member/test_secure_member_list_performance.py::1  # order-dependence
 REUSE tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dependence
 REUSE tests/payment/test_bank_integration.py::1  # order-dependence
-REUSE tests/payment/test_bulk_transaction_importer.py::1  # order-dependence
 REUSE tests/payment/test_dues_schedule_sync.py::1  # order-dependence
 REUSE tests/payment/test_mollie_dues_processor_coverage_b3.py::1  # order-dependence
 REUSE tests/payment/test_mt940_import_coverage.py::4  # order-dependence
