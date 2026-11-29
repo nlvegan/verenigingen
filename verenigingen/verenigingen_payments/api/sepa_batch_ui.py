@@ -13,13 +13,30 @@ from verenigingen.utils.security.api_security_framework import (
     critical_api,
     high_security_api,
 )
+from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     log_ambiguous_mandate_refusal,
     unambiguous_active_mandate,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import stranded_batch_exclusion
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    ROW_NOT_IN_FILE_CODE,
+    stranded_batch_exclusion,
+)
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
+
+
+def require_batch_read_permission(batch_name):
+    """Refuse unless the caller holds READ on this Direct Debit Batch (#1090).
+
+    The security-tier decorators only say the caller is a SEPA-capable role profile; they
+    do not say the caller may read THIS batch's rows (member names, amounts, IBANs). An
+    unknown name and a forbidden one are refused with the same exception and message, so
+    the endpoint is not an existence oracle. Administrator short-circuits has_permission
+    and so still reaches the caller's own not-found handling.
+    """
+    if not permission_allowed_without_oracle("Direct Debit Batch", "read", batch_name):
+        frappe.throw(_("You do not have permission to access this batch."), frappe.PermissionError)
 
 
 def get_open_batch_invoice_names():
@@ -68,9 +85,10 @@ def get_open_batch_invoice_names():
         JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
         WHERE ddi.docstatus != 2
           AND ddb.status NOT IN ('Cancelled', 'Failed')
+          AND NOT (ddi.status = 'Failed' AND ddi.result_code = %(not_in_file)s)
           AND {stranded_batch_exclusion("ddb")}
         """,
-        {"today": getdate(today())},
+        {"today": getdate(today()), "not_in_file": ROW_NOT_IN_FILE_CODE},
         as_dict=True,
     )
     # Defensive: `ddi.invoice` is a required Link and should never be NULL, but a
@@ -429,6 +447,44 @@ def get_invoice_mandate_info(invoice: str):
     return {"valid": False, "error": _("No active SEPA mandate found")}
 
 
+def resolve_batch_row_bank_data(member: str, invoice_row: dict):
+    """Bank data for one batch row, from the member's mandate -- never the payload (#2813).
+
+    The row's IBAN / BIC / mandate id / name end up verbatim in the SEPA XML, and
+    nothing downstream checks them against the member (the batch only checks that SOME
+    Active mandate has that id). So the caller's `invoice_row` is a CLAIM about which
+    mandate it expects: it must agree with the member's single Active mandate or the
+    row is refused. A stale picker row (mandate changed since it was loaded) is refused
+    for the same reason a forged one is. Returns `(data, None)` or `(None, error)`.
+    """
+    choice = unambiguous_active_mandate(member, "SEPA Batch creation: ambiguous mandate (batch row)")
+    invoice = invoice_row["invoice"]
+    if choice.is_ambiguous:
+        return None, (
+            f"Invoice {invoice}: member {member} has {choice.candidates} active SEPA mandates; "
+            "refusing to guess which IBAN to debit"
+        )
+    mandate = choice.mandate
+    if not mandate or not mandate.iban or not mandate.mandate_id:
+        return None, f"Invoice {invoice}: No active SEPA mandate found for member {member}"
+
+    mandate_iban = str(mandate.iban).replace(" ", "").upper()
+    claimed_iban = str(invoice_row["iban"]).replace(" ", "").upper()
+    if claimed_iban != mandate_iban or invoice_row["mandate_reference"] != mandate.mandate_id:
+        # Deliberately does not echo the mandate's own IBAN / id back to the caller.
+        return None, (
+            f"Invoice {invoice}: the IBAN / mandate reference does not match the active SEPA mandate "
+            f"of member {member}"
+        )
+
+    return {
+        "iban": mandate_iban,
+        "bic": mandate.bic or "",
+        "mandate_reference": mandate.mandate_id,
+        "member_name": frappe.db.get_value("Member", member, "full_name") or member,
+    }, None
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def validate_invoice_mandate(invoice: str, member: str):
@@ -493,6 +549,7 @@ def validate_invoice_mandate(invoice: str, member: str):
 def get_batch_analytics(batch_name: str):
     """Get detailed analytics for a batch"""
 
+    require_batch_read_permission(batch_name)
     batch = frappe.get_doc("Direct Debit Batch", batch_name)
 
     analytics = {
@@ -538,6 +595,7 @@ def get_batch_analytics(batch_name: str):
 def preview_sepa_xml(batch_name: str):
     """Preview SEPA XML content before generation"""
 
+    require_batch_read_permission(batch_name)
     batch = frappe.get_doc("Direct Debit Batch", batch_name)
 
     # Generate preview data
@@ -722,7 +780,13 @@ def create_sepa_batch_validated(**params):
                 )
                 continue
 
+            bank_data, bank_error = resolve_batch_row_bank_data(member_name, invoice)
+            if bank_error:
+                invoice_validation_errors.append(bank_error)
+                continue
+
             enriched = dict(invoice)
+            enriched.update(bank_data)
             enriched["member"] = member_name
             enriched["membership"] = membership_name
             validated_invoices.append(enriched)

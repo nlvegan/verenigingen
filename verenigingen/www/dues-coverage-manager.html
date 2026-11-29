@@ -1,9 +1,9 @@
 {% extends "templates/web.html" %}
 
-{% block title %}{{ title }}{% endblock %}
+{% block title %}{{ title|e }}{% endblock %}
 
 {% block head_include %}
-<meta name="csrf-token" content="{{ csrf_token }}">
+<meta name="csrf-token" content="{{ csrf_token|e }}">
 <link href="/assets/verenigingen/css/tailwind.css" rel="stylesheet">
 <script>
 // Load brand CSS dynamically
@@ -12,10 +12,10 @@ if (typeof frappe !== 'undefined' && frappe.ready) {
         frappe.call({
             method: 'verenigingen.verenigingen.doctype.brand_settings.brand_settings.get_brand_css_inline',
             callback: function(r) {
-                // Handle OperationResult format - data is in r.message.data
-                if (r.message && r.message.success && r.message.data) {
+                // get_brand_css_inline returns {success, css, timestamp}: css is top-level, no data envelope (#3097)
+                if (r.message && r.message.success && r.message.css) {
                     var style = document.createElement('style');
-                    style.innerHTML = r.message.data.css;
+                    style.innerHTML = r.message.css;
                     document.head.appendChild(style);
                 }
             }
@@ -63,7 +63,7 @@ if (typeof frappe !== 'undefined' && frappe.ready) {
 
         <!-- Header -->
         <div class="mb-8">
-            <h1 class="text-3xl font-bold text-gray-900">{{ title }}</h1>
+            <h1 class="text-3xl font-bold text-gray-900">{{ title|e }}</h1>
             <p class="mt-2 text-sm text-gray-600">Analyze coverage gaps and generate catch-up invoices</p>
         </div>
 

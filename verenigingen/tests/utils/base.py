@@ -42,7 +42,11 @@ from werkzeug.wrappers import Request
 
 from verenigingen.tests.utils import ledger_rows
 from verenigingen.tests.utils.error_log_guard import ErrorLogGuardMixin
-from verenigingen.tests.utils.force_delete import delete_role_and_grants
+from verenigingen.tests.utils.force_delete import (
+    chapters_last,
+    delete_role_and_grants,
+    release_single_links_to_chapter,
+)
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
 from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
 from verenigingen.tests.utils.response_guard import guard_local_response
@@ -66,6 +70,33 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
     #: explanatory error from `_owned_company_and_income_account()` rather than a
     #: bare AttributeError.
     settings_company = None
+
+    @property
+    def factory(self):
+        """The test's data factory. ``setUp`` installs a ``CoreTestDataFactory``.
+
+        Note: ``hasattr(cls, "factory")`` is now always True on VereningingenTestCase subclasses
+        (it finds this property object). A teardown that guards with it
+        (test_member_lifecycle_complete.py:133, payment/test_payment_history_scalability.py:427)
+        is safe today only because those classes always set ``cls.factory`` in ``setUpClass``.
+        """
+        try:
+            return self.__dict__["_factory"]
+        except KeyError:
+            raise AttributeError("factory") from None
+
+    @factory.setter
+    def factory(self, value):
+        """#3020: a subclass that REPLACES the factory after ``super().setUp()`` must not drop the
+        ``on_track`` wiring, or ``_test_docs`` stays empty, ``_rollback_once_before_draining`` returns
+        early and the rows the factory builds outlive a test whose body committed. Wiring lives here so
+        no subclass has to remember it. Only the core factory family speaks ``on_track`` (SEPA/Mollie
+        factories do not), so anything else is stored untouched."""
+        from verenigingen.tests.fixtures.test_data_factory import CoreTestDataFactory
+
+        if isinstance(value, CoreTestDataFactory):
+            value.on_track = self.track_doc
+        self.__dict__["_factory"] = value
 
     @classmethod
     def setUpClass(cls):
@@ -92,6 +123,12 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         cls._validate_fixtures()
 
         cls.setup_payment_modes()  # Ensure payment modes exist for all tests
+
+        # #2766: stored exchange rates, so no invoice on a foreign-currency price list
+        # reaches erpnext's live fetch (refused for a non-System session user).
+        from verenigingen.tests.fixtures.enhanced_test_factory import ensure_test_exchange_rates
+
+        ensure_test_exchange_rates()
 
         # Ensure a current-year Fiscal Year (covering all companies) and a global
         # default Company exist once per session. erpnext v16 leaves neither
@@ -256,6 +293,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             print(f"Volunteer assignment cache reset failed: {e}")
 
         self._test_docs = []
+        # #1886: Employees that predate this test are not its to delete (see
+        # _track_employees_of_tracked_users).
+        self._employees_before_test = set(frappe.get_all("Employee", filters={"user_id": ["is", "set"]}, pluck="name"))
         self._original_session_user = frappe.session.user
         # Track test start time for error monitoring
         self._test_start_time = frappe.utils.now()
@@ -284,8 +324,10 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # an uncommitted frappe.log_error() row is erased by the rollbacks below.
         self._capture_test_error_logs()
 
-        # Restore original session user
-        frappe.session.user = self._original_session_user
+        # Restore original session user through set_user, not a bare assignment: it also
+        # resets role_permissions/user_perms/cache/session.sid so the last user's state
+        # cannot leak into the next test (#1600).
+        frappe.set_user(self._original_session_user)
 
         # Rollback FIRST, then cleanup. The other order silently undoes the
         # customer cleanup: it deletes an invoice, the rollback puts it back, and
@@ -296,8 +338,10 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # Clean up customers linked to members BEFORE deleting members
         self._cleanup_member_customers()
 
+        self._track_employees_of_tracked_users()
+
         # Clean up test docs with retry logic for lock timeouts
-        for doc_info in reversed(self._test_docs):
+        for doc_info in chapters_last(reversed(self._test_docs)):
             self._cleanup_document_with_retry(doc_info)
 
         # Report cleanup summary if there were failures
@@ -347,6 +391,27 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             f"{getattr(self, '_testMethodName', '?')}"
         )
         report_leaks(rows, test_id)
+
+    def _track_employees_of_tracked_users(self):
+        """Track Employees this test caused for the Users it tracks (#1886).
+
+        Role-profile assignment inserts a stub Employee for a User whose profile carries
+        the Employee role (`_ensure_employee_for_profile`). Once a commit follows, the
+        Employee survives the rollback and, with its User deleted, dangles on `user_id`
+        (HRMS later dies with "Could not find From User", #1689/#1694). Registered AFTER
+        its User, so the reverse-order drain deletes the Employee first. Runs after the
+        rollback, so only committed rows are seen; Employees that existed before setUp
+        are left alone. Sees only Users tracked per test (`_test_docs`); a User tracked at
+        class level is invisible to it.
+        """
+        before = getattr(self, "_employees_before_test", None)
+        users = [d["name"] for d in self._test_docs if d["doctype"] == "User"]
+        if before is None or not users:
+            return
+        rows = frappe.get_all("Employee", filters={"user_id": ["in", users]}, fields=["name", "user_id"])
+        for row in rows:
+            if row.name not in before:
+                self.track_doc("Employee", row.name, depends_on=("User", row.user_id))
 
     def _report_cleanup_summary(self):
         """Report summary of cleanup results, highlighting any failures."""
@@ -510,6 +575,8 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                         # #1856: a bare delete strands `Has Role` rows on surviving users.
                         delete_role_and_grants(doc_info["name"])
                     else:
+                        if doc_info["doctype"] == "Chapter":
+                            release_single_links_to_chapter(doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
                     # Commit the deletion to release locks
                     frappe.db.commit()
@@ -985,7 +1052,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         the cancel when it says yes, and let the delete fail/report exactly
         as it did before this fix.
         """
-        for doc_info in reversed(cls._track_created_docs):
+        for doc_info in chapters_last(reversed(cls._track_created_docs)):
             try:
                 doctype, name = doc_info["doctype"], doc_info["name"]
                 if frappe.db.exists(doctype, name):
@@ -1005,6 +1072,8 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                         # #1856: a bare delete strands `Has Role` rows on surviving users.
                         delete_role_and_grants(name)
                     else:
+                        if doctype == "Chapter":
+                            release_single_links_to_chapter(name)
                         frappe.delete_doc(doctype, name, force=True)
             except (frappe.DoesNotExistError, frappe.ValidationError, frappe.LinkExistsError) as e:
                 print(f"Error cleaning up {doc_info['doctype']} {doc_info['name']}: {e}")
@@ -1705,6 +1774,15 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             or frappe.get_all("Company", limit=1, pluck="name")[0],
         }
         defaults.update(kwargs)
+        # Without a list in the company currency erpnext fetches a live exchange rate
+        # for the site default ("Standard Selling" = INR on a fresh site), refused for
+        # a non-System session user (#2766).
+        if "selling_price_list" not in defaults:
+            from verenigingen.tests.fixtures.enhanced_test_factory import ensure_selling_price_list
+
+            defaults["selling_price_list"] = ensure_selling_price_list(
+                frappe.db.get_value("Company", defaults["company"], "default_currency")
+            )
 
         invoice = frappe.new_doc("Sales Invoice")
         for key, value in defaults.items():

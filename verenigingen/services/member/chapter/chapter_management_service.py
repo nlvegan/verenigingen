@@ -24,7 +24,9 @@ from typing import Any, Dict, List
 import frappe
 from frappe import _
 
+from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.transaction_errors import DATABASE_ERROR
 
 
 class ChapterManagementService(StatelessService):
@@ -74,7 +76,7 @@ class ChapterManagementService(StatelessService):
             self.logger.warning(f"Settings access error in chapter management check: {str(e)}")
             # Default to enabled for backward compatibility
             return True
-        except frappe.DatabaseError as e:
+        except DATABASE_ERROR as e:
             self.logger.error(f"Database error in chapter management check: {str(e)}")
             return True
 
@@ -201,11 +203,13 @@ class ChapterManagementService(StatelessService):
                     AND cbm.volunteer = v.name
                     AND cbm.is_active = 1
                 WHERE cm.member = %s AND cm.enabled = 1
-                ORDER BY cm.chapter_join_date DESC
                 """,
                 (member_name, member_name),
                 as_dict=True,
             )
+            # Date ties (approval activates the applied and the reviewer's chapter together) resolve to
+            # the applied chapter, so is_primary agrees with the invoice attribution (#2966).
+            chapters_data = order_chapters_primary_first(member_name, chapters_data, chapter_key="chapter")
 
             chapters = []
             for idx, chapter_data in enumerate(chapters_data):
@@ -234,7 +238,7 @@ class ChapterManagementService(StatelessService):
             # Member doesn't exist - propagate the error
             raise
 
-        except (frappe.DatabaseError, frappe.db.ProgrammingError) as e:
+        except DATABASE_ERROR as e:
             # Database-specific errors might benefit from fallback
             self.logger.warning(
                 f"Database error in optimized chapter query for {member_name}: {str(e)}. "
@@ -286,8 +290,8 @@ class ChapterManagementService(StatelessService):
                 "Chapter Member",
                 filters={"member": member_name, "enabled": 1},
                 fields=["parent", "chapter_join_date", "status"],
-                order_by="chapter_join_date desc",
             )
+            chapter_members = order_chapters_primary_first(member_name, chapter_members)
 
             if not chapter_members:
                 return []

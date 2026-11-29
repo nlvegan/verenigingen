@@ -41,6 +41,7 @@ from frappe import _
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.dutch_name_utils import get_full_last_name
+from verenigingen.utils.employee_user_link import find_reusable_employee_of_user
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -275,17 +276,19 @@ class AccountCreationManager:
                     errors.append(error_msg)
                     frappe.logger().warning(f"[ACR PIPELINE] ⚠️ {error_msg}")
 
-            # Link 2: Employee to source record
-            if self.created_employee and hasattr(self.source_doc, "employee"):
+            # Link 2: Employee to source record. Member's field is `employee`, Volunteer's is
+            # `employee_id` (#2971: probing only `employee` never linked a Volunteer-type request).
+            employee_field = "employee_id" if self.request.request_type == "Volunteer" else "employee"
+            if self.created_employee and hasattr(self.source_doc, employee_field):
                 try:
                     current_employee = frappe.db.get_value(
-                        self.request.request_type, self.request.source_record, "employee"
+                        self.request.request_type, self.request.source_record, employee_field
                     )
                     if not current_employee:
                         frappe.db.set_value(
                             self.request.request_type,
                             self.request.source_record,
-                            "employee",
+                            employee_field,
                             self.created_employee,
                             update_modified=False,
                         )
@@ -1050,7 +1053,8 @@ class AccountCreationManager:
         )
 
         # Check if employee already exists for this user
-        existing_employee = frappe.db.get_value("Employee", {"user_id": self.created_user}, "name")
+        # Active only (#2850): a Left/Inactive/Suspended Employee is never re-linked here
+        existing_employee = find_reusable_employee_of_user(self.created_user)
         if existing_employee:
             # Employee already exists, use it and continue with pipeline
             self.created_employee = existing_employee

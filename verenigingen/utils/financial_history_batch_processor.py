@@ -18,7 +18,11 @@ from typing import Any, Dict, List, Set
 import frappe
 from frappe.utils import get_datetime, now
 
-from verenigingen.utils.transaction_errors import release_savepoint_if_present, rollback_to_savepoint
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+)
 
 # #829: how many times one (member, invoice) update may miss its invoice before
 # Member._get_invoice_with_retry gives up and logs it. Counted across drains in
@@ -72,6 +76,7 @@ class FinancialHistoryBatchProcessor:
 
         # Trigger processing if enough time has passed
         cls._maybe_process_batches()
+        cls._ensure_drain_before_commit()
 
     @classmethod
     def queue_expense_operation(cls, member_name: str, expense_name: str, operation: str, data: dict = None):
@@ -94,6 +99,46 @@ class FinancialHistoryBatchProcessor:
 
         # Trigger processing if enough time has passed
         cls._maybe_process_batches()
+        cls._ensure_drain_before_commit()
+
+    @classmethod
+    def _ensure_drain_before_commit(cls):
+        """Make sure an entry still held after the 30 s gate is drained at commit (#2746).
+
+        The queues are per PROCESS and the gate only drains when 30 s have passed since the
+        previous drain, so an operation queued inside the window is held, and the process
+        (request or job) can end before any later call drains it. The */5 cron runs in a
+        fresh process with an empty queue and cannot rescue it. ``before_commit`` runs
+        inside the owning transaction just before COMMIT, so the drained history rows commit
+        with the work that queued them; a rollback drops the callback along with that work.
+        """
+        if not (cls._payment_queue or cls._expense_queue):
+            return
+        callbacks = frappe.db.before_commit
+        if cls._drain_before_commit not in getattr(callbacks, "_functions", ()):
+            callbacks.add(cls._drain_before_commit)
+        # #3223: a rollback drops the drain callback above but not the in-memory entries,
+        # which would then drain under an unrelated transaction and name rows the
+        # rolled-back one created. Frappe runs before_rollback on every full rollback
+        # (a rollback to a savepoint does not fire it) and resets it on commit.
+        rollbacks = frappe.db.before_rollback
+        if cls.reset_queues not in getattr(rollbacks, "_functions", ()):
+            rollbacks.add(cls.reset_queues)
+
+    @classmethod
+    def _drain_before_commit(cls):
+        """Fail-soft wrapper: history is a derived record, so a failed drain must not abort
+        the caller's COMMIT (``CallbackManager.run`` has no try/except, so a raising callback
+        would). A deadlock/timeout still propagates: the transaction is dead anyway."""
+        try:
+            cls.force_process_all()
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            frappe.log_error(
+                title="Financial History Drain Before Commit Failed (#2746)",
+                message=frappe.get_traceback(),
+            )
 
     @classmethod
     def _maybe_process_batches(cls):
@@ -428,25 +473,29 @@ def validate_donor_history_integrity(donor_names=None):
     a production run later. The scheduled entry point always omits it and
     sweeps every donor.
 
-    Because the rebuild is total (not a diff against a prior snapshot), one
-    pass catches BOTH a missing entry (lost write) and a stale/orphaned entry
-    (the donation was later deleted) -- unlike the payment/expense validators,
-    which each detect only one direction of drift. Known tradeoff, not fixed
-    here: because the rebuild is unconditional, it deletes and re-inserts
-    every child row (and Donor has ``track_changes=1``) even when nothing was
-    wrong, so a donor with real history accumulates a new Version every week.
-    A follow-up to make the underlying sync a no-op when nothing changed is
-    warranted but out of scope here.
+    The rebuild is total (not a diff against a prior snapshot), so one pass catches
+    BOTH a missing entry (lost write) and a stale/orphaned entry (the donation was
+    later deleted). It only runs for a donor whose history is actually inconsistent:
+    ``DonationHistoryManager.donor_history_is_consistent()`` is a read-only check
+    built from the same row builder the rebuild uses, so a healthy donor gets no
+    write and no Donor Version row (#850; Donor has ``track_changes=1``).
     """
     from verenigingen.utils.donation_history_manager import DonationHistoryManager
 
     donors = donor_names if donor_names is not None else frappe.get_all("Donor", pluck="name")
 
     resynced = 0
+    unchanged = 0
     errors = 0
 
     for donor_name in donors:
         try:
+            # Read-only check first (#850): a rebuild deletes and re-inserts every child
+            # row and Donor has track_changes=1, so rebuilding a consistent donor wrote
+            # a Version row per donor per week for nothing.
+            if DonationHistoryManager.donor_history_is_consistent(donor_name):
+                unchanged += 1
+                continue
             result = DonationHistoryManager.sync_donation_history(donor_name)
             if result.get("success"):
                 frappe.db.commit()
@@ -466,9 +515,10 @@ def validate_donor_history_integrity(donor_names=None):
             )
 
     frappe.logger("financial_batch").info(
-        f"Donor history integrity sweep: {resynced} resynced, {errors} errors, {len(donors)} total"
+        f"Donor history integrity sweep: {resynced} resynced, {unchanged} unchanged, "
+        f"{errors} errors, {len(donors)} total"
     )
-    return {"total": len(donors), "resynced": resynced, "errors": errors}
+    return {"total": len(donors), "resynced": resynced, "unchanged": unchanged, "errors": errors}
 
 
 def validate_fee_change_history_integrity(member_names=None):

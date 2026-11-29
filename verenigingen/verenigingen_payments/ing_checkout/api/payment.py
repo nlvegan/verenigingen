@@ -11,10 +11,12 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import get_url
+from frappe.utils import flt, get_url
 
+from verenigingen.utils.member_utils import get_current_user_member_name, member_solely_holds_customer
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
+from verenigingen.verenigingen_payments.ing_checkout.api.mandate import _is_staff, _refuse_mandate_access
 from verenigingen.verenigingen_payments.ing_checkout.client import PayNLError, get_client
 
 # Namespace of the return token minted into the ING return URL and checked by
@@ -25,6 +27,75 @@ ING_RETURN_TOKEN_PURPOSE = "ing_checkout_return"
 PAYMENT_METHOD_IDEAL = 10
 PAYMENT_METHOD_BANCONTACT = 436
 PAYMENT_METHOD_CREDITCARD = 706
+
+# Name that no reference document carries, used to run the same lookups for an unknown order id
+# as for a known one (#1328); the result is always discarded.
+_NO_SUCH_REFERENCE = "-"
+
+
+def _caller_owns_reference(reference_doctype, reference_name) -> bool:
+    """Whether the calling member owns the reference document (#2814, ruling #1101).
+
+    Only these reference doctypes have an owner rule; any other is refused to non-staff (fail
+    closed). A missing document and someone else's document both answer False after the same
+    lookups, so a caller cannot tell them apart (#1328).
+    """
+    if not isinstance(reference_doctype, str) or not isinstance(reference_name, str):
+        return False
+    current_member = get_current_user_member_name()
+    # Looked up for every doctype so a Member- or Payment Plan Payment-referenced order costs the
+    # same queries as an invoice-referenced (or unknown) one (#1328).
+    member_customer = frappe.db.get_value("Member", current_member, "customer") if current_member else None
+    sole_customer_holder = member_solely_holds_customer(current_member, member_customer)
+    if reference_doctype == "Member":
+        owner = frappe.db.get_value("Member", reference_name, "name")
+        mine = current_member
+    elif reference_doctype == "Payment Plan Payment":
+        owner = frappe.db.get_value("Payment Plan Payment", reference_name, "member")
+        mine = current_member
+    elif reference_doctype == "Sales Invoice":
+        # Same customer rule as mandate.py. A blank-member invoice is claimed through its Customer
+        # alone, which is refused when another Member shares that Customer (#2493).
+        invoice = frappe.db.get_value("Sales Invoice", reference_name, ["customer", "member"], as_dict=True)
+        if invoice and invoice.member:
+            # A member-set invoice belongs to that Member alone, whatever Customer they share.
+            owner, mine = invoice.member, current_member
+        else:
+            owner = invoice.customer if invoice else None
+            mine = member_customer if sole_customer_holder else None
+    else:
+        return False
+    return bool(owner and mine and owner == mine)
+
+
+def _require_reference_access(reference_doctype, reference_name) -> None:
+    """Refuse unless the caller is staff or owns the reference document (#2814)."""
+    if not _is_staff() and not _caller_owns_reference(reference_doctype, reference_name):
+        _refuse_mandate_access()
+
+
+def _require_order_access(transaction_id) -> None:
+    """Refuse unless the caller is staff or owns the document the Pay.nl order was made for.
+
+    An unknown order id runs the same lookups as a known one against a placeholder reference and
+    is refused the same way (#1328).
+    """
+    if _is_staff():
+        return
+    order = None
+    if isinstance(transaction_id, str):
+        order = frappe.db.get_value(
+            "ING Checkout Transaction",
+            {"transaction_id": transaction_id},
+            ["reference_doctype", "reference_name"],
+            as_dict=True,
+        )
+    owns = _caller_owns_reference(
+        order.reference_doctype if order else "Sales Invoice",
+        order.reference_name if order else _NO_SUCH_REFERENCE,
+    )
+    if not (order and owns):
+        _refuse_mandate_access()
 
 
 @frappe.whitelist()
@@ -90,6 +161,7 @@ def create_ideal_payment(
         trusted internal callers (e.g. other payment gateways) that don't go
         through the whitelist/request layer.
     """
+    _require_reference_access(reference_doctype, reference_name)
     try:
         # Validate inputs
         if not reference_doctype or not reference_name:
@@ -138,7 +210,7 @@ def create_ideal_order(
             - success: bool
             - transaction_id: Pay.nl order ID
             - redirect_url: URL to redirect user for payment
-            - reference: Structured reference (DOCTYPE_CODE:DOCUMENT_NAME)
+            - reference: Structured reference (DOCTYPE_CODE-DOCUMENT_NAME; Pay.nl refuses ":" with a 422, #2057)
             - message: Status message
     """
     try:
@@ -150,6 +222,14 @@ def create_ideal_order(
         # This prevents users from creating payments for documents they cannot access
         ref_doc = frappe.get_doc(reference_doctype, reference_name)
         ref_doc.check_permission("read")
+
+        # Ownership (#2814) is enforced by create_ideal_payment BEFORE this runs; that gate, not
+        # check_permission("read") above (which a board member passes for a foreign invoice),
+        # is what keeps a forbidden invoice's settled state unobservable. A direct caller of
+        # create_ideal_order is trusted and sees this refusal (measured, #3023).
+        amount = _ing_amount_to_charge(ref_doc, amount)
+        if amount is None:
+            return {"success": False, "message": _("There is nothing left to pay on this document.")}
 
         # Get settings
         from verenigingen.verenigingen_payments.doctype.ing_checkout_settings.ing_checkout_settings import (
@@ -177,7 +257,8 @@ def create_ideal_order(
         )
 
         # Create structured reference for reliable parsing
-        # Format: DOCTYPE_CODE:DOCUMENT_NAME
+        # Format: DOCTYPE_CODE-DOCUMENT_NAME. Not ':' (#2057): Pay.nl Order:Create answers 422
+        # "reference: Deze waarde is niet geldig" for a colon; '-' and digits were accepted.
         DOCTYPE_CODES = {
             "Sales Invoice": "SINV",
             "Member": "MEM",
@@ -185,7 +266,7 @@ def create_ideal_order(
             "Payment Plan Payment": "PPP",
         }
         doctype_code = DOCTYPE_CODES.get(reference_doctype, reference_doctype[:4].upper())
-        reference = f"{doctype_code}:{reference_name}"
+        reference = f"{doctype_code}-{reference_name}"
 
         # Convert amount to cents using Decimal to avoid float precision issues
         # e.g., 19.99 * 100 = 1998.9999... with floats, but 1999 with Decimal
@@ -277,6 +358,24 @@ def create_ideal_order(
         }
 
 
+def _ing_amount_to_charge(ref_doc, caller_amount):
+    """What Pay.nl is asked to collect for ``ref_doc``; None means refuse (nothing to collect).
+
+    A Sales Invoice charges its ``outstanding_amount`` (maintainer ruling #2225, as for Mollie):
+    a caller-sent figure is ignored. The paid webhook books the amount stored on the ING
+    Checkout Transaction, so a caller amount below the outstanding left the invoice "Partly
+    Paid" and one above it booked an unallocated credit (#3023). A draft is refused because its
+    outstanding mirrors grand_total (#209/#856); a settled or over-credited invoice has nothing
+    left. Other reference doctypes have no server-side amount source and keep the caller's.
+    """
+    if ref_doc.doctype != "Sales Invoice":
+        return caller_amount
+    if ref_doc.docstatus != 1:
+        return None
+    outstanding = flt(ref_doc.outstanding_amount)
+    return outstanding if outstanding > 0 else None
+
+
 def build_default_return_url(reference_doctype: str, reference_name: str) -> str:
     """Our /payment_success URL carrying the signed return token (#2038).
 
@@ -307,6 +406,7 @@ def get_payment_status(transaction_id: str) -> dict:
             - customer_iban: IBAN of payer (if available)
             - customer_name: Name of payer (if available)
     """
+    _require_order_access(transaction_id)
     return fetch_payment_status(transaction_id)
 
 

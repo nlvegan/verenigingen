@@ -13,6 +13,7 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 
 class TestPageDonate(EnhancedTestCase):
@@ -295,7 +296,7 @@ class TestPageDonate(EnhancedTestCase):
         result = get_donation_status(donation.name)
         self.assertEqual(result["status"], "Paid")
         self.assertEqual(result["amount"], 42.0)
-        self.assertEqual(str(result["date"]), today())
+        assert_written_today(self, result["date"])
 
     def test_get_donation_status_pending(self):
         from verenigingen.templates.pages.donate import get_donation_status
@@ -493,7 +494,7 @@ class TestPageDonate(EnhancedTestCase):
     # retry_payment is deliberately guest-reachable: a donor whose Mollie
     # payment failed has no session to authenticate with. With no session,
     # donor_email is the only ownership signal the endpoint can check --
-    # see PublicDonationService._require_donor_email_on_file.
+    # see reference_ownership.load_owned_reference.
     #
     # All three tests below stub the Mollie boundary so that, absent the
     # ownership check, the call would SUCCEED and return a real-looking

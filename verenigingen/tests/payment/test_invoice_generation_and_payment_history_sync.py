@@ -6,6 +6,7 @@ Tests designed to catch the issues that occurred with member Assoc-Member-2025-0
 import frappe
 from frappe import _
 from frappe.utils import today, add_days, getdate
+from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.fixtures.test_data_factory import (
     PAYMENT_TEST_DAILY_TYPE,
@@ -78,11 +79,17 @@ class TestInvoiceGenerationAndPaymentHistorySync(VereningingenTestCase):
 
         # The tests below build Sales Invoices that reference the frequency-based
         # membership dues item ("Membership Dues - Daily"). Production creates
-        # this item lazily during invoice generation; seed it here via the same
-        # method so the manually-built invoices pass link validation. The item is
-        # a reusable master, so it is intentionally left untracked (like other
-        # shared masters).
-        self.dues_schedule.ensure_membership_dues_item_exists()
+        # this item lazily during invoice generation; seed it here through the
+        # same manager so the manually-built invoices pass link validation. The
+        # item is a reusable master, so it is intentionally left untracked (like
+        # other shared masters).
+        from verenigingen.services.billing.invoice_generator import MembershipDuesItemManager
+
+        item_manager = MembershipDuesItemManager()
+        item_manager.ensure_item_exists(
+            item_name=item_manager.get_item_name("Daily"),
+            company=frappe.get_single("Verenigingen Settings").company,
+        )
 
     def test_payment_status_field_allows_draft(self):
         """
@@ -220,7 +227,7 @@ class TestInvoiceGenerationAndPaymentHistorySync(VereningingenTestCase):
 
         # Verify invoice properties
         self.assertEqual(invoice.customer, self.member.customer, "Invoice should be for the correct customer")
-        self.assertEqual(invoice.posting_date, getdate(today()), "Invoice should have today's posting date")
+        assert_written_today(self, invoice.posting_date, "Invoice should have today's posting date")
         self.assertGreaterEqual(
             getdate(invoice.due_date), getdate(today()), "Invoice due date should not be in the past"
         )

@@ -21,10 +21,10 @@ from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_e
 from verenigingen.e_boekhouden.utils.security_helper import migration_context
 from verenigingen.services.billing.coverage_calculator import calculate_coverage_for_payment_date
 from verenigingen.services.billing.coverage_overlap_detector import check_coverage_overlap
-from verenigingen.services.billing.invoice_matcher import find_matching_invoice
+from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
 from verenigingen.utils.bank_utils import get_or_create_unknown_bank
-from verenigingen.utils.retry_utilities import execute_with_deadlock_retry, is_deadlock_error
-from verenigingen.utils.transaction_errors import insert_and_submit_atomically
+from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
 from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
@@ -461,6 +461,11 @@ class DuesPaymentProcessor:
 
             return invoice_name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A None here reads as "no invoice", and _create_payment_entry_for_dues then books the
+            # payment UNALLOCATED. A lock error means the server discarded the work: the caller must
+            # see it (#3001, #2983).
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Historical Invoice Creation Error",
@@ -568,7 +573,8 @@ class DuesPaymentProcessor:
             Sales Invoice name if successful, None if creation fails
 
         Raises:
-            Does not raise exceptions - logs errors and returns None for graceful degradation
+            QueryDeadlockError / QueryTimeoutError (1213 / 1205): never swallowed, never retried here.
+            Any other exception is logged and None is returned for graceful degradation.
 
         Side Effects:
             - Creates and submits Sales Invoice
@@ -581,6 +587,7 @@ class DuesPaymentProcessor:
         """
         # Setup phase: gather configuration (not retryable - these are config errors)
         settings = frappe.get_single("Verenigingen Settings")
+        from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
         from verenigingen.utils.settings_utils import get_payments_settings
 
         payments_settings = get_payments_settings()
@@ -598,11 +605,22 @@ class DuesPaymentProcessor:
             frappe.logger().error("No income account configured")
             return None
 
-        # Invoice creation function - wrapped with deadlock retry
+        # No retry here: after a 1213 the server has rolled the whole transaction back, so re-running
+        # only this closure would write the invoice into a transaction that has lost the caller's
+        # earlier work (#3001, as #2983 for bank_transaction_creator). The layer that owns the whole
+        # unit decides whether to retry.
         def create_invoice():
             invoice = frappe.new_doc("Sales Invoice")
             invoice.customer = member_doc.customer
             invoice.company = settings.company
+            # #3034/#2810: pin the company currency (as invoice_generator does) and a selling price list in
+            # it. Left unset, the site-default currency can mismatch the company's receivable account, and
+            # a default list in another currency makes erpnext fetch a live rate, refused for a non-System user.
+            invoice.currency = frappe.get_cached_value("Company", settings.company, "default_currency")
+            invoice.conversion_rate = 1.0
+            invoice.selling_price_list = get_selling_price_list_for_currency(
+                invoice.currency, member_doc.customer
+            )
 
             # Set posting date explicitly (must be done before insert to prevent auto-setting)
             invoice.posting_date = payment_date
@@ -651,21 +669,16 @@ class DuesPaymentProcessor:
             invoice.submit()
             return invoice.name
 
-        # Execute with deadlock retry - only retries on MySQL deadlock errors
         try:
-            return execute_with_deadlock_retry(
-                create_invoice,
-                operation_name=f"create Sales Invoice for {member_doc.name}",
-                log_errors=True,
-            )
+            return create_invoice()
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
-            # Non-deadlock errors or deadlock retries exhausted
-            if not is_deadlock_error(e):
-                frappe.logger().error(f"Failed to create simple invoice: {str(e)}")
-                frappe.log_error(
-                    title="Sales Invoice Creation Error",
-                    message=f"Sales Invoice creation failed for member {member_doc.name}: {e}",
-                )
+            frappe.logger().error(f"Failed to create simple invoice: {str(e)}")
+            frappe.log_error(
+                title="Sales Invoice Creation Error",
+                message=f"Sales Invoice creation failed for member {member_doc.name}: {e}",
+            )
             return None
 
     def _get_or_create_dues_item(self, item_name: str, company: str, income_account: str) -> str:
@@ -682,6 +695,9 @@ class DuesPaymentProcessor:
             item.is_stock_item = 0
             item.insert(ignore_if_duplicate=True)
             return item_name
+        except NON_RESUMABLE_DB_ERRORS:
+            # Not an item problem: the generic name below would put a wrong item on the invoice (#3001).
+            raise
         except Exception:
             # If creation fails, try to find any membership dues item
             existing_item = frappe.get_all(
@@ -726,6 +742,7 @@ class DuesPaymentProcessor:
         creation_mode: Optional[str] = None,
         invoice_name: Optional[str] = None,
         alert_staff: bool = False,
+        member_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Process a membership dues payment from Mollie.
@@ -804,7 +821,14 @@ class DuesPaymentProcessor:
                 return result
 
             # Identify payment type
-            payment_type = self.identify_payment_type(payment)
+            if member_name and invoice_name:
+                invoice_member = frappe.db.get_value("Sales Invoice", invoice_name, "member")
+                if invoice_member != member_name:
+                    result["status"] = "error"
+                    result["error"] = f"Invoice {invoice_name} does not belong to member {member_name}"
+                    return result
+
+            payment_type = "dues" if member_name else self.identify_payment_type(payment)
             result["payment_type"] = payment_type
 
             if payment_type != "dues":
@@ -813,7 +837,7 @@ class DuesPaymentProcessor:
                 return result
 
             # Find associated member
-            member_name = self.find_member_for_payment(payment, alert_staff)
+            member_name = member_name or self.find_member_for_payment(payment, alert_staff)
             if not member_name:
                 result["status"] = "error"
                 result["error"] = "No member found for this payment"
@@ -920,6 +944,8 @@ class DuesPaymentProcessor:
                     if already_complete:
                         result["skipped_reason"] = "Bank Transaction already exists (Bank Transaction mode)"
                     result["bank_transaction"] = bt_name
+                    if not invoice_name:
+                        self._signal_coverage_less_open_invoices(member_name, payment, bt_name)
 
                     # If an invoice is known, also create the PE and reconcile. Only against
                     # a SUBMITTED Bank Transaction: a draft one (its submit failed) is left
@@ -999,6 +1025,11 @@ class DuesPaymentProcessor:
                     if sales_invoices:
                         result["sales_invoices"] = sales_invoices
 
+                except frappe.QueryDeadlockError:
+                    # 1213 only: the transaction (and the booking just written) is gone, so reporting
+                    # success would be false. A 1205 keeps the booking intact; the list is
+                    # informational and answering Mollie an error for a booked payment buys nothing.
+                    raise
                 except Exception as si_error:
                     frappe.log_error(
                         title="Sales Invoice Fetch Error",
@@ -1020,6 +1051,11 @@ class DuesPaymentProcessor:
                 result["status"] = "error"
                 result["error"] = f"Failed to create {record_type}"
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock (1213) / lock timeout (1205) is not a payment failure to report: the server
+            # has already discarded the work, and execute_with_deadlock_retry (the caller in
+            # batch_process_customer_payments) can only retry what it sees raised (#2983, #2700).
+            raise
         except Exception as e:
             result["status"] = "error"
             result["error"] = str(e)
@@ -1046,6 +1082,65 @@ class DuesPaymentProcessor:
             check_overlap=False,
         )
         return match.invoice_name
+
+    COVERAGE_LESS_COMMENT_MARKER = "Not allocated automatically: open dues invoice without coverage dates"
+
+    def _signal_coverage_less_open_invoices(self, member_name: str, payment, bt_name: str) -> None:
+        """Make the intended "no coverage dates, no match" refusal visible (#2543).
+
+        The matcher keys on the coverage dates, by ruling (no amount/member fallback), so an
+        open dues invoice without them is never matched and the payment stays a Bank
+        Transaction. Staff see an unexplained unallocated payment, so a Comment on that Bank
+        Transaction (which Treasurers can read; Error Log is System-Manager-only) names the
+        invoice(s). Only invoices whose amount equals the payment are named: those are the
+        ones the matcher would have taken had they carried coverage dates, so the cause is
+        stated, not guessed. Once per Bank Transaction: a redelivery adds nothing.
+        """
+        customer = frappe.db.get_value("Member", member_name, "customer")
+        amount = flt(get_payment_data_extractor().extract_amount(payment))
+        if not customer or not bt_name:
+            return
+        invoices = frappe.get_all(
+            "Sales Invoice",
+            filters={
+                "customer": customer,
+                "is_membership_invoice": 1,
+                "docstatus": 1,
+                "outstanding_amount": [">", 0],
+                "grand_total": [
+                    "between",
+                    [amount - INVOICE_AMOUNT_TOLERANCE_EUR, amount + INVOICE_AMOUNT_TOLERANCE_EUR],
+                ],
+            },
+            or_filters={
+                "custom_coverage_start_date": ["is", "not set"],
+                "custom_coverage_end_date": ["is", "not set"],
+            },
+            pluck="name",
+            order_by="creation asc",
+        )
+        if not invoices or self._has_coverage_less_comment(bt_name):
+            return
+        frappe.get_doc("Bank Transaction", bt_name).add_comment(
+            "Comment",
+            f"{self.COVERAGE_LESS_COMMENT_MARKER}: {', '.join(invoices)} has the same amount as "
+            f"this Mollie payment {getattr(payment, 'id', None)} but no coverage start/end date, "
+            f"which automatic matching requires. Reconcile this transaction to the invoice by "
+            f"hand, or fill in the invoice's coverage dates.",
+        )
+
+    def _has_coverage_less_comment(self, bt_name: str) -> bool:
+        return bool(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Bank Transaction",
+                    "reference_name": bt_name,
+                    "comment_type": "Comment",
+                    "content": ["like", f"%{self.COVERAGE_LESS_COMMENT_MARKER}%"],
+                },
+            )
+        )
 
     def _relink_unlinked_bank_transaction(self, payment_id: str, pe_name: str, result: dict) -> None:
         """Retry a BT -> PE link that failed earlier for an already-booked payment.
@@ -1103,6 +1198,10 @@ class DuesPaymentProcessor:
             bt_doc.save()
             frappe.logger().info(f"[Mollie] Reconciled BT {bt_name} with PE {pe_name}")
             return True
+        except frappe.QueryDeadlockError:
+            # 1213 only: the Payment Entry written just before is gone with the transaction (#2983).
+            # A 1205 leaves it booked, so it keeps the logged reconciled=False answer below.
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Mollie dues: Bank Transaction not linked to Payment Entry",

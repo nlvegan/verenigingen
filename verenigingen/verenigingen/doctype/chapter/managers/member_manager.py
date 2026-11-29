@@ -248,6 +248,10 @@ class MemberManager(BaseManager):
             # Create audit comment - don't fail member addition if this fails
             try:
                 self.create_comment("Info", _("Added member {0} to chapter").format(member_doc.full_name))
+            except NON_RESUMABLE_DB_ERRORS:
+                # Best-effort only for ordinary errors: a 1213/1205 means the roster write above
+                # is lost or half-applied, and reporting success would hide it (#2652).
+                raise
             except Exception as e:
                 # Log but don't fail - broken pipe errors during bulk imports shouldn't prevent member addition
                 frappe.logger().warning(f"Failed to create audit comment for member {member_id}: {str(e)}")
@@ -642,13 +646,13 @@ class MemberManager(BaseManager):
                 chapter_name=self.chapter_name,
                 assignment_type="Member",
                 start_date=today(),
-                # WHY: add_membership_history accepts neither `end_date=` nor
-                # `new_status=`. Both unsupported kwargs raised a swallowed
-                # TypeError, so rejections returned a failure result and recorded
-                # no history. "Rejected" is also not a valid status option for the
-                # Chapter Membership History child table (Active/Pending/Completed/
+                # WHY: "Rejected" is not a valid status option for the Chapter
+                # Membership History child table (Active/Pending/Completed/
                 # Inactive/Quit), so the rejection is recorded as Inactive -- the
-                # request was declined and the relationship did not start.
+                # request was declined and the relationship did not start. It is
+                # an audit record, so it is closed on the rejection date rather
+                # than left open (#2500).
+                end_date=today(),
                 reason=f"Membership request rejected: {reason or 'No reason provided'}",
                 status="Inactive",
             )
@@ -788,6 +792,7 @@ class MemberManager(BaseManager):
             # No need to clear a specific primary_chapter field
 
             # Save chapter
+            # Security: acting_as_member is True only when the caller was already proved to be this member (#2166); see the docstring.
             self.chapter_doc.save(ignore_permissions=acting_as_member)
 
             # Update membership history tracking
@@ -962,6 +967,8 @@ class MemberManager(BaseManager):
                     else:
                         errors.append(f"Failed to add {member_id}: {result.get('message', 'Unknown error')}")
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
                     errors.append(
                         f"Error processing member {member_data.get('member_id', 'unknown')}: {str(e)}"
@@ -990,6 +997,8 @@ class MemberManager(BaseManager):
                 "added_members": added_members,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             self.log_action(
                 "Critical error in bulk member addition",
@@ -1065,13 +1074,16 @@ class MemberManager(BaseManager):
         try:
             for member in enabled_members:
                 # Check if this is the member's primary chapter (first/most recent)
+                member_name = member.member
                 member_chapters = frappe.get_all(
                     "Chapter Member",
-                    filters={"member": member.member, "enabled": 1},
-                    fields=["parent"],
-                    order_by="chapter_join_date desc",
-                    limit=1,
+                    filters={"member": member_name, "enabled": 1},
+                    fields=["parent", "chapter_join_date"],
                 )
+                # Latest join date, the applied chapter on a tie (#2966).
+                from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+                member_chapters = order_chapters_primary_first(member_name, member_chapters)
                 if member_chapters and member_chapters[0].parent == self.chapter_name:
                     primary_members += 1
         except Exception:
@@ -1639,16 +1651,32 @@ class MemberManager(BaseManager):
         for member_id in candidates:
             if member_id not in active:
                 continue
-            try:
-                self.chapter_doc.communication_manager.notify_board_of_member_joined(member_id)
-            except NON_RESUMABLE_DB_ERRORS:
-                # a broken transaction must not be logged past and reported as success
-                raise
-            except Exception as e:
-                frappe.log_error(
-                    title=f"Board join notification failed: {self.chapter_name}",
-                    message=f"member={member_id}: {e}\n{frappe.get_traceback()}",
-                )
+            self._send_board_join_notice(member_id)
+
+    def notify_board_of_activated_join(self, member_id):
+        """Tell the board of a join whose row was activated while the Member was still Pending (#2916).
+
+        Application approval activates the applicant's Pending row BEFORE the first invoice, so the
+        Member is not yet Active when Chapter.on_update runs notify_board_of_joins and that sends nothing.
+        The approval calls this once the Member is Active; the same gates apply.
+        """
+        if self._join_notifications_suppressed() or not self._board_join_mail_enabled():
+            return
+        if frappe.db.get_value("Member", member_id, "status") != "Active":
+            return
+        self._send_board_join_notice(member_id)
+
+    def _send_board_join_notice(self, member_id):
+        try:
+            self.chapter_doc.communication_manager.notify_board_of_member_joined(member_id)
+        except NON_RESUMABLE_DB_ERRORS:
+            # a broken transaction must not be logged past and reported as success
+            raise
+        except Exception as e:
+            frappe.log_error(
+                title=f"Board join notification failed: {self.chapter_name}",
+                message=f"member={member_id}: {e}\n{frappe.get_traceback()}",
+            )
 
     @staticmethod
     def _join_notifications_suppressed():

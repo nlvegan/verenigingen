@@ -10,6 +10,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.single_writer_fields import keep_stored_single_fields
 
 # Fields the poller writes with ``db_set(..., update_modified=False)``. ``modified`` does not
 # move, so Frappe's timestamp check cannot refuse a stale save, and a Single save rewrites
@@ -278,23 +279,11 @@ class MijnRoodSyncSettings(Document):
         )
         return {"success": True, "message": _("Sync job enqueued")}
 
-    def _keep_poller_owned_fields(self):
-        """Never write a stale copy of the poller's state back (#2340).
-
-        A form loaded before a poll holds the old division-contacts hash; saving it
-        would make the next poll announce the same division-contact changes again.
-        Re-read the stored values, so only the fields staff edit come from the doc.
-        """
-        rows = frappe.db.sql(
-            "SELECT field, value FROM `tabSingles` WHERE doctype = %s AND field IN %s",
-            (self.doctype, POLLER_OWNED_FIELDS),
-        )
-        for field, value in rows:
-            self.set(field, cint(value) if field == "total_events_pending" else value)
-
     def validate(self):
         """Validate settings before save."""
-        self._keep_poller_owned_fields()
+        # Never write a stale copy of the poller's state back (#2340): a form loaded before
+        # a poll holds the old division-contacts hash and would re-announce its changes.
+        keep_stored_single_fields(self, POLLER_OWNED_FIELDS, coerce={"total_events_pending": cint})
         if self.tables_to_sync:
             try:
                 tables = json.loads(self.tables_to_sync)
@@ -791,15 +780,24 @@ class MijnRoodSyncSettings(Document):
                 ),
             }
 
-        frappe.enqueue(
-            "verenigingen.mijnrood_sync.services.document_import_service.import_all",
-            queue="long",
-            timeout=3600,
-            job_name="mijnrood_document_import",
-        )
-
+        # Status first, committed, THEN enqueue: a worker that fails fast writes "Import failed: ..." and
+        # a later "enqueued" write from this request would bury it. (enqueue_after_commit would not fix
+        # a status write placed after it.)
         self.db_set("document_import_status", _("Import job enqueued"))
         frappe.db.commit()
+
+        try:
+            frappe.enqueue(
+                "verenigingen.mijnrood_sync.services.document_import_service.import_all",
+                queue="long",
+                timeout=3600,
+                job_name="mijnrood_document_import",
+            )
+        except Exception as e:
+            # The status already says "enqueued"; without this it would say so forever.
+            self.db_set("document_import_status", _("Import failed to enqueue: {0}").format(e)[:1000])
+            frappe.db.commit()
+            raise
         return {
             "success": True,
             "message": _("Document import job enqueued. Check progress in the Import Status field."),

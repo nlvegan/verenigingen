@@ -399,25 +399,101 @@ def _reassign_targets(content: str) -> List[Tuple[int, str]]:
             yield target
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            # `frappe.get_all: object = x`; a bare annotation assigns nothing.
-            targets = [node.target]
-        elif isinstance(node, ast.Call):
+        if isinstance(node, ast.Call):
             target = _setattr_target(node, resolve)
             if target:
                 out.append((node.lineno, target))
+            out.extend((node.lineno, t) for t in _namespace_update_targets(node, resolve))
             continue
-        else:
-            continue
-        for top in targets:
+        for top in _binding_targets(node):
+            # `ast.comprehension` carries no lineno of its own
+            line = getattr(node, "lineno", top.lineno)
             for target in attribute_targets(top):
                 dotted = resolve(target)
                 if dotted:
-                    out.append((node.lineno, dotted))
+                    out.append((line, dotted))
+            for dotted in _namespace_subscript_targets(top, resolve):
+                out.append((line, dotted))
 
     return out
+
+
+def _binding_targets(node) -> list:
+    """Target expressions a statement/expression node BINDS (#2847).
+
+    Beyond `ast.Assign`/`ast.AnnAssign` (#1576): an augmented assignment
+    (`frappe.get_all += x`), a `with ... as frappe.db.sql:` item, and a `for` /
+    comprehension target all store into an attribute.
+    """
+    if isinstance(node, ast.Assign):
+        return list(node.targets)
+    if isinstance(node, ast.AnnAssign):
+        # `frappe.get_all: object = x`; a bare annotation assigns nothing.
+        return [node.target] if node.value is not None else []
+    if isinstance(node, ast.AugAssign):
+        return [node.target]
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return [i.optional_vars for i in node.items if i.optional_vars is not None]
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return [node.target]
+    return []
+
+
+def _namespace_of(node, resolve) -> str:
+    """Dotted frappe object whose attribute namespace `node` exposes, or "".
+
+    `X.__dict__` and `vars(X)` where X resolves to a frappe root (#2847).
+    """
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return resolve(node.value)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "vars"
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return resolve(node.args[0])
+    return ""
+
+
+def _namespace_subscript_targets(top, resolve):
+    """`frappe.__dict__["get_all"] = x` / `vars(frappe.db)["sql"] = x` (also nested
+    in tuple/list targets). A non-literal key resolves nothing: a false negative.
+    """
+    if isinstance(top, (ast.Tuple, ast.List)):
+        for elt in top.elts:
+            yield from _namespace_subscript_targets(elt, resolve)
+    elif isinstance(top, ast.Starred):
+        yield from _namespace_subscript_targets(top.value, resolve)
+    elif isinstance(top, ast.Subscript):
+        base = _namespace_of(top.value, resolve)
+        key = top.slice
+        if base and isinstance(key, ast.Constant) and isinstance(key.value, str):
+            yield f"{base}.{key.value}"
+
+
+def _namespace_update_targets(call, resolve):
+    """`vars(frappe).update({"get_all": x}, sql=y)` / `X.__dict__.update(...)` /
+    `.setdefault("k", v)`: literal keys only (#2847)."""
+    func = call.func
+    if not (isinstance(func, ast.Attribute) and func.attr in ("update", "setdefault")):
+        return
+    base = _namespace_of(func.value, resolve)
+    if not base:
+        return
+    keys = [k.arg for k in call.keywords if k.arg]
+    for arg in call.args[:1]:
+        if func.attr == "setdefault":
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                keys.append(arg.value)
+        elif isinstance(arg, ast.Dict):
+            keys += [
+                k.value for k in arg.keys
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)
+            ]
+    for key in keys:
+        yield f"{base}.{key}"
 
 
 def _frappe_root_aliases(tree) -> Dict[str, str]:
@@ -454,10 +530,15 @@ def _setattr_target(call, resolve) -> str:
     """
     func = call.func
     is_builtin = isinstance(func, ast.Name) and func.id == "setattr"
-    is_pytest = (
-        isinstance(func, ast.Attribute) and func.attr == "setattr"
-        and _dotted_name(func.value) == "monkeypatch"
-    )
+    is_method = isinstance(func, ast.Attribute) and func.attr == "setattr"
+    # #2847: the pytest fixture is not always literally named `monkeypatch`
+    # (`mp`, `pytest.MonkeyPatch()` instances, `with ... as m`). A method named
+    # `setattr` on ANY receiver counts when the call has monkeypatch's shape:
+    # a frappe base + literal name + a value, or a dotted "frappe.x" string + a
+    # value. The literal receiver `monkeypatch` keeps its old, laxer arity.
+    has_value = len(call.args) >= 3 or any(k.arg == "value" for k in call.keywords)
+    is_pytest = is_method and (_dotted_name(func.value) == "monkeypatch" or has_value
+                               or _is_dotted_string_target(call))
     if not (is_builtin or is_pytest) or not call.args:
         return ""
     first = call.args[0]
@@ -471,6 +552,18 @@ def _setattr_target(call, resolve) -> str:
     if base and isinstance(attr, ast.Constant) and isinstance(attr.value, str):
         return f"{base}.{attr.value}"
     return ""
+
+
+def _is_dotted_string_target(call) -> bool:
+    """`recv.setattr("frappe.x", value)`: one string target plus a value (#2847)."""
+    if not call.args:
+        return False
+    first = call.args[0]
+    return (
+        isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+        and (len(call.args) >= 2 or any(k.arg == "value" for k in call.keywords))
+    )
 
 
 def counts_of(findings) -> Dict[str, int]:
@@ -549,6 +642,10 @@ class TestQualityEnforcer:
     def __init__(self):
         self.errors = []
         self.warnings = []
+        # #2815: files the scan could not read or parse. Every AST-based check
+        # (patch targets, reassignments, scopes) silently yields nothing for such a
+        # file, so main() must fail on it rather than read it as clean.
+        self.unscannable = []
         # Structured twin of self.errors, carrying the baseline key. self.errors
         # stays the human-readable channel; nothing downstream parses it.
         self.findings: List[Finding] = []
@@ -672,6 +769,8 @@ class TestQualityEnforcer:
             with open(file_path, "r", encoding="utf-8") as f:
                 content = f.read()
 
+            self._record_if_unparseable(file_path, content)
+
             # Resolved once per file: both are needed by every check below.
             self._scopes = _scope_map(content)
             self._protected = _protected_spans(content)
@@ -708,7 +807,16 @@ class TestQualityEnforcer:
 
         except Exception as e:
             self.errors.append(f"{file_path}: Error reading file - {str(e)}")
+            self.unscannable.append(f"{file_path}: {type(e).__name__}: {e}")
             return False
+
+    def _record_if_unparseable(self, file_path: str, content: str) -> None:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ast.parse(content)
+        except (SyntaxError, ValueError) as exc:
+            self.unscannable.append(f"{file_path}: {type(exc).__name__}: {exc}")
 
     def _is_test_file(self, file_path: str) -> bool:
         """Check if file is a test file that should be validated"""
@@ -1231,37 +1339,45 @@ class TestQualityEnforcer:
         
         # Combined list of all patterns requiring justification
         all_mock_patterns = self.external_service_mocks + self.infrastructure_mocks
-        
+
+        def _is_justified(line_num):
+            # Justification comment within 3 lines before or after
+            start_line = max(0, line_num - 4)
+            end_line = min(len(lines), line_num + 3)
+            return any(
+                '# Mock justified:' in lines[i]
+                or '# External service' in lines[i]
+                or '# Mock external' in lines[i]
+                or '# Infrastructure' in lines[i]
+                for i in range(start_line, end_line)
+            )
+
+        def _warn(line_num, pattern, shown):
+            mock_category = "external service" if pattern in self.external_service_mocks else "infrastructure"
+            self.warnings.append(
+                f"{file_path}:{line_num}: {mock_category.title()} mock lacks justification: {shown}\n"
+                f"  -> Add comment: # Mock justified: <reason>\n"
+                f"  -> Example: # Mock justified: {mock_category.title()} - email service, not business logic\n"
+                f"  -> See docs/testing/TESTING_STANDARDS.md for examples"
+            )
+
         for line_num, line in enumerate(lines, 1):
             for pattern in all_mock_patterns:
-                if re.search(pattern, line, re.IGNORECASE):
-                    # Determine mock category for better error messages
-                    mock_category = "external service" if pattern in self.external_service_mocks else "infrastructure"
-                    
-                    # Check for justification comment within 3 lines before or after
-                    justification_found = False
-                    
-                    start_line = max(0, line_num - 4)
-                    end_line = min(len(lines), line_num + 3)
-                    
-                    for check_line in range(start_line, end_line):
-                        if check_line < len(lines):
-                            comment_line = lines[check_line]
-                            if ('# Mock justified:' in comment_line or
-                                '# External service' in comment_line or
-                                '# Mock external' in comment_line or
-                                '# Infrastructure' in comment_line):
-                                justification_found = True
-                                break
-                    
-                    if not justification_found:
-                        self.warnings.append(
-                            f"{file_path}:{line_num}: {mock_category.title()} mock lacks justification: {line.strip()}\n"
-                            f"  -> Add comment: # Mock justified: <reason>\n"
-                            f"  -> Example: # Mock justified: {mock_category.title()} - email service, not business logic\n"
-                            f"  -> See docs/testing/TESTING_STANDARDS.md for examples"
-                        )
-                        
+                if re.search(pattern, line, re.IGNORECASE) and not _is_justified(line_num):
+                    _warn(line_num, pattern, line.strip())
+
+        # #1587: a manual `frappe.sendmail = mock_send` reassignment has no
+        # `patch(` for the line patterns above to anchor on. Same approach as
+        # #1558 / `_check_all_mocks_blocked`: take the AST-resolved target from
+        # `_reassign_targets` and wrap it as `patch("<target>")` so the SAME
+        # pattern list applies, rather than keeping a second copy of it.
+        for line_num, target in _reassign_targets(content):
+            synthetic_target = f'patch("{target}")'
+            source_line = lines[line_num - 1] if 0 <= line_num - 1 < len(lines) else target
+            for pattern in all_mock_patterns:
+                if re.search(pattern, synthetic_target, re.IGNORECASE) and not _is_justified(line_num):
+                    _warn(line_num, pattern, source_line.strip())
+
         return valid
 
     def _check_enhanced_test_factory_usage(self, file_path: str, content: str) -> bool:
@@ -1374,6 +1490,16 @@ class TestQualityEnforcer:
             print("See docs/testing/TESTING_STANDARDS.md for correct patterns")
 
 
+def _fail_if_unscannable(enforcer) -> None:
+    """Exit non-zero naming every file the scan could not examine (#2815)."""
+    if enforcer.unscannable:
+        sys.exit(
+            "TEST-QUALITY SCAN FAILED: could not examine "
+            f"{len(enforcer.unscannable)} file(s), so the findings would understate the tree:\n  "
+            + "\n  ".join(sorted(enforcer.unscannable))
+        )
+
+
 def main():
     """Main entry point for pre-commit hook"""
     parser = argparse.ArgumentParser(
@@ -1410,6 +1536,7 @@ def main():
     # in the last commit.
     if args.update_baseline:
         enforcer.validate_files(sorted(iter_test_files(str(REPO_ROOT))))
+        _fail_if_unscannable(enforcer)  # writing now would drop that file's entries
         counts = counts_of(enforcer.findings)
         write_baseline(args.baseline, counts)
         print(
@@ -1424,6 +1551,7 @@ def main():
         files_to_check = sorted(iter_test_files(str(REPO_ROOT)))
 
     enforcer.validate_files(files_to_check)
+    _fail_if_unscannable(enforcer)
 
     baseline = load_baseline(args.baseline)
     new = regressions(counts_of(enforcer.findings), baseline)

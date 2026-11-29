@@ -8,6 +8,7 @@ import unittest
 import frappe
 from frappe.utils import today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 
 class TestTerminationSystem(EnhancedTestCase):
@@ -282,17 +283,12 @@ class TestTerminationRequestWorkflow(TestTerminationSystem):
         self.assertEqual(termination.status, "Draft")
 
         # Test submit for approval (method should now exist)
-        try:
-            result = termination.submit_for_approval()
-            # For voluntary termination, should go directly to Approved (no secondary approval required)
-            self.assertEqual(termination.status, "Approved")
-            self.assertIsNotNone(result)
-            self.assertEqual(result["status"], "Approved")
-        except Exception as e:
-            # Log the error but don't fail the test if there are validation issues
-            print(f"submit_for_approval failed: {str(e)}")
-            # At minimum, the method should exist
-            self.assertTrue(hasattr(termination, "submit_for_approval"))
+        result = termination.submit_for_approval()
+        # For voluntary termination, should go directly to Approved (no secondary approval required)
+        self.assertEqual(termination.status, "Approved")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["status"], "Approved")
+
 
     def test_default_field_values(self):
         """Test that default values are properly set when fields are not provided"""
@@ -311,7 +307,7 @@ class TestTerminationRequestWorkflow(TestTerminationSystem):
 
         # Test that defaults were properly set
         self.assertEqual(termination.requested_by, frappe.session.user)
-        self.assertEqual(termination.request_date, today())
+        assert_written_today(self, termination.request_date)
         self.assertEqual(termination.status, "Draft")
 
 

@@ -73,6 +73,7 @@ from verenigingen.events.chapter_events import (
     emit_chapter_membership_changed,
     emit_chapter_settings_changed,
 )
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import handle_api_error, log_error
 from verenigingen.utils.member_utils import get_current_user_member_name
 from verenigingen.utils.security.api_security_framework import (
@@ -80,6 +81,7 @@ from verenigingen.utils.security.api_security_framework import (
     critical_api,
     high_security_api,
     standard_api,
+    utility_api,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -275,15 +277,41 @@ class Chapter(Document):
         # architecture in _emit_chapter_change_events above (2025-11-18), not here.
 
     def on_trash(self):
-        """Remember who sits on the board; ``after_delete`` withdraws their access (#2147).
+        """Refuse while anything references this Chapter (#2745), then remember who sits on the board (#2147).
 
         Frappe removes a parent's child rows without running the child controller, so
         Chapter Board Member's own hooks (#1922/#1953) never fire for a Chapter delete.
         The names must be read here: after the delete the rows are gone.
+
+        ``on_trash`` also runs under ``force=1``, which skips Frappe's own link checks and
+        leaves dangling references: a Volunteer Assignment history Dynamic Link (the Volunteer
+        can no longer be saved) or a Member Chapter Membership History Link (the Member can no
+        longer be saved, #2773). So Frappe's two checks run here unconditionally; no history is
+        completed, unlinked or cleared. A merge rename repoints the links first, so it passes.
         """
+        from frappe.model.delete_doc import check_if_doc_is_dynamically_linked, check_if_doc_is_linked
+
+        check_if_doc_is_linked(self)
+        self._forget_cached_dynamic_link_doctypes_3116()
+        check_if_doc_is_dynamically_linked(self)
         self.flags.board_volunteers_2147 = list(
             dict.fromkeys(row.volunteer for row in self.get("board_members") or [] if row.volunteer)
         )
+
+    def _forget_cached_dynamic_link_doctypes_3116(self):
+        """Make the dynamic-link check see the database, not a Redis entry up to 12h old (#3116).
+
+        Frappe caches which doctypes each Dynamic Link field names, and evicts that only when a
+        VALIDATED save writes a new doctype. The volunteer history is written through
+        ``update_child_table`` (no validation), so after any earlier link check that found no
+        Chapter reference the entry omits "Chapter" and the check below misses a real one.
+        Frappe's own eviction drops an entry only when it lacks this doctype, i.e. exactly the
+        stale case, and resets the per-request map.
+        """
+        from frappe.model.dynamic_links import get_dynamic_links, invalidate_distinct_link_doctypes
+
+        for df in get_dynamic_links():
+            invalidate_distinct_link_doctypes(df.parent, df.options, self.doctype)
 
     def after_delete(self):
         """Withdraw the board role and profile of everyone who sat on this chapter's board (#2147).
@@ -305,6 +333,26 @@ class Chapter(Document):
             if not frappe.db.exists("Volunteer", volunteer):
                 continue  # deleted first: no member, no user, nothing left to withdraw from
             _withdraw_access_without_chapter(volunteer)
+
+    def before_rename(self, old_name, new_name, merge=False):
+        """Refuse a merge-rename while any board seat is held (#2789).
+
+        A merge repoints the links and then deletes this chapter, which withdraws the
+        holders' board access (#2147) but leaves their Volunteer Assignment history Active at
+        the target chapter, where they hold no seat. Maintainer ruling 2026-11-25: staff end
+        or transfer the seats first. Runs before any link is repointed; a plain rename is
+        unaffected.
+        """
+        if not merge:
+            return
+        held = [row for row in self.get("board_members") or [] if row.is_active]
+        if held:
+            frappe.throw(
+                _(
+                    "Cannot merge chapter {0}: {1} board seat(s) are still held. End or transfer them first."
+                ).format(old_name, len(held)),
+                title=_("Board seats held"),
+            )
 
     def after_rename(self, old_name, new_name, merge=False):
         """Handle department renaming when chapter is renamed.
@@ -1189,7 +1237,7 @@ def get_chapters_by_postal_code(postal_code: str):
     return get_chapter_matching_service().get_chapters_by_postal_code(postal_code)
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist()
 @standard_api(operation_type=OperationType.MEMBER_DATA)
 def suggest_chapters_for_member(member: str, postal_code: str = None, state: str = None, city: str = None):
     """Suggest appropriate chapters for a member based on location data.
@@ -1264,7 +1312,12 @@ def join_chapter(member_name: str, chapter_name: str, introduction: str = None, 
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+# #2456: LOW tier (any authenticated user), not HIGH: a plain "Verenigingen Member" never clears HIGH
+# (profile-only). self_service_api is NOT used because its own-member gate would also refuse staff
+# acting for a member (maintainer ruling, #1101). Authorisation is in the body instead: the caller
+# must be the member (Member.user) or hold a Roles.ADMIN_ROLES role; everyone else gets the same
+# {"success": False} for an unknown and a forbidden id.
+@utility_api(operation_type=OperationType.MEMBER_DATA)
 def leave_chapter(member_name: str, chapter_name: str, leave_reason: str = None):
     """Web method for a member to leave a chapter via portal"""
     # Use centralized chapter membership manager for consistency
@@ -1275,6 +1328,7 @@ def leave_chapter(member_name: str, chapter_name: str, leave_reason: str = None)
         chapter_name=chapter_name,
         leave_reason=leave_reason,
         user_email=frappe.session.user,
+        staff_on_behalf=bool(Roles.ADMIN_ROLES & set(frappe.get_roles())),
     )
 
     return {

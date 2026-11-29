@@ -22,6 +22,7 @@ from frappe.utils import getdate
 
 from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, find_matching_invoice
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -203,6 +204,45 @@ class MolliePaymentOrchestrator:
         return self.bt_creator.find_mollie_bank_transaction(
             payment_id, fields=["name", "docstatus", "party", "date"], config=self._get_bank_account_config()
         )
+
+    def _bank_transaction_is_submitted(self, payment_id: str, bt_name: str) -> bool:
+        """False only while ``bt_name`` is still a DRAFT after a scoped resubmit attempt (#822).
+
+        A draft Bank Transaction is an unfinished import (an earlier caller lacked submit
+        permission, #383), not a processed payment. Resolve it through the creator, scoped to the
+        Mollie bank account and company like the lookup, so the draft is submitted by a caller who
+        may, and reported honestly by one who may not.
+        """
+        if frappe.db.get_value("Bank Transaction", bt_name, "docstatus") != 0:
+            return True
+        config = self._get_bank_account_config()
+        self.bt_creator._resolve_existing_bank_transaction(
+            payment_id, config["bank_account"], config["company"]
+        )
+        return frappe.db.get_value("Bank Transaction", bt_name, "docstatus") != 0
+
+    def _stop_at_draft_bank_transaction(self, result: "PaymentProcessingResult") -> "PaymentProcessingResult":
+        """Stop BEFORE any Payment Entry exists while the Bank Transaction is still a draft (#822).
+
+        A Payment Entry linked to a draft makes get_processing_status() read the pair as complete,
+        so a later retry by a caller who may submit would answer already_processed and the draft
+        would stay a draft for good. Stopping here leaves nothing to hide it.
+        """
+        result.status = "error"
+        result.error = (
+            f"Bank Transaction {result.bank_transaction} is still a draft (submit refused or failed)"
+        )
+        return result
+
+    def _draft_bank_transaction_blocks(self, payment_id: str, status, result) -> bool:
+        """True (result set to error) when this payment's Bank Transaction is still a draft (#822)."""
+        if not status.has_bank_transaction:
+            return False
+        result.bank_transaction = status.bank_transaction
+        if self._bank_transaction_is_submitted(payment_id, status.bank_transaction):
+            return False
+        self._stop_at_draft_bank_transaction(result)
+        return True
 
     def clear_bank_config_cache(self) -> None:
         """Reset the cached Mollie bank-account configuration (#867).
@@ -433,6 +473,11 @@ class MolliePaymentOrchestrator:
 
             result.member = member_name
 
+            # A draft Bank Transaction stops the run BEFORE anything is written (#822): an invoice
+            # created first would be created again on every refused retry.
+            if self._draft_bank_transaction_blocks(payment_id, status, result):
+                return result
+
             # Extract payment data
             from verenigingen.verenigingen_payments.utils.payment_data_extractor import (
                 get_payment_data_extractor,
@@ -515,6 +560,10 @@ class MolliePaymentOrchestrator:
 
             self._determine_final_status(result)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             result.status = "error"
             result.error = str(e)
@@ -831,6 +880,10 @@ class MolliePaymentOrchestrator:
             fiscal_year = ensure_fiscal_year_exists(payment_date, company)
             if fiscal_year:
                 result.actions_taken.append(f"Ensured Fiscal Year: {fiscal_year}")
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as fy_error:
             result.actions_taken.append(f"Cannot create invoice: missing fiscal year for {payment_date}")
             frappe.log_error(
@@ -892,8 +945,14 @@ class MolliePaymentOrchestrator:
             existing = self._live_mollie_bank_transaction(payment_id)
             existing_bt = existing.name if existing else None
             if existing_bt:
-                result.status = "already_processed"
                 result.bank_transaction = existing_bt
+                if not self._bank_transaction_is_submitted(payment_id, existing_bt):
+                    result.status = "error"
+                    result.error = (
+                        f"Bank Transaction {existing_bt} is still a draft (submit refused or failed)"
+                    )
+                    return result
+                result.status = "already_processed"
                 result.skipped_reason = "Bank Transaction already exists"
                 return result
 
@@ -959,6 +1018,10 @@ class MolliePaymentOrchestrator:
                 result.status = "error"
                 result.error = "Failed to create Bank Transaction"
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             result.status = "error"
             result.error = str(e)
@@ -1050,6 +1113,11 @@ class MolliePaymentOrchestrator:
                 result.skipped_reason = "Payment Entry was cancelled by staff; not booked again"
                 return result
 
+            # Before the orphan invoice exists: status.sales_invoice is empty until a Payment Entry
+            # exists, so an invoice made before this stop would be made again on every refused retry.
+            if self._draft_bank_transaction_blocks(payment_id, status, result):
+                return result
+
             result.actions_taken.append("WARNING: Processing as ORPHANED payment - no member match found")
 
             # Get or create orphaned payments customer
@@ -1128,6 +1196,10 @@ class MolliePaymentOrchestrator:
                 "REMINDER: This payment requires manual review to identify the member"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             result.status = "error"
             result.error = str(e)
@@ -1171,6 +1243,10 @@ class MolliePaymentOrchestrator:
             frappe.logger().info(f"Created orphan customer: {customer.name}")
             return customer.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Orphan Customer Creation Error",
@@ -1189,6 +1265,7 @@ class MolliePaymentOrchestrator:
         """Create a Sales Invoice for an orphaned payment."""
         try:
             from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
+            from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
 
             settings = frappe.get_single("Verenigingen Settings")
             company = settings.company or frappe.defaults.get_global_default("company")
@@ -1213,6 +1290,9 @@ class MolliePaymentOrchestrator:
             # currency, e.g. an INR system default against a EUR company) -- the
             # mismatch otherwise fails Sales Invoice validation.
             invoice.currency = frappe.get_cached_value("Company", company, "default_currency")
+            # #2810: pin a price list in that currency, else the site default (possibly
+            # another currency) triggers a live rate fetch a webhook user is refused.
+            invoice.selling_price_list = get_selling_price_list_for_currency(invoice.currency, customer)
             invoice.posting_date = payment_date
             invoice.due_date = payment_date
             invoice.is_membership_invoice = 1
@@ -1268,6 +1348,10 @@ class MolliePaymentOrchestrator:
 
             return invoice.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Orphan Invoice Creation Error",
@@ -1346,6 +1430,10 @@ class MolliePaymentOrchestrator:
 
             return payment_entry.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Orphan PE Creation Error",
@@ -1386,8 +1474,14 @@ class MolliePaymentOrchestrator:
             existing = self._live_mollie_bank_transaction(payment_id)
             existing_bt = existing.name if existing else None
             if existing_bt:
-                result.status = "already_processed"
                 result.bank_transaction = existing_bt
+                if not self._bank_transaction_is_submitted(payment_id, existing_bt):
+                    result.status = "error"
+                    result.error = (
+                        f"Bank Transaction {existing_bt} is still a draft (submit refused or failed)"
+                    )
+                    return result
+                result.status = "already_processed"
                 result.skipped_reason = "Bank Transaction already exists"
                 return result
 
@@ -1441,6 +1535,10 @@ class MolliePaymentOrchestrator:
                 result.status = "error"
                 result.error = "Failed to create Bank Transaction"
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             result.status = "error"
             result.error = str(e)
@@ -1528,6 +1626,10 @@ class MolliePaymentOrchestrator:
                     return existing_customer
                 raise  # Re-raise if we still can't find it
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013: a 1213/1205 has already discarded (1213) or half-applied (1205) the unit of work;
+            # reporting it as a normal result lets the caller carry on and count work that is gone.
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Mollie Customer Creation Error",

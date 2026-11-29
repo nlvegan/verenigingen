@@ -3,8 +3,9 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
+from frappe.exceptions import QueryDeadlockError
 from frappe.model.document import Document
-from frappe.utils import add_months, add_to_date, flt, getdate, nowdate, today
+from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
@@ -15,6 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.constant_time import safe_compare_digest
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
 
@@ -599,7 +601,7 @@ class Membership(Document):
                 frappe.throw(_("Grace period expiry date cannot be in the past"))
 
     def set_status(self):
-        """Set the status based on dates, payment amount, and cancellation"""
+        """Set the status based on docstatus, dates and cancellation"""
         if self.docstatus == 0:
             self.status = "Draft"
         elif self.docstatus == 2:
@@ -607,10 +609,6 @@ class Membership(Document):
         elif self.cancellation_date and DateRangeValidator.is_date_today_or_past(self.cancellation_date):
             # Membership is cancelled
             self.status = "Cancelled"
-        elif hasattr(self, "unpaid_amount") and self.unpaid_amount and flt(self.unpaid_amount) > 0:
-            # Has unpaid invoices - membership inactive
-            # Note: This field may not exist in all installations
-            self.status = "Inactive"
         elif self.renewal_date and DateRangeValidator.is_date_in_past(self.renewal_date):
             # Past renewal date - membership expired
             self.status = "Expired"
@@ -765,8 +763,14 @@ class Membership(Document):
                 f"Updated current_membership_plan for member {self.member} to {self.name}"
                 + (f" and current_dues_schedule to {dues_schedule_name}" if dues_schedule_name else "")
             )
+        except QueryDeadlockError:
+            # Same reasoning as update_member_duration below (#3203): 1213 rolled everything back.
+            raise
         except Exception as e:
-            frappe.logger().error(f"Failed to update member fields for {self.member}: {str(e)}")
+            frappe.log_error(
+                title="Membership current plan update failed",
+                message=f"Failed to update member fields for {self.member}: {str(e)}",
+            )
             # Don't fail the membership submission if this update fails
 
     def update_member_duration(self):
@@ -788,8 +792,16 @@ class Membership(Document):
                 member_doc.save()
                 duration = result.data.get("duration") if result.data else None
                 frappe.logger().info(f"Updated membership duration for {self.member}: {duration}")
+        except QueryDeadlockError:
+            # 1213 rolled the whole transaction back: submitting on top of that commits a
+            # half-empty unit of work (#3203, rule from #2700). 1205 is deliberately left to the
+            # handler below until the maintainer rules on it.
+            raise
         except Exception as e:
-            frappe.logger().error(f"Failed to update membership duration for {self.member}: {str(e)}")
+            frappe.log_error(
+                title="Membership duration update failed",
+                message=f"Failed to update membership duration for {self.member}: {str(e)}",
+            )
             # Don't fail the membership submission if this update fails
 
 
@@ -1049,7 +1061,7 @@ def verify_signature(data, signature, secret_key=None):
     # Create signature
     computed_signature = hmac.new(secret_key, data, hashlib.sha256).hexdigest()
     # Compare signatures (using constant-time comparison to prevent timing attacks)
-    return hmac.compare_digest(computed_signature, signature)
+    return safe_compare_digest(computed_signature, signature)
 
 
 @frappe.whitelist()
