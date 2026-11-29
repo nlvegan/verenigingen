@@ -248,6 +248,10 @@ class MemberManager(BaseManager):
             # Create audit comment - don't fail member addition if this fails
             try:
                 self.create_comment("Info", _("Added member {0} to chapter").format(member_doc.full_name))
+            except NON_RESUMABLE_DB_ERRORS:
+                # Best-effort only for ordinary errors: a 1213/1205 means the roster write above
+                # is lost or half-applied, and reporting success would hide it (#2652).
+                raise
             except Exception as e:
                 # Log but don't fail - broken pipe errors during bulk imports shouldn't prevent member addition
                 frappe.logger().warning(f"Failed to create audit comment for member {member_id}: {str(e)}")
@@ -788,6 +792,7 @@ class MemberManager(BaseManager):
             # No need to clear a specific primary_chapter field
 
             # Save chapter
+            # Security: acting_as_member is True only when the caller was already proved to be this member (#2166); see the docstring.
             self.chapter_doc.save(ignore_permissions=acting_as_member)
 
             # Update membership history tracking
@@ -962,6 +967,8 @@ class MemberManager(BaseManager):
                     else:
                         errors.append(f"Failed to add {member_id}: {result.get('message', 'Unknown error')}")
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
                     errors.append(
                         f"Error processing member {member_data.get('member_id', 'unknown')}: {str(e)}"
@@ -990,6 +997,8 @@ class MemberManager(BaseManager):
                 "added_members": added_members,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             self.log_action(
                 "Critical error in bulk member addition",
@@ -1065,13 +1074,16 @@ class MemberManager(BaseManager):
         try:
             for member in enabled_members:
                 # Check if this is the member's primary chapter (first/most recent)
+                member_name = member.member
                 member_chapters = frappe.get_all(
                     "Chapter Member",
-                    filters={"member": member.member, "enabled": 1},
-                    fields=["parent"],
-                    order_by="chapter_join_date desc",
-                    limit=1,
+                    filters={"member": member_name, "enabled": 1},
+                    fields=["parent", "chapter_join_date"],
                 )
+                # Latest join date, the applied chapter on a tie (#2966).
+                from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+                member_chapters = order_chapters_primary_first(member_name, member_chapters)
                 if member_chapters and member_chapters[0].parent == self.chapter_name:
                     primary_members += 1
         except Exception:
