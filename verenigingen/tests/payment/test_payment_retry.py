@@ -37,6 +37,7 @@ from frappe.utils import add_days, getdate, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.verenigingen_payments.utils import payment_retry as retry
 from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
 
@@ -466,8 +467,14 @@ class TestEscalation(RetryBase):
                 self.assertFalse(result["scheduled"])
                 self.assertEqual(rec.status, "Escalated")
                 self.assertIsNotNone(rec.escalated_on)
-                email_service.send_templated_email.assert_called_once()
-                kwargs = email_service.send_templated_email.call_args.kwargs
+                # Exhaustion also mails the member their final notice (#3103); this
+                # test is about the staff alert, so select that call by template.
+                staff_calls = [
+                    c for c in email_service.send_templated_email.call_args_list
+                    if c.kwargs["template_name"] == "payment_notification"
+                ]
+                self.assertEqual(len(staff_calls), 1)
+                kwargs = staff_calls[0].kwargs
                 self.assertEqual(kwargs["reference_name"], member.name)
                 # The audit-trail comment lands on the retry record instead.
                 comments = frappe.get_all(
@@ -610,7 +617,7 @@ class TestExecutePaymentRetry(RetryBase):
 
         rec.reload()
         self.assertEqual(rec.status, "Retried")
-        self.assertEqual(getdate(rec.last_retry_date), getdate(today()))
+        assert_written_today(self, rec.last_retry_date)
 
         # A Direct Debit Batch carrying this invoice + selected mandate was created
         # and submitted; the mandate fields were sourced from the full mandate doc.
