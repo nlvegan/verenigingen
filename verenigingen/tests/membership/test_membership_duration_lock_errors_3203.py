@@ -155,6 +155,7 @@ class TestMembershipDurationLockErrors3203(VereningingenTestCase):
         self.addCleanup(frappe.flags.pop, "_fault_member_3203", None)
         self.expectErrorLog(DUPLICATE_MARKER)
         snapshots = {}
+        duration_before = frappe.db.get_value("Member", self.member.name, "cumulative_membership_duration")
         logged_before = self._error_log_count("Membership duration update timed out")
         with _fault_after_member_write_3203("update_member_duration", 1205, snapshots):
             membership.submit()
@@ -170,6 +171,15 @@ class TestMembershipDurationLockErrors3203(VereningingenTestCase):
             snapshots["before"],
             "the partly-applied Member save survived the 1205",
         )
+        member_row = frappe.db.get_value(
+            "Member",
+            self.member.name,
+            ["cumulative_membership_duration", "current_membership_plan"],
+            as_dict=True,
+        )
+        self.assertEqual(member_row.cumulative_membership_duration, duration_before)
+        # Written earlier in the same submit, before the savepoint: the rollback must not undo it.
+        self.assertEqual(member_row.current_membership_plan, membership.name)
         self.assertGreater(self._error_log_count("Membership duration update timed out"), logged_before)
 
     @staticmethod
@@ -210,9 +220,16 @@ class TestMembershipDurationLockErrors3203(VereningingenTestCase):
     def test_1205_inside_service_member_save_rolls_back_the_partial_write(self):
         """Fault: as above, injected after Member.save()'s first real ``UPDATE tabMember``."""
         member_doc = frappe.get_doc("Member", self.member.name)
+        row_before = frappe.db.get_value(
+            "Member",
+            self.member.name,
+            ["cumulative_membership_duration", "current_membership_plan"],
+            as_dict=True,
+        )
         frappe.flags._fault_member_3203 = self.member.name
         self.addCleanup(frappe.flags.pop, "_fault_member_3203", None)
         self.expectErrorLog(DUPLICATE_MARKER)
+        logged_before = self._error_log_count("Member Duration Service: lock wait timeout")
         snapshots = {}
         with _fault_after_member_write_3203("update_duration", 1205, snapshots):
             result = MemberDurationService().update_duration(member_doc)
@@ -220,3 +237,11 @@ class TestMembershipDurationLockErrors3203(VereningingenTestCase):
         self.assertNotEqual(snapshots["at_fault"], snapshots["before"], "control: no partial write seen")
         self.assertFalse(result["success"])
         self.assertEqual(frappe.db.get_value("Member", self.member.name, "modified"), snapshots["before"])
+        row_after = frappe.db.get_value(
+            "Member",
+            self.member.name,
+            ["cumulative_membership_duration", "current_membership_plan"],
+            as_dict=True,
+        )
+        self.assertEqual(row_after, row_before)
+        self.assertGreater(self._error_log_count("Member Duration Service: lock wait timeout"), logged_before)

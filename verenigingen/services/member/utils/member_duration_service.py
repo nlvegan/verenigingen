@@ -144,6 +144,10 @@ class MemberDurationService(StatelessService):
 
         Returns:
             dict: Result with success status and calculated values
+
+        Note:
+            After a failure, ``member_doc`` is stale: its ``modified`` was bumped by the save
+            that was rolled back, so the caller must ``reload()`` it before saving it again.
         """
         # Same ruling as Membership.update_member_duration (#3203): a 1205 must not propagate, but
         # it can leave the Member save half-applied, so the update runs inside a savepoint.
