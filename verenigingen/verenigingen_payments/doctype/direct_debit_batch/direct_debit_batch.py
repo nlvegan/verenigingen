@@ -71,7 +71,6 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
     FileManagementUtilities,
-    InvoiceManagementUtilities,
     SEPAXMLValidator,
 )
 
@@ -439,6 +438,12 @@ class DirectDebitBatch(Document):
         self.entry_count = totals["entry_count"]
         self.total_amount = totals["total_amount"]
 
+    def before_update_after_submit(self):
+        """#3074: a Rolled Back batch stays Rolled Back. `status` is allow_on_submit, so a plain
+        save (e.g. frappe.client.set_value) would otherwise reopen it for processing."""
+        if self.status != "Rolled Back":
+            batch_processing_service.refuse_if_rolled_back(self.name, _("reopened"))
+
     def before_submit(self):
         """Reject submitting a batch scheduled to collect on a date in the past.
 
@@ -582,8 +587,14 @@ class DirectDebitBatch(Document):
         meant to reflect (no single db_set() line is "the" edit; the log
         accumulates across the document's whole post-submit lifecycle).
         """
+        # Outside the try: a refusal is not a processing error, so it must not
+        # append to the in-memory batch_log or write the batch-error Error Log row.
+        self._refuse_if_fully_collected()
+
         # This would typically involve sending the SEPA file to the bank
         try:
+            batch_processing_service.refuse_if_rolled_back(self.name, _("submitted again"))
+
             if not self.sepa_file_generated:
                 frappe.throw(_("SEPA file must be generated before processing"))
 
@@ -617,15 +628,23 @@ class DirectDebitBatch(Document):
             frappe.log_error(f"Error processing batch {self.name}: {str(e)}", "SEPA Direct Debit Batch Error")
             frappe.throw(error_msg)
 
-    def update_invoice_status(self, invoice_index, status, result_code=None, result_message=None):
-        """Update status of a specific invoice in the batch"""
-        try:
-            InvoiceManagementUtilities.update_batch_invoice_status(
-                self.invoices, invoice_index, status, result_code, result_message
+    def _refuse_if_fully_collected(self):
+        """#2799: resetting to Submitted would downgrade a batch with nothing left to collect.
+
+        A Processed batch, or one whose rows are all Successful (the state an earlier
+        downgrade left behind), has nothing to retry. Partially Processed and Failed
+        batches have rows that are not Successful, so they pass: for them this reset
+        is the route back to "Mark as Processed", which skips the Successful rows
+        (#2573) and retries only the rest.
+        """
+        rows = self.get("invoices") or []
+        all_collected = bool(rows) and all(row.status == "Successful" for row in rows)
+        if self.status == "Processed" or all_collected:
+            frappe.throw(
+                _(
+                    "Batch {0} is already collected (every invoice is Successful); nothing is left to process"
+                ).format(self.name)
             )
-            self.save()
-        except IndexError:
-            frappe.throw(_("Invalid invoice index"))
 
     def mark_invoices_as_paid(self):
         """Mark all invoices in the batch as paid"""
@@ -695,6 +714,9 @@ def process_batch(batch_name: str):
 
         if batch.docstatus != 1:
             frappe.throw(_("Batch must be submitted before processing"))
+
+        # Before generate_sepa_xml(), which would otherwise rebuild the file of a dead batch
+        batch_processing_service.refuse_if_rolled_back(batch.name, _("processed"))
 
         if not batch.sepa_file_generated:
             batch.generate_sepa_xml()

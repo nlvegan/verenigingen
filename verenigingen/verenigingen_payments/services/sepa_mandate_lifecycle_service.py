@@ -226,6 +226,12 @@ class SEPAMandateLifecycleService:
         """
         Set mandate status based on validity dates and current date.
 
+        Date-derived status changes (e.g. expiry -> Expired) are EXEMPT from the
+        transition map (maintainer ruling 2026-11-24, #3179): the map is enforced
+        only on the status a user or caller requests (see
+        ``SEPAMandate.validate_status_transition``); what this method derives from
+        the dates always applies.
+
         Args:
             mandate_doc: SEPA Mandate document
 
@@ -239,9 +245,10 @@ class SEPAMandateLifecycleService:
             if not mandate_doc.sign_date and not mandate_doc.expiry_date:
                 return mandate_doc.status or "Draft"
 
-            # Check if mandate is not yet valid (sign date in future)
+            # A future sign date keeps the mandate where it is (Draft by default).
+            # Pending is not a SEPA Mandate status option (ruling 2026-11-24).
             if mandate_doc.sign_date and getdate(mandate_doc.sign_date) > current_date:
-                return "Pending"
+                return mandate_doc.status or "Draft"
 
             # Check if mandate has expired
             if mandate_doc.expiry_date and getdate(mandate_doc.expiry_date) < current_date:
@@ -253,7 +260,7 @@ class SEPAMandateLifecycleService:
                 return "Active"
 
             # For terminal states, don't change them
-            if mandate_doc.status in ["Cancelled", "Rejected", "Expired"]:
+            if mandate_doc.status in ["Cancelled", "Expired"]:
                 return mandate_doc.status
 
             # For other statuses (Draft, Suspended, etc.), preserve them
@@ -366,15 +373,16 @@ class SEPAMandateLifecycleService:
                 return cancellation_result
 
             # Set cancellation fields
-            old_status = mandate_doc.status
             mandate_doc.status = "Cancelled"
             mandate_doc.is_active = 0
-            mandate_doc.cancellation_date = today()
+            mandate_doc.cancelled_date = today()
             if reason:
                 mandate_doc.cancellation_reason = reason
 
             # Handle member integration
-            self._update_member_mandate_status(mandate_doc, "Cancelled")
+            sync_failed = self._record_member_sync_errors(
+                cancellation_result, self._update_member_mandate_status(mandate_doc, "Cancelled")
+            )
 
             # Send notifications if configured
             try:
@@ -383,7 +391,7 @@ class SEPAMandateLifecycleService:
                 )
 
                 notification_manager = SEPAMandateNotificationManager()
-                notification_manager.send_mandate_status_notification(mandate_doc, old_status, "Cancelled")
+                notification_manager.send_mandate_cancelled_notification(mandate_doc, reason)
                 cancellation_result["notifications_sent"].append("status_change")
             except NON_RESUMABLE_DB_ERRORS:
                 # 1213 rolled the transaction back, 1205 left it half-applied: report-and-continue
@@ -392,7 +400,8 @@ class SEPAMandateLifecycleService:
             except Exception as e:
                 cancellation_result["warnings"].append(f"Failed to send notification: {str(e)}")
 
-            cancellation_result["warnings"].append(_("Mandate cancelled successfully"))
+            if not sync_failed:
+                cancellation_result["warnings"].append(_("Mandate cancelled successfully"))
             return cancellation_result
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -420,12 +429,12 @@ class SEPAMandateLifecycleService:
         """
         # Define valid status transitions
         valid_transitions = {
-            "Draft": ["Pending", "Active", "Cancelled"],
-            "Pending": ["Active", "Cancelled", "Rejected"],
-            "Active": ["Cancelled", "Expired"],
+            "Draft": ["Active", "Cancelled"],
+            "Active": ["Suspended", "Cancelled", "Expired"],
+            # Maintainer ruling 2026-11-24 (#3138): Draft cannot be suspended
+            "Suspended": ["Active", "Cancelled"],
             "Cancelled": [],  # Terminal state
             "Expired": ["Cancelled"],  # Can only be cancelled after expiration
-            "Rejected": ["Draft", "Cancelled"],  # Can be revised or cancelled
         }
 
         allowed_statuses = valid_transitions.get(old_status, [])
@@ -449,7 +458,10 @@ class SEPAMandateLifecycleService:
                 return
 
             # Update member integration
-            self._update_member_mandate_status(mandate_doc, "Active")
+            if self._record_member_sync_errors(
+                result, self._update_member_mandate_status(mandate_doc, "Active")
+            ):
+                return
 
             result["warnings"].append(_("Mandate activated successfully"))
 
@@ -465,11 +477,14 @@ class SEPAMandateLifecycleService:
         """Handle mandate cancellation workflow"""
         try:
             # Set cancellation date if not already set
-            if not mandate_doc.cancellation_date:
-                mandate_doc.cancellation_date = today()
+            if not mandate_doc.cancelled_date:
+                mandate_doc.cancelled_date = today()
 
             # Update member integration
-            self._update_member_mandate_status(mandate_doc, "Cancelled")
+            if self._record_member_sync_errors(
+                result, self._update_member_mandate_status(mandate_doc, "Cancelled")
+            ):
+                return
 
             result["warnings"].append(_("Mandate cancelled successfully"))
 
@@ -485,7 +500,10 @@ class SEPAMandateLifecycleService:
         """Handle mandate expiration workflow"""
         try:
             # Update member integration
-            self._update_member_mandate_status(mandate_doc, "Expired")
+            if self._record_member_sync_errors(
+                result, self._update_member_mandate_status(mandate_doc, "Expired")
+            ):
+                return
 
             result["warnings"].append(_("Mandate expired"))
 
@@ -497,7 +515,14 @@ class SEPAMandateLifecycleService:
             result["errors"].append(f"Expiration error: {str(e)}")
             result["success"] = False
 
-    def _update_member_mandate_status(self, mandate_doc, status: str) -> None:
+    def _record_member_sync_errors(self, result: Dict, errors: list) -> bool:
+        """Copy a failed member sync into a handler's result; True when there was one."""
+        if errors:
+            result["errors"].extend(errors)
+            result["success"] = False
+        return bool(errors)
+
+    def _update_member_mandate_status(self, mandate_doc, status: str) -> list:
         """
         Update mandate status in member's mandate table and invalidate caches.
 
@@ -507,12 +532,18 @@ class SEPAMandateLifecycleService:
         Args:
             mandate_doc: SEPA Mandate document
             status: New status to set
+
+        Returns:
+            The errors of a failed sync (empty list on success). A failure is both written
+            to the Error Log and returned, so the handlers can report it instead of claiming
+            success (#3101). `frappe.logger()` output is not readable in CI/production.
         """
         metrics = get_mandate_metrics_collector()
+        errors = []
 
         try:
             if not mandate_doc.member:
-                return
+                return errors
 
             # Use the integration service for actual member updates
             from verenigingen.verenigingen_payments.services.sepa_mandate_member_integration_service import (
@@ -522,16 +553,17 @@ class SEPAMandateLifecycleService:
             result = sepa_mandate_member_integration_service.update_member_mandate_relationship(mandate_doc)
 
             if not result["success"]:
-                for error in result.get("errors", []):
+                errors = list(result.get("errors") or ["Member mandate update failed"])
+                for error in errors:
                     metrics.record_error("member_mandate_update", error, mandate_doc.mandate_id)
-                frappe.logger().warning(
-                    f"Member mandate update had errors for {mandate_doc.name}: {result['errors']}"
-                )
+                self._log_member_sync_failure(mandate_doc, status, errors)
+                return errors
 
             # Log the status change
             frappe.logger().info(
                 f"Mandate {mandate_doc.name} status changed to {status} for member {mandate_doc.member}"
             )
+            return errors
 
         except NON_RESUMABLE_DB_ERRORS:
             # 1213 rolled the transaction back, 1205 left it half-applied: report-and-continue
@@ -539,9 +571,18 @@ class SEPAMandateLifecycleService:
             raise
         except Exception as e:
             metrics.record_error("member_mandate_update", str(e), mandate_doc.mandate_id)
-            frappe.log_error(
-                title="SEPA Mandate Lifecycle", message=f"Error updating member mandate status: {str(e)}"
-            )
+            errors = [str(e)]
+            self._log_member_sync_failure(mandate_doc, status, errors)
+            return errors
+
+    def _log_member_sync_failure(self, mandate_doc, status: str, errors: list) -> None:
+        frappe.log_error(
+            title="SEPA Mandate Lifecycle",
+            message=(
+                f"Member mandate link sync to {status} failed for {mandate_doc.name} "
+                f"(member {mandate_doc.member}): {errors}"
+            ),
+        )
 
     def handle_mandate_creation(self, mandate_doc) -> Dict[str, any]:
         """
@@ -566,6 +607,7 @@ class SEPAMandateLifecycleService:
             )
             if not member_result["success"]:
                 event_result["errors"].extend(member_result["errors"])
+                event_result["success"] = False
 
             # Send notifications if mandate is active
             if mandate_doc.status == "Active":
@@ -658,7 +700,11 @@ class SEPAMandateLifecycleService:
                 )
                 if not member_result["success"]:
                     event_result["errors"].extend(member_result["errors"])
+                    event_result["success"] = False
 
+            # The integration runs in the transition and again here, so one failure can
+            # arrive twice; report it once.
+            event_result["errors"] = list(dict.fromkeys(event_result["errors"]))
             return event_result
 
         except NON_RESUMABLE_DB_ERRORS:

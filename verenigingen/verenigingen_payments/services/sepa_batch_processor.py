@@ -16,6 +16,7 @@ from frappe.utils import add_days, cstr, flt, getdate, today
 
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.batch_performance_optimizer import (
     get_batch_performance_optimizer,
 )
@@ -664,14 +665,20 @@ class SEPABatchProcessor:
                     failed_count += 1
 
             # Update batch status
+            # #3074: a return file is bank information, so the rows and schedules above are still
+            # recorded, but it must not overwrite the Rolled Back status (read from the DB: the
+            # rollback writes it with set_value, so `batch` may predate it).
             if failed_count > 0:
-                batch.status = "Partially Failed"
+                rolled_back = frappe.db.get_value("Direct Debit Batch", batch_name, "status") == "Rolled Back"
+                if not rolled_back:
+                    batch.status = "Partially Failed"
                 batch.add_to_batch_log(f"Processed {failed_count} returned payments")
                 # batch_log is not allow_on_submit (status is), so both are persisted with
                 # db_set rather than batch.save() (#1230, #1235). A Draft batch therefore no
                 # longer re-runs validate() (the totals recalculation) here, intentionally:
                 # a return file only applies to a collected, i.e. submitted, batch.
-                batch.db_set("status", batch.status, update_modified=False)
+                if not rolled_back:
+                    batch.db_set("status", batch.status, update_modified=False)
                 batch.db_set("batch_log", batch.batch_log, update_modified=False)
 
             return failed_count
@@ -795,10 +802,13 @@ class SEPABatchProcessor:
                 schedule_updated = True
 
             except Exception:
-                # Rollback schedule changes on any error
-                frappe.db.rollback_savepoint("handle_failed_payment")
+                # Rollback schedule changes on any error (#3094: frappe.db has no
+                # rollback_savepoint, and the AttributeError replaced the real error)
+                rollback_to_savepoint("handle_failed_payment")
                 raise
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception:
             frappe.log_error(
                 title="Failed Payment Handler Error",

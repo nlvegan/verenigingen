@@ -30,6 +30,23 @@ class BatchProcessingService:
         self.config_service = sepa_config_service
         self.validation_service = batch_validation_service
 
+    def refuse_if_rolled_back(self, batch_name: str, action: str) -> None:
+        """Refuse any re-processing of a Rolled Back batch (#3074, maintainer ruling).
+
+        A rollback cancels the batch's Payment Entries and mandate usage, and leaves its rows
+        Pending. Collecting them again from THIS batch would book new Payment Entries and skew
+        FRST/RCUR sequencing; re-collection happens only through a NEW batch. The PERSISTED
+        status is read (not the in-memory one), because every writer of "Rolled Back" uses
+        db.set_value and the caller's doc may predate it.
+        """
+        if frappe.db.get_value("Direct Debit Batch", batch_name, "status") == "Rolled Back":
+            frappe.throw(
+                _(
+                    "Batch {0} was rolled back and cannot be {1}. Collect these invoices again "
+                    "by creating a new batch."
+                ).format(batch_name, action)
+            )
+
     def mark_batch_invoices_as_paid(self, batch_doc) -> int:
         """
         Mark all invoices in the batch as paid and create payment entries.
@@ -47,14 +64,15 @@ class BatchProcessingService:
         if batch_doc.docstatus != 1:
             frappe.throw(_("Batch must be submitted before marking invoices as paid"))
 
+        self.refuse_if_rolled_back(batch_doc.name, _("marked as processed"))
+
         # #1242: a submitted batch is not proof a SEPA file was ever sent to a
         # bank -- on_submit() defers generation (leaving sepa_file_generated=0)
         # when the submitter cannot clear the CRITICAL security level
         # generate_sepa_xml() requires (#1231's Staff-submit path). Marking such
         # a batch's invoices "paid" would record a collection that never
         # happened, so require the file explicitly rather than inferring it
-        # from docstatus/status -- mirroring the same guard already present in
-        # process_batch_submission() a few lines below.
+        # from docstatus/status.
         if not batch_doc.sepa_file_generated:
             frappe.throw(_("SEPA file must be generated before marking invoices as paid"))
 
@@ -162,43 +180,6 @@ class BatchProcessingService:
             "Direct Debit Batch Invoice", {"parent": batch_doc.name, "status": "Successful"}
         )
         self._update_batch_status_after_processing(batch_doc, collected)
-
-    def process_batch_submission(self, batch_doc) -> bool:
-        """
-        Process the batch submission - placeholder for bank integration.
-
-        Args:
-            batch_doc: Direct Debit Batch document
-
-        Returns:
-            True if submission successful
-
-        Raises:
-            frappe.ValidationError: If SEPA file not generated or other errors
-        """
-        try:
-            if not batch_doc.sepa_file_generated:
-                frappe.throw(_("SEPA file must be generated before processing"))
-
-            # Set status to submitted
-            batch_doc.status = "Submitted"
-            BatchLoggingUtilities.add_to_document_batch_log(batch_doc, _("Batch submitted for processing"))
-            batch_doc.save()
-
-            # Here you would add code to communicate with your bank's API
-            # For now, this is a placeholder
-
-            frappe.logger().info(f"Batch {batch_doc.name} submitted for processing")
-            return True
-
-        except Exception as e:
-            error_msg = _("Error processing batch: {0}").format(str(e))
-            BatchLoggingUtilities.add_to_document_batch_log(batch_doc, error_msg)
-            frappe.log_error(
-                title="SEPA Direct Debit Batch Error",
-                message=f"Error processing batch {batch_doc.name}: {str(e)}",
-            )
-            raise frappe.ValidationError(error_msg)
 
     def calculate_batch_totals_optimized(self, batch_doc) -> None:
         """

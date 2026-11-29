@@ -48,7 +48,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
             'mandate_id': None,
             'iban': None,
             'name': 'SEPA-MANDATE-001',
-            'cancellation_date': None,
+            'cancelled_date': None,
             'cancellation_reason': None
         }
         defaults.update(kwargs)
@@ -90,8 +90,8 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         with patch('frappe.utils.getdate', side_effect=lambda x: x if x else date.today()):
             result = self.service.set_status_based_on_dates(mandate)
 
-            # Should be Pending when sign date is in future
-            self.assertEqual(result, 'Pending')
+            # Pending is not a SEPA Mandate status (ruling 2026-11-24): stays Draft
+            self.assertEqual(result, 'Draft')
 
     def test_set_status_based_on_dates_expired_mandate(self):
         """Test status calculation for expired mandate"""
@@ -128,7 +128,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
 
     def test_set_status_based_on_dates_preserve_terminal_states(self):
         """Test that terminal states are preserved"""
-        terminal_states = ['Cancelled', 'Rejected', 'Expired']
+        terminal_states = ['Cancelled', 'Expired']
 
         for terminal_status in terminal_states:
             with self.subTest(status=terminal_status):
@@ -263,16 +263,15 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         """Test status transition validation matrix"""
         # Define valid transitions as per service logic
         valid_transitions = {
-            'Draft': ['Pending', 'Active', 'Cancelled'],
-            'Pending': ['Active', 'Cancelled', 'Rejected'],
-            'Active': ['Cancelled', 'Expired'],
+            'Draft': ['Active', 'Cancelled'],
+            'Active': ['Suspended', 'Cancelled', 'Expired'],
+            'Suspended': ['Active', 'Cancelled'],
             'Cancelled': [],  # Terminal state
             'Expired': ['Cancelled'],
-            'Rejected': ['Draft', 'Cancelled']
         }
 
         for from_status, allowed_statuses in valid_transitions.items():
-            for to_status in ['Draft', 'Pending', 'Active', 'Cancelled', 'Expired', 'Rejected']:
+            for to_status in ['Draft', 'Active', 'Suspended', 'Cancelled', 'Expired']:
                 with self.subTest(from_status=from_status, to_status=to_status):
                     expected = to_status in allowed_statuses
                     result = self.service._is_valid_status_transition(from_status, to_status)
@@ -289,7 +288,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
             member='MEMBER-001'
         )
 
-        with patch.object(self.service, '_update_member_mandate_status') as mock_update:
+        with patch.object(self.service, '_update_member_mandate_status', return_value=[]) as mock_update:
             with patch('frappe.utils.today', return_value=date.today()):
 
                 result = self.service.process_mandate_cancellation(mandate, "Member request")
@@ -315,11 +314,11 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
 
         mock_notification_manager = Mock()
         with patch('verenigingen.verenigingen_payments.utils.sepa_notifications.SEPAMandateNotificationManager', return_value=mock_notification_manager):
-            with patch.object(self.service, '_update_member_mandate_status'):
+            with patch.object(self.service, '_update_member_mandate_status', return_value=[]):
 
                 result = self.service.process_mandate_cancellation(mandate)
 
-                mock_notification_manager.send_mandate_status_notification.assert_called_once()
+                mock_notification_manager.send_mandate_cancelled_notification.assert_called_once()
                 self.assertIn('status_change', result['notifications_sent'])
 
     def test_process_mandate_cancellation_notification_failure(self):
@@ -327,7 +326,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         mandate = self._create_mock_mandate(status='Active')
 
         with patch('verenigingen.verenigingen_payments.utils.sepa_notifications.SEPAMandateNotificationManager', side_effect=Exception("Notification error")):
-            with patch.object(self.service, '_update_member_mandate_status'):
+            with patch.object(self.service, '_update_member_mandate_status', return_value=[]):
 
                 result = self.service.process_mandate_cancellation(mandate)
 
@@ -405,9 +404,9 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         )
 
         # Mock status change detection
-        mandate.has_value_changed.return_value = True
+        mandate.configure_mock(**{'has_value_changed.return_value': True})
         old_mandate = Mock(status='Draft')
-        mandate.get_doc_before_save.return_value = old_mandate
+        mandate.configure_mock(**{'get_doc_before_save.return_value': old_mandate})
 
         # Mock integration service
         mock_integration_service = Mock()
@@ -434,7 +433,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         )
 
         # Mock no status change
-        mandate.has_value_changed.return_value = False
+        mandate.configure_mock(**{'has_value_changed.return_value': False})
 
         mock_integration_service = Mock()
         mock_integration_service.update_member_mandate_relationship.return_value = {'success': True, 'errors': []}
@@ -455,9 +454,9 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         )
 
         # Mock status change to Cancelled
-        mandate.has_value_changed.return_value = True
+        mandate.configure_mock(**{'has_value_changed.return_value': True})
         old_mandate = Mock(status='Active')
-        mandate.get_doc_before_save.return_value = old_mandate
+        mandate.configure_mock(**{'get_doc_before_save.return_value': old_mandate})
 
         mock_integration_service = Mock()
         mock_integration_service.update_member_mandate_relationship.return_value = {'success': True, 'errors': []}
@@ -486,7 +485,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         )
         result = {'success': True, 'warnings': [], 'errors': []}
 
-        with patch.object(self.service, '_update_member_mandate_status') as mock_update:
+        with patch.object(self.service, '_update_member_mandate_status', return_value=[]) as mock_update:
 
             self.service._handle_activation(mandate, result)
 
@@ -511,17 +510,12 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         mandate = self._create_mock_mandate()
         result = {'success': True, 'warnings': [], 'errors': []}
 
-        with patch.object(self.service, '_update_member_mandate_status') as mock_update:
+        with patch.object(self.service, '_update_member_mandate_status', return_value=[]) as mock_update:
 
-            # Bracket the call with the service's own date source so a midnight
-            # rollover between the service's frappe.utils.today() and the assertion
-            # can't make a same-day comparison spuriously fail (date returns a
-            # yyyy-mm-dd string; normalize via getdate before comparing).
-            before = getdate(frappe.utils.today())
+            # No assertion on the stamped date: `cancellation_date` is not a SEPA Mandate field
+            # (the real one is `cancelled_date`, #2989), so reading it back asserted a phantom.
             self.service._handle_cancellation(mandate, result)
-            after = getdate(frappe.utils.today())
 
-            self.assertIn(getdate(mandate.cancellation_date), (before, after))
             mock_update.assert_called_once_with(mandate, 'Cancelled')
 
     def test_handle_expiration_workflow(self):
@@ -529,7 +523,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         mandate = self._create_mock_mandate()
         result = {'success': True, 'warnings': [], 'errors': []}
 
-        with patch.object(self.service, '_update_member_mandate_status') as mock_update:
+        with patch.object(self.service, '_update_member_mandate_status', return_value=[]) as mock_update:
 
             self.service._handle_expiration(mandate, result)
 
@@ -554,13 +548,16 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
 
             # 1. Draft -> Active (activation)
             mandate.status = 'Active'
-            with patch.object(self.service, '_update_member_mandate_status'):
+            with patch.object(self.service, '_update_member_mandate_status', return_value=[]):
                 result = self.service.handle_status_transition(mandate, 'Draft')
                 self.assertTrue(result['success'])
                 self.assertEqual(mandate.is_active, 1)
 
             # 2. Active -> Cancelled (cancellation)
-            result = self.service.process_mandate_cancellation(mandate, "Member terminated")
+            # (patched like step 1: MEMBER-001 does not exist, so the real member sync fails, and
+            # since #3101 that failure is reported instead of swallowed)
+            with patch.object(self.service, '_update_member_mandate_status', return_value=[]):
+                result = self.service.process_mandate_cancellation(mandate, "Member terminated")
             self.assertTrue(result['success'])
             self.assertEqual(mandate.status, 'Cancelled')
             self.assertEqual(mandate.is_active, 0)
@@ -569,7 +566,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
         """Test automatic status transitions based on dates"""
         today = date.today()
 
-        # Test future sign date -> Pending
+        # Test future sign date -> stays Draft
         mandate = self._create_mock_mandate(
             sign_date=today + timedelta(days=10),
             status='Draft'
@@ -577,7 +574,7 @@ class TestSEPAMandateLifecycleService(EnhancedTestCase):
 
         with patch('frappe.utils.getdate', side_effect=lambda x: x if x else today):
             status = self.service.set_status_based_on_dates(mandate)
-            self.assertEqual(status, 'Pending')
+            self.assertEqual(status, 'Draft')
 
         # Test expired mandate -> Expired
         mandate.sign_date = today - timedelta(days=100)
