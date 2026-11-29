@@ -20,6 +20,9 @@ PE_FAILURE_ALERT_THRESHOLD = 3
 ATTEMPT_LOG_TITLE = "Payment Plan Payment Webhook"
 ALERT_LOG_TITLE = "Payment Plan Payment Repeated Failure"
 MISMATCH_LOG_TITLE = "Payment Plan Payment Amount Mismatch"
+DOUBLE_PAYMENT_LOG_TITLE = "Payment Plan Payment Double Payment"
+# One row per refused gateway payment id once its finance alert reached someone (#3076 F1).
+REFUSED_ALERT_LOG_TITLE = "Payment Plan Payment Refused Payment Alert"
 ALERT_NOTIFICATION_KEY = "payment_alert_failure"
 
 
@@ -90,18 +93,21 @@ def finalize_payment_plan_installment(
             "status",
         )
         if installment_status == "Paid":
-            frappe.log_error(
-                title="Payment Plan Payment Double Payment",
-                message=f"Duplicate payment-plan installment payment: intent {intent_name} for installment "
+            double_message = (
+                f"Duplicate payment-plan installment payment: intent {intent_name} for installment "
                 f"{row.installment_number} of {row.payment_plan}, which is already Paid. A real "
-                f"payment ({payment_reference}) was taken -> MANUAL REFUND REVIEW NEEDED.",
+                f"payment ({payment_reference}) was taken -> MANUAL REFUND REVIEW NEEDED."
             )
+            frappe.log_error(title=DOUBLE_PAYMENT_LOG_TITLE, message=double_message)
             frappe.db.set_value(
                 "Payment Plan Payment",
                 intent_name,
                 {"status": "Paid", "paid": 1, "payment_id": row.payment_id or payment_reference},
             )
             frappe.db.commit()
+            _alert_refused_payment(
+                intent_name, payment_reference, "Double payment: refund needed", double_message
+            )
             return {"status": "skipped", "message": "installment already paid"}
 
         if paid_amount is not AMOUNT_NOT_CHECKED and (
@@ -161,13 +167,14 @@ def _cents(amount):
 def _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount):
     """Do not book; flag a real payment of the wrong sum for manual review (#3076)."""
     reported = "no amount" if paid_amount is None else f"EUR {flt(paid_amount):.2f}"
-    frappe.log_error(
-        title=MISMATCH_LOG_TITLE,
-        message=f"Gateway payment {_payment_id_display(payment_reference)} for intent {intent_name} "
+    mismatch_message = (
+        f"Gateway payment {_payment_id_display(payment_reference)} for intent {intent_name} "
         f"(installment {row.installment_number} of {row.payment_plan}) reported {reported}, but the "
-        f"installment is EUR {flt(row.amount):.2f}. NOT BOOKED -> MANUAL REVIEW NEEDED.",
+        f"installment is EUR {flt(row.amount):.2f}. NOT BOOKED -> MANUAL REVIEW NEEDED."
     )
+    frappe.log_error(title=MISMATCH_LOG_TITLE, message=mismatch_message)
     frappe.db.commit()  # release the row lock; the Error Log row is non-transactional anyway
+    _alert_refused_payment(intent_name, payment_reference, "Amount mismatch: not booked", mismatch_message)
     return {"status": "refused", "message": "paid amount does not match the installment"}
 
 
@@ -237,7 +244,69 @@ def _alert_after_repeated_failure(intent_name, payment_reference, cause):
         )
 
 
+def _alert_refused_payment(intent_name, payment_reference, headline, cause):
+    """#3076 F1: a paid gateway payment was REFUSED (amount mismatch, or a second payment for an
+    installment already Paid): money was collected and nothing is booked, so tell finance staff,
+    once per gateway payment id, through the same channel as `_alert_after_repeated_failure`.
+
+    Pay.nl redelivers a paid exchange it did not get a clean answer for, and a mismatch is
+    refused again on every delivery, so a marker Error Log row (non-transactional, same device as
+    #1330) records that the alert reached someone; later deliveries stay silent. Delivery is
+    retried while nobody has been reached. Never raises: the refusal itself already happened.
+    """
+    try:
+        delivered_rows = _error_log_lines(REFUSED_ALERT_LOG_TITLE, payment_reference, from_end=2)
+        if any(r.error.splitlines()[-1] == "Mail delivered: yes" for r in delivered_rows):
+            return
+        delivered = _send_staff_alert(
+            subject=f"URGENT: payment {_payment_id_display(payment_reference)} was collected but NOT booked ({headline})",
+            body=(
+                "<p>Gateway payment <strong>{payment}</strong> (payment plan intent {intent}) was "
+                "collected from the member but refused by the finalizer: {headline}. No Payment Entry "
+                "was created for it.</p><p><strong>Detail:</strong></p><pre>{cause}</pre>"
+                "<p>Check the payment at the gateway, then book it by hand or refund the member.</p>"
+            ),
+            fields={
+                "payment": _payment_id_display(payment_reference),
+                "intent": intent_name,
+                "headline": headline,
+                "cause": cause,
+            },
+            scope="refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1],
+        )
+        frappe.log_error(
+            title=REFUSED_ALERT_LOG_TITLE,
+            message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): {headline}\n"
+            f"{_payment_id_line(payment_reference)}\nMail delivered: {'yes' if delivered else 'no'}",
+        )
+        frappe.db.commit()
+    except Exception as alert_error:
+        frappe.log_error(
+            title=f"{REFUSED_ALERT_LOG_TITLE} Failed",
+            message=f"Payment {_payment_id_display(payment_reference)}: the alert could not be sent ({alert_error}). Cause: {cause}",
+        )
+
+
 def _send_failure_alert(intent_name, payment_reference, cause):
+    return _send_staff_alert(
+        subject=f"URGENT: payment {_payment_id_display(payment_reference)} is paid but its installment could not be booked",
+        body=(
+            "<p>Gateway payment <strong>{payment}</strong> (payment plan intent "
+            "{intent}) has failed to book " + str(PE_FAILURE_ALERT_THRESHOLD) + " times. The member "
+            "has paid; the installment is still Pending and no Payment Entry exists.</p>"
+            "<p><strong>Cause:</strong></p><pre>{cause}</pre>"
+            "<p>The gateway keeps retrying until it gives up. Fix the cause (for example the company's "
+            "default accounts) or book the payment by hand.</p>"
+        ),
+        fields={"payment": _payment_id_display(payment_reference), "intent": intent_name, "cause": cause},
+        # per payment: one payment's alert must not silence another's
+        scope=_payment_id_line(payment_reference).rsplit(" ", 1)[-1],
+    )
+
+
+def _send_staff_alert(subject, body, fields, scope):
+    """Mail the ALERT_NOTIFICATION_KEY recipients (finance staff). `body` is a template whose
+    `{name}` slots are filled with the HTML-escaped `fields`. True once the mail was queued."""
     from frappe.utils import escape_html
 
     from verenigingen.services.communication.email_service import get_email_service
@@ -249,18 +318,9 @@ def _send_failure_alert(intent_name, payment_reference, cause):
         return False
     result = get_email_service().send_simple_email(
         recipients=recipients,
-        subject=f"URGENT: payment {_payment_id_display(payment_reference)} is paid but its installment could not be booked",
-        message=(
-            f"<p>Gateway payment <strong>{escape_html(_payment_id_display(payment_reference))}</strong> (payment plan intent "
-            f"{escape_html(intent_name)}) has failed to book {PE_FAILURE_ALERT_THRESHOLD} times. The member "
-            f"has paid; the installment is still Pending and no Payment Entry exists.</p>"
-            f"<p><strong>Cause:</strong></p><pre>{escape_html(cause)}</pre>"
-            f"<p>The gateway keeps retrying until it gives up. Fix the cause (for example the company's "
-            f"default accounts) or book the payment by hand.</p>"
-        ),
+        subject=subject,
+        message=body.format(**{k: escape_html(str(v)) for k, v in fields.items()}),
         notification_key=ALERT_NOTIFICATION_KEY,
-        cooldown_scope=_payment_id_line(payment_reference).rsplit(" ", 1)[
-            -1
-        ],  # per payment: one payment's alert must not silence another's
+        cooldown_scope=scope,
     )
     return bool(result.success and not result.skip_reason)
