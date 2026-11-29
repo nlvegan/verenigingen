@@ -81,11 +81,15 @@ class TestRemainingDedupeRaceSites3186(VereningingenTestCase):
 
     def _apply(self, amendment):
         amendment.status = "Applied"
-        # Mock justified (#3210): the controller's "RQ Job" pre-check lists every job on the shared
-        # Redis and itself raises InvalidJobOperation when an unrelated worker's job vanishes
-        # mid-listing (seen ~2 in 25 runs). That is not what is under test; no job of this
-        # amendment is queued, which is what the stub says.
-        with patch("frappe.core.doctype.rq_job.rq_job.RQJob.get_list", return_value=[]):
+        # Mock justified: the controller's "already queued?" pre-check (is_job_enqueued, #3210) is
+        # not what is under test; no job of this amendment is queued, which is what the stub says.
+        # It must be stubbed, not left real: it reads the job through the same get_job that
+        # _race_get_job fakes, so a real pre-check would consume one of the raced attempts.
+        with patch(
+            "verenigingen.verenigingen.doctype.contribution_amendment_request."
+            "contribution_amendment_request.is_job_enqueued",
+            return_value=False,
+        ):
             amendment.save()
         return frappe.db.get_value("Contribution Amendment Request", amendment.name, "mollie_sync_status")
 
