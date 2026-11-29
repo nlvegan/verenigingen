@@ -21,6 +21,7 @@ from unittest import mock
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.tests.utils.force_delete import delete_role_and_grants
 
 MODULE = "scripts.maintenance.rename_roles_with_prefix"
 OLD = "Zz1098 Role Old"
@@ -44,7 +45,7 @@ class TestRollbackRoleRenameMappings1098(VereningingenTestCase):
     def _wipe_1098_roles(self):
         for name in (OLD, NEW, BYSTANDER, SPARE):
             if frappe.db.exists("Role", name):
-                frappe.delete_doc("Role", name, force=True, ignore_permissions=True)
+                delete_role_and_grants(name)
 
     def _assert_rollback_refused_1098(self, mappings):
         with self.assertRaises(frappe.ValidationError):
