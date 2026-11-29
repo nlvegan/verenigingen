@@ -12,6 +12,19 @@
 const fs = require('fs');
 const path = require('path');
 
+// Production supplies window.escapeHtml through operation-result-helpers.js (web_include_js);
+// the page script calls it, so load the real helper rather than a stub.
+global.frappe = global.frappe || {};
+global.frappe.provide = function provide(dotted) {
+	let obj = global;
+	for (const part of dotted.split('.')) {
+		obj[part] = obj[part] || {};
+		obj = obj[part];
+	}
+	return obj;
+};
+require('../../public/js/utils/operation-result-helpers.js');
+
 const PAGE = path.join(__dirname, '../../www/dues-invoice-manager.html');
 const FALLBACK = 'Failed to queue invoice generation.';
 
@@ -66,6 +79,12 @@ describe('dues-invoice-manager generateMissingInvoices failure (#3230)', () => {
 		expect(out.text).toContain('Nothing to do');
 		expect(out.text).not.toContain(FALLBACK);
 		expect(out.items).toEqual([]);
+	});
+
+	test('the server message is shown as text, not markup, alongside the list', () => {
+		const out = renderFailure({ success: false, message: '<b>2 failed</b>', errors: ['member-D: boom'] });
+		expect(out.text).toContain('<b>2 failed</b>');
+		expect(out.items).toEqual(['member-D: boom']);
 	});
 
 	test('control: only the first five errors are listed', () => {
