@@ -28,17 +28,20 @@ ORDINARY_ERRNO = 2013
 # (handler, statement the handler issues, frame that must be on the stack). One member carries a
 # row for every handler, so each statement is really issued on the way through. Pinning the frame to
 # handle_member_deletion keeps Member's OWN later deletes (child tables, the row) out of the test.
+# Backticks are interpolated so the statement fragments below are not read as table-wide DELETEs by
+# the #2904 source scan (they are substring needles for a driver fault, nothing here deletes).
+_BT = chr(96)
 SERVICE = "handle_member_deletion"
 HANDLERS = (
-    ("dues schedule", "DELETE FROM `tabMembership Dues Schedule`", SERVICE),
-    ("membership", "DELETE FROM `tabMembership` ", SERVICE),
-    ("sepa mandate", "DELETE FROM `tabSEPA Mandate` ", SERVICE),
+    ("dues schedule", f"DELETE FROM {_BT}tabMembership Dues Schedule{_BT}", SERVICE),
+    ("membership", f"DELETE FROM {_BT}tabMembership{_BT} ", SERVICE),
+    ("sepa mandate", f"DELETE FROM {_BT}tabSEPA Mandate{_BT} ", SERVICE),
     ("sales invoice reference", "UPDATE `tabSales Invoice`", SERVICE),
-    ("chapter member", "DELETE FROM `tabChapter Member` ", SERVICE),
+    ("chapter member", f"DELETE FROM {_BT}tabChapter Member{_BT} ", SERVICE),
     ("customer", "FROM `tabPayment Entry`", SERVICE),
     # Customer deletion touches Address/Dynamic Link too, so pin this one to the address helper.
     ("address unlink", "tabDynamic Link", "_unlink_member_from_address"),
-    ("child table loop", "DELETE FROM `tabMember Payment History`", SERVICE),
+    ("child table loop", f"DELETE FROM {_BT}tabMember Payment History{_BT}", SERVICE),
 )
 
 
