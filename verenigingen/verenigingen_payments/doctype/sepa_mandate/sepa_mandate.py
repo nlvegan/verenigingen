@@ -33,10 +33,16 @@ from verenigingen.verenigingen_payments.utils.sepa_mandate_service import (
 
 
 class SEPAMandate(Document):
+    def before_validate(self):
+        # Start of every save cycle: errors recorded by an earlier save of this in-memory doc
+        # must not be reported as belonging to this one (#2992).
+        self.flags.lifecycle_errors = []
+
     def validate(self):
         enforce_consent_provenance(self)
         self.set_scheme_default()
         self.auto_generate_mandate_id()
+        self.validate_status_transition()
         self.enforce_terminal_status()
         self.validate_dates()
         self.validate_iban()
@@ -45,11 +51,34 @@ class SEPAMandate(Document):
 
         # Also synchronize status and is_active flag during validation
         self.sync_status_is_active()
+        self.stamp_cancelled_date()
 
         # Run last: relies on the normalized IBAN (set by validate_iban) and the
         # final status (set by set_status_based_on_dates / sync_status_is_active).
         self.validate_active_mandate_has_a_purpose()
         self.validate_single_active_mandate_per_purpose()
+
+    def validate_status_transition(self):
+        """Refuse a status change the lifecycle transition map does not allow (#3179).
+
+        Runs BEFORE ``set_status_based_on_dates`` so it judges the status the caller
+        asked for, not one the date rules derive later: otherwise an unrelated save of
+        a date-expired mandate would be blocked by the system's own derivation.
+        A new document is not a transition. ``db_set`` / ``frappe.db.set_value``
+        bypass validate and are not covered.
+        """
+        if self.is_new():
+            return
+        previous_status = frappe.db.get_value("SEPA Mandate", self.name, "status")
+        if not previous_status or previous_status == self.status:
+            return
+        if not sepa_mandate_lifecycle_service._is_valid_status_transition(previous_status, self.status):
+            frappe.throw(
+                _("Invalid SEPA Mandate status transition from {0} to {1}").format(
+                    previous_status, self.status
+                ),
+                title=_("Invalid Status Transition"),
+            )
 
     def enforce_terminal_status(self):
         """Prevent reactivating a mandate that is in a terminal state.
@@ -255,7 +284,12 @@ class SEPAMandate(Document):
         sepa_mandate_lifecycle_service.sync_status_and_active_flag(self)
 
     def set_status_based_on_dates(self):
-        """Set status based on dates using lifecycle service"""
+        """Set status based on dates using lifecycle service.
+
+        Date-derived changes are exempt from the transition map (#3179 ruling
+        2026-11-24); only the caller-requested status is checked, in
+        ``validate_status_transition``.
+        """
         self.status = sepa_mandate_lifecycle_service.set_status_based_on_dates(self)
 
     def set_value(self, fieldname, value):
@@ -290,6 +324,19 @@ class SEPAMandate(Document):
             # For other fields, just use the parent class implementation
             super().set_value(fieldname, value)
         return self
+
+    def stamp_cancelled_date(self):
+        """Record cancelled_date when this save moves the mandate into Cancelled (#2997).
+
+        The lifecycle service only stamps it in on_update, after the row is written, so a bare
+        status save left it NULL. Runs on the final status; a caller-set date is kept, and a row
+        that was already Cancelled is not re-stamped by a later unrelated save.
+        """
+        if self.status != "Cancelled" or self.cancelled_date:
+            return
+        if not self.is_new() and frappe.db.get_value("SEPA Mandate", self.name, "status") == "Cancelled":
+            return
+        self.cancelled_date = today()
 
     def validate_dates(self):
         """Validate mandate dates using validation service"""
@@ -343,6 +390,7 @@ class SEPAMandate(Document):
     def after_insert(self):
         """Handle mandate creation using lifecycle service"""
         result = sepa_mandate_lifecycle_service.handle_mandate_creation(self)
+        self._record_lifecycle_errors(result)
 
         if not result["success"]:
             for error in result["errors"]:
@@ -359,6 +407,7 @@ class SEPAMandate(Document):
     def on_update(self):
         """Handle mandate update using lifecycle service"""
         result = sepa_mandate_lifecycle_service.handle_mandate_update(self)
+        self._record_lifecycle_errors(result)
 
         if not result["success"]:
             for error in result["errors"]:
@@ -373,6 +422,19 @@ class SEPAMandate(Document):
         # Invalidate cache for this member to ensure fresh data on next lookup
         if self.member:
             invalidate_mandate_cache_for_member(self.member)
+
+    def _record_lifecycle_errors(self, result):
+        """Keep the lifecycle hooks' errors on the doc so the caller of insert()/save() can see them.
+
+        The hooks only msgprint a failed member-integration step (#2992); without this the
+        caller (SEPAMandateManager.create_mandate) reports a clean success. Errors can arrive
+        from both after_insert and on_update, so they accumulate, de-duplicated.
+        """
+        errors = [e for e in result.get("errors") or [] if e]
+        if errors:
+            recorded = list(self.flags.get("lifecycle_errors") or [])
+            # insert() fires after_insert AND on_update, which report the same failure.
+            self.flags.lifecycle_errors = recorded + [e for e in dict.fromkeys(errors) if e not in recorded]
 
     def update_member_sepa_mandates_table(self):
         """Update the member's SEPA mandates child table using member integration service"""
