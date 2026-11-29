@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import frappe
 
+from verenigingen.e_boekhouden.utils.party_extractor import EBoekhoudenPartyExtractor
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
@@ -42,7 +43,10 @@ class TestPartyResolverNameMatch3189(EnhancedTestCase):
     def _resolve(self, party_type, name, relation_id):
         details = {"id": relation_id, "name": name, "type": "B"}
         with patch.object(EBoekhoudenPartyResolver, "fetch_relation_details", return_value=details):
-            return EBoekhoudenPartyResolver()._resolve_party(party_type, relation_id)
+            resolver = EBoekhoudenPartyResolver()
+            if party_type == "Customer":
+                return resolver.resolve_customer(relation_id)
+            return resolver.resolve_supplier(relation_id)
 
     def _code(self, party_type, name):
         return frappe.db.get_value(party_type, name, "eboekhouden_relation_code")
@@ -92,6 +96,7 @@ class TestPartyResolverNameMatch3189(EnhancedTestCase):
         first = self._make("Customer", name)
         second = self._make("Customer", name)
         rid = f"{next(_SEQ)}7775"
+        self.expectErrorLog("ambiguous Customer name match")
         before = self._count("Customer", self.tag)
         self.assertFalse(self._resolve("Customer", name, rid))
         self.assertEqual(self._count("Customer", self.tag), before)
@@ -116,3 +121,49 @@ class TestPartyResolverNameMatch3189(EnhancedTestCase):
         existing = self._make("Customer", name, code=rid)
         self.assertEqual(self._resolve("Customer", name, rid), existing)
         self.assertEqual(self._count("Customer", self.tag), 1)
+
+    def test_exact_name_wins_over_a_case_variant_instead_of_refusing(self):
+        name = f"{self.tag} Acme BV"
+        exact = self._make("Customer", name)
+        variant = self._make("Customer", name.upper())
+        rid = f"{next(_SEQ)}7778"
+        self.assertEqual(self._resolve("Customer", name, rid), exact)
+        self.assertEqual(self._code("Customer", exact), rid)
+        self.assertFalse(self._code("Customer", variant))
+
+    def test_coded_exact_match_is_not_bypassed_by_an_uncoded_case_variant(self):
+        name = f"{self.tag} Acme BV"
+        coded = self._make("Customer", name, code=f"{next(_SEQ)}9003")
+        variant = self._make("Customer", name.upper())
+        rid = f"{next(_SEQ)}7779"
+        result = self._resolve("Customer", name, rid)
+        self.assertNotIn(result, (coded, variant))
+        self.assertIn(f"({rid})", result)
+        self.assertFalse(self._code("Customer", variant), "uncoded variant must stay untouched")
+
+    def test_synthetic_fallback_name_is_not_matched(self):
+        rid = f"{next(_SEQ)}7780"
+        synthetic = f"E-Boekhouden Relation {rid}"
+        existing = self._make("Customer", synthetic)
+        # no usable name fields -> _extract_party_name_and_type invents the synthetic name
+        with patch.object(EBoekhoudenPartyResolver, "fetch_relation_details", return_value={"id": rid}):
+            result = EBoekhoudenPartyResolver()._resolve_party("Customer", rid)
+        self.assertNotEqual(result, existing)
+        self.assertFalse(self._code("Customer", existing))
+
+    def test_journal_entry_resolution_does_not_fall_back_to_the_name_chain_when_refused(self):
+        name = f"{self.tag} Twin Cust BV"
+        first = self._make("Customer", name)
+        second = self._make("Customer", name)
+        rid = f"{next(_SEQ)}7781"
+        self.expectErrorLog("ambiguous Customer name match")
+        account = frappe.db.get_value("Account", {"account_type": "Receivable", "is_group": 0}, "name")
+        self.assertTrue(account, "fixture: a Receivable account is required")
+        details = {"id": rid, "name": name, "type": "B"}
+        with patch.object(EBoekhoudenPartyResolver, "fetch_relation_details", return_value=details):
+            result = EBoekhoudenPartyExtractor("_Test Company").resolve_party_for_journal_entry(
+                {"relation_id": rid, "party_name": name}, account
+            )
+        self.assertIsNone(result)
+        self.assertFalse(self._code("Customer", first))
+        self.assertFalse(self._code("Customer", second))

@@ -35,8 +35,17 @@ PARTY_CONFIG = {
     },
 }
 
-# Sentinel: the name matched several uncoded parties (#3189); distinct from "nothing matched"
-_AMBIGUOUS_PARTY = object()
+# Names _extract_party_name_and_type invents when the API gave no real name (#3189)
+_SYNTHETIC_NAME_SUFFIXES = ("(eBoekhouden Import)", "(eBoekhouden)")
+_SYNTHETIC_PREFIX = "E-Boekhouden Relation"
+
+
+class AmbiguousPartyMatch(Exception):
+    """The relation's name matches several uncoded parties (#3189): refused, nothing created.
+
+    Distinct from "no party found" so a caller that has fallbacks (the extractor's name chain)
+    can stop instead of picking one of the twins arbitrarily.
+    """
 
 
 class EBoekhoudenPartyResolver:
@@ -46,21 +55,30 @@ class EBoekhoudenPartyResolver:
         self.settings = frappe.get_single("E-Boekhouden Settings")
         self.enrichment_queue = []
 
-    def resolve_customer(self, relation_id, debug_info=None):
+    def resolve_customer(self, relation_id, debug_info=None, raise_on_ambiguous=False):
         """
         Resolve relation ID to proper customer using E-Boekhouden as Single Source of Truth.
 
         ALWAYS fetches fresh API data and updates existing customers if better data is available.
         """
-        return self._resolve_party("Customer", relation_id, debug_info)
+        return self._resolve_party_or_none("Customer", relation_id, debug_info, raise_on_ambiguous)
 
-    def resolve_supplier(self, relation_id, debug_info=None):
+    def resolve_supplier(self, relation_id, debug_info=None, raise_on_ambiguous=False):
         """
         Resolve relation ID to proper supplier using E-Boekhouden as Single Source of Truth.
 
         ALWAYS fetches fresh API data and updates existing suppliers if better data is available.
         """
-        return self._resolve_party("Supplier", relation_id, debug_info)
+        return self._resolve_party_or_none("Supplier", relation_id, debug_info, raise_on_ambiguous)
+
+    def _resolve_party_or_none(self, party_type, relation_id, debug_info, raise_on_ambiguous):
+        """An ambiguous name match is None ("no party") unless the caller asked to see it."""
+        try:
+            return self._resolve_party(party_type, relation_id, debug_info)
+        except AmbiguousPartyMatch:
+            if raise_on_ambiguous:
+                raise
+            return None
 
     def _resolve_party(self, party_type: str, relation_id, debug_info=None):
         """
@@ -125,8 +143,6 @@ class EBoekhoudenPartyResolver:
         # Step 3b (#3189): adopt an existing party with the same name before creating a twin
         if relation_details:
             adopted = self._adopt_party_by_name(party_type, relation_id, relation_details, debug_info)
-            if adopted is _AMBIGUOUS_PARTY:
-                return None  # callers read a falsy party as "unassigned"
             if adopted:
                 return adopted
 
@@ -150,30 +166,35 @@ class EBoekhoudenPartyResolver:
         relation code belong to a different relation and are never adopted (the caller then
         creates the relation under the ``(id)`` suffix, as before).
 
-        Returns the adopted party name, ``_AMBIGUOUS_PARTY`` when several uncoded parties
-        match (nothing is created), or None when there is nothing to adopt.
+        The exact tier decides: if it holds only coded parties the case-insensitive tier is NOT
+        consulted (a same-name coded party is a distinct relation), so the caller creates the
+        ``(id)`` twin. Only a name taken from the API ``name`` field is matched; synthetic
+        fallback names are not.
+
+        Returns the adopted party name, or None when there is nothing to adopt. Raises
+        ``AmbiguousPartyMatch`` when several uncoded parties match (nothing is created).
         """
         config = PARTY_CONFIG[party_type]
         doctype = config["doctype"]
         name_field = config["name_field"]
         party_name, _entity_type = self._extract_party_name_and_type(relation_details, party_type, debug_info)
         wanted = party_name.strip()
-        if not wanted:
-            return None
+        if not wanted or wanted.endswith(_SYNTHETIC_NAME_SUFFIXES) or wanted.startswith(_SYNTHETIC_PREFIX):
+            return None  # description/address/id-derived fallback name, not a real relation name
 
-        candidates = frappe.get_all(
-            doctype,
-            filters=[[name_field, "is", "set"]],
-            fields=["name", name_field, "eboekhouden_relation_code"],
-            limit_page_length=0,
+        # SQL prefilter (ci collation, trimmed); the Python checks below decide exact vs ci
+        candidates = frappe.db.sql(
+            f"SELECT name, `{name_field}` AS party_name, eboekhouden_relation_code AS code "
+            f"FROM `tab{doctype}` WHERE LOWER(TRIM(`{name_field}`)) = LOWER(%s)",
+            wanted,
+            as_dict=True,
         )
-        matches = [c for c in candidates if (c[name_field] or "").strip().lower() == wanted.lower()]
-        exact = [c for c in matches if c[name_field] == wanted]
-        matches = exact or matches
-        uncoded = [c for c in matches if not c.get("eboekhouden_relation_code")]
+        exact = [c for c in candidates if c.party_name == wanted]
+        matches = exact or [c for c in candidates if c.party_name.strip().lower() == wanted.lower()]
+        uncoded = [c for c in matches if not c.code]
 
         if len(uncoded) > 1:
-            names = ", ".join(sorted(c["name"] for c in uncoded))
+            names = ", ".join(sorted(c.name for c in uncoded))
             frappe.log_error(
                 title=f"E-Boekhouden relation {relation_id}: ambiguous {party_type} name match",
                 message=(
@@ -183,11 +204,11 @@ class EBoekhoudenPartyResolver:
                 ),
             )
             debug_info.append(f"Ambiguous {party_type.lower()} name '{wanted}' for relation {relation_id}")
-            return _AMBIGUOUS_PARTY
+            raise AmbiguousPartyMatch(f"{party_type} name '{wanted}' is ambiguous for relation {relation_id}")
         if not uncoded:
             return None
 
-        adopted = uncoded[0]["name"]
+        adopted = uncoded[0].name
         frappe.db.set_value(doctype, adopted, "eboekhouden_relation_code", str(relation_id))
         debug_info.append(f"Adopted existing {party_type.lower()} {adopted} for relation {relation_id}")
         return adopted
