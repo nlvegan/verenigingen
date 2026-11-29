@@ -46,6 +46,12 @@ def _mandate_dict_keysets(source):
             yield node.lineno, set(pairs) | ({"**"} if None in node.keys else set())
 
 
+def _is_lookup(keys):
+    """A bare ``{"doctype": ..., "name": ...}`` names an existing mandate (e.g. a REST
+    ``frappe.client.get`` payload); it is not a fixture that is built, so it needs no sign_date."""
+    return keys == {"doctype", "name"}
+
+
 def _scan_tests_tree():
     found = []
     for root, _dirs, files in os.walk(TESTS_ROOT):
@@ -81,6 +87,15 @@ class TestSepaMandateFixtureKeys(unittest.TestCase):
         self.assertEqual(len(keysets), 2)
         self.assertEqual(sum(STALE_KEY in k for k in keysets), 1)
 
+    def test_control_lookup_dict_is_exempt_but_a_named_fixture_is_not(self):
+        """Control (#1269): only the bare doctype+name lookup shape escapes the missing-key check."""
+        source = (
+            'a = {"doctype": "SEPA Mandate", "name": "M-1"}\n'
+            'b = {"doctype": "SEPA Mandate", "name": "M-1", "iban": "x"}\n'
+        )
+        keysets = [keys for _lineno, keys in _mandate_dict_keysets(source)]
+        self.assertEqual([_is_lookup(k) for k in keysets], [True, False])
+
     def test_scan_finds_mandate_fixtures(self):
         """Control: the real scan sees SEPA Mandate dict literals at all."""
         self.assertGreater(len(_scan_tests_tree()), 10)
@@ -95,6 +110,6 @@ class TestSepaMandateFixtureKeys(unittest.TestCase):
         missing = [
             f"{path}:{lineno}"
             for path, lineno, keys in _scan_tests_tree()
-            if REAL_KEY not in keys and "**" not in keys
+            if REAL_KEY not in keys and "**" not in keys and not _is_lookup(keys)
         ]
         self.assertEqual(missing, [], f"SEPA Mandate fixtures missing required `{REAL_KEY}`")
