@@ -86,9 +86,63 @@ class DbBeginValidatorTest(unittest.TestCase):
         src = "import frappe\ndef f():\n    frappe.db.sql('SELECT name FROM `tabFoo`')\n"
         self.assertEqual(self._active(_run(src)), [])
 
-    def test_runtime_built_truncate_is_not_guessed_at(self):
-        """Deliberate limitation: only literal first arguments are inspected."""
-        src = "import frappe\ndef f():\n    frappe.db.sql(f'TRUNCATE TABLE `{table}`')\n"
+    # ---- dynamic SQL (#3299) ---------------------------------------------
+
+    def test_flags_fstring_ddl_with_literal_head(self):
+        src = "import frappe\ndef f(t):\n    frappe.db.sql(f'TRUNCATE TABLE `{t}`')\n"
+        findings = self._active(_run(src))
+        self.assertEqual([f.kind for f in findings], [dbv.KIND_DDL])
+
+    def test_flags_variable_assigned_a_ddl_fstring(self):
+        src = (
+            "import frappe\n"
+            "def f(table, index):\n"
+            "    drop_sql = f'ALTER TABLE `{table}` DROP INDEX `{index}`'\n"
+            "    frappe.db.sql(drop_sql)\n"
+        )
+        self.assertEqual(len(self._active(_run(src))), 1)
+
+    def test_flags_variable_assigned_a_ddl_literal(self):
+        src = "import frappe\ndef f():\n    stmt = 'DROP INDEX i ON t'\n    frappe.db.sql(stmt)\n"
+        self.assertEqual(len(self._active(_run(src))), 1)
+
+    def test_flags_ddl_named_parameter(self):
+        """db_helpers.ensure_table_exists(create_sql): the value arrives from a caller."""
+        src = "import frappe\ndef f(create_sql):\n    frappe.db.sql(create_sql)\n"
+        self.assertEqual(len(self._active(_run(src))), 1)
+
+    def test_variable_assigned_dml_is_not_flagged(self):
+        """Control: a resolvable SELECT stays quiet even when named like DDL."""
+        src = (
+            "import frappe\n"
+            "def f(t):\n"
+            "    create_sql = f'SELECT name FROM `{t}`'\n"
+            "    frappe.db.sql(create_sql)\n"
+        )
+        self.assertEqual(self._active(_run(src)), [])
+
+    def test_fstring_dml_is_not_flagged(self):
+        src = "import frappe\ndef f(t):\n    frappe.db.sql(f'SELECT name FROM `{t}`')\n"
+        self.assertEqual(self._active(_run(src)), [])
+
+    def test_fstring_starting_with_placeholder_is_not_guessed_at(self):
+        src = "import frappe\ndef f(stmt):\n    frappe.db.sql(f'{stmt} FROM x')\n"
+        self.assertEqual(self._active(_run(src)), [])
+
+    def test_unresolvable_neutral_name_is_not_flagged(self):
+        src = "import frappe\ndef f(query):\n    frappe.db.sql(query)\n"
+        self.assertEqual(self._active(_run(src)), [])
+
+    def test_sql_ddl_with_variable_is_the_fix(self):
+        src = "import frappe\ndef f(create_sql):\n    frappe.db.sql_ddl(create_sql)\n"
+        self.assertEqual(self._active(_run(src)), [])
+
+    def test_variable_ddl_suppression_is_honoured(self):
+        src = (
+            "import frappe\n"
+            "def f(create_sql):\n"
+            "    frappe.db.sql(create_sql)  # db-begin-ok: idempotent-bootstrap\n"
+        )
         self.assertEqual(self._active(_run(src)), [])
 
     # ---- suppression -----------------------------------------------------
@@ -232,6 +286,54 @@ class DbBeginValidatorTest(unittest.TestCase):
     def test_clean_file_yields_nothing(self):
         src = "import frappe\ndef f():\n    frappe.db.savepoint('sp')\n    frappe.db.commit()\n"
         self.assertEqual(_run(src), [])
+
+
+class WholeTreeScopeTest(unittest.TestCase):
+    """#1169: the first class sweep ran `--all verenigingen` and never saw `scripts/`.
+
+    Nothing in CI invokes the validator tree-wide (the pre-push hook only gets the
+    changed files and is advisory), so this test is the tree-wide gate. It scans
+    every top-level source directory, not a hand-picked root, so a new sibling of
+    `verenigingen/` is covered without anyone remembering to add it here.
+    """
+
+    _REPO = Path(__file__).resolve().parents[3]
+    _SKIP_ROOTS = {"node_modules", "docs", "cypress", "frappe-stubs"}
+
+    def _scan_roots(self):
+        return sorted(
+            d
+            for d in self._REPO.iterdir()
+            if d.is_dir() and not d.name.startswith(".") and d.name not in self._SKIP_ROOTS
+        )
+
+    def _unsuppressed(self, roots):
+        out = []
+        for root in roots:
+            for path in sorted(root.rglob("*.py")):
+                if not dbv.is_production_file(path):
+                    continue
+                for f in dbv.check_file(path):
+                    if not f.suppressed:
+                        out.append(f"{path.relative_to(self._REPO)}:{f.line} in {f.func}()")
+        return out
+
+    def test_scripts_is_among_the_scanned_roots(self):
+        names = {d.name for d in self._scan_roots()}
+        self.assertTrue({"verenigingen", "scripts"} <= names, names)
+
+    def test_no_unsuppressed_implicit_commit_site_anywhere_in_the_source_tree(self):
+        self.assertEqual(self._unsuppressed(self._scan_roots()), [])
+
+    def test_control_the_scan_does_see_a_flagged_site_under_a_scripts_style_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            sub = Path(d) / "scripts" / "migration"
+            sub.mkdir(parents=True)
+            (sub / "job.py").write_text("import frappe\ndef f():\n    frappe.db.begin()\n")
+            found = [
+                f for p in Path(d).rglob("*.py") if dbv.is_production_file(p) for f in dbv.check_file(p)
+            ]
+        self.assertEqual([f.func for f in found], ["f"])
 
 
 if __name__ == "__main__":
