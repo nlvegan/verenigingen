@@ -194,7 +194,19 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
             "iban": self.victim_mandate.iban,
             "mandate_reference": "NO-SUCH-MANDATE-2716",
         }
-        ok = {**row, "invoice": self.ok_invoice.name, "mandate_reference": self.ok_mandate.mandate_id}
+        # The ok row must be the OTHER member's own row (member, iban and mandate from
+        # ok_mandate). It used to inherit the victim's member and iban via `{**row}` while
+        # carrying ok_mandate, i.e. a row naming one member with another member's
+        # mandate, which DirectDebitBatch.validate refuses (#3048).
+        ok = {
+            **row,
+            "invoice": self.ok_invoice.name,
+            "membership": self._s2716_membership(self.ok_invoice),
+            "member": self.ok_mandate.member,
+            "iban": self.ok_mandate.iban,
+            "mandate_reference": self.ok_mandate.mandate_id,
+        }
+        self.assertNotEqual(self.ok_mandate.member, self.victim_mandate.member)
         batch = dd_batch_optimizer.create_dd_batch_document([row, ok], today(), 1, {})
         batch.reload()
         self.assertEqual([r.invoice for r in batch.invoices], [self.ok_invoice.name])

@@ -82,6 +82,7 @@ from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
+from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
 
 
 @frappe.whitelist()
@@ -323,14 +324,17 @@ def get_batch_conflicts(batch_id):
         if "mandate" in (entry.result_message or "").lower():
             conflict["resolution_options"].extend(
                 [
-                    {"action": "update_mandate", "label": "Update SEPA mandate"},
+                    {"action": "update_mandate", "label": "Refill from the member's active SEPA mandate"},
                     {"action": "exclude_entry", "label": "Exclude from batch"},
                 ]
             )
         elif "iban" in (entry.result_message or "").lower():
             conflict["resolution_options"].extend(
                 [
-                    {"action": "update_iban", "label": "Update IBAN"},
+                    {
+                        "action": "update_iban",
+                        "label": "Refill bank details from the member's active SEPA mandate",
+                    },
                     {"action": "exclude_entry", "label": "Exclude from batch"},
                 ]
             )
@@ -719,15 +723,18 @@ def _resolution_outcome(batch_id, resolution):
     if action in ("update_mandate", "update_iban"):
         # One branch for both names: `get_batch_conflicts` offers update_iban for
         # an IBAN-flavoured failure and update_mandate for a mandate-flavoured
-        # one, but the remedy is the same write and only update_mandate had a
-        # branch -- so an operator correcting a wrong IBAN was told "success" by
-        # the wrapper while the batch still debited the old account (#615, the
-        # sibling of the exclude_duplicates gap that issue names).
+        # one, but the remedy is the same and only update_mandate had a branch --
+        # so an operator correcting a wrong IBAN was told "success" by the wrapper
+        # while the batch still debited the old account (#615).
+        #
+        # Maintainer ruling on #3048: NO free correction. A caller-supplied
+        # `new_iban` / `new_mandate_reference` is deliberately ignored: a mandate
+        # authorises one IBAN, the app does not emit pain.008 amendments, so an IBAN
+        # edited under an old mandate id is a collection without a valid mandate.
+        # The wrong IBAN is fixed on the member's mandate (or by a new mandate) and
+        # this resolution then REFILLS the row from the member's Active mandate.
         entry = _batch_child_row(batch_id, resolution["entry_id"])
-        if resolution.get("new_mandate_reference"):
-            entry.mandate_reference = resolution["new_mandate_reference"]
-        if resolution.get("new_iban"):
-            entry.iban = resolution["new_iban"]
+        _refill_row_from_active_mandate(entry)
         entry.status = "Pending"
         entry.result_message = ""
         entry.save()
@@ -765,6 +772,29 @@ def _resolution_outcome(batch_id, resolution):
     # empty message inside an overall {"success": True} response, so an operator
     # choosing an advertised remedy got a no-op that read as applied (#615).
     return {"success": False, "message": _("Unknown resolution action: {0}").format(action)}
+
+
+def _refill_row_from_active_mandate(entry):
+    """Set a row's iban, bic, mandate reference and sign date from its member's Active mandate.
+
+    Refuses (a ValidationError, which `_apply_one_resolution` reports per resolution and
+    rolls back) rather than removing the row: `exclude_entry` is the explicit way to drop
+    a row, and silently deleting a debt from a batch is the worse surprise. Several Active
+    mandates, or none, are refusals too: we never guess which account to debit.
+    """
+    choice = unambiguous_active_mandate(entry.member, "SEPA Batch conflict resolution: ambiguous mandate")
+    mandate = choice.mandate
+    if choice.is_ambiguous or not mandate or not mandate.iban or not mandate.mandate_id:
+        raise ValidationError(
+            _(
+                "Invoice {0}: the row's member has no single active SEPA mandate to take bank "
+                "details from. Correct or add the member's mandate, or exclude the entry."
+            ).format(entry.invoice)
+        )
+    entry.iban = str(mandate.iban).replace(" ", "").upper()
+    entry.bic = mandate.bic or ""
+    entry.mandate_reference = mandate.mandate_id
+    entry.mandate_sign_date = mandate.sign_date
 
 
 def _batch_child_row(batch_id, entry_id):

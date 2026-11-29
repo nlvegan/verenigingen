@@ -5,8 +5,10 @@
 any writer of the doctype could put member B's mandate on member A's row. Every row
 becomes a transaction in the SEPA XML, so that debits B's account for A's invoice.
 
-Scope: ownership only. No IBAN-equality check is made here (that decides the #615
-operator-correction question raised in item 1 of the issue).
+Round 3 (maintainer ruling on #3048, 2026-11-27): no free IBAN correction. `validate`
+also requires the row's IBAN to equal its mandate's IBAN (normalized), and
+`update_mandate` / `update_iban` refill a row from the member's Active mandate instead of
+writing a caller-supplied IBAN or mandate reference.
 
 Fixtures are real members, mandates and invoices; the batches go through real
 `insert()` / `save()` / `submit()`. The one shortcut is `_plant_foreign_mandate`, which
@@ -88,9 +90,10 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
         self.assertIn("does not belong", str(ctx.exception))
         self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "docstatus"), 0)
 
-    def test_update_mandate_resolution_to_a_foreign_mandate_does_not_apply(self):
-        """The real operator route: `apply_conflict_resolutions` edits the child row
-        through its own save, then saves the parent -- which must refuse."""
+    def test_update_mandate_resolution_ignores_a_foreign_mandate_reference(self):
+        """The real operator route: a caller-supplied foreign `new_mandate_reference` is
+        no longer written at all (round 3); the row is refilled from its OWN member's
+        Active mandate and the batch still saves."""
         row, other = self._row_with_other_members_mandate()
         own = self._member_mandate_row(30.0, "1992-03-03")
         batch = self._unsaved_batch([own])
@@ -99,8 +102,6 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
         entry_id = batch.invoices[0].name
         own_reference = own["mandate_reference"]
 
-        # @handle_api_error turns the parent's refusal into a failed result rather
-        # than an exception, so assert on both the result and the persisted row.
         result = dd_batch_api.apply_conflict_resolutions(
             batch.name,
             [
@@ -111,8 +112,8 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
                 }
             ],
         )
-        self.assertFalse(result.get("success") and result.get("applied"), result)
 
+        self.assertTrue(result["resolution_results"][0]["success"], result)
         self.assertEqual(
             frappe.db.get_value("Direct Debit Batch Invoice", entry_id, "mandate_reference"),
             own_reference,
@@ -251,6 +252,172 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
         self._track("Direct Debit Batch", batch.name)
 
         self.assertEqual(len(batch.invoices), 1)
+
+    # --- round 3: the row's IBAN must be its mandate's IBAN ------------------------
+
+    OTHER_IBAN = "NL39RABO0300065264"
+
+    def _own_row_with_edited_iban(self):
+        row = self._member_mandate_row(25.0, "1990-01-01")
+        mandate_iban = frappe.db.get_value("SEPA Mandate", {"mandate_id": row["mandate_reference"]}, "iban")
+        self.assertNotEqual(self.OTHER_IBAN, mandate_iban.replace(" ", "").upper())
+        row["iban"] = self.OTHER_IBAN
+        return row, mandate_iban
+
+    def _assert_iban_refusal(self, ctx, row, mandate_iban):
+        message = str(ctx.exception)
+        self.assertIn("IBAN", message)
+        self.assertIn("Row 1", message)
+        self.assertIn(row["invoice"], message)
+        for leaked in (mandate_iban, self.OTHER_IBAN, row["mandate_reference"]):
+            self.assertNotIn(leaked, message)
+
+    def test_row_iban_edited_under_its_own_mandate_is_refused_on_insert(self):
+        row, mandate_iban = self._own_row_with_edited_iban()
+
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            self._unsaved_batch([row]).insert()
+
+        self._assert_iban_refusal(ctx, row, mandate_iban)
+
+    def test_row_iban_edited_is_refused_in_automated_processing_too(self):
+        row, mandate_iban = self._own_row_with_edited_iban()
+
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            self._unsaved_batch([row], automated=True).insert()
+
+        self._assert_iban_refusal(ctx, row, mandate_iban)
+
+    def test_resaving_a_draft_after_editing_the_row_iban_is_refused(self):
+        row = self._member_mandate_row(25.0, "1990-01-01")
+        batch = self._unsaved_batch([row])
+        batch.insert()
+        self._track("Direct Debit Batch", batch.name)
+
+        batch.invoices[0].iban = self.OTHER_IBAN
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            batch.save()
+
+        self.assertIn("IBAN", str(ctx.exception))
+
+    def test_control_row_iban_differing_only_in_spaces_and_case_saves(self):
+        """Normalization: a comparison of raw strings would refuse this legitimate row."""
+        row = self._member_mandate_row(25.0, "1990-01-01")
+        compact = row["iban"].replace(" ", "").upper()
+        row["iban"] = " ".join(compact[i : i + 4] for i in range(0, len(compact), 4)).lower()
+        self.assertNotEqual(row["iban"], frappe.db.get_value(
+            "SEPA Mandate", {"mandate_id": row["mandate_reference"]}, "iban"))
+
+        batch = self._unsaved_batch([row])
+        batch.insert()
+        self._track("Direct Debit Batch", batch.name)
+
+        self.assertEqual(len(batch.invoices), 1)
+
+    def test_control_row_without_an_active_mandate_is_not_refused_by_the_iban_check(self):
+        """A row whose mandate id matches no Active mandate has nothing to compare with
+        (#2716 skips such rows instead of guessing); the new check must not claim it."""
+        row = self._member_mandate_row(25.0, "1990-01-01")
+        row["mandate_reference"] = "NO-SUCH-MANDATE-3048"
+        row["iban"] = self.OTHER_IBAN
+
+        batch = self._unsaved_batch([row], automated=True)
+        try:
+            batch.insert()
+        except frappe.ValidationError as e:
+            self.assertNotIn("does not match the IBAN", str(e))
+            self.assertNotIn("does not belong", str(e))
+        else:
+            self._track("Direct Debit Batch", batch.name)
+
+    # --- round 3: apply_conflict_resolutions refills, never writes the caller's data ---
+
+    def _saved_batch_with_row(self, amount=30.0):
+        row = self._member_mandate_row(amount, "1992-03-03")
+        batch = self._unsaved_batch([row])
+        batch.insert()
+        self._track("Direct Debit Batch", batch.name)
+        return batch, row
+
+    def _mandate_name(self, row):
+        return frappe.db.get_value("SEPA Mandate", {"mandate_id": row["mandate_reference"]}, "name")
+
+    def _resolve(self, batch, resolution):
+        result = dd_batch_api.apply_conflict_resolutions(batch.name, [resolution])
+        return result, result["resolution_results"][0]
+
+    def _row_values(self, entry_id):
+        return frappe.db.get_value(
+            "Direct Debit Batch Invoice", entry_id, ["iban", "bic", "mandate_reference"], as_dict=True
+        )
+
+    def test_update_iban_does_not_write_the_callers_iban_and_refills_from_the_mandate(self):
+        """Probe shortcut: the stale row IBAN is planted with db.set_value (a row that was
+        edited, or a mandate that changed since)."""
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        mandate = frappe.get_doc("SEPA Mandate", self._mandate_name(row))
+        frappe.db.set_value("Direct Debit Batch Invoice", entry_id, "iban", "NL91ABNA0417164300")
+
+        result, outcome = self._resolve(
+            batch, {"action": "update_iban", "entry_id": entry_id, "new_iban": self.OTHER_IBAN}
+        )
+
+        self.assertTrue(outcome["success"], outcome)
+        values = self._row_values(entry_id)
+        self.assertEqual(values.iban, mandate.iban.replace(" ", "").upper())
+        self.assertNotEqual(values.iban, self.OTHER_IBAN)
+        self.assertEqual(values.mandate_reference, mandate.mandate_id)
+        self.assertEqual(values.bic or "", mandate.bic or "")
+
+    def test_update_iban_follows_the_mandate_after_its_iban_was_corrected_there(self):
+        """The ruled remedy: fix the IBAN on the mandate, then refill the row. The batch
+        saves, i.e. validate's IBAN check agrees with the refilled row. Probe shortcut:
+        the mandate's iban is changed with db.set_value."""
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        frappe.db.set_value("SEPA Mandate", self._mandate_name(row), "iban", self.OTHER_IBAN)
+
+        result, outcome = self._resolve(batch, {"action": "update_iban", "entry_id": entry_id})
+
+        self.assertTrue(outcome["success"], outcome)
+        self.assertTrue(result["applied"])
+        self.assertEqual(self._row_values(entry_id).iban, self.OTHER_IBAN)
+
+    def test_update_iban_is_refused_per_row_when_the_member_has_no_active_mandate(self):
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        before = self._row_values(entry_id)
+        frappe.db.set_value("SEPA Mandate", self._mandate_name(row), "status", "Cancelled")
+
+        result, outcome = self._resolve(
+            batch, {"action": "update_iban", "entry_id": entry_id, "new_iban": self.OTHER_IBAN}
+        )
+
+        self.assertTrue(result["success"], "request-level success is unchanged: refusal is per row")
+        self.assertFalse(outcome["success"])
+        self.assertIn("no single active SEPA mandate", outcome["message"])
+        self.assertFalse(result["applied"])
+        self.assertEqual(self._row_values(entry_id), before)
+
+    def test_update_mandate_is_refused_when_the_member_has_two_active_mandates(self):
+        """Never guess which account to debit. Probe shortcut: the app refuses to
+        activate a second membership mandate, so the second is forced Active with db.set_value."""
+        batch, row = self._saved_batch_with_row()
+        entry_id = batch.invoices[0].name
+        before = self._row_values(entry_id)
+        member = frappe.db.get_value("SEPA Mandate", self._mandate_name(row), "member")
+        second = self._sepa.create_test_sepa_mandate(member=member, status="Cancelled")
+        frappe.db.set_value(
+            "SEPA Mandate", second.name, {"status": "Active", "used_for_memberships": 1}
+        )
+        self.assertEqual(frappe.db.count("SEPA Mandate", {"member": member, "status": "Active"}), 2)
+        self.assertTrue(second.name)
+
+        _result, outcome = self._resolve(batch, {"action": "update_mandate", "entry_id": entry_id})
+
+        self.assertFalse(outcome["success"])
+        self.assertEqual(self._row_values(entry_id), before)
 
     def _plant_foreign_mandate(self, batch, mandate_reference):
         """Probe shortcut (see module docstring): a direct write, no validate."""
