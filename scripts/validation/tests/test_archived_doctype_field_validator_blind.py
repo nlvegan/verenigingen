@@ -61,7 +61,7 @@ def _build_app(root: Path, sources: dict, erpnext: bool = True) -> None:
     shutil.copy(_VALIDATION / "archived" / "doctype_field_validator.py", tools / "archived")
 
 
-def _run(root: Path, *args: str) -> subprocess.CompletedProcess:
+def _run_archived_validator(root: Path, *args: str) -> subprocess.CompletedProcess:
     script = root / "scripts" / "validation" / "archived" / "doctype_field_validator.py"
     return subprocess.run(
         [sys.executable, str(script), *args], cwd=root, capture_output=True, text=True, timeout=120
@@ -93,19 +93,19 @@ class HookSeesTests(_AppCase):
 
     def test_a_missing_field_is_reported_for_a_repo_relative_file(self):
         # RED on develop: re.error on '.format(' and relative_to ValueError, both swallowed.
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/services/missing.py")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/services/missing.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("zzz_no_such_field not in Member", result.stdout)
 
     def test_a_valid_reference_is_not_reported(self):
         # Control: the hook is not simply failing on everything.
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/services/valid.py")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/services/valid.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("not in Member", result.stdout)
 
     def test_the_app_scan_finds_the_app_without_a_hardcoded_path(self):
         # RED on develop: main() scanned /home/frappe/frappe-bench/apps/verenigingen.
-        result = _run(self.root, *_HOOK, "--no-baseline")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("missing.py", result.stdout)
         self.assertNotIn("valid.py:", result.stdout)
@@ -115,7 +115,7 @@ class HookSeesTests(_AppCase):
         # make the file unreadable as UTF-8 to provoke a non-SyntaxError failure.
         bad = self.root / "verenigingen" / "services" / "bad.py"
         bad.write_bytes(b"x = '\xff\xfe'\n")
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/services/bad.py")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/services/bad.py")
         self.assertIn("bad.py", result.stderr)
 
 
@@ -128,7 +128,7 @@ class AncestorNamedLikeATestDirTests(_AppCase):
         # RED before the fix: '/test_' in the absolute path skipped every file, exit 0.
         for args in (("verenigingen/services/missing.py",), ()):
             with self.subTest(args=args):
-                result = _run(self.root, *_HOOK, "--no-baseline", *args)
+                result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", *args)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("zzz_no_such_field not in Member", result.stdout)
 
@@ -137,7 +137,7 @@ class AncestorNamedLikeATestDirTests(_AppCase):
         test_file = self.root / "verenigingen" / "tests" / "test_x.py"
         test_file.parent.mkdir(parents=True)
         test_file.write_text(_MISSING)
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/tests/test_x.py")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/tests/test_x.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
@@ -148,12 +148,12 @@ class WithoutErpnextTests(_AppCase):
     def test_without_erpnext_doctypes_the_check_is_skipped_not_blocking(self):
         # RED before: findings on erpnext doctypes would be NEW and block; here the seeded
         # finding must not block because the check cannot be trusted.
-        result = _run(self.root, *_HOOK, "verenigingen/services/missing.py")
+        result = _run_archived_validator(self.root, *_HOOK, "verenigingen/services/missing.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Sales Invoice not loaded", result.stdout)
 
     def test_update_baseline_refuses_without_erpnext(self):
-        result = _run(self.root, "--update-baseline")
+        result = _run_archived_validator(self.root, "--update-baseline")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertFalse(self.baseline.exists())
 
@@ -165,7 +165,7 @@ class UnvalidatedSummaryTests(_AppCase):
         services = self.root / "verenigingen" / "services"
         (services / "bad.py").write_bytes(b"x = '\xff\xfe'\n")
         (services / "syntax.py").write_text("def (:\n")
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/services/bad.py",
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/services/bad.py",
                       "verenigingen/services/syntax.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 file(s) could not be validated", result.stdout)
@@ -181,10 +181,10 @@ class ScanAndHookAgreeTests(_AppCase):
         test_file = self.root / "verenigingen" / "tests" / "test_x.py"
         test_file.parent.mkdir(parents=True)
         test_file.write_text(_MISSING)
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/tests/test_x.py")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/tests/test_x.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # Control: the same content outside tests/ is reported.
-        result = _run(self.root, *_HOOK, "--no-baseline", "verenigingen/services/missing.py")
+        result = _run_archived_validator(self.root, *_HOOK, "--no-baseline", "verenigingen/services/missing.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
 
@@ -192,36 +192,36 @@ class RatchetTests(_AppCase):
     sources = {"missing.py": _MISSING, "valid.py": _VALID}
 
     def test_update_baseline_records_the_finding_without_a_line_number(self):
-        result = _run(self.root, "--update-baseline")
+        result = _run_archived_validator(self.root, "--update-baseline")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         entries = [ln for ln in self.baseline.read_text().splitlines() if ln and not ln.startswith("#")]
         self.assertEqual(entries, ["verenigingen/services/missing.py::Member::zzz_no_such_field::1"])
 
     def test_baselined_findings_pass(self):
-        _run(self.root, "--update-baseline")
-        result = _run(self.root, *_HOOK, "verenigingen/services/missing.py")
+        _run_archived_validator(self.root, "--update-baseline")
+        result = _run_archived_validator(self.root, *_HOOK, "verenigingen/services/missing.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 baselined high-confidence finding(s) suppressed", result.stdout)
 
     def test_a_new_finding_fails(self):
-        _run(self.root, "--update-baseline")
+        _run_archived_validator(self.root, "--update-baseline")
         (self.root / "verenigingen" / "services" / "added.py").write_text(_MISSING)
-        result = _run(self.root, *_HOOK, "verenigingen/services/added.py")
+        result = _run_archived_validator(self.root, *_HOOK, "verenigingen/services/added.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("added.py", result.stdout)
 
     def test_a_higher_count_for_a_baselined_key_fails(self):
-        _run(self.root, "--update-baseline")
+        _run_archived_validator(self.root, "--update-baseline")
         path = self.root / "verenigingen" / "services" / "missing.py"
         path.write_text(
             _MISSING + "\n\ndef g():\n    member = frappe.get_doc('Member', 'y')\n    return member.zzz_no_such_field\n"
         )
-        result = _run(self.root, *_HOOK, "verenigingen/services/missing.py")
+        result = _run_archived_validator(self.root, *_HOOK, "verenigingen/services/missing.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
     def test_a_missing_baseline_baselines_nothing(self):
         # Control: without the file the same finding fails, so the passes above come from it.
-        result = _run(self.root, *_HOOK, "verenigingen/services/missing.py")
+        result = _run_archived_validator(self.root, *_HOOK, "verenigingen/services/missing.py")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
 
