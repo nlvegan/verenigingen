@@ -273,8 +273,9 @@ def get_eligible_invoices_for_batching():
             -- selected invoices actually carry.
             AND si.currency = 'EUR'
             AND mem.payment_method = 'SEPA Direct Debit'
-            AND mem.iban IS NOT NULL
-            AND mem.iban != ''
+            -- No `mem.iban` condition (#3477): the row's IBAN is the mandate's `sm.iban`
+            -- (#3048), gated below, exactly as the monthly path does. A blank
+            -- `Member.iban` must not drop an invoice whose mandate is collectable.
             AND mem.customer IS NOT NULL
             AND sm.mandate_id IS NOT NULL
             AND sm.iban IS NOT NULL

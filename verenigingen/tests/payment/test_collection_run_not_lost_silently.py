@@ -316,6 +316,54 @@ class TestOneRowPerInvoiceUnderAmbiguousMandates(AmbiguousMandateFixture):
         )
 
 
+class TestTheDailyRowFollowsTheMandateNotTheMemberIban(AmbiguousMandateFixture):
+    """#3477: since #3048 the daily row's IBAN is `sm.iban`, so `Member.iban` must not
+    gate the row. The monthly producer never filtered on it; the two must agree.
+
+    PROBE SHORTCUT: a blank `Member.iban` next to an Active mandate is set with
+    `frappe.db.set_value`, not reached through a real flow (whether one leaves that
+    state is not established; an IBAN change deactivates mandates). The test pins the
+    two producers' agreement given that state, not that the state is common.
+    """
+
+    def _blank_member_iban(self, chain):
+        frappe.db.set_value("Member", chain["member"].name, "iban", "", update_modified=False)
+        self.assertFalse(
+            frappe.db.get_value("Member", chain["member"].name, "iban"),
+            "fixture precondition: Member.iban must be blank",
+        )
+
+    def test_a_blank_member_iban_with_a_valid_mandate_is_collected_by_both_producers(self):
+        chain = self._build_ambiguous_chain("MandIbanOnlyBoth")
+        self._blank_member_iban(chain)
+
+        daily = self._optimizer_rows_for(chain)
+        monthly = self._monthly_rows_for(chain)
+
+        self.assertEqual(len(monthly), 1, f"monthly producer rows: {monthly}")
+        self.assertEqual(
+            len(daily),
+            1,
+            f"daily producer dropped an invoice whose mandate IBAN is valid, only because "
+            f"Member.iban is blank (monthly collected it): {daily}",
+        )
+        self.assertEqual(daily[0]["iban"], chain["mandate"].iban)
+        self.assertEqual(daily[0]["mandate_reference"], chain["mandate"].mandate_id)
+
+    def test_a_blank_mandate_iban_is_still_excluded_by_both_producers(self):
+        """CONTROL: the mandate's IBAN is what gates the row. This member keeps a
+        valid `Member.iban`, so only the mandate predicate can exclude it."""
+        chain = self._build_ambiguous_chain("MandIbanBlank")
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", "", update_modified=False)
+        self.assertTrue(
+            frappe.db.get_value("Member", chain["member"].name, "iban"),
+            "fixture precondition: Member.iban must still be set",
+        )
+
+        self.assertEqual(self._optimizer_rows_for(chain), [])
+        self.assertEqual(self._monthly_rows_for(chain), [])
+
+
 class TestEachGuardIsPinnedWhereOnlyItCanAct(AmbiguousMandateFixture):
     """Two guards cover this invariant, and they mask each other.
 
