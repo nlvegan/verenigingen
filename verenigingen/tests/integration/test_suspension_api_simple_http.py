@@ -68,7 +68,11 @@ class TestSuspensionAPISimpleHTTP(CommittedLoginUsersMixin, EnhancedTestCase):
         self.assertIn("PermissionError", out["guest"]["body"])
         # A profile below CRITICAL is refused by the framework tier before the body runs.
         self.assertEqual(out["member"]["status"], 403, out["member"]["body"][:300])
-        self.assertIn("Access denied", out["member"]["body"])
+        # Frappe returns the exception text only to System Users (is_traceback_allowed), and #2860 made
+        # a member a Website User, so the body is the bare exc_type; "the body did not run" is what
+        # the unknown-member answer (DOES_NOT_EXIST, which the admin control gets) being absent proves.
+        self.assertIn("PermissionError", out["member"]["body"])
+        self.assertNotIn("DOES_NOT_EXIST", out["member"]["body"])
         # The board user clears the framework tier, so this refusal is the endpoint's own check.
         self.assertEqual(out["board"]["status"], 200, out["board"]["body"][:300])
         board = operation_result(out["board"])
