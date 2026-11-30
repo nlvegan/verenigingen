@@ -197,7 +197,60 @@ def _create_pending_row_for_reviewer_chapter(member, reviewer_chapter):
     return bool(create_pending_chapter_membership(member, reviewer_chapter))
 
 
-def _finish_reviewer_chapter_row(member, chapter):
+def _reenable_ended_row_before_invoice(member, chapters):
+    """Reactivate a rejoining applicant's earlier disabled/Inactive row in the assigned chapters, BEFORE the
+    first invoice (#2953, maintainer ruling 2026-11-25).
+
+    #2943's writer leaves an existing row of any status for add_member (one row per member and chapter,
+    #2210), which re-enables it only after the core, so the first invoice had no chapter. The row is
+    brought back the way an application's row is written, enabled and Pending, so that
+    _activate_pending_rows_before_invoice flips it Active through the same step (and its history entry).
+    request_to_join cannot do this: it refuses a Member that is not Active (#2021). Rows that are Pending
+    or already live are left alone, as are rows in chapters the approval does not name.
+    Returns the chapters whose row was re-enabled; a failed write is logged and leaves the row for
+    assign_member_to_chapter after the core, as before.
+    """
+    from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+    reenabled = []
+    for chapter in dict.fromkeys(c for c in chapters if c):
+        try:
+            if _reenable_ended_row(member, chapter):
+                reenabled.append(chapter)
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213 rolled the whole transaction back: carrying on would approve against lost writes.
+            raise
+        except Exception:  # noqa: BLE001
+            frappe.log_error(
+                title="Approval Chapter Row Not Reactivated",
+                message=f"Member {member.name}, chapter {chapter}:\n{frappe.get_traceback()}",
+            )
+    return reenabled
+
+
+def _reenable_ended_row(member, chapter):
+    from verenigingen.utils.secure_operations import secure_document_operation
+
+    chapter_doc = frappe.get_doc("Chapter", chapter)
+    row = next((r for r in chapter_doc.members if r.member == member.name), None)
+    if not row or row.status == "Pending" or (row.enabled and row.status != "Inactive"):
+        return False
+    row.enabled = 1
+    row.status = "Pending"
+    row.leave_reason = None
+    result = secure_document_operation(
+        operation="save",
+        doc=chapter_doc,
+        justification=f"Reactivate rejoining member {member.name} in chapter {chapter}",
+        required_permissions=["Chapter:write"],
+        allow_system_user=True,
+    )
+    if not result.success:
+        frappe.throw(_("Failed to reactivate chapter member: {0}").format("; ".join(result.errors)))
+    return True
+
+
+def _finish_reviewer_chapter_row(member, chapter, reenabled=False):
     """What assign_member_to_chapter does for a NEW row, for a row written before the core (#2943).
 
     Once the row exists add_member answers already_exists and stops, which skips the tracking fields, the
@@ -206,6 +259,8 @@ def _finish_reviewer_chapter_row(member, chapter):
     fails fails the approval since #2975, so this is normally a no-op). As in add_member (#1842) the comment,
     tracking fields and mail follow only a row that really is Active and enabled: if it is still not, the
     failure is logged with the member and chapter and none of the three is written. add_member cannot be the fallback for it: the row exists, so it answers already_exists.
+    A rejoiner's re-enabled row (#2953) gets what add_member's re-enable branch wrote: a "Re-enabled" comment,
+    the tracking fields, and NO welcome mail.
     Returns the chapters this call activated, for the board join mail.
     """
     from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
@@ -225,12 +280,15 @@ def _finish_reviewer_chapter_row(member, chapter):
         return activated
     chapter_doc = frappe.get_doc("Chapter", chapter)
     chapter_doc.member_manager.create_comment(  # ast-skip: @property not field
-        "Info", _("Added member {0} to chapter").format(member.full_name)
+        "Info",
+        (_("Re-enabled member {0}") if reenabled else _("Added member {0} to chapter")).format(
+            member.full_name
+        ),
     )
     ChapterMembershipManager._update_member_tracking_fields(
         member_id=member.name, reason="Membership application approval", assigned_by=frappe.session.user
     )
-    if ChapterMembershipManager._assignment_notifications_wanted(None):
+    if not reenabled and ChapterMembershipManager._assignment_notifications_wanted(None):
         chapter_doc.communication_manager.notify_member_added(member.name)  # ast-skip: @property not field
     return activated
 
@@ -280,6 +338,9 @@ def assign_member_to_chapter(member, chapter, notify=None):
                 f"{result.get('error') or result.get('message') or 'unknown error'}",
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Not "non-critical": after a 1213 the approval's own writes are gone too (#2652).
+        raise
     except Exception:
         # Non-critical: the approval still proceeds, but the failure must be visible.
         frappe.log_error(
@@ -641,22 +702,11 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
                     user_account_error_code
                 )
 
-    # The dues schedule step swallows its own failure (the membership stands), so the response must say so
-    # instead of claiming a complete approval (#1930).
-    dues_schedule_failed = not frappe.db.exists(
-        "Membership Dues Schedule", {"member": member.name, "is_template": 0}
-    )
-    if dues_schedule_failed:
-        message += _(
-            " Note: the dues schedule could NOT be created. See the Error Log, then create it manually."
-        )
-
     response = {
         "success": True,
         "message": message,
         "invoice": invoice.name if invoice else None,
         "invoice_failed": invoice_failed,
-        "dues_schedule_failed": dues_schedule_failed,
         "amount": billing_amount,
         "user_account": user_creation_result,
         "user_account_status": user_account_status,
@@ -743,6 +793,7 @@ def _approve_membership_application_locked(
     create_member_iban_history(member)
 
     reviewer_row_written = _create_pending_row_for_reviewer_chapter(member, chapter)
+    reviewer_row_reenabled = bool(_reenable_ended_row_before_invoice(member, [chapter]))
     activated_chapters = _activate_pending_rows_before_invoice(member, applied_chapter, chapter)
 
     approval_fields = _prepare_approval_fields(member, membership_type, notes)
@@ -754,6 +805,7 @@ def _approve_membership_application_locked(
     # The approver was authorised above (approve_application, before the lock), so the dues schedule and
     # invoice writes run with permission checks bypassed, still as the approver: a chapter board approver's
     # own DocPerms refuse them (#1930).
+    create_invoice = _invoice_due_at_approval(member, create_invoice)
     membership = member.create_membership_on_approval(
         create_invoice=create_invoice, approval_fields=approval_fields, system_follow_on=True
     )
@@ -763,8 +815,8 @@ def _approve_membership_application_locked(
     # before the flip, it read 'Pending' and wrote the row enabled=0/Inactive, which the
     # activation step (it only flips 'Pending' rows) never repaired.
     assign_member_to_chapter(member, chapter)
-    if reviewer_row_written:
-        activated_chapters += _finish_reviewer_chapter_row(member, chapter)
+    if reviewer_row_written or reviewer_row_reenabled:
+        activated_chapters += _finish_reviewer_chapter_row(member, chapter, reenabled=reviewer_row_reenabled)
     _tell_boards_of_activated_joins(member, activated_chapters)
     if chapter:
         member.reload()
@@ -917,6 +969,18 @@ def _approve_application_locked(
     response["member"] = member.name
     response["application"] = application.name
     return response
+
+
+def _invoice_due_at_approval(member, create_invoice):
+    """False when the applicant's Fixed date plan starts billing at an anchor still ahead (#3450): approval
+    then behaves as create_invoice=False (no invoice, no failure marker, the mail goes without a payment
+    link) and the scheduler invoices the period that begins at the anchor."""
+    if not create_invoice:
+        return create_invoice
+    from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
+
+    anchor = MembershipCreationService().fixed_date_anchor(member)
+    return not (anchor and anchor > getdate(today()))
 
 
 def _mark_invoice_failed(application_name, create_invoice, invoice):
@@ -1515,11 +1579,29 @@ def _existing_or_new_membership_invoice(member, membership, membership_type):
     savepoint = f"retry_invoice_{frappe.generate_hash(length=10)}"
     frappe.db.savepoint(savepoint)
     invoice = MembershipCreationService()._create_membership_invoice(
-        member, membership, membership_type, period_start=membership.start_date
+        member, membership, membership_type, period_start=_retry_period_start(member, membership)
     )
     if not invoice and not rollback_to_savepoint(savepoint):
         frappe.db.rollback()  # savepoint already gone (a nested commit): nothing of ours to keep
     return invoice, True
+
+
+def _retry_period_start(member, membership):
+    """First day of the period the retried invoice covers: the one approval would have invoiced. A schedule
+    carrying a coverage anchor on or before the membership start (a Fixed date plan, #3450) starts there."""
+    anchor = frappe.db.get_value(
+        "Membership Dues Schedule",
+        {
+            "member": member.name,
+            "membership": membership.name,
+            "is_template": 0,
+            "status": ["!=", "Cancelled"],
+        },
+        "coverage_anchor_date",
+    )
+    if anchor and getdate(anchor) <= getdate(membership.start_date):
+        return anchor
+    return membership.start_date
 
 
 def _retry_response(application_name, member, invoice, mail_sent, message, invoice_failed=False):

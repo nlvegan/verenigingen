@@ -7,6 +7,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
+from verenigingen.services.billing.fixed_date_period_anchor import validate_fixed_date_plan
+
 # Paths under /word-lid that are not doors.
 RESERVED_SLUGS = {"bevestig"}
 SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -18,6 +20,7 @@ class MembershipApplicationDoor(Document):
         self._validate_plans()
         self._validate_amount_options()
         self._validate_has_plan()
+        self._validate_preset_referral_source()
 
     def hidden(self) -> set[str]:
         return {row.question for row in self.hidden_questions}
@@ -36,6 +39,7 @@ class MembershipApplicationDoor(Document):
                 frappe.throw(_("{0} is offered more than once.").format(template))
         for row in self.plans:
             self._validate_template(row.dues_template)
+            validate_fixed_date_plan(row)
         defaults = [row for row in self.plans if row.is_default]
         if self.plans and len(defaults) != 1:
             frappe.throw(_("Choose exactly one default payment plan."))
@@ -65,6 +69,12 @@ class MembershipApplicationDoor(Document):
             minimum = frappe.db.get_value("Membership Dues Schedule", option.dues_template, "minimum_amount")
             if flt(option.amount) < flt(minimum):
                 frappe.throw(_("Row {0}: the amount is below the template minimum.").format(option.idx))
+
+    def _validate_preset_referral_source(self):
+        """A preset is stored on every applicant of the door, so it must be a source that can be chosen."""
+        preset = self.preset_referral_source
+        if preset and not frappe.db.get_value("Membership Referral Source", {"name": preset, "enabled": 1}):
+            frappe.throw(_("The preset referral source {0} is not an enabled source.").format(preset))
 
     def _validate_has_plan(self):
         if self.form_shape == "Regular" and not self.plans:
