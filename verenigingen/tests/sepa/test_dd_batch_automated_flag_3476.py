@@ -65,7 +65,12 @@ class _Rest3476Base(_DuplicateInvoiceBase):
             "invoices": [dict(r) for r in rows],
         }
         if key:
+            # Every spelling a client could try: the old attribute, a plain field-like key, and a
+            # `flags` dict. A reader that honoured any of them would let the payload downgrade the
+            # refusal (review of #3476: `self.get("automated_processing")` survived otherwise).
             payload["_automated_processing"] = 1
+            payload["automated_processing"] = 1
+            payload["flags"] = {"automated_processing": 1}
         return frappe.as_json(payload)
 
     def _as_staff_3476(self, fn):

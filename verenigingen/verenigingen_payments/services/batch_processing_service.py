@@ -293,7 +293,7 @@ class BatchProcessingService:
                 # path the rest of #774 fixes -- DirectDebitBatch.validate() (the
                 # standard Frappe validate hook, unconditional on every .save())
                 # calls validate_invoices() -> validate_batch_invoices_optimized()
-                # with no _automated_processing gate. `error_summary` above was
+                # with no automated-processing gate (doc.flags). `error_summary` above was
                 # already visible (batch_log), but WHICH invoice and WHY was not:
                 # frappe.logger().warning() is dropped the same way every other
                 # skip in this issue was. Write the same capped detail to
