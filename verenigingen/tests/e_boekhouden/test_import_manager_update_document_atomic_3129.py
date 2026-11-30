@@ -17,11 +17,19 @@ import copy
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
 from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
 from frappe.utils import flt, today
 
-from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import _create_payment_entry
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+    _create_journal_entry,
+    _create_payment_entry,
+)
 from verenigingen.e_boekhouden.utils.import_manager import EBoekhoudenImportManager
+from verenigingen.tests.e_boekhouden.test_rest_journal_entry_creation import (
+    EXPENSE_LEDGER as JE_EXPENSE_LEDGER,
+)
+from verenigingen.tests.e_boekhouden.test_rest_journal_entry_creation import _JournalClusterBase
 from verenigingen.tests.e_boekhouden.test_rest_migration_payments import (
     BANK_LEDGER,
     INCOME_LEDGER,
@@ -29,6 +37,8 @@ from verenigingen.tests.e_boekhouden.test_rest_migration_payments import (
 )
 
 _REAL_VALIDATE = PaymentEntry.validate
+_REAL_JE_VALIDATE = JournalEntry.validate
+_ITERATOR = "verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator.EBoekhoudenRESTIterator"
 
 
 class TestUpdateDocumentAtomic3129(_PaymentTestBase):
@@ -77,6 +87,7 @@ class TestUpdateDocumentAtomic3129(_PaymentTestBase):
         return frappe.db.count("GL Entry", {"voucher_no": self.original_name, "is_cancelled": 0})
 
     def test_failed_reimport_restores_the_original(self):
+        self.expectErrorLog("Payment mutation processing failed: re-import refused")
         before_gl = self._live_gl_count_3129()
         self.assertEqual(self._stored_pe_3129().docstatus, 1)
         self.assertGreater(before_gl, 0)
@@ -102,32 +113,8 @@ class TestUpdateDocumentAtomic3129(_PaymentTestBase):
         )
         self.assertEqual([flt(r.paid_amount) for r in rows], [130.0])
 
-    def test_lock_error_propagates_without_a_savepoint_rollback(self):
-        # A 1213 has already destroyed the savepoint; ROLLBACK TO SAVEPOINT would raise 1305 and
-        # replace the real error. The fault is simulated, so the savepoint still exists and a
-        # rollback attempt is visible as a call. Injected at _process_single_mutation: the Payment
-        # Entry handler below it swallows everything into a ValidationError.
-        for fault_class in (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
-            with self.subTest(fault=fault_class.__name__):
-                real_rollback = frappe.db.rollback
-                target = (
-                    "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration._process_single_mutation"
-                )
-                with patch(target, side_effect=fault_class()), patch.object(
-                    frappe.db, "rollback", side_effect=real_rollback
-                ) as spy:
-                    with self.assertRaises(fault_class):
-                        self.manager._update_document(self.doc_info, self.changed)
-                self.assertEqual(
-                    [c for c in spy.call_args_list if c.kwargs.get("save_point")],
-                    [],
-                    "a savepoint rollback was attempted after a lock error",
-                )
-                frappe.db.rollback()  # leave a clean transaction for the next subTest
-                self.original = None
-                break
-
     def test_failed_reimport_issues_no_commit(self):
+        self.expectErrorLog("Payment mutation processing failed: re-import refused")
         # A commit inside the savepoint would clear it and defeat the restore.
         commits = []
         real_commit = frappe.db.commit
@@ -140,3 +127,115 @@ class TestUpdateDocumentAtomic3129(_PaymentTestBase):
             with self.assertRaises(frappe.ValidationError):
                 self._run_update_document_3129(fault=frappe.ValidationError("re-import refused"))
         self.assertEqual(commits, [])
+
+
+class TestUpdateDocumentJournalEntry3129(_JournalClusterBase):
+    """Journal Entry paths re-raise NON_RESUMABLE_DB_ERRORS (unlike the Payment Entry handler, which
+    folds them into a ValidationError), so these are the real route for a lock error."""
+
+    def setUp(self):
+        super().setUp()
+        self.manager = EBoekhoudenImportManager()
+        self.manager.company = self.company
+        self.manager.cost_center = self.cost_center
+        self.first = self._import_je(self._unique_je_id(), 100.0)
+        self.second = self._import_je(self._unique_je_id(), 50.0)
+
+    @staticmethod
+    def _unique_je_id():
+        import random
+
+        return 910000000 + random.randint(0, 8999999)
+
+    def _import_je(self, mutation_id, amount):
+        mutation = self._memorial_mutation(id=mutation_id)
+        mutation["Regels"][0]["amount"] = amount
+        je = _create_journal_entry(mutation, self.company, self.cost_center, [])
+        return {"mutation": mutation, "name": je.name, "doc_info": {"doctype": "Journal Entry", "name": je.name}}
+
+    def _changed(self, entry, amount=None, rows=None):
+        changed = copy.deepcopy(entry["mutation"])
+        if rows is not None:
+            changed["Regels"] = rows
+        else:
+            changed["Regels"][0]["amount"] = amount
+        return changed
+
+    def _update_with(self, entry, changed, fault=None, fault_for=None):
+        def validate(doc, *args, **kwargs):
+            if fault is not None and doc.is_new() and doc.eboekhouden_mutation_nr == str(fault_for):
+                raise fault
+            return _REAL_JE_VALIDATE(doc, *args, **kwargs)
+
+        with patch(f"{_ITERATOR}.__init__", return_value=None), patch(
+            f"{_ITERATOR}.fetch_mutation_detail", return_value=changed
+        ), patch.object(JournalEntry, "validate", validate):
+            self.manager._update_document(entry["doc_info"], changed)
+
+    def _assert_je_intact(self, entry, amount):
+        stored = frappe.db.get_value("Journal Entry", entry["name"], ["docstatus", "total_debit"], as_dict=True)
+        self.assertIsNotNone(stored, "the original Journal Entry was deleted")
+        self.assertEqual(stored.docstatus, 1)
+        self.assertEqual(flt(stored.total_debit), amount)
+
+    def test_je_reimport_replaces_the_original(self):
+        # Control for the JE path: the update really replaces the document.
+        self._update_with(self.first, self._changed(self.first, 120.0))
+        rows = frappe.get_all(
+            "Journal Entry",
+            filters={"eboekhouden_mutation_nr": str(self.first["mutation"]["id"]), "docstatus": 1},
+            fields=["total_debit"],
+        )
+        self.assertEqual([flt(r.total_debit) for r in rows], [120.0])
+
+    def test_lock_errors_roll_back_to_the_savepoint_and_propagate(self):
+        # 1205 rolls back only the failing statement: the savepoint is LIVE and the half-applied
+        # cancel + delete would persist unless it is rolled back. 1213 has destroyed the savepoint;
+        # rollback_to_savepoint tolerates that (1305). Both must propagate unchanged.
+        for fault_class in (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+            with self.subTest(fault=fault_class.__name__):
+                with self.assertRaises(fault_class):
+                    self._update_with(
+                        self.first,
+                        self._changed(self.first, 120.0),
+                        fault=fault_class(),
+                        fault_for=self.first["mutation"]["id"],
+                    )
+                self._assert_je_intact(self.first, 100.0)
+
+    def test_batch_does_not_continue_past_a_lock_error(self):
+        # Reviewer probe: two documents, 1205 on the first. The batch used to swallow it, carry on,
+        # and the next document's commit persisted the first one's deletion.
+        changed = {
+            self.first["mutation"]["id"]: self._changed(self.first, 120.0),
+            self.second["mutation"]["id"]: self._changed(self.second, 60.0),
+        }
+
+        def validate(doc, *args, **kwargs):
+            if doc.is_new() and doc.eboekhouden_mutation_nr == str(self.first["mutation"]["id"]):
+                raise frappe.QueryTimeoutError()
+            return _REAL_JE_VALIDATE(doc, *args, **kwargs)
+
+        entries = [
+            {**self.first["doc_info"], "mutation_id": self.first["mutation"]["id"]},
+            {**self.second["doc_info"], "mutation_id": self.second["mutation"]["id"]},
+        ]
+        with patch(f"{_ITERATOR}.__init__", return_value=None), patch(
+            f"{_ITERATOR}.fetch_mutation_detail", side_effect=lambda mutation_id: changed[mutation_id]
+        ), patch.object(JournalEntry, "validate", validate), patch.object(
+            self.manager, "_get_existing_imports", return_value=entries
+        ):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self.manager.update_existing_imports(force_update=True)
+
+        self._assert_je_intact(self.first, 100.0)
+        self._assert_je_intact(self.second, 50.0)
+
+    def test_degenerate_reimport_restores_the_original(self):
+        self.expectErrorLog("eBoekhouden Zero-Amount Import")
+        # Rows that are now all zero make _create_journal_entry write an Error Log row and return
+        # it instead of raising: the original must not be deleted for a non-replacement.
+        zero_rows = [{"ledgerId": JE_EXPENSE_LEDGER, "amount": 0.0, "quantity": 1, "description": "z"}]
+        with self.assertRaises(frappe.ValidationError):
+            self._update_with(self.first, self._changed(self.first, rows=zero_rows))
+        self._assert_je_intact(self.first, 100.0)

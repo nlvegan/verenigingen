@@ -37,6 +37,8 @@ from verenigingen.utils.transaction_errors import (
     safe_savepoint_name,
 )
 
+_REPLACEMENT_DOCTYPES = ("Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry")
+
 
 class EBoekhoudenImportManager:
     """Manages E-Boekhouden imports with clean slate and update capabilities"""
@@ -122,6 +124,10 @@ class EBoekhoudenImportManager:
                 else:
                     results["unchanged"] += 1
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # A 1213/1205 means the transaction is gone or half-applied: carrying on to the
+                # next document would commit on top of it (#3129).
+                raise
             except Exception as e:
                 results["errors"].append(f"Error updating {doc_info['name']}: {str(e)}")
 
@@ -288,8 +294,9 @@ class EBoekhoudenImportManager:
 
         Cancel, delete and re-import are ONE unit (#3129): a re-import that raises restores the
         original, instead of leaving it cancelled and deleted for the caller's per-document
-        ``except`` to log. A lock error (1213/1205) is not rolled back to the savepoint: a 1213
-        has already destroyed it, and the rollback would raise 1305 over the real error.
+        ``except`` to log. Every error rolls back to the savepoint, lock errors included: a 1205
+        leaves the savepoint live with the half-applied cancel + delete inside it, and a 1213 has
+        destroyed it, which ``rollback_to_savepoint`` tolerates (1305) without masking the error.
 
         A successful Payment Entry re-import commits (``atomic_migration_operation``), which
         clears this savepoint, hence the tolerant release.
@@ -298,8 +305,6 @@ class EBoekhoudenImportManager:
         frappe.db.savepoint(savepoint)
         try:
             self._cancel_delete_and_reimport(doc_info, mutation_detail)
-        except NON_RESUMABLE_DB_ERRORS:
-            raise
         except Exception:
             rollback_to_savepoint(savepoint)
             raise
@@ -319,7 +324,13 @@ class EBoekhoudenImportManager:
         debug_info = []
         from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import _process_single_mutation
 
-        _process_single_mutation(mutation_detail, self.company, self.cost_center, debug_info)
+        replacement = _process_single_mutation(mutation_detail, self.company, self.cost_center, debug_info)
+        if getattr(replacement, "doctype", None) not in _REPLACEMENT_DOCTYPES:
+            # e.g. a zero-amount mutation yields an Error Log row, not a document: the original
+            # must not be deleted for it (#3129).
+            frappe.throw(
+                f"Re-import of {doc_info['doctype']} {doc_info['name']} produced no replacement document"
+            )
 
     @frappe.whitelist()
     @high_security_api(operation_type=OperationType.FINANCIAL)
