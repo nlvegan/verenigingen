@@ -88,7 +88,7 @@ def get_donation_summary(member_name):
 
     donations = frappe.get_all(
         "Donation",
-        filters={"donor_email": member.email},
+        filters={"donor_email": member.email, "payment_failed": 0},
         fields=["name", "amount", "status", "paid", "donation_date", "recurring_origin_donation"],
     )
 
@@ -128,6 +128,7 @@ def get_recurring_donations(member_name):
             filters={
                 "donor_email": member.email,
                 "status": "Recurring",
+                "payment_failed": 0,
                 # A donation created from a subscription charge is a past gift,
                 # not a standing arrangement the donor can cancel. Without this
                 # a monthly donor accumulates one identical row per charge.
@@ -176,7 +177,7 @@ def get_recent_donations(member_name, limit=10):
 
         recent_donations = frappe.get_all(
             "Donation",
-            filters={"donor_email": member.email},
+            filters={"donor_email": member.email, "payment_failed": 0},
             fields=[
                 "name",
                 "donation_date",

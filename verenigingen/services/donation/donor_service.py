@@ -375,7 +375,7 @@ class DonationDonorService(StatelessService):
         # Cancelled rows still have to be excluded from the donor's totals.
         donations = frappe.get_all(
             "Donation",
-            filters={"donor": donor_name, "docstatus": ["<", 2]},
+            filters={"donor": donor_name, "docstatus": ["<", 2], "payment_failed": 0},
             fields=["name", "amount", "donation_date", "paid", "donation_purpose_type"],
         )
 

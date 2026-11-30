@@ -81,6 +81,7 @@ class DonationReportingService(StatelessService):
                 "anbi_agreement_number": ["is", "set"],
                 "donation_date": ["between", [from_date, to_date]],
                 "docstatus": ["<", 2],
+                "payment_failed": 0,
             },
             # NOTE: the Donation DocType has no ``donation_type`` column —
             # selecting it raised an OperationalError (1054 Unknown column),
@@ -127,6 +128,7 @@ class DonationReportingService(StatelessService):
             "chapter_reference": chapter,
             "donation_purpose_type": "Chapter",
             "docstatus": ["<", 2],
+            "payment_failed": 0,
         }
 
         if from_date and to_date:
@@ -174,6 +176,7 @@ class DonationReportingService(StatelessService):
             "campaign": campaign,
             "donation_purpose_type": "Campaign",
             "docstatus": ["<", 2],
+            "payment_failed": 0,
         }
 
         if from_date and to_date:
@@ -216,7 +219,7 @@ class DonationReportingService(StatelessService):
         Returns:
             Dictionary with summary data by purpose type
         """
-        filters = {"docstatus": ["<", 2]}
+        filters = {"docstatus": ["<", 2], "payment_failed": 0}
 
         if from_date and to_date:
             filters["donation_date"] = ["between", [from_date, to_date]]
@@ -379,6 +382,7 @@ class DonationReportingService(StatelessService):
             FROM `tabDonation` d
             LEFT JOIN `tabDonor` don ON d.donor = don.name
             WHERE d.docstatus < 2
+                AND d.payment_failed = 0
                 {chapter_filter}
                 {date_filter}
             ORDER BY d.donation_date DESC

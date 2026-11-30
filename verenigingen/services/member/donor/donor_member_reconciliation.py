@@ -127,7 +127,9 @@ def get_all_donors_for_email(email: str) -> List[dict]:
 
     # Enrich with donation counts
     for donor in donors:
-        donor["donation_count"] = frappe.db.count("Donation", filters={"donor": donor["name"]})
+        donor["donation_count"] = frappe.db.count(
+            "Donation", filters={"donor": donor["name"], "payment_failed": 0}
+        )
 
     return donors
 

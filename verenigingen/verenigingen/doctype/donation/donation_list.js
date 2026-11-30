@@ -60,7 +60,7 @@ frappe.listview_settings['Donation'] = {
 	 *
 	 * @type {Array<string>}
 	 */
-	add_fields: ['donor', 'amount', 'paid', 'payment_method', 'date'],
+	add_fields: ['donor', 'amount', 'paid', 'payment_failed', 'payment_method', 'date'],
 
 	/**
 	 * Generate status indicator for donation records based on payment status
@@ -70,6 +70,9 @@ frappe.listview_settings['Donation'] = {
 	 * @returns {Array} Indicator configuration [label, color, filter]
 	 */
 	get_indicator(doc) {
+		if (doc.payment_failed) {
+			return [__('Payment failed'), 'red', 'payment_failed,=,1'];
+		}
 		return [__(doc.paid ? 'Paid' : 'Pending'), doc.paid ? 'green' : 'orange', `paid,=,${doc.paid}`];
 	}
 };

@@ -392,6 +392,9 @@ class PublicDonationService(StatelessService):
                             "payment_info": payment_result,
                         }
                     else:
+                        self._mark_payment_failed(
+                            donation, payment_result.get("message") or _("Payment setup failed")
+                        )
                         return {
                             "success": False,
                             "message": payment_result.get("message", _("Payment setup failed")),
@@ -403,6 +406,8 @@ class PublicDonationService(StatelessService):
                         f"Mollie payment processing error for donation {donation.name if 'donation' in locals() else 'unknown'}: {str(e)}",
                         "Mollie Payment Error",
                     )
+                    if "donation" in locals() and donation:
+                        self._mark_payment_failed(donation, _("Payment setup temporarily unavailable"))
                     return {
                         "success": False,
                         "message": _("Payment setup temporarily unavailable"),
@@ -420,6 +425,7 @@ class PublicDonationService(StatelessService):
                 try:
                     payment_result = self.process_payment_method(donation, form_data)
                 except Exception:
+                    self._mark_payment_failed(donation, _("Donation record created but payment setup failed"))
                     # Return partial success response - donation created but payment setup failed
                     return {
                         "success": False,  # Overall process failed due to payment setup
@@ -436,6 +442,9 @@ class PublicDonationService(StatelessService):
             if payment_result.get("status") == "error":
                 # The payment method refused or failed (e.g. SEPA without consent, #2423):
                 # the donation row exists, but the overall submission did not succeed.
+                self._mark_payment_failed(
+                    donation, payment_result.get("message") or _("Payment setup failed")
+                )
                 return {
                     "success": False,
                     "donation_created": True,
@@ -462,6 +471,20 @@ class PublicDonationService(StatelessService):
                 "message": _("An error occurred while processing your donation. Please try again."),
                 "debug_error": str(e),
             }
+
+    def _mark_payment_failed(self, donation, reason):
+        """Keep the row but mark it failed for staff follow-up (#3479, maintainer ruling).
+
+        db_set, not save(): a refusal can itself be a failed save, and the mark must not
+        depend on validation. The donor-history entry is refreshed by hand because db_set
+        fires no document events.
+        """
+        reason = str(reason)
+        donation.db_set({"payment_failed": 1, "payment_failure_reason": reason}, update_modified=False)
+        donation.payment_failed = 1
+        from verenigingen.utils.donation_history_manager import DonationHistoryManager
+
+        DonationHistoryManager.add_donation_entry(donation.donor, donation)
 
     def resolve_return_payment_status(self, donation):
         """Determine payment status/title for a donor returning from payment.
@@ -683,6 +706,10 @@ class PublicDonationService(StatelessService):
             if payment_result.get("status") == "redirect_required":
                 payment_url = payment_result.get("payment_url") or payment_result.get("checkout_url")
                 if payment_url:
+                    # A new attempt is under way: the earlier failure no longer describes the row.
+                    donation.db_set(
+                        {"payment_failed": 0, "payment_failure_reason": None}, update_modified=False
+                    )
                     return payment_url
 
             # If redirect failed, raise so the except below wraps it consistently

@@ -24,6 +24,9 @@ class DonationHistoryManager(BaseHistoryManager):
     @staticmethod
     def add_donation_entry(donor_name: str, donation_doc) -> dict:
         """Add or update a single donation entry in donor history."""
+        if donation_doc.get("payment_failed"):
+            # A failed payment (#3479) is not a donation: keep it out of the donor's history totals.
+            return DonationHistoryManager.remove_donation_entry(donor_name, donation_doc.name)
 
         def _callback(donor):
             DonationHistoryManager._fix_broken_entries(donor)
@@ -229,6 +232,7 @@ def _fetch_donations(donor_name):
             "paid",
             "docstatus",
             "journal_entry",
+            "payment_failed",
         ],
         order_by="donation_date desc",
     )
@@ -249,7 +253,7 @@ def _history_rows_for(donations):
             "journal_entry": d.journal_entry,
         }
         for d in donations
-        if d.docstatus == 1 or (d.docstatus == 0 and d.amount)
+        if not d.payment_failed and (d.docstatus == 1 or (d.docstatus == 0 and d.amount))
     ]
 
 

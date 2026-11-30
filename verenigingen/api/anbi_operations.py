@@ -467,7 +467,7 @@ def get_anbi_statistics(from_date=None, to_date=None) -> OperationResult[Dict[st
         # "docstatus < 2", not "= 1": Donation is not submittable, so every row is
         # docstatus 0 and "= 1" made this Belastingdienst figure always zero (#350).
         # Cancelled (docstatus 2) rows must still be excluded from a tax total.
-        filters = {"anbi_agreement_number": ["is", "set"], "docstatus": ["<", 2]}
+        filters = {"anbi_agreement_number": ["is", "set"], "docstatus": ["<", 2], "payment_failed": 0}
 
         if from_date and to_date:
             filters["donation_date"] = ["between", [from_date, to_date]]
@@ -484,6 +484,7 @@ def get_anbi_statistics(from_date=None, to_date=None) -> OperationResult[Dict[st
             WHERE anbi_agreement_number IS NOT NULL
             AND anbi_agreement_number != ''
             AND docstatus < 2
+            AND payment_failed = 0
             %s
         """
                 % ("AND donation_date BETWEEN %s AND %s" if from_date and to_date else ""),

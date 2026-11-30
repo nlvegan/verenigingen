@@ -23,6 +23,8 @@
   "amount",
   "payment_id",
   "paid",
+  "payment_failed",
+  "payment_failure_reason",
   "column_break_agreement",
   "mode_of_payment",
   "status",
@@ -116,6 +118,24 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Paid"
+  },
+  {
+   "default": "0",
+   "description": "Set when the payment method refused or failed the attempt (e.g. a method that is not available). The row is kept for staff follow-up and is excluded from donation counts and totals.",
+   "fieldname": "payment_failed",
+   "fieldtype": "Check",
+   "in_standard_filter": 1,
+   "label": "Payment failed",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval: doc.payment_failed == 1",
+   "fieldname": "payment_failure_reason",
+   "fieldtype": "Small Text",
+   "label": "Payment failure reason",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "amended_from",

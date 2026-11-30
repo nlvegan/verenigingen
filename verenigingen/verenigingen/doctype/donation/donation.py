@@ -91,6 +91,12 @@ class Donation(Document):
         if not self.payment_id:
             self.payment_id = None
 
+        # A failed-payment mark (#3479) describes an attempt that never paid; once the row is
+        # paid it is stale and would hide a real donation from the counts that exclude failed rows.
+        if self.paid and self.payment_failed:
+            self.payment_failed = 0
+            self.payment_failure_reason = None
+
         if not self.donor or not frappe.db.exists("Donor", self.donor):
             # for web forms
             user_type = frappe.db.get_value("User", frappe.session.user, "user_type")
@@ -150,7 +156,7 @@ class Donation(Document):
 
     def on_payment_authorized(self, *args, **kwargs):
         """Called when payment is authorized (legacy hook - payment-first system doesn't use this)"""
-        self.db_set("paid", 1)
+        self.db_set({"paid": 1, "payment_failed": 0, "payment_failure_reason": None})
         self.load_from_db()
 
     def validate_payment_method(self):
@@ -558,6 +564,11 @@ def send_donation_confirmation_email(donation_id):
             return False
 
         donation = frappe.get_doc("Donation", donation_id)
+
+        # The thank-you is queued on insert, before the payment step runs; a refused payment
+        # (#3479) is not a donation to thank the donor for.
+        if donation.payment_failed:
+            return False
 
         # Verify donor exists
         if not frappe.db.exists("Donor", donation.donor):
