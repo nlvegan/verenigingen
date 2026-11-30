@@ -13,7 +13,7 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.payment.test_failed_donation_row_3479 import DonationSubmitMixin3479
+from verenigingen.tests.payment.test_failed_donation_row_3479 import FAILED_FIELDS, DonationSubmitMixin3479
 from verenigingen.tests.support.mollie_settings import pin_payments_settings
 
 ANBI_NUMBER = "ANBI-3479-001"
@@ -193,3 +193,37 @@ class TestFailedDonationReaders3479(DonationSubmitMixin3479, EnhancedTestCase):
             get_service.return_value.send_templated_email.assert_not_called()
             send_donation_confirmation_email(self.control_name)
             get_service.return_value.send_templated_email.assert_called_once()
+
+    def test_the_belastingdienst_report_excludes_a_failed_donation(self):
+        from verenigingen.api.anbi_operations import generate_anbi_report
+
+        result = generate_anbi_report(today(), today())
+        data = result["data"]
+        listed = json.dumps(data["donations"], default=str)
+        self.assertIn(self.control_name, listed)
+        self.assertNotIn(self.failed_name, listed)
+        expected = frappe.db.sql(
+            "select count(*), sum(amount) from `tabDonation` where anbi_agreement_number is not null "
+            "and anbi_agreement_number != '' and docstatus < 2 and donation_date between %s and %s "
+            "and name != %s",
+            (today(), today(), self.failed_name),
+        )[0]
+        self.assertEqual(data["summary"]["total_donations"], expected[0])
+        self.assertEqual(float(data["summary"]["total_amount"]), float(expected[1]))
+
+    def test_staff_confirming_payment_on_a_failed_donation_makes_it_count_as_paid(self):
+        from verenigingen.api.donor_customer_management import get_donor_donation_summary
+        from verenigingen.utils.donation_history_manager import DonationHistoryManager
+        from verenigingen.verenigingen_payments.utils.payment_gateways import manual_payment_confirmation
+
+        manual_payment_confirmation(self.failed_name, f"REF-3479-{frappe.generate_hash(length=6)}")
+        row = frappe.db.get_value("Donation", self.failed_name, FAILED_FIELDS, as_dict=True)
+        self.assertEqual((row.paid, row.payment_failed), (1, 0), row)
+        self.assertFalse(row.payment_failure_reason)
+        amount = frappe.db.get_value("Donation", self.failed_name, "amount")
+        stats = get_donor_donation_summary(self.donor)["statistics"]
+        self.assertEqual(stats["total_donations"], 2)
+        self.assertEqual(float(stats["paid_amount"]), float(amount))
+        DonationHistoryManager.add_donation_entry(self.donor, frappe.get_doc("Donation", self.failed_name))
+        refs = {e.donation_reference for e in frappe.get_doc("Donor", self.donor).donor_history}
+        self.assertIn(self.failed_name, refs)

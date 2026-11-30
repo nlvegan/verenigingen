@@ -255,6 +255,7 @@ def generate_anbi_report(from_date, to_date, include_bsn=False) -> OperationResu
                 "anbi_agreement_number": ["is", "set"],
                 "donation_date": ["between", [from_date, to_date]],
                 "docstatus": ["<", 2],
+                "payment_failed": 0,
             },
             fields=[
                 "name",

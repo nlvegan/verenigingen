@@ -177,3 +177,75 @@ class TestFailedDonationRow3479(DonationSubmitMixin3479, EnhancedTestCase):
         after = frappe.db.get_value("Donation", row.name, FAILED_FIELDS, as_dict=True)
         self.assertEqual(after.payment_failed, 0)
         self.assertFalse(after.payment_failure_reason)
+
+    def test_on_payment_authorized_clears_the_failed_mark(self):
+        pin_payments_settings(self, company_iban="")
+        _result, email = self.submit_donation_3479("Bank Transfer")
+        doc = frappe.get_doc("Donation", self.one_row_3479(email).name)
+        doc.on_payment_authorized()
+        row = frappe.db.get_value("Donation", doc.name, FAILED_FIELDS, as_dict=True)
+        self.assertEqual((row.paid, row.payment_failed), (1, 0))
+        self.assertFalse(row.payment_failure_reason)
+
+    def test_control_saving_an_unpaid_failed_row_keeps_the_mark(self):
+        """Staff editing the notes of a still-unpaid failed row must not wipe the mark."""
+        pin_payments_settings(self, company_iban="")
+        result, email = self.submit_donation_3479("Bank Transfer")
+        doc = frappe.get_doc("Donation", self.one_row_3479(email).name)
+        doc.donation_notes = "staff follow-up note"
+        doc.save()
+        row = frappe.db.get_value("Donation", doc.name, FAILED_FIELDS, as_dict=True)
+        self.assertEqual((row.paid, row.payment_failed), (0, 1))
+        self.assertEqual(row.payment_failure_reason, result["message"])
+
+    # ---- the thank-you job is queued only after the payment step (#3479) ----
+
+    def confirmation_jobs_3479(self, method, **extra):
+        with patch("frappe.enqueue") as enqueue:
+            result, email = self.submit_donation_3479(method, **extra)
+        jobs = [
+            c for c in enqueue.call_args_list if str(c.args[0] if c.args else c.kwargs.get("method", "")).endswith("send_donation_confirmation_email")
+        ]
+        return result, email, jobs
+
+    def test_a_refused_submit_queues_no_confirmation_job(self):
+        pin_payments_settings(self, company_iban="")
+        result, _email, jobs = self.confirmation_jobs_3479("Bank Transfer")
+        self.assertFalse(result["success"], result)
+        self.assertEqual(jobs, [])
+
+    def test_a_successful_submit_queues_exactly_one_confirmation_job(self):
+        pin_payments_settings(self, company_iban="NL91ABNA0417164300")
+        for method in ("Bank Transfer", "Cash"):
+            with self.subTest(method=method):
+                result, _email, jobs = self.confirmation_jobs_3479(method)
+                self.assertTrue(result["success"], result)
+                self.assertEqual(len(jobs), 1, jobs)
+                self.assertEqual(jobs[0].kwargs["donation_id"], result["donation_id"])
+
+    def test_a_successful_mollie_submit_queues_exactly_one_confirmation_job(self):
+        from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
+            CompletePaymentService,
+        )
+
+        accepted = {"status": "redirect_required", "payment_url": "https://pay.example/3479"}
+        with patch.object(CompletePaymentService, "create_donation_payment", return_value=accepted):
+            result, _email, jobs = self.confirmation_jobs_3479("Mollie")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(len(jobs), 1, jobs)
+
+    def test_control_a_staff_insert_still_queues_its_confirmation_job(self):
+        donor = self.create_test_donor(donor_name="Staff Donor 3479")
+        with patch("frappe.enqueue") as enqueue:
+            doc = frappe.get_doc(
+                {
+                    "doctype": "Donation",
+                    "donor": donor.name,
+                    "donation_date": frappe.utils.today(),
+                    "amount": 5,
+                    "mode_of_payment": "Cash",
+                }
+            ).insert()
+        jobs = [c for c in enqueue.call_args_list if str(c.args[0]).endswith("send_donation_confirmation_email")]
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].kwargs["donation_id"], doc.name)

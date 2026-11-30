@@ -149,6 +149,9 @@ class PublicDonationService(StatelessService):
                 donation_data["specific_goal_description"] = form_data.get("specific_goal_description")
 
         donation_doc.update(donation_data)
+        # after_insert would queue the thank-you before the payment step has run (#3479);
+        # submit() queues it itself once the payment step has not been refused.
+        donation_doc.flags.defer_confirmation_email = True
 
         if not draft and form_data.get("anbi_agreement_number"):
             donation_doc.anbi_agreement_number = form_data.anbi_agreement_number
@@ -386,6 +389,7 @@ class PublicDonationService(StatelessService):
                         "redirect_required",
                         "subscription_redirect_required",
                     ]:
+                        self._queue_confirmation(donation)
                         return {
                             "success": True,
                             "donation_id": donation.name,
@@ -406,6 +410,8 @@ class PublicDonationService(StatelessService):
                         f"Mollie payment processing error for donation {donation.name if 'donation' in locals() else 'unknown'}: {str(e)}",
                         "Mollie Payment Error",
                     )
+                    # Rarely reached: process_mollie_payment catches its own errors. Kept for a
+                    # failure raised between the insert and that call.
                     if "donation" in locals() and donation:
                         self._mark_payment_failed(donation, _("Payment setup temporarily unavailable"))
                     return {
@@ -453,6 +459,7 @@ class PublicDonationService(StatelessService):
                     "payment_info": payment_result,
                 }
 
+            self._queue_confirmation(donation)
             return {
                 "success": True,
                 "donation_created": True,
@@ -471,6 +478,11 @@ class PublicDonationService(StatelessService):
                 "message": _("An error occurred while processing your donation. Please try again."),
                 "debug_error": str(e),
             }
+
+    def _queue_confirmation(self, donation):
+        from verenigingen.verenigingen.doctype.donation.donation import queue_donation_confirmation_email
+
+        queue_donation_confirmation_email(donation.name)
 
     def _mark_payment_failed(self, donation, reason):
         """Keep the row but mark it failed for staff follow-up (#3479, maintainer ruling).

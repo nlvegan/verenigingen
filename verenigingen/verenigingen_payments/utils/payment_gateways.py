@@ -440,7 +440,10 @@ class MollieGateway(PaymentGateway):
             if payment.is_paid():
                 print("✅ PAYMENT PAID: Processing payment completion")
                 # Payment successful
-                doc.db_set("paid", 1)
+                if doc.doctype == "Donation":
+                    doc.db_set({"paid": 1, "payment_failed": 0, "payment_failure_reason": None})
+                else:
+                    doc.db_set("paid", 1)
                 print(f"✅ Set paid = 1 on {reference_docname}")
 
                 if hasattr(doc, "payment_status"):
@@ -2953,7 +2956,9 @@ def manual_payment_confirmation(donation_id, payment_reference: str, notes=None)
         # success: False without undoing anything, and the request's own commit
         # then lands paid=1 on a donation the caller was told had failed.
         donation.db_set("payment_id", payment_reference)
-        donation.db_set("paid", 1)
+        # Clear a failed-payment mark (#3479) in the same write: staff confirming a refused
+        # donation's payment is exactly the follow-up that mark exists for.
+        donation.db_set({"paid": 1, "payment_failed": 0, "payment_failure_reason": None})
 
         if notes:
             donation.add_comment("Comment", f"Manual payment confirmation: {notes}")

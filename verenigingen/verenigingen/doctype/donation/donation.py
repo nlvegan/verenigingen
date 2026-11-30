@@ -324,13 +324,12 @@ class Donation(Document):
         if self.recurring_origin_donation:
             return
 
-        # Send confirmation email for new donations using EmailService
-        frappe.enqueue(
-            "verenigingen.verenigingen.doctype.donation.donation.send_donation_confirmation_email",
-            donation_id=self.name,
-            queue="short",
-            timeout=300,
-        )
+        # The public donation flow queues the thank-you itself, after the payment step: the
+        # job could otherwise run before a refusal is committed (#3479).
+        if self.flags.get("defer_confirmation_email"):
+            return
+
+        queue_donation_confirmation_email(self.name)
 
     def on_update(self):
         """Called when donation is updated"""
@@ -554,6 +553,16 @@ def update_campaign_progress(doc, method):
 
 
 # Email sending functions using unified EmailService
+def queue_donation_confirmation_email(donation_id):
+    """Queue the thank-you mail for a new donation (Donation.after_insert and the public flow)."""
+    frappe.enqueue(
+        "verenigingen.verenigingen.doctype.donation.donation.send_donation_confirmation_email",
+        donation_id=donation_id,
+        queue="short",
+        timeout=300,
+    )
+
+
 def send_donation_confirmation_email(donation_id):
     """Send donation confirmation email using EmailService"""
     try:
