@@ -17,6 +17,7 @@ connection. Mirrors the keying shape of #3399 (``frappe.local.site`` in the key)
 """
 
 import unittest
+
 import frappe
 
 from verenigingen.utils.performance_utils import CacheManager, cached
