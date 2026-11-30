@@ -171,7 +171,7 @@
    "non_negative": 1
   },
   {
-   "description": "When the latest SEPA return was counted against this schedule (#3347).",
+   "description": "When the latest SEPA return was counted against this schedule.",
    "fieldname": "last_failure_on",
    "fieldtype": "Datetime",
    "label": "Last Payment Failure On",
