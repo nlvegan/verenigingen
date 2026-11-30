@@ -67,7 +67,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 def _purge_key(key):
     """Drop a key from every in-memory structure so tests never poison siblings."""
-    sdp._operation_cache.pop(key, None)
+    sdp._operation_cache.pop(sdp._memory_cache_key(key), None)
     sdp._processing_locks.pop(key, None)
     sdp._lock_tokens.pop(key, None)
     sdp._idempotency_lock_tokens.pop(key, None)
@@ -161,7 +161,7 @@ class TestInMemoryCacheLifecycle(EnhancedTestCase):
 
     def _seed(self, key, age_seconds, ttl):
         """Place an entry whose timestamp is `age_seconds` in the past."""
-        sdp._operation_cache[key] = ({"success": True}, time.time() - age_seconds, ttl)
+        sdp._operation_cache[sdp._memory_cache_key(key)] = ({"success": True}, time.time() - age_seconds, ttl)
         self._keys.append(key)
 
     def test_cleanup_removes_only_expired_entries(self):
@@ -171,8 +171,8 @@ class TestInMemoryCacheLifecycle(EnhancedTestCase):
         self._seed(stale, age_seconds=100, ttl=10)  # 100s old, 10s TTL -> expired
         with sdp._cache_mutex:
             _cleanup_expired_cache_entries()
-        self.assertIn(fresh, sdp._operation_cache)
-        self.assertNotIn(stale, sdp._operation_cache, "Expired entry must be purged")
+        self.assertIn(sdp._memory_cache_key(fresh), sdp._operation_cache)
+        self.assertNotIn(sdp._memory_cache_key(stale), sdp._operation_cache, "Expired entry must be purged")
 
     def test_expired_entry_is_dropped_on_read(self):
         key = f"exp_{uuid.uuid4().hex}"
@@ -180,7 +180,7 @@ class TestInMemoryCacheLifecycle(EnhancedTestCase):
         found, result = _get_cached_result(key)
         self.assertFalse(found)
         self.assertIsNone(result)
-        self.assertNotIn(key, sdp._operation_cache, "Read must evict the expired entry")
+        self.assertNotIn(sdp._memory_cache_key(key), sdp._operation_cache, "Read must evict the expired entry")
 
     def test_fresh_entry_is_returned_on_read(self):
         key = f"hit_{uuid.uuid4().hex}"
@@ -205,8 +205,8 @@ class TestInMemoryCacheLifecycle(EnhancedTestCase):
         self._keys.append(new_key)
         _set_cached_result(new_key, {"success": True, "payment_entry": "PE-EVICT"})
 
-        self.assertIn(new_key, sdp._operation_cache, "Newest entry must be stored")
-        self.assertNotIn(oldest_key, sdp._operation_cache, "Oldest entry must be evicted")
+        self.assertIn(sdp._memory_cache_key(new_key), sdp._operation_cache, "Newest entry must be stored")
+        self.assertNotIn(sdp._memory_cache_key(oldest_key), sdp._operation_cache, "Oldest entry must be evicted")
         self.assertLessEqual(len(sdp._operation_cache), 12, "Cache must stay within the bound")
 
 

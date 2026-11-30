@@ -710,6 +710,17 @@ def release_processing_lock(resource_type: str, resource_id: str) -> None:
 # in site_config to use Redis-based caching.
 _operation_cache: Dict[str, Tuple[Any, float, int]] = {}
 
+
+def _memory_cache_key(idempotency_key: str) -> str:
+    """Key for the process-wide in-memory dict, scoped to the current site (#3383).
+
+    One worker can serve several sites whose Bank Transactions/batches share a
+    name, so the document-name-only idempotency key would replay site A's marker
+    on site B. The Redis backend is already site-prefixed by ``frappe.cache()``.
+    """
+    return f"{getattr(frappe.local, 'site', None) or '__no_site__'}:{idempotency_key}"
+
+
 # Idempotency lock tokens for ownership verification
 _idempotency_lock_tokens: Dict[str, str] = {}
 
@@ -936,15 +947,16 @@ def _get_cached_result(idempotency_key: str, ttl: int = None) -> Tuple[bool, Opt
         frappe.logger().debug(f"Redis cache get failed for {idempotency_key}: {e}. Using in-memory cache.")
 
     # Check in-memory cache (thread-safe read)
+    memory_key = _memory_cache_key(idempotency_key)
     with _cache_mutex:
-        if idempotency_key in _operation_cache:
-            result, timestamp, entry_ttl = _operation_cache[idempotency_key]
+        if memory_key in _operation_cache:
+            result, timestamp, entry_ttl = _operation_cache[memory_key]
             current_time = time.time()
             if current_time - timestamp < entry_ttl:
                 return (True, result)
             else:
                 # Expired, remove it
-                del _operation_cache[idempotency_key]
+                del _operation_cache[memory_key]
 
     return (False, None)
 
@@ -986,13 +998,13 @@ def _set_cached_result(idempotency_key: str, result: Dict, ttl: int = None) -> N
                 for key in oldest_keys:
                     del _operation_cache[key]
 
-        _operation_cache[idempotency_key] = (result, time.time(), ttl)
+        _operation_cache[_memory_cache_key(idempotency_key)] = (result, time.time(), ttl)
 
 
 def _clear_cached_result(idempotency_key: str) -> None:
     """Remove the idempotency marker from both backends."""
     with _cache_mutex:
-        _operation_cache.pop(idempotency_key, None)
+        _operation_cache.pop(_memory_cache_key(idempotency_key), None)
     try:
         frappe.cache().delete(f"sepa_idempotency:{idempotency_key}")
     except Exception as e:
