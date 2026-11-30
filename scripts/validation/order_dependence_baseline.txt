@@ -38,7 +38,7 @@ COMMIT services/billing/test_sales_invoice_hooks.py::4  # order-dependence
 COMMIT services/billing/test_template_services.py::6  # order-dependence
 COMMIT services/csv_import/test_member_import_service.py::3  # order-dependence
 COMMIT tests/api/test_check_account_types.py::4  # order-dependence
-COMMIT tests/api/test_email_template_manager.py::4  # order-dependence
+COMMIT tests/api/test_email_template_manager.py::3  # order-dependence
 COMMIT tests/api/test_membership_email_templates.py::2  # order-dependence
 COMMIT tests/api/test_schedule_maintenance.py::1  # order-dependence
 COMMIT tests/api/test_volunteer_application.py::1  # order-dependence
@@ -325,6 +325,7 @@ COMMIT_EXEMPT services/billing/test_sales_invoice_account_handler.py::1  # order
 COMMIT_EXEMPT services/billing/test_sales_invoice_hooks.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_template_services.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/csv_import/test_member_import_service.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/api/test_admin_cleanup_tools_prod_3086.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/api/test_bool_flags_over_http_2377.py::4  # order-dep-exempt
 COMMIT_EXEMPT tests/api/test_bool_flags_over_http_2385.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/api/test_email_template_manager.py::1  # order-dep-exempt
@@ -401,6 +402,7 @@ COMMIT_EXEMPT tests/payment/test_ponto_paused_executed_payment_2125_unit.py::2  
 COMMIT_EXEMPT tests/payment/test_ponto_payment_request_paid_after_pe.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_submitted_documents.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_recurring_donation_charge.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_rollback_manager.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_shipped_template_context_2018_2020.py::1  # order-dep-exempt
@@ -473,10 +475,7 @@ COMMIT_EXEMPT verenigingen_payments/mollie/tests/test_payment_service_unit.py::1
 COMMIT_EXEMPT verenigingen_payments/tests/utils_shared/test_db_helpers.py::1  # order-dep-exempt
 REUSE mijnrood_sync/doctype/mijnrood_sync_settings/test_mijnrood_sync_settings.py::1  # order-dependence
 REUSE mijnrood_sync/doctype/mijnrood_sync_settings/test_mijnrood_sync_settings_remote.py::1  # order-dependence
-REUSE services/csv_import/test_member_import_service.py::1  # order-dependence
 REUSE tests/backend/components/test_termination_display.py::1  # order-dependence
-REUSE tests/backend/comprehensive/test_financial_integration_edge_cases.py::1  # order-dependence
-REUSE tests/backend/comprehensive/test_termination_workflow_edge_cases.py::1  # order-dependence
 REUSE tests/backend/integration/test_b6_b9_backends.py::1  # order-dependence
 REUSE tests/backend/integration/test_erpnext_expense_integration.py::1  # order-dependence
 REUSE tests/backend/integration/test_erpnext_expense_integration_real.py::3  # order-dependence
@@ -515,8 +514,6 @@ REUSE tests/member/test_dutch_business_logic_integration.py::2  # order-dependen
 REUSE tests/member/test_secure_member_list_performance.py::1  # order-dependence
 REUSE tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dependence
 REUSE tests/payment/test_bank_integration.py::1  # order-dependence
-REUSE tests/payment/test_dues_schedule_sync.py::1  # order-dependence
-REUSE tests/payment/test_mollie_dues_processor_coverage_b3.py::1  # order-dependence
 REUSE tests/payment/test_mt940_import_coverage.py::4  # order-dependence
 REUSE tests/payment/test_mt940_import_integration.py::2  # order-dependence
 REUSE tests/payment/test_payment_api_mutations.py::1  # order-dependence
