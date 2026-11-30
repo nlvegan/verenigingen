@@ -140,16 +140,55 @@ class TestFailedDonationReaders3479(DonationSubmitMixin3479, EnhancedTestCase):
         (donor,) = get_all_donors_for_email(self.email)
         self.assertEqual(donor["donation_count"], 1)
 
-    def test_donor_history_keeps_a_failed_donation_out(self):
+    def history_rows_3479(self):
+        return {
+            e.donation_reference: e
+            for e in frappe.get_doc("Donor", self.donor).donor_history
+        }
+
+    def test_donor_history_shows_a_failed_donation_with_a_failed_status(self):
+        """Maintainer ruling, item 5: staff see the refused row on the Donor form, flagged."""
+        rows = self.history_rows_3479()
+        self.assertEqual(set(rows), {self.failed_name, self.control_name})
+        self.assertEqual(rows[self.failed_name].payment_failed, 1)
+        self.assertEqual(rows[self.control_name].payment_failed, 0)
+        grid = {f.fieldname: f for f in frappe.get_meta("Donation History").fields}
+        self.assertEqual(grid["payment_failed"].in_list_view, 1)
+
+    def test_donor_history_totals_leave_a_failed_donation_out(self):
         from verenigingen.utils.donation_history_manager import DonationHistoryManager
 
-        refs = {e.donation_reference for e in frappe.get_doc("Donor", self.donor).donor_history}
-        self.assertEqual(refs, {self.control_name})
-        self.assertEqual(DonationHistoryManager.get_donation_summary(self.donor)["total_donations"], 1)
-        DonationHistoryManager.sync_donation_history(self.donor)
-        refs = {e.donation_reference for e in frappe.get_doc("Donor", self.donor).donor_history}
-        self.assertEqual(refs, {self.control_name})
+        control_amount = frappe.db.get_value("Donation", self.control_name, "amount")
+        summary = DonationHistoryManager.get_donation_summary(self.donor)
+        self.assertEqual(summary["total_donations"], 1)
+        self.assertEqual(float(summary["total_amount"]), float(control_amount))
+        self.assertEqual(sum(summary["payment_methods"].values()), 1)
+
+    def test_the_integrity_sweep_neither_drops_nor_double_counts_a_failed_row(self):
+        from verenigingen.utils.donation_history_manager import DonationHistoryManager
+        from verenigingen.utils.financial_history_batch_processor import validate_donor_history_integrity
+
         self.assertTrue(DonationHistoryManager.donor_history_is_consistent(self.donor))
+        validate_donor_history_integrity([self.donor])
+        refs = [e.donation_reference for e in frappe.get_doc("Donor", self.donor).donor_history]
+        self.assertEqual(sorted(refs), sorted([self.failed_name, self.control_name]))
+        self.assertEqual(self.history_rows_3479()[self.failed_name].payment_failed, 1)
+        DonationHistoryManager.sync_donation_history(self.donor)
+        self.assertEqual(len(frappe.get_doc("Donor", self.donor).donor_history), 2)
+        self.assertEqual(DonationHistoryManager.get_donation_summary(self.donor)["total_donations"], 1)
+        self.assertTrue(DonationHistoryManager.donor_history_is_consistent(self.donor))
+
+    def test_a_history_row_missing_its_failed_flag_is_inconsistent(self):
+        """Control for the check: a row that lost the flag must read as drift, not as consistent."""
+        from verenigingen.utils.donation_history_manager import DonationHistoryManager
+
+        frappe.db.set_value(  # probe shortcut: forges drift that the sweep must see
+            "Donation History",
+            {"parent": self.donor, "donation_reference": self.failed_name},
+            "payment_failed",
+            0,
+        )
+        self.assertFalse(DonationHistoryManager.donor_history_is_consistent(self.donor))
 
     # ---- donor portal ----
 
@@ -225,8 +264,14 @@ class TestFailedDonationReaders3479(DonationSubmitMixin3479, EnhancedTestCase):
         stats = get_donor_donation_summary(self.donor)["statistics"]
         self.assertEqual(stats["total_donations"], 2)
         self.assertEqual(float(stats["paid_amount"]), float(amount))
-        refs = {e.donation_reference for e in frappe.get_doc("Donor", self.donor).donor_history}
-        self.assertIn(self.failed_name, refs)
+        rows = self.history_rows_3479()
+        self.assertEqual((rows[self.failed_name].paid, rows[self.failed_name].payment_failed), (1, 0))
+        self.assertEqual(len([e for e in rows.values()]), 2)  # the same row, updated: not a second one
+        from verenigingen.utils.donation_history_manager import DonationHistoryManager
+
+        summary = DonationHistoryManager.get_donation_summary(self.donor)
+        self.assertEqual(summary["total_donations"], 2)
+        self.assertEqual(float(summary["paid_amount"]), float(amount))
 
     def confirm_and_collect_jobs_3479(self, donation_name):
         from verenigingen.verenigingen_payments.utils.payment_gateways import manual_payment_confirmation

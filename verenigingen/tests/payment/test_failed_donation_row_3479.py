@@ -169,6 +169,10 @@ class TestFailedDonationRow3479(DonationSubmitMixin3479, EnhancedTestCase):
         with patch.object(CompletePaymentService, "create_donation_payment", side_effect=RuntimeError("off")):
             _result, email = self.submit_donation_3479("Mollie")
         row = self.assert_failed_3479(email)
+        history = frappe.db.get_value(
+            "Donation History", {"donation_reference": row.name}, "payment_failed"
+        )
+        self.assertEqual(history, 1)  # the Donor form shows the refused row as failed
         accepted = {"status": "redirect_required", "payment_url": "https://pay.example/3479"}
         with patch.object(CompletePaymentService, "create_donation_payment", return_value=accepted):
             with self._as_user("Guest"):
@@ -177,6 +181,10 @@ class TestFailedDonationRow3479(DonationSubmitMixin3479, EnhancedTestCase):
         after = frappe.db.get_value("Donation", row.name, FAILED_FIELDS, as_dict=True)
         self.assertEqual(after.payment_failed, 0)
         self.assertFalse(after.payment_failure_reason)
+        # The Donor form's row stops saying "payment failed" at the retry, not only at payment.
+        self.assertEqual(
+            frappe.db.get_value("Donation History", {"donation_reference": row.name}, "payment_failed"), 0
+        )
 
     def test_on_payment_authorized_clears_the_failed_mark(self):
         pin_payments_settings(self, company_iban="")

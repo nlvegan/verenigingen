@@ -3255,6 +3255,7 @@ class UnifiedWebhookWrapperService:
                         ),
                         "payment_method": "Mollie",
                         "paid": 1,
+                        "payment_failed": 0,
                     }
 
                 success = history_manager.add_or_update_entry(

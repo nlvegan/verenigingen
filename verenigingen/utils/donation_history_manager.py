@@ -24,9 +24,6 @@ class DonationHistoryManager(BaseHistoryManager):
     @staticmethod
     def add_donation_entry(donor_name: str, donation_doc) -> dict:
         """Add or update a single donation entry in donor history."""
-        if donation_doc.get("payment_failed"):
-            # A failed payment (#3479) is not a donation: keep it out of the donor's history totals.
-            return DonationHistoryManager.remove_donation_entry(donor_name, donation_doc.name)
 
         def _callback(donor):
             DonationHistoryManager._fix_broken_entries(donor)
@@ -140,7 +137,11 @@ class DonationHistoryManager(BaseHistoryManager):
         try:
             donor = frappe.get_doc("Donor", donor_name)
 
-            if not donor.donor_history:
+            # A refused payment (#3479) is shown in the history for staff but is not a donation:
+            # every figure below is built from the other rows.
+            history = [entry for entry in donor.donor_history or [] if not entry.payment_failed]
+
+            if not history:
                 return {
                     "total_donations": 0,
                     "total_amount": 0,
@@ -150,24 +151,21 @@ class DonationHistoryManager(BaseHistoryManager):
                     "payment_methods": {},
                 }
 
-            total_amount = sum(float(entry.donation_amount or 0) for entry in donor.donor_history)
-            paid_amount = sum(
-                float(entry.donation_amount or 0) for entry in donor.donor_history if entry.paid
-            )
+            total_amount = sum(float(entry.donation_amount or 0) for entry in history)
+            paid_amount = sum(float(entry.donation_amount or 0) for entry in history if entry.paid)
 
             payment_methods = {}
-            for entry in donor.donor_history:
+            for entry in history:
                 method = entry.payment_method or "Unknown"
                 payment_methods[method] = payment_methods.get(method, 0) + 1
 
             last_donation_date = None
-            if donor.donor_history:
-                dates = [entry.donation_date for entry in donor.donor_history if entry.donation_date]
-                if dates:
-                    last_donation_date = max(dates)
+            dates = [entry.donation_date for entry in history if entry.donation_date]
+            if dates:
+                last_donation_date = max(dates)
 
             return {
-                "total_donations": len(donor.donor_history),
+                "total_donations": len(history),
                 "total_amount": total_amount,
                 "paid_amount": paid_amount,
                 "unpaid_amount": total_amount - paid_amount,
@@ -211,6 +209,7 @@ _HISTORY_FIELDS = (
     "donation_purpose",
     "paid",
     "journal_entry",
+    "payment_failed",
 )
 
 
@@ -251,9 +250,10 @@ def _history_rows_for(donations):
             "donation_purpose": d.donation_purpose,
             "paid": d.paid,
             "journal_entry": d.journal_entry,
+            "payment_failed": d.payment_failed,
         }
         for d in donations
-        if not d.payment_failed and (d.docstatus == 1 or (d.docstatus == 0 and d.amount))
+        if (d.docstatus == 1 or (d.docstatus == 0 and d.amount))
     ]
 
 
@@ -270,6 +270,7 @@ def _comparable_history_rows(rows):
             row.get("donation_purpose") or "",
             cint(row.get("paid")),
             row.get("journal_entry") or "",
+            cint(row.get("payment_failed")),
         )
         for row in rows
     )
@@ -285,6 +286,7 @@ def _update_entry_fields(entry, donation_doc):
     entry.donation_purpose = donation_doc.donation_purpose
     entry.paid = donation_doc.paid
     entry.journal_entry = getattr(donation_doc, "journal_entry", None)
+    entry.payment_failed = cint(donation_doc.get("payment_failed"))
 
 
 def _build_entry_dict(donation_doc) -> dict:
@@ -299,6 +301,7 @@ def _build_entry_dict(donation_doc) -> dict:
         "donation_purpose": donation_doc.donation_purpose,
         "paid": donation_doc.paid,
         "journal_entry": getattr(donation_doc, "journal_entry", None),
+        "payment_failed": cint(donation_doc.get("payment_failed")),
     }
 
 

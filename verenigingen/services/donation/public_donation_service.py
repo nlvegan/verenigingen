@@ -725,6 +725,11 @@ class PublicDonationService(StatelessService):
                     )
                     if was_failed:
                         # The refused submit queued no thank-you mail; the donor is now paying.
+                        # The Donor form's row stops saying "payment failed" too (db_set fires no hooks).
+                        from verenigingen.utils.donation_history_manager import DonationHistoryManager
+
+                        donation.payment_failed = 0
+                        DonationHistoryManager.add_donation_entry(donation.donor, donation)
                         self._queue_confirmation(donation)
                     return payment_url
 
