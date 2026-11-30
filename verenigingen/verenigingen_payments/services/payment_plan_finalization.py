@@ -327,11 +327,15 @@ def _send_failure_alert(intent_name, payment_reference, cause):
             "<p>Gateway payment <strong>{payment}</strong> (payment plan intent "
             "{intent}) has failed to book " + str(PE_FAILURE_ALERT_THRESHOLD) + " times. The member "
             "has paid; the installment is still Pending and no Payment Entry exists.</p>"
-            "<p><strong>Cause:</strong></p><pre>{cause}</pre>"
+            "<p><strong>Cause:</strong></p><pre>{failure_cause}</pre>"
             "<p>The gateway keeps retrying until it gives up. Fix the cause (for example the company's "
             "default accounts) or book the payment by hand.</p>"
         ),
-        fields={"payment": _payment_id_display(payment_reference), "intent": intent_name, "cause": cause},
+        fields={
+            "payment": _payment_id_display(payment_reference),
+            "intent": intent_name,
+            "failure_cause": cause,
+        },
         # per payment: one payment's alert must not silence another's
         scope=_payment_id_line(payment_reference).rsplit(" ", 1)[-1],
     )
