@@ -29,6 +29,7 @@ from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.sepa_batch_loader_test_helpers import (
     BatchRowBankDataFromMandateMixin,
     customer_only_invoice,
+    free_batch_date_for_create,
     put_invoice_in_batch,
 )
 from verenigingen.utils.error_handling import SEPAError
@@ -546,7 +547,7 @@ class TestCreateSepaBatchValidatedSecure(SecureBase):
             }
         ]
         return {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": invoice_list,
         }
@@ -558,7 +559,7 @@ class TestCreateSepaBatchValidatedSecure(SecureBase):
 
     def test_empty_invoice_list_validation_failure(self):
         result = s.create_sepa_batch_validated_secure(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[],
         )
@@ -568,7 +569,7 @@ class TestCreateSepaBatchValidatedSecure(SecureBase):
         f = SEPATestDataFactory(seed=753, use_faker=True)
         iban = f.generate_test_iban().replace(" ", "")
         result = s.create_sepa_batch_validated_secure(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[
                 {
@@ -616,7 +617,7 @@ class TestCreateSepaBatchValidatedSecure(SecureBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         result = s.create_sepa_batch_validated_secure(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[
                 {
@@ -645,7 +646,7 @@ class TestCreateSepaBatchValidatedSecure(SecureBase):
         )
         iban = data["mandate"].iban.replace(" ", "")
         result = s.create_sepa_batch_validated_secure(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[
                 {
@@ -671,7 +672,7 @@ class TestCreateSepaBatchValidatedSecure(SecureBase):
         frappe.db.set_value("Sales Invoice", data["invoice"].name, "currency", "", update_modified=False)
         iban = data["mandate"].iban.replace(" ", "")
         result = s.create_sepa_batch_validated_secure(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[
                 {
