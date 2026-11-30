@@ -1784,7 +1784,13 @@ class PaymentReconciliationManager:
         Raises:
             frappe.ValidationError: if the batch has no invoices to reconcile
         """
+        from verenigingen.verenigingen_payments.services.batch_processing_service import (
+            batch_processing_service,
+        )
         from verenigingen.verenigingen_payments.services.payment import payment_entry_service
+
+        # #3074: money that arrived for a rolled-back batch is reconciled by hand
+        batch_processing_service.refuse_if_rolled_back(batch_name, _("reconciled"))
 
         batch = frappe.get_doc("Direct Debit Batch", batch_name)
 
@@ -2872,7 +2878,14 @@ def handle_payment_rejection(end_to_end_id, reason_code, reason_text):
     from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
 
     retry_manager = PaymentRetryManager()
-    retry_manager.schedule_retry(invoice_name, reason_code, reason_text)
+    outcome = retry_manager.schedule_retry(invoice_name, reason_code, reason_text)
+    # The caller (pain.002 import) has no use for the outcome, so a refused retry (paid or
+    # cancelled invoice, already escalated; #2596) would otherwise vanish without a trace.
+    if not outcome.get("scheduled"):
+        frappe.log_error(
+            title="SEPA rejection: retry not scheduled",
+            message=f"Invoice {invoice_name}, reason {reason_code}: {outcome.get('message')}",
+        )
 
 
 def mark_payment_successful(end_to_end_id):
