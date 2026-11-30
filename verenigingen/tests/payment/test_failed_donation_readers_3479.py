@@ -254,6 +254,11 @@ class TestFailedDonationReaders3479(DonationSubmitMixin3479, EnhancedTestCase):
         from verenigingen.api.donor_customer_management import get_donor_donation_summary
         from verenigingen.verenigingen_payments.utils.payment_gateways import manual_payment_confirmation
 
+        # Precondition: the history row shows the failure, so the (1, 0) below tests the clear
+        # (review of fa2d0d36c: without it this test passed before confirmation ran).
+        before = self.history_rows_3479()[self.failed_name]
+        self.assertEqual((before.paid, before.payment_failed), (0, 1), before)
+
         manual_payment_confirmation(self.failed_name, f"REF-3479-{frappe.generate_hash(length=6)}")
         # No hand-made add_donation_entry here: the history row must come back through the
         # confirmation itself (db_set fires no hooks).
