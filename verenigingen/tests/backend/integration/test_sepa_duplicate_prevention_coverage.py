@@ -396,7 +396,7 @@ class TestRedisIdempotencyCacheRoundTrip(_RedisEnabledTestCase):
     def setUp(self):
         super().setUp()
         self.key = f"redis_idem_{uuid.uuid4().hex}"
-        self._redis_keys.append(f"sepa_idempotency:{self.key}")
+        self._redis_keys.append(f"sepa_idempotency:{sdp._memory_cache_key(self.key)}")
 
     def test_set_then_get_detects_existing_result(self):
         # Before: nothing cached.

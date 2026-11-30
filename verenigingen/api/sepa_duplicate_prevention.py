@@ -712,11 +712,17 @@ _operation_cache: Dict[str, Tuple[Any, float, int]] = {}
 
 
 def _memory_cache_key(idempotency_key: str) -> str:
-    """Key for the process-wide in-memory dict, scoped to the current site (#3383).
+    """Idempotency key scoped to the current site (#3383), for the in-memory dict
+    AND the Redis key.
 
     One worker can serve several sites whose Bank Transactions/batches share a
     name, so the document-name-only idempotency key would replay site A's marker
-    on site B. The Redis backend is already site-prefixed by ``frappe.cache()``.
+    on site B. Redis is NOT scoped for us: the raw ``frappe.cache().get/set/delete``
+    used here store the key verbatim (only ``get_value/set_value/delete_value`` add
+    the ``db_name|`` prefix). An explicit prefix is used instead of those wrappers
+    because ``get_value`` also memoises in ``frappe.local``, so a marker cleared on
+    another worker could be served stale within a request, and the wrappers'
+    expiry handling differs from the ``ex=ttl`` used here.
     """
     return f"{getattr(frappe.local, 'site', None) or '__no_site__'}:{idempotency_key}"
 
@@ -935,7 +941,7 @@ def _get_cached_result(idempotency_key: str, ttl: int = None) -> Tuple[bool, Opt
     try:
         if frappe.conf.get("use_redis_idempotency_cache", False):
             cache = frappe.cache()
-            redis_key = f"sepa_idempotency:{idempotency_key}"
+            redis_key = f"sepa_idempotency:{_memory_cache_key(idempotency_key)}"
             cached = cache.get(redis_key)
             if cached is not None:
                 # _set_cached_result stores frappe.as_json(...); decode the raw
@@ -978,7 +984,7 @@ def _set_cached_result(idempotency_key: str, result: Dict, ttl: int = None) -> N
     try:
         if frappe.conf.get("use_redis_idempotency_cache", False):
             cache = frappe.cache()
-            redis_key = f"sepa_idempotency:{idempotency_key}"
+            redis_key = f"sepa_idempotency:{_memory_cache_key(idempotency_key)}"
             # Use frappe.as_json for consistent serialization
             cache.set(redis_key, frappe.as_json(cacheable_result), ex=ttl)
             return
@@ -1006,7 +1012,7 @@ def _clear_cached_result(idempotency_key: str) -> None:
     with _cache_mutex:
         _operation_cache.pop(_memory_cache_key(idempotency_key), None)
     try:
-        frappe.cache().delete(f"sepa_idempotency:{idempotency_key}")
+        frappe.cache().delete(f"sepa_idempotency:{_memory_cache_key(idempotency_key)}")
     except Exception as e:
         frappe.log_error(
             title="SEPA idempotency marker could not be cleared after rollback",

@@ -44,7 +44,7 @@ class _IdempotencyRollbackBase:
     def tearDown(self):
         sdp._operation_cache.pop(sdp._memory_cache_key(self.key), None)
         try:
-            frappe.cache().delete(f"sepa_idempotency:{self.key}")
+            frappe.cache().delete(f"sepa_idempotency:{sdp._memory_cache_key(self.key)}")
         except Exception:
             pass
         if self._orig_cache is None:

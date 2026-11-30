@@ -5,11 +5,13 @@ request and is shared by every site one worker serves. The key is
 sha256(bank_transaction:batch:operation), document names only. Autoname series
 restart per site, so site A's marker for "payment_ACC-SINV-1 on batch B-1" is read
 on site B as "already done", and site B's payment entry is silently skipped.
-The Redis backend is already site-prefixed by Frappe (``frappe.cache()``); only
-the in-memory fallback was not. Same keying shape as #3399 / #3382.
+The Redis backend is NOT site-prefixed either: this module uses the raw
+``frappe.cache().get/set/delete``, which store the key verbatim (only
+``get_value/set_value/delete_value`` add the ``db_name|`` prefix). Both backends
+are covered below. Same keying shape as #3399 / #3382.
 
 What the cache is: a second line behind the DB overpayment check in
-``create_payment_entry_with_validation``, and the only replay guard for a
+``create_payment_entry_with_duplicate_check``, and the only replay guard for a
 retried call. A site-blind hit therefore skips real work rather than doubling it.
 
 SITE SWAP (stated, not hidden): one DB connection, so "site B" is a relabelled
@@ -82,3 +84,26 @@ class TestOperationCacheIsSiteScoped(unittest.TestCase):
         self.assertFalse(sdp._get_cached_result(self.key, ttl=60)[0], "A's marker must be cleared")
         frappe.local.site = SITE_B
         self.assertTrue(sdp._get_cached_result(self.key, ttl=60)[0], "B's marker must survive A's clear")
+
+
+class TestRedisOperationCacheIsSiteScoped(TestOperationCacheIsSiteScoped):
+    """Same tests on the Redis backend (``use_redis_idempotency_cache``).
+
+    The raw ``frappe.cache().set`` stores the key verbatim, so without a site in
+    the key site B read site A's marker and its operation was skipped.
+    """
+
+    def setUp(self):
+        super().setUp()
+        frappe.conf["use_redis_idempotency_cache"] = True
+        self.addCleanup(frappe.conf.pop, "use_redis_idempotency_cache", None)
+        orig_in_test = frappe.flags.in_test
+        frappe.flags.in_test = True  # _check_redis_required skips under the harness
+        self.addCleanup(setattr, frappe.flags, "in_test", orig_in_test)
+
+    def test_the_marker_really_lives_in_redis(self):
+        """Control: this class exercises Redis, not the dict."""
+        frappe.local.site = SITE_A
+        sdp._set_cached_result(self.key, {"success": True}, ttl=60)
+        self.assertNotIn(sdp._memory_cache_key(self.key), sdp._operation_cache)
+        self.assertTrue(sdp._get_cached_result(self.key, ttl=60)[0])
