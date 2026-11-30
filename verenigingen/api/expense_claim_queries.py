@@ -144,6 +144,9 @@ def get_chapter_expense_approvers(
         search_condition = """
             AND (u.email LIKE %(txt)s OR u.full_name LIKE %(txt)s)
         """
+    # The claimant never approves their own claim (#3228); see get_expense_claim_approvers
+    if filters.get("exclude_user"):
+        search_condition += " AND u.email != %(exclude_user)s"
 
     # Query for chapter board members with the Financial permission level and Expense Approver role
     query = f"""
@@ -171,6 +174,7 @@ def get_chapter_expense_approvers(
         query,
         {
             "chapter": chapter,
+            "exclude_user": filters.get("exclude_user"),
             "txt": f"%{txt}%",
             "start": start,
             "page_len": page_len,
@@ -246,42 +250,49 @@ def get_expense_claim_approvers(
 
     Filters: ``employee`` (the claimant), ``doctype``, optionally ``chapter`` or ``team``. With a
     chapter (or the team's chapter) the chapter's Financial seats are listed, else HRMS's department
-    list. When the claimant was the only candidate the national board's Financial seats are listed.
+    list. Whenever nothing is left for the claimant the national board's Financial seats are listed.
     """
     filters = filters or {}
     employee = filters.get("employee")
     chapter = filters.get("chapter") or _team_chapter(filters.get("team"))
+    claimant = _claimant_without_self_approval(employee)
 
     if chapter:
-        candidates = _chapter_candidates(chapter, txt)
+        allowed = _chapter_candidates(chapter, txt, start, page_len, claimant)
     else:
-        from hrms.hr.doctype.department_approver.department_approver import get_approvers
-
-        candidates = [
-            (row[0], " ".join(n for n in row[1:] if n))
-            for row in get_approvers(
-                doctype, txt, searchfield, start, page_len, {"employee": employee, "doctype": "Expense Claim"}
-            )
+        allowed = _department_candidates(doctype, txt, searchfield, employee, claimant)[
+            start : start + page_len
         ]
 
-    claimant = _claimant_without_self_approval(employee)
-    allowed = [row for row in candidates if row[0] != claimant]
-    if not allowed and claimant in {row[0] for row in candidates}:
+    if not allowed and start == 0:
+        # #1650 (2026-10-14): a claim whose chapter/team has no Financial approver for this
+        # claimant goes to the national board's Financial seat; none there leaves it unassigned.
         national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
-        allowed = (
-            [row for row in _chapter_candidates(national, txt) if row[0] != claimant] if national else []
-        )
+        if national:
+            allowed = _chapter_candidates(national, txt, 0, page_len, claimant)
 
-    return [list(row) for row in allowed][start : start + page_len]
+    return [list(row) for row in allowed]
 
 
 def _team_chapter(team):
     return frappe.db.get_value("Team", team, "chapter") if team else None
 
 
-def _chapter_candidates(chapter, txt):
-    rows = get_chapter_expense_approvers("User", txt, "name", 0, 1000, {"chapter": chapter})
+def _chapter_candidates(chapter, txt, start, page_len, claimant):
+    rows = get_chapter_expense_approvers(
+        "User", txt, "name", start, page_len, {"chapter": chapter, "exclude_user": claimant}
+    )
     return [(row[0], row[1]) for row in rows]
+
+
+def _department_candidates(doctype, txt, searchfield, employee, claimant):
+    from hrms.hr.doctype.department_approver.department_approver import get_approvers
+
+    rows = get_approvers(
+        doctype, txt, searchfield, 0, 1000, {"employee": employee, "doctype": "Expense Claim"}
+    )
+    # HRMS returns a set: sort so paging is stable.
+    return sorted((row[0], " ".join(n for n in row[1:] if n)) for row in rows if row[0] != claimant)
 
 
 def _claimant_without_self_approval(employee):

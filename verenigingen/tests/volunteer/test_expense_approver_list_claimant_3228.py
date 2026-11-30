@@ -178,6 +178,54 @@ class TestExpenseApproverListClaimant3228(EnhancedTestCase):
         )
         self.assertEqual(offered, [second.user])
 
+    def test_chapter_without_any_financial_seat_goes_to_the_national_seat(self):
+        """#1650 (2026-10-14) applies to ALL claims: no chapter/team Financial approver -> national."""
+        chapter = self._chapter_with_departments_3228("NoFin")
+        member = self._person_3228("nofin")
+        national_chapter = self.ensure_test_chapter(f"N3228{frappe.generate_hash(length=4)}")
+        national = self._person_3228("natl2")
+        self._seat_3228(national_chapter.name, national, self._fin_role_3228())
+        self._national_3228(national_chapter.name)
+        team = self.factory.create_team(chapter=chapter.name)
+
+        for extra in ({"chapter": chapter.name}, {"team": team.name}):
+            offered = self._ask_3228(
+                OUR_QUERY, member.user, employee=member.employee, doctype="Expense Claim", **extra
+            )
+            self.assertEqual(offered, [national.user], f"filters {extra}")
+
+    def test_chapter_without_any_financial_seat_and_no_national_seat_is_unassigned(self):
+        chapter = self._chapter_with_departments_3228("NoFin2")
+        member = self._person_3228("nofin2")
+        self._national_3228(None)
+        offered = self._ask_3228(
+            OUR_QUERY,
+            member.user,
+            employee=member.employee,
+            doctype="Expense Claim",
+            chapter=chapter.name,
+        )
+        self.assertEqual(offered, [])
+
+    def test_claimant_holding_the_national_seat_is_not_offered_themselves_by_the_fallback(self):
+        """Claimant is the only chapter candidate AND a national Financial holder, without the
+        Treasurer role: the national fallback must drop them too, and keep the other holder."""
+        chapter = self._chapter_with_departments_3228("Both")
+        claimant = self._person_3228("both")
+        self._seat_3228(chapter.name, claimant, self._fin_role_3228())
+        national_chapter = self.ensure_test_chapter(f"N3228{frappe.generate_hash(length=4)}")
+        other = self._person_3228("othernatl")
+        self._seat_3228(national_chapter.name, claimant, self._fin_role_3228())
+        self._seat_3228(national_chapter.name, other, self._fin_role_3228())
+        self._national_3228(national_chapter.name)
+        self._sync_3228(chapter.name, claimant)
+
+        for extra in ({}, {"chapter": chapter.name}):
+            offered = self._ask_3228(
+                OUR_QUERY, claimant.user, employee=claimant.employee, doctype="Expense Claim", **extra
+            )
+            self.assertEqual(offered, [other.user], f"filters {extra}")
+
     # ------------------------------------------------------------------ controls
     def test_control_a_non_treasurer_claimant_still_gets_the_chapter_treasurer(self):
         """A real claimant who is not the treasurer, in the same department tree."""
