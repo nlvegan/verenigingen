@@ -229,3 +229,66 @@ def get_team_expense_approvers(
         page_len=page_len,
         filters={"chapter": team_chapter},
     )
+
+
+@frappe.whitelist()
+@standard_api(operation_type=OperationType.REPORTING)
+def get_expense_claim_approvers(
+    doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: Optional[dict] = None
+):
+    """
+    Approver list for an Expense Claim that never offers the claimant as their own approver (#3228).
+
+    The Department Approver list HRMS builds is per department, so a chapter treasurer who sits in
+    the chapter's Board department is offered themselves. Ruling (#1650): a chapter treasurer's own
+    claim goes to the national treasurer. Same exemption as the decision guard (#1606): a holder of
+    the Verenigingen Treasurer role may still approve their own claim, so they stay in the list.
+
+    Filters: ``employee`` (the claimant), ``doctype``, optionally ``chapter`` or ``team``. With a
+    chapter (or the team's chapter) the chapter's Financial seats are listed, else HRMS's department
+    list. When the claimant was the only candidate the national board's Financial seats are listed.
+    """
+    filters = filters or {}
+    employee = filters.get("employee")
+    chapter = filters.get("chapter") or _team_chapter(filters.get("team"))
+
+    if chapter:
+        candidates = _chapter_candidates(chapter, txt)
+    else:
+        from hrms.hr.doctype.department_approver.department_approver import get_approvers
+
+        candidates = [
+            (row[0], " ".join(n for n in row[1:] if n))
+            for row in get_approvers(
+                doctype, txt, searchfield, start, page_len, {"employee": employee, "doctype": "Expense Claim"}
+            )
+        ]
+
+    claimant = _claimant_without_self_approval(employee)
+    allowed = [row for row in candidates if row[0] != claimant]
+    if not allowed and claimant in {row[0] for row in candidates}:
+        national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+        allowed = (
+            [row for row in _chapter_candidates(national, txt) if row[0] != claimant] if national else []
+        )
+
+    return [list(row) for row in allowed][start : start + page_len]
+
+
+def _team_chapter(team):
+    return frappe.db.get_value("Team", team, "chapter") if team else None
+
+
+def _chapter_candidates(chapter, txt):
+    rows = get_chapter_expense_approvers("User", txt, "name", 0, 1000, {"chapter": chapter})
+    return [(row[0], row[1]) for row in rows]
+
+
+def _claimant_without_self_approval(employee):
+    """The claimant's user, or None when they may approve their own claim (Treasurer role, #1606)."""
+    from verenigingen.utils.constants import Roles
+
+    user = frappe.db.get_value("Employee", employee, "user_id") if employee else None
+    if user and Roles.TREASURER in frappe.get_roles(user):
+        return None
+    return user
