@@ -719,9 +719,13 @@ class PublicDonationService(StatelessService):
                 payment_url = payment_result.get("payment_url") or payment_result.get("checkout_url")
                 if payment_url:
                     # A new attempt is under way: the earlier failure no longer describes the row.
+                    was_failed = bool(donation.get("payment_failed"))
                     donation.db_set(
                         {"payment_failed": 0, "payment_failure_reason": None}, update_modified=False
                     )
+                    if was_failed:
+                        # The refused submit queued no thank-you mail; the donor is now paying.
+                        self._queue_confirmation(donation)
                     return payment_url
 
             # If redirect failed, raise so the except below wraps it consistently

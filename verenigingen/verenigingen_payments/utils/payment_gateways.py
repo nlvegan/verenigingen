@@ -2934,6 +2934,20 @@ def get_member_subscription_status(member_id: str):
         return create_error_response(str(e))
 
 
+def _restore_confirmed_failed_donation(donation):
+    """A refused donation (#3479) was kept out of the donor history and got no thank-you mail.
+
+    db_set fires no hooks, so put the history row back by hand and queue the mail the donor
+    would have had at insert. Only for a row that WAS marked failed: any other row already
+    got both.
+    """
+    from verenigingen.utils.donation_history_manager import DonationHistoryManager
+    from verenigingen.verenigingen.doctype.donation.donation import queue_donation_confirmation_email
+
+    DonationHistoryManager.add_donation_entry(donation.donor, donation.reload())
+    queue_donation_confirmation_email(donation.name)
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def manual_payment_confirmation(donation_id, payment_reference: str, notes=None):
@@ -2956,9 +2970,12 @@ def manual_payment_confirmation(donation_id, payment_reference: str, notes=None)
         # success: False without undoing anything, and the request's own commit
         # then lands paid=1 on a donation the caller was told had failed.
         donation.db_set("payment_id", payment_reference)
+        was_failed = bool(donation.get("payment_failed"))
         # Clear a failed-payment mark (#3479) in the same write: staff confirming a refused
         # donation's payment is exactly the follow-up that mark exists for.
         donation.db_set({"paid": 1, "payment_failed": 0, "payment_failure_reason": None})
+        if was_failed:
+            _restore_confirmed_failed_donation(donation)
 
         if notes:
             donation.add_comment("Comment", f"Manual payment confirmation: {notes}")

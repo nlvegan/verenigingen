@@ -213,10 +213,11 @@ class TestFailedDonationReaders3479(DonationSubmitMixin3479, EnhancedTestCase):
 
     def test_staff_confirming_payment_on_a_failed_donation_makes_it_count_as_paid(self):
         from verenigingen.api.donor_customer_management import get_donor_donation_summary
-        from verenigingen.utils.donation_history_manager import DonationHistoryManager
         from verenigingen.verenigingen_payments.utils.payment_gateways import manual_payment_confirmation
 
         manual_payment_confirmation(self.failed_name, f"REF-3479-{frappe.generate_hash(length=6)}")
+        # No hand-made add_donation_entry here: the history row must come back through the
+        # confirmation itself (db_set fires no hooks).
         row = frappe.db.get_value("Donation", self.failed_name, FAILED_FIELDS, as_dict=True)
         self.assertEqual((row.paid, row.payment_failed), (1, 0), row)
         self.assertFalse(row.payment_failure_reason)
@@ -224,6 +225,27 @@ class TestFailedDonationReaders3479(DonationSubmitMixin3479, EnhancedTestCase):
         stats = get_donor_donation_summary(self.donor)["statistics"]
         self.assertEqual(stats["total_donations"], 2)
         self.assertEqual(float(stats["paid_amount"]), float(amount))
-        DonationHistoryManager.add_donation_entry(self.donor, frappe.get_doc("Donation", self.failed_name))
         refs = {e.donation_reference for e in frappe.get_doc("Donor", self.donor).donor_history}
         self.assertIn(self.failed_name, refs)
+
+    def confirm_and_collect_jobs_3479(self, donation_name):
+        from verenigingen.verenigingen_payments.utils.payment_gateways import manual_payment_confirmation
+
+        with patch("frappe.enqueue") as enqueue:
+            result = manual_payment_confirmation(donation_name, f"REF-3479-{frappe.generate_hash(length=6)}")
+        self.assertTrue(result["success"], result)
+        return [
+            c
+            for c in enqueue.call_args_list
+            if str(c.args[0] if c.args else c.kwargs.get("method", "")).endswith("send_donation_confirmation_email")
+        ]
+
+    def test_confirming_a_failed_donation_queues_the_thank_you_mail(self):
+        jobs = self.confirm_and_collect_jobs_3479(self.failed_name)
+        self.assertEqual(len(jobs), 1, jobs)
+        self.assertEqual(jobs[0].kwargs["donation_id"], self.failed_name)
+
+    def test_control_confirming_a_never_failed_donation_queues_no_second_mail(self):
+        """The control row was accepted at submit (its mail went then); confirming it adds none."""
+        self.assertEqual(frappe.db.get_value("Donation", self.control_name, "payment_failed"), 0)
+        self.assertEqual(self.confirm_and_collect_jobs_3479(self.control_name), [])

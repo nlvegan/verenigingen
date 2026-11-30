@@ -249,3 +249,73 @@ class TestFailedDonationRow3479(DonationSubmitMixin3479, EnhancedTestCase):
         jobs = [c for c in enqueue.call_args_list if str(c.args[0]).endswith("send_donation_confirmation_email")]
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0].kwargs["donation_id"], doc.name)
+
+    # ---- the donor is thanked when a refused row later gets paid (#3479) ----
+
+    def retry_jobs_3479(self, row_name, email):
+        from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
+            CompletePaymentService,
+        )
+
+        accepted = {"status": "redirect_required", "payment_url": "https://pay.example/3479"}
+        with patch.object(CompletePaymentService, "create_donation_payment", return_value=accepted):
+            with patch("frappe.enqueue") as enqueue:
+                with self._as_user("Guest"):
+                    get_public_donation_service().retry_payment_impl(row_name, donor_email=email)
+        return [
+            c for c in enqueue.call_args_list if str(c.args[0] if c.args else c.kwargs.get("method", "")).endswith("send_donation_confirmation_email")
+        ]
+
+    def test_a_successful_retry_of_a_failed_row_queues_the_confirmation_job(self):
+        """Stand-in, stated: the provider call is patched (first to refuse, then to accept)."""
+        from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
+            CompletePaymentService,
+        )
+
+        with patch.object(CompletePaymentService, "create_donation_payment", side_effect=RuntimeError("off")):
+            _result, email = self.submit_donation_3479("Mollie")
+        row = self.assert_failed_3479(email)
+        jobs = self.retry_jobs_3479(row.name, email)
+        self.assertEqual(len(jobs), 1, jobs)
+        self.assertEqual(jobs[0].kwargs["donation_id"], row.name)
+
+    def test_control_a_retry_of_a_never_failed_row_queues_no_second_mail(self):
+        from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
+            CompletePaymentService,
+        )
+
+        accepted = {"status": "redirect_required", "payment_url": "https://pay.example/3479"}
+        with patch.object(CompletePaymentService, "create_donation_payment", return_value=accepted):
+            result, email = self.submit_donation_3479("Mollie")
+        self.assertTrue(result["success"], result)
+        row = self.one_row_3479(email)
+        self.assertEqual(row.payment_failed, 0)
+        self.assertEqual(self.retry_jobs_3479(row.name, email), [])
+
+    # ---- the Mollie return write clears the mark by itself (#3479) ----
+
+    def test_the_mollie_paid_webhook_clears_the_failed_mark_even_if_a_later_step_fails(self):
+        """Stand-ins, stated: the Mollie client is a stub payment, and on_payment_authorized (which
+        also clears the mark and would mask the write under test) is made to raise."""
+        from types import SimpleNamespace
+
+        from verenigingen.verenigingen_payments.utils.payment_gateways import MollieGateway
+
+        pin_payments_settings(self, company_iban="")
+        _result, email = self.submit_donation_3479("Bank Transfer")
+        name = self.assert_failed_3479(email).name
+        payment = SimpleNamespace(
+            id="tr_3479",
+            status="paid",
+            amount=SimpleNamespace(currency="EUR", value="12.00"),
+            metadata={"reference_doctype": "Donation", "reference_docname": name},
+            is_paid=lambda: True,
+        )
+        gateway = MollieGateway.__new__(MollieGateway)
+        gateway.client = SimpleNamespace(payments=SimpleNamespace(get=lambda _id: payment))
+        donation_class = type(frappe.get_doc("Donation", name))
+        with patch.object(donation_class, "on_payment_authorized", side_effect=RuntimeError("boom")):
+            gateway.handle_webhook({"id": "tr_3479"})
+        row = frappe.db.get_value("Donation", name, FAILED_FIELDS, as_dict=True)
+        self.assertEqual((row.paid, row.payment_failed), (1, 0), row)
+        self.assertFalse(row.payment_failure_reason)
