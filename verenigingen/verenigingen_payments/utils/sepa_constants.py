@@ -163,11 +163,14 @@ def stranded_batch_exclusion(alias="ddb"):
 # back to Pending, and re-collection is only via a NEW batch.
 NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Rolled Back")
 
-# "Failed" is non-locking ONLY on a SUBMITTED batch (#2946, maintainer ruling): there the
-# collection failed and re-collection is via a new batch. A DRAFT (docstatus 0) "Failed"
-# is a batch that failed VALIDATION (handle_automated_batch_validation); it is still a
-# document that can be submitted, so it KEEPS its invoices locked until it is deleted,
-# or a second batch would debit them twice.
+# "Failed" is non-locking ONLY on a SUBMITTED batch (#2946). There it is written by
+# batch_processing_service._update_batch_status_after_processing when NO Payment Entry was
+# booked, after the SEPA file went to the bank (mark_batch_invoices_as_paid requires
+# sepa_file_generated). Whether those invoices may be re-collected in a new batch is an OPEN
+# maintainer question (see the #1222 correction comment); this predicate only keeps the
+# existing behaviour. A DRAFT (docstatus 0) "Failed" is a batch that failed VALIDATION
+# (handle_automated_batch_validation); it can still be submitted, so it KEEPS its invoices
+# locked until it is deleted, or a second batch would debit them twice.
 FAILED_BATCH_STATUS = "Failed"
 
 

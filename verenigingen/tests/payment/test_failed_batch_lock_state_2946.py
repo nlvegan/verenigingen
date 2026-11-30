@@ -2,7 +2,8 @@
 
 Maintainer rulings (issue thread, 2026-11-25): a batch validation failure sets status 'Failed'; a
 Failed batch that is still a DRAFT keeps its invoices locked (it can still be submitted, so
-releasing them would debit twice); a SUBMITTED Failed batch (collection failed) is non-locking.
+releasing them would debit twice); a SUBMITTED Failed batch is non-locking (written when no Payment Entry was booked after the file
+went to the bank; whether it is re-collectable is an open maintainer question, #1222).
 
 Both Failed states come from their real writers: the draft through
 `handle_automated_batch_validation` (the notification boundary `send_critical_batch_notification`
@@ -126,34 +127,68 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
             self.assertNotIn(submitted, message)
             self.assertIn(live, message)
 
-        with self.subTest("sepa_batch_ui.create_sepa_batch_validated per-invoice guard"):
-            from verenigingen.verenigingen_payments.api.sepa_batch_ui import create_sepa_batch_validated
+        with self.subTest("dd_batch_api.get_eligible_invoices"):
+            from verenigingen.verenigingen_payments.api.dd_batch_api import get_eligible_invoices
 
-            refused, seen = {}, {}
-            for label, batch, days in (
-                ("draft", self.draft_failed2946, 21),
-                ("submitted", self.submitted_failed2946, 28),
-            ):
-                row = batch.invoices[0]
-                result = create_sepa_batch_validated(
-                    batch_date=str(_next_weekday(add_days(today(), days))),
-                    batch_type="CORE",
-                    invoice_list=[
-                        {
-                            "invoice": row.invoice,
-                            "amount": float(row.amount),
-                            "iban": (row.iban or "").replace(" ", ""),
-                            "member_name": row.member_name,
-                            "mandate_reference": row.mandate_reference,
-                            "currency": "EUR",
-                        }
-                    ],
-                )
-                if result.get("batch_name"):
-                    self._track_test_document("Direct Debit Batch", result["batch_name"])
-                seen[label] = result
-                refused[label] = any("already in batch" in str(e) for e in result.get("errors", []))
-            self.assertEqual(refused, {"draft": True, "submitted": False}, seen)
+            # PROBE SHORTCUT (declared): the factory invoices carry no dues schedule, which this
+            # endpoint joins on, so one is created per invoice and linked by db.set_value, with a past
+            # due date. The batches themselves reached their states through the real writers above.
+            for batch in (self.draft_failed2946, self.submitted_failed2946, self.live2946):
+                self._make_eligible2946(batch)
+            ours = {draft, submitted, live}
+            offered = {i["name"] for i in get_eligible_invoices({}).get("invoices", [])} & ours
+            self.assertEqual(offered, {submitted})
+
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import create_sepa_batch_validated
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui_secure import (
+            create_sepa_batch_validated_secure,
+        )
+
+        for label, create, first_day in (
+            ("sepa_batch_ui.create_sepa_batch_validated", create_sepa_batch_validated, 10),
+            ("sepa_batch_ui_secure.create_sepa_batch_validated_secure", create_sepa_batch_validated_secure, 14),
+        ):
+            with self.subTest(f"{label} per-invoice guard"):
+                refused = self._create_for2946(create, self.draft_failed2946, first_day)
+                self.assertFalse(refused.get("success"), refused)
+                self.assertIn("already in batch", str(refused), refused)
+                created = self._create_for2946(create, self.submitted_failed2946, first_day + 3)
+                self.assertTrue(created.get("success"), created)
+                # Free the invoice again so the next create path meets the same submitted Failed batch.
+                frappe.delete_doc("Direct Debit Batch", created["batch_name"], force=True)
+
+    def _make_eligible2946(self, batch):
+        row = batch.invoices[0]
+        schedule = self._factory2946.create_test_membership_dues_schedule(
+            member=row.member, payment_terms_template="SEPA Direct Debit"
+        )
+        frappe.db.set_value(
+            "Sales Invoice",
+            row.invoice,
+            {
+                "membership_dues_schedule_display": schedule.name,
+                "member": row.member,
+                "due_date": add_days(today(), -1),
+            },
+            update_modified=False,
+        )
+
+    def _create_for2946(self, create, batch, days):
+        row = batch.invoices[0]
+        return create(
+            batch_date=str(_next_weekday(add_days(today(), days))),
+            batch_type="CORE",
+            invoice_list=[
+                {
+                    "invoice": row.invoice,
+                    "amount": float(frappe.db.get_value("Sales Invoice", row.invoice, "outstanding_amount")),
+                    "iban": (row.iban or "").replace(" ", ""),
+                    "member_name": row.member_name,
+                    "mandate_reference": row.mandate_reference,
+                    "currency": "EUR",
+                }
+            ],
+        )
 
     def test_predicate_truth_table(self):
         from verenigingen.verenigingen_payments.utils.sepa_constants import batch_status_locks_invoices
@@ -162,9 +197,26 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
             ("Failed", 0): True,
             ("Failed", 1): False,
             ("Rolled Back", 1): False,
+            ("Failed", 2): False,
             ("Cancelled", 2): False,
             ("Draft", 0): True,
             ("Submitted", 1): True,
         }
         for (status, docstatus), expected in cases.items():
             self.assertEqual(batch_status_locks_invoices(status, docstatus), expected, (status, docstatus))
+
+    def test_sql_condition_agrees_with_the_python_predicate(self):
+        from verenigingen.verenigingen_payments.utils.sepa_constants import (
+            batch_status_locks_invoices,
+            non_locking_batch_sql_condition,
+        )
+
+        for status in ("Failed", "Rolled Back", "Cancelled", "Draft", "Submitted"):
+            for docstatus in (0, 1, 2):
+                row = frappe.db.sql(
+                    f"SELECT {non_locking_batch_sql_condition('t')} FROM (SELECT %s AS status, %s AS docstatus) t",
+                    (status, docstatus),
+                )
+                self.assertEqual(
+                    not row[0][0], batch_status_locks_invoices(status, docstatus), (status, docstatus)
+                )
