@@ -30,6 +30,12 @@ import frappe
 from frappe.utils import add_days, flt, getdate, now, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 
 
 class EBoekhoudenImportManager:
@@ -278,7 +284,28 @@ class EBoekhoudenImportManager:
         return None
 
     def _update_document(self, doc_info, mutation_detail):
-        """Update existing document with new data"""
+        """Update existing document with new data.
+
+        Cancel, delete and re-import are ONE unit (#3129): a re-import that raises restores the
+        original, instead of leaving it cancelled and deleted for the caller's per-document
+        ``except`` to log. A lock error (1213/1205) is not rolled back to the savepoint: a 1213
+        has already destroyed it, and the rollback would raise 1305 over the real error.
+
+        A successful Payment Entry re-import commits (``atomic_migration_operation``), which
+        clears this savepoint, hence the tolerant release.
+        """
+        savepoint = safe_savepoint_name("eb_update", doc_info["name"])
+        frappe.db.savepoint(savepoint)
+        try:
+            self._cancel_delete_and_reimport(doc_info, mutation_detail)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            rollback_to_savepoint(savepoint)
+            raise
+        release_savepoint_if_present(savepoint)
+
+    def _cancel_delete_and_reimport(self, doc_info, mutation_detail):
         doc = frappe.get_doc(doc_info["doctype"], doc_info["name"])
 
         # Cancel existing document
