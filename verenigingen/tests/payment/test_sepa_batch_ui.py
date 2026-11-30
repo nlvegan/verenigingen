@@ -47,6 +47,7 @@ from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.sepa_batch_loader_test_helpers import (
     BatchRowBankDataFromMandateMixin,
     customer_only_invoice,
+    free_batch_date_for_create,
     put_invoice_in_batch,
 )
 from verenigingen.verenigingen_payments.api import sepa_batch_ui as ui
@@ -738,7 +739,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
             }
         ]
         return {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": invoice_list,
         }, data
@@ -760,7 +761,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
     def test_empty_invoice_list_returns_validation_failure(self):
         result = ui.create_sepa_batch_validated(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[],
         )
@@ -781,7 +782,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
             }
         ]
         result = ui.create_sepa_batch_validated(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=invoice_list,
         )
@@ -831,7 +832,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         params = {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": [
                 {
@@ -869,7 +870,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         params = {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": [
                 {
@@ -899,7 +900,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         params = {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": [
                 {
