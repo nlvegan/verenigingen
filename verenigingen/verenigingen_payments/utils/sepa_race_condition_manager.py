@@ -25,7 +25,7 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
-from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_status_sql_list
+from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_sql_condition
 from verenigingen.verenigingen_payments.utils.shared.backoff import calculate_backoff_delay
 
 
@@ -717,7 +717,7 @@ class SEPABatchRaceConditionManager:
                 JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
                 WHERE ddi.invoice IN %(invoices)s
                 AND ddb.docstatus != 2  -- Not cancelled
-                AND ddb.status NOT IN ({non_locking_batch_status_sql_list()})
+                AND NOT {non_locking_batch_sql_condition("ddb")}
                 FOR UPDATE
             """,
                 {"invoices": invoice_names},

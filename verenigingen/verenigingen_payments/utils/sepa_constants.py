@@ -161,14 +161,35 @@ def stranded_batch_exclusion(alias="ddb"):
 # nothing, so each invoice must stay collectable in a new batch (#1217, #3055). A
 # Rolled Back batch belongs here: its Payment Entries are cancelled and its rows are
 # back to Pending, and re-collection is only via a NEW batch.
-NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Failed", "Rolled Back")
+NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Rolled Back")
+
+# "Failed" is non-locking ONLY on a SUBMITTED batch (#2946, maintainer ruling): there the
+# collection failed and re-collection is via a new batch. A DRAFT (docstatus 0) "Failed"
+# is a batch that failed VALIDATION (handle_automated_batch_validation); it is still a
+# document that can be submitted, so it KEEPS its invoices locked until it is deleted,
+# or a second batch would debit them twice.
+FAILED_BATCH_STATUS = "Failed"
 
 
-def batch_status_locks_invoices(status) -> bool:
-    """True when a batch in this status still holds its invoices out of new batches."""
-    return status not in NON_LOCKING_BATCH_STATUSES
+def batch_status_locks_invoices(status, docstatus) -> bool:
+    """True when a batch in this status/docstatus still holds its invoices out of new batches.
+
+    Keep in step with `non_locking_batch_sql_condition`, its SQL twin.
+    """
+    if status in NON_LOCKING_BATCH_STATUSES:
+        return False
+    return not (status == FAILED_BATCH_STATUS and docstatus != 0)
 
 
-def non_locking_batch_status_sql_list() -> str:
-    """The statuses above as a SQL list body, for `status NOT IN (...)`. Constants only."""
-    return ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
+def non_locking_batch_sql_condition(alias="ddb") -> str:
+    """SQL boolean fragment, TRUE when the batch `alias` no longer holds its invoices.
+
+    Use as `AND NOT {fragment}`. SQL twin of `batch_status_locks_invoices`. Constants only.
+    A cancelled (docstatus 2) batch is non-locking whatever its status, as `docstatus != 0`
+    reads for "Failed"; every caller also filters docstatus != 2 on the batch or its row.
+    """
+    statuses = ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
+    return (
+        f"({alias}.status IN ({statuses}) "
+        f"OR ({alias}.status = '{FAILED_BATCH_STATUS}' AND {alias}.docstatus != 0))"
+    )
