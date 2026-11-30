@@ -70,6 +70,7 @@ from verenigingen.services.volunteer.status_derivation_service import (
     get_volunteer_status_derivation_service,
 )
 from verenigingen.services.volunteer.volunteer_link_guard_service import guard_employee_and_member_links
+from verenigingen.services.volunteer.volunteer_trash_service import cleanup_on_trash
 from verenigingen.utils.dutch_name_utils import format_dutch_full_name
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.secure_operations import secure_document_operation
@@ -426,31 +427,8 @@ class Volunteer(Document):
             )
 
     def on_trash(self):
-        """Clean up child table records before deletion to prevent orphaned data"""
-        from verenigingen.services.chapter import board_seat_withdrawal_service as seats
-
-        seats.end_seats_for_deleted_volunteer(self.name)  # #2471: before the Member/User chain is gone
-        # SECURITY: Whitelist of valid child tables to prevent SQL injection
-        VALID_CHILD_TABLES = {
-            "tabVolunteer Assignment",
-        }
-
-        for table_name in VALID_CHILD_TABLES:
-            try:
-                # Verify table exists before attempting deletion
-                if not frappe.db.table_exists(table_name):
-                    continue
-
-                frappe.db.sql(
-                    f"""
-                    DELETE FROM `{table_name}`
-                    WHERE parent = %s
-                    """,
-                    self.name,
-                )
-                frappe.logger().info(f"Cleaned up {table_name} records for {self.name}")
-            except Exception as e:
-                frappe.logger().debug(f"Could not clean up {table_name}: {str(e)}")
+        """End board seats, then clean up child table records (#2471)"""
+        cleanup_on_trash(self.name)
 
     def get_contact_link_doctype(self):
         """Override to link contacts to member if available"""
