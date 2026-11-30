@@ -86,7 +86,7 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
         batch.batch_type = "CORE"
         batch.currency = "EUR"
         batch.status = "Draft"
-        batch._automated_processing = True
+        batch.flags.automated_processing = True
         return batch
 
     def _s2716_usage_rows(self, invoice):
@@ -230,7 +230,7 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
         """A row saved with a blank sequence_type used to be auto-assigned the guess."""
         self.expectErrorLog("Error determining sequence type")
         batch = self._s2716_new_batch()
-        batch._automated_processing = False
+        batch.flags.automated_processing = False
         m = self.victim_mandate
         batch.append(
             "invoices",

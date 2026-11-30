@@ -792,7 +792,7 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
     )
 
     # Set flag for automated processing (affects validation behavior)
-    batch_doc._automated_processing = True
+    batch_doc.flags.automated_processing = True
 
     for invoice, mandate_name in undeterminable:
         _record_undeterminable_sequence_type(batch_doc, invoice, mandate_name)

@@ -575,7 +575,7 @@ class TestSequenceTypeDerivationBranches(_SEPASeqBase):
         )
         # Automated flag: record the validation result instead of throwing so we can
         # assert on validation_status / validation_errors.
-        batch._automated_processing = True
+        batch.flags.automated_processing = True
         batch.append(
             "invoices",
             {

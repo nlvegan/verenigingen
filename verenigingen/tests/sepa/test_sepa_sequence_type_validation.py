@@ -203,7 +203,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         batch.batch_type = "CORE"
         batch.sequence_type = "RCUR"
         batch.currency = "EUR"
-        batch._automated_processing = True  # Set automated flag
+        batch.flags.automated_processing = True  # Set automated flag
 
         batch.append(
             "invoices",
@@ -249,7 +249,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         batch.batch_type = "CORE"
         batch.sequence_type = "RCUR"
         batch.currency = "EUR"
-        batch._automated_processing = True
+        batch.flags.automated_processing = True
 
         batch.append(
             "invoices",
@@ -328,7 +328,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         batch.batch_type = "CORE"
         batch.sequence_type = "RCUR"
         batch.currency = "EUR"
-        batch._automated_processing = True
+        batch.flags.automated_processing = True
 
         # Add invoice with missing mandate
         batch.append(
@@ -347,8 +347,12 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
             },
         )
 
-        batch.insert()
-        self.track_doc("Direct Debit Batch", batch.name)
+        # #3476: such a batch no longer SAVES (this test used to insert it and read the
+        # recorded status back; that premise contradicts the #3048 ruling that a row's
+        # bank data comes from an Active mandate). The message the recorder produces is
+        # still what staff read, so it is asserted by calling the recorder directly, and
+        # the insert is asserted refused.
+        batch.validate_sequence_types()
 
         # Should have critical error for missing mandate
         self.assertEqual(batch.validation_status, "Critical Errors")
@@ -359,6 +363,10 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         self.assertEqual(error["invoice"], self.invoice.name)
         self.assertIn("No active mandate found", error["issue"])
         self.assertEqual(error["mandate_reference"], "NONEXISTENT-MANDATE")
+
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            batch.insert()
+        self.assertIn("no active SEPA mandate", str(ctx.exception))
 
     def test_error_handler_integration(self):
         """Test error handler integration with sequence type validation"""

@@ -39,7 +39,7 @@ class _DuplicateInvoiceBase(_BatchPipelineBase):
         batch.currency = "EUR"
         batch.status = "Draft"
         if automated:
-            batch._automated_processing = True
+            batch.flags.automated_processing = True
         for row in rows:
             batch.append("invoices", dict(row))
         return batch
@@ -65,7 +65,7 @@ class TestDuplicateInvoiceRejected(_DuplicateInvoiceBase):
         self.assertIn("more than once", message.lower())
 
     def test_duplicate_is_rejected_in_automated_processing_too(self):
-        """`_automated_processing` downgrades sequence-type criticals to a recorded
+        """`flags.automated_processing` downgrades sequence-type criticals to a recorded
         `validation_status`, which `handle_automated_batch_validation` then acts on.
         A duplicate must NOT take that route: `dd_batch_optimizer.create_dd_batch_document`
         inserts the batch and never reads `validation_status`, so a recorded-but-not-thrown

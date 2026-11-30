@@ -449,7 +449,7 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         batch.batch_type = "CORE"
         batch.sequence_type = "FRST"
         batch.currency = "EUR"
-        batch._automated_processing = True  # record, don't throw
+        batch.flags.automated_processing = True  # record, don't throw
         batch.append("invoices", row)
         batch.validate_sequence_types()
         self.assertEqual(batch.validation_status, "Critical Errors")
@@ -468,7 +468,7 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         batch.sequence_type = "FRST"
         batch.currency = "EUR"
         batch.append("invoices", row)
-        # No _automated_processing flag -> manual -> throws.
+        # No automated_processing flag -> manual -> throws.
         with self.assertRaises(frappe.ValidationError):
             batch.validate_sequence_types()
 
@@ -487,7 +487,7 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         is read. The change this pins is the ERROR MESSAGE in the manual path.
         """
         batch = frappe.new_doc("Direct Debit Batch")
-        batch._automated_processing = True  # record, don't throw
+        batch.flags.automated_processing = True  # record, don't throw
         batch.append("invoices", {"invoice": "ACC-SINV-X", "status": "Pending"})
         batch.validate_sequence_types()
         self.assertEqual(batch.validation_status, "Critical Errors")

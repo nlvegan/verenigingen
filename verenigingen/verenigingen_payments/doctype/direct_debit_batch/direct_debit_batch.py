@@ -84,6 +84,7 @@ class DirectDebitBatch(Document):
         self.validate_invoices()
         self.validate_row_mandates_belong_to_row_members()
         self.validate_sequence_types()
+        self.validate_rows_have_an_active_mandate()
         self.calculate_totals()
 
     def validate_no_duplicate_invoices(self):
@@ -113,7 +114,7 @@ class DirectDebitBatch(Document):
         So one check here covers the class rather than one dedup per producer, and
         it fails the batch loudly instead of quietly collecting twice.
 
-        WHY IT THROWS EVEN UNDER `_automated_processing`, and the cost. The
+        WHY IT THROWS EVEN UNDER `flags.automated_processing`, and the cost. The
         sequence-type criticals below are recorded on the document and acted on by
         `sepa_batch_notifications.handle_automated_batch_validation`, which flips
         the batch to "Validation Failed" and notifies. `dd_batch_optimizer.
@@ -240,7 +241,7 @@ class DirectDebitBatch(Document):
         `validate_sequence_types` only asks that SOME Active mandate carries the row's
         `mandate_reference`; the row's IBAN and mandate id end up verbatim in the SEPA
         XML, so a row naming member A with member B's mandate debits B for A's invoice.
-        Always throws, including under `_automated_processing`: that flag downgrades
+        Always throws, including under `flags.automated_processing`: that flag downgrades
         sequence-type criticals to a recorded status nothing reads, and a debit of the
         wrong person must never take that route. Runs on every save and so on submit
         (Frappe runs `validate` inside `submit`).
@@ -277,6 +278,32 @@ class DirectDebitBatch(Document):
                         "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
                     ).format(idx, row.invoice)
                 )
+
+    def validate_rows_have_an_active_mandate(self):
+        """A row whose mandate reference matches no Active mandate is refused (#3476).
+
+        A row's bank data always comes from an Active mandate of the row's member
+        (#3048 ruling); the ownership and IBAN checks above both need that mandate to
+        compare with, so without this one a row with NO mandate passed them. Throws
+        whatever `flags.automated_processing` says: that flag only downgrades the
+        recorded sequence-type criticals, and this row would otherwise save with
+        bank data from nowhere. The automated producers leave such rows out before
+        they insert (`dd_batch_optimizer.resolve_row_sequence_types`; the SEPA batch
+        processor reads its mandate from `get_active_mandate`), so they never reach
+        this. Runs after `validate_sequence_types` so a manual save keeps that
+        method's more specific message. Names the row and invoice only.
+        """
+        for idx, row in enumerate(self.invoices or [], start=1):
+            if row.mandate_reference and frappe.db.exists(
+                "SEPA Mandate", {"mandate_id": row.mandate_reference, "status": "Active"}
+            ):
+                continue
+            frappe.throw(
+                _(
+                    "Row {0} (invoice {1}): no active SEPA mandate matches this row's mandate "
+                    "reference. Bank details come from the member's active mandate."
+                ).format(idx, row.invoice)
+            )
 
     @staticmethod
     def _invoice_member(invoice):
@@ -413,7 +440,7 @@ class DirectDebitBatch(Document):
 
             # In automated context, we'll handle this gracefully
             # In manual context, throw error immediately
-            if not getattr(self, "_automated_processing", False):
+            if not self.flags.get("automated_processing"):
                 error_messages = []
                 for error in critical_errors:
                     error_messages.append(f"Invoice {error['invoice']}: {error['issue']}")

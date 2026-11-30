@@ -120,7 +120,7 @@ class SEPABatchProcessor:
         batch.status = "Draft"
 
         # Set flag for automated processing
-        batch._automated_processing = True
+        batch.flags.automated_processing = True
 
         return batch
 
@@ -135,7 +135,7 @@ class SEPABatchProcessor:
         batch.status = "Draft"
 
         # Set flag for automated processing (affects validation behavior)
-        batch._automated_processing = True
+        batch.flags.automated_processing = True
 
         return batch
 

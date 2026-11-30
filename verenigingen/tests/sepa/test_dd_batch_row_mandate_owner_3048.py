@@ -53,7 +53,7 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
         self._assert_refused_without_other_member_data(ctx, row, other)
 
     def test_foreign_mandate_is_refused_in_automated_processing_too(self):
-        """`_automated_processing` downgrades sequence-type criticals to a recorded
+        """`flags.automated_processing` downgrades sequence-type criticals to a recorded
         status that nothing reads; ownership must not take that route."""
         row, other = self._row_with_other_members_mandate()
         batch = self._unsaved_batch([row], automated=True)
@@ -315,21 +315,20 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
 
         self.assertEqual(len(batch.invoices), 1)
 
-    def test_control_row_without_an_active_mandate_is_not_refused_by_the_iban_check(self):
-        """A row whose mandate id matches no Active mandate has nothing to compare with
-        (#2716 skips such rows instead of guessing); the new check must not claim it."""
+    def test_row_without_an_active_mandate_is_refused_by_the_no_mandate_check_not_the_iban_check(self):
+        """A row whose mandate id matches no Active mandate has nothing for the ownership /
+        IBAN checks to compare with, so they must not claim it. Since #3476 it is refused
+        by its own check, under `flags.automated_processing` too (it used to save)."""
         row = self._member_mandate_row(25.0, "1990-01-01")
         row["mandate_reference"] = "NO-SUCH-MANDATE-3048"
         row["iban"] = self.OTHER_IBAN
 
         batch = self._unsaved_batch([row], automated=True)
-        try:
+        with self.assertRaises(frappe.ValidationError) as ctx:
             batch.insert()
-        except frappe.ValidationError as e:
-            self.assertNotIn("does not match the IBAN", str(e))
-            self.assertNotIn("does not belong", str(e))
-        else:
-            self._track("Direct Debit Batch", batch.name)
+        self.assertIn("no active SEPA mandate", str(ctx.exception))
+        self.assertNotIn("does not match the IBAN", str(ctx.exception))
+        self.assertNotIn("does not belong", str(ctx.exception))
 
     # --- round 3: apply_conflict_resolutions refills, never writes the caller's data ---
 

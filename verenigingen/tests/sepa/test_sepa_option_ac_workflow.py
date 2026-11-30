@@ -220,7 +220,7 @@ class TestSEPAOptionACWorkflow(VereningingenTestCase):
             self.assertIsNotNone(batch, "Batch should be created from invoices")
             self.assertEqual(batch.currency, "EUR", "Batch should use EUR currency")
             self.assertEqual(batch.sequence_type, "RCUR", "Batch should be RCUR sequence type")
-            self.assertTrue(hasattr(batch, '_automated_processing'), 
+            self.assertTrue(batch.flags.get('automated_processing'), 
                            "Batch should be marked for automated processing")
             
         frappe.logger().info("Complete batch creation workflow components tested successfully")

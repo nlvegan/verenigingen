@@ -223,7 +223,7 @@ class TestSEPABatchProcessorBuilders(EnhancedTestCase):
         self.assertEqual(batch.status, "Draft")
         self.assertEqual(batch.batch_date, coll)
         self.assertIn("March 2026", batch.batch_description)
-        self.assertTrue(getattr(batch, "_automated_processing", False))
+        self.assertTrue(batch.flags.get("automated_processing"))
 
     def test_create_batch_document_sets_defaults(self):
         coll = getdate("2026-03-02")
@@ -232,7 +232,7 @@ class TestSEPABatchProcessorBuilders(EnhancedTestCase):
         self.assertEqual(batch.sequence_type, "RCUR")
         self.assertEqual(batch.currency, "EUR")
         self.assertEqual(batch.status, "Draft")
-        self.assertTrue(getattr(batch, "_automated_processing", False))
+        self.assertTrue(batch.flags.get("automated_processing"))
 
     def test_get_or_create_dues_item_is_idempotent(self):
         schedule = frappe._dict(
