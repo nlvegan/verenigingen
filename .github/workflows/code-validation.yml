@@ -316,8 +316,9 @@ jobs:
         echo "Baseline did not grow."
 
     # The field-reference validator (#2323) was blind until child_table_patterns and
-    # property_patterns became reachable; the 170 findings it then reported are recorded in
-    # field_reference_baseline.txt so the REQUIRED fast-validation check fails only on NEW ones.
+    # property_patterns became reachable; the 170 false positives it then reported were
+    # removed at the source (#2925), so field_reference_baseline.txt is now empty and the
+    # REQUIRED fast-validation check fails on any finding on this app's own doctypes.
     # Its own run is the `--pre-commit` step in `validation` and `fast-validation`; the two
     # steps below are the same sync / did-not-grow pair as the ratchets above. The validator
     # records only this app's own doctypes, so the baseline is the same here (151 doctypes
@@ -687,6 +688,38 @@ jobs:
     # must stay 0 -- the same reasoning as the vacuous-log-test-ratchet above.
     - name: Savepoint rollback check (whole tree)
       run: python scripts/validation/savepoint_rollback_validator.py
+
+  # Two more zero-tolerance whole-tree AST gates lived ONLY inside the sharded bench
+  # Tests job (#1193, the class sweep of #1189): hand-written `modified = NOW()` SQL
+  # (#453) and resolving a Company by scanning for a currency (#394, regrown three
+  # times). Same recipe as the savepoint job above: the scans moved to stdlib-only
+  # modules under scripts/validation/ that the bench tests import, so this job runs the
+  # SAME scan without a bench or a site. The contract test below fails if a hook or a
+  # step here is removed or points at a renamed script.
+  tests-dir-ast-gates:
+    name: 🧱 Zero-tolerance AST Gates (db clock modified, company-by-currency)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Unit-test the wiring contract
+      run: |
+        python -m unittest discover -s scripts/validation/tests \
+          -p 'test_tests_dir_gates_are_wired_1193.py' -v
+
+    - name: Hand-written modified from the DB clock (whole tree)
+      run: python scripts/validation/db_clock_modified_write_validator.py
+
+    - name: Company resolved by scanning for a currency (whole tree)
+      run: python scripts/validation/company_currency_scan_validator.py
 
   # frappe.log_error is (title, message) -- frappe/utils/error.py:44. This app calls
   # it the other way round positionally at roughly 1100 sites (#602): the swapped
@@ -1629,7 +1662,7 @@ jobs:
   order-dependence-ratchet:
     name: 🔀 Order-Dependence Ratchet
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
@@ -1703,8 +1736,12 @@ jobs:
           exit 0
         fi
         if ! git diff --quiet "$BASE_SHA" HEAD -- "$SCANNER"; then
-          echo "Scanner changed in this PR, so a different census is expected."
-          exit 0
+          # #950: a census from scanner A and one from scanner B are not comparable, but
+          # "not comparable" is not "not gated". Re-scan the BASE tree and the HEAD tree with
+          # the SAME scanner (the PR's, then the base's) and compare those. Fails closed.
+          echo "Scanner changed in this PR - comparing both trees under each scanner version."
+          python scripts/validation/order_dependence_scanner_edit_gate.py --base-sha "$BASE_SHA"
+          exit $?
         fi
 
         before=$(git show "$BASE_SHA:$BASELINE" | total)
