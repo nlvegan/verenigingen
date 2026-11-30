@@ -89,7 +89,10 @@ class TestEmailFactorySourcePatch2438(unittest.TestCase):
 
     def test_binders_first_imported_under_a_source_patch_are_not_poisoned(self):
         binders = _regex_binders()
-        self.assertGreaterEqual(len(binders), 18)  # control: the sweep has something to import
+        # Control: the sweep has something to import. A floor plus one long-lived binder, not the exact
+        # count: deleting dead code that happened to bind the factory (#3357, #3444) is not a regression.
+        self.assertGreaterEqual(len(binders), 10)
+        self.assertIn("verenigingen.verenigingen.doctype.chapter_join_request.chapter_join_request", binders)
         report = self._child_report(binders, in_test=True)
         self.assertEqual(report["LOADED"], binders)  # the package import preloaded them
         self.assertEqual(report["LEAKED"], [])
