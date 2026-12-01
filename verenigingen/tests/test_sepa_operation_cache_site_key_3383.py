@@ -19,6 +19,8 @@ SITE SWAP (stated, not hidden): one DB connection, so "site B" is a relabelled
 connection.
 """
 
+import os
+import shutil
 import unittest
 import uuid
 
@@ -26,10 +28,33 @@ import frappe
 
 import verenigingen.api.sepa_duplicate_prevention as sdp
 
-# Real site names, not invented ones: the security decorators open a per-site log
-# file under sites/<site>/logs when frappe.local.site is relabelled.
-SITE_A = "test_site_4"
-SITE_B = "test_site_5"
+# Site A is the real site; site B is an invented name. The security decorators call
+# frappe.logger(), whose per-site file handler opens sites/<site>/logs/<file>, so a
+# relabelled site needs that directory to exist (it does not on a CI runner, where
+# only the real site has one). setUpModule creates B's and tearDownModule removes it,
+# together with the logger frappe caches per "<module>-<site>" name.
+SITE_A = None
+SITE_B = None
+_B_DIR_CREATED = False
+
+
+def setUpModule():
+    global SITE_A, SITE_B, _B_DIR_CREATED
+    SITE_A = frappe.local.site
+    SITE_B = f"{SITE_A}-relabel-3383"
+    b_dir = os.path.join(frappe.local.sites_path, SITE_B)
+    _B_DIR_CREATED = not os.path.exists(b_dir)
+    os.makedirs(os.path.join(b_dir, "logs"), exist_ok=True)
+
+
+def tearDownModule():
+    for name in [n for n in frappe.loggers if n.endswith(f"-{SITE_B}")]:
+        logger = frappe.loggers.pop(name)
+        for handler in list(logger.handlers):
+            handler.close()
+            logger.removeHandler(handler)
+    if _B_DIR_CREATED:
+        shutil.rmtree(os.path.join(frappe.local.sites_path, SITE_B), ignore_errors=True)
 
 
 class TestOperationCacheIsSiteScoped(unittest.TestCase):
