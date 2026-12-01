@@ -132,6 +132,10 @@ class DonationCampaign(Document):
         """
         if not frappe.has_permission("Donation", "read"):
             return []
+        # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no
+        # is_submittable in its DocType JSON), so every row stays at docstatus 0
+        # and ``= 1`` made every campaign look donation-free (#350). Cancelled
+        # donations still must not appear in campaign totals.
         return frappe.get_list(
             "Donation",
             filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
