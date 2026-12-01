@@ -59,6 +59,21 @@ class TestDeleteAllCancelledInvoicesKeepsLedgerBearingInvoices(EnhancedTestCase)
         self.assertTrue(has_ledger_rows("Sales Invoice", name), "its ledger rows were stranded")
         self.assertGreaterEqual(result["skipped_with_ledger_rows"], 1, result)
 
+    def test_a_cancelled_invoice_with_only_one_kind_of_ledger_row_is_kept(self):
+        """Table-driven: each ledger doctype alone must keep the invoice (a check on only
+        GL Entry, or only Payment Ledger Entry, would delete one of these)."""
+        for remaining, purged in (("Payment Ledger Entry", "GL Entry"), ("GL Entry", "Payment Ledger Entry")):
+            with self.subTest(remaining=remaining):
+                name = self._cancelled_invoice()
+                frappe.db.delete(purged, {"voucher_type": "Sales Invoice", "voucher_no": name})
+                self.assertFalse(frappe.db.exists(purged, {"voucher_no": name}), "precondition")
+                self.assertTrue(frappe.db.exists(remaining, {"voucher_no": name}), "precondition")
+
+                self._run(cleanup_module.delete_all_cancelled_invoices)
+
+                self.assertTrue(frappe.db.exists("Sales Invoice", name), f"deleted despite {remaining} rows")
+                self.assertTrue(frappe.db.exists(remaining, {"voucher_no": name}))
+
     def test_a_cancelled_invoice_without_ledger_rows_is_still_deleted(self):
         """Control: real row, same flow, ledger rows removed up front (the state a purged
         cancelled invoice is in), so the function has something it IS allowed to delete."""

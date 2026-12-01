@@ -47,7 +47,10 @@ def validate_cleanup_permissions():
 
 
 def _has_ledger_rows(invoice_name):
-    """True when deleting this Sales Invoice would strand GL Entry / Payment Ledger Entry rows."""
+    """True when deleting this Sales Invoice would strand GL Entry / Payment Ledger Entry rows.
+
+    Deliberate copy of verenigingen/tests/utils/ledger_rows.has_ledger_rows: scripts must not import from tests/.
+    """
     return any(
         frappe.db.exists(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice_name})
         for ledger in ("GL Entry", "Payment Ledger Entry")
@@ -153,7 +156,7 @@ def delete_all_cancelled_invoices():
     skipped_with_ledger_rows = 0
     errors = []
 
-    print(f"Found {total} cancelled sales invoices to delete")
+    print(f"Found {total} cancelled sales invoices (those still owning ledger rows are kept)")
 
     # Delete in batches
     batch_size = 100
@@ -187,7 +190,7 @@ def delete_all_cancelled_invoices():
 
     print(f"\n{'=' * 60}")
     print("Deletion Summary:")
-    print(f"  Total found: {total}")
+    print(f"  Found: {total}")
     print(f"  Successfully deleted: {deleted}")
     print(f"  Kept (still own ledger rows): {skipped_with_ledger_rows}")
     print(f"  Errors: {len(errors)}")
