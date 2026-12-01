@@ -344,6 +344,18 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
         self.assertEqual(len(self._counters_3422(chargeback)), 1)
         self.assertEqual(self._outstanding(), 0.0)
 
+    def test_a_booked_chargeback_not_reversed_is_not_rechecked(self):
+        """Control: only a REVERSED booked chargeback is selected again (an always-select mutant is red)."""
+        chargeback = self._chargeback()
+        first = self._sweep(chargebacks=[chargeback])
+        self.assertEqual(first["reversals_booked"], 1, first)
+
+        again = self._sweep(chargebacks=[chargeback])
+
+        self.assertEqual(again["payments_checked"], 0, again)
+        self.assertEqual(again["reversals_booked"], 0, again)
+        self.assertEqual(self._counters_3422(chargeback), [])
+
     def test_a_reversed_chargeback_that_was_never_booked_is_not_countered(self):
         """Control: a real reversed row with no forward booking has nothing to counter."""
         reversed_cb = self._chargeback(reversed_at=_iso_days_ago())
@@ -357,13 +369,16 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
     def test_a_counter_outside_the_lookback_is_not_booked_when_the_payment_is_selected_anyway(self):
         """The lookback keeps hand-settled old reversals from being re-booked.
 
+        The old chargeback's reversedAt is also outside the lookback, so it is left alone
+        under either a createdAt or a reversedAt lookback (#3468).
+
         An old booked-then-reversed chargeback (A, booked by the webhook path) shares a payment
         with a recent unbooked refund (R): the payment is selected for R, and A must be left alone.
         """
         old = self._chargeback(amount=5.0, days_ago=reversal_rediscovery_sweep._LOOKBACK_DAYS + 3)
         _, booked = self._reverse(5.0, "chargeback", reversal_id=old["id"])
         self.assertEqual(booked.get("status"), "success", booked)
-        old_reversed = {**old, "reversedAt": _iso_days_ago()}
+        old_reversed = {**old, "reversedAt": _iso_days_ago(reversal_rediscovery_sweep._LOOKBACK_DAYS + 2)}
         refund = self._refund(amount=5.0)
 
         summary = self._sweep([refund], [old_reversed])

@@ -177,6 +177,10 @@ def _booked_chargeback_awaits_counter(
     Its forward key is booked, so the plain "already booked" test would drop it and the sweep
     would never reach the discovery that books the counter. Only the booked-and-reversed
     case is let through; every other booked reversal is still skipped.
+
+    #3469: a Payment-Entry-booked original is selected too and logs "Mollie Reversed Chargeback
+    Not Countered" each run (bounded by the 7-day createdAt lookback) until PE counters exist;
+    that row is the intended staff signal.
     """
     if reversal_type != "chargeback" or not read_payment_field(reversal, "reversed_at", "reversedAt"):
         return False
