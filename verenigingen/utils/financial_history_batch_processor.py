@@ -362,8 +362,9 @@ class FinancialHistoryBatchProcessor:
 
         Entries live in a per-process queue and survive a savepoint rollback of the work
         that queued them (frappe has no savepoint hook, and a rollback to a savepoint
-        fires no callback). Checked at drain time, after the owning commit, so rolled-back
-        work is gone: a cancel that was rolled back leaves a still-submitted document,
+        fires no callback). Checked at drain time, inside the owning transaction (the drain
+        is a before_commit callback on the same connection), so the read sees that
+        transaction's own rollbacks: a cancel that was rolled back leaves a still-submitted document,
         and its history row must stay. A deleted document counts as gone. A queued
         add/update needs no such check: it already skips a document that does not exist
         (invoice miss -> bounded retry, #829; expense builder returns None).
