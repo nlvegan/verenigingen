@@ -137,6 +137,7 @@ class TestJoinPagesLeftMember2431(EnhancedTestCase):
 
     def test_current_member_post_is_still_refused(self):
         self.expectErrorLog("Chapter Join Request Error")
+        self.expectErrorLog("Error in chapter join request")
         ctx = self._page_ctx_2431(
             self._modules_2431()["/chapter_join"], self.current, method="POST", introduction="Again"
         )
@@ -144,3 +145,59 @@ class TestJoinPagesLeftMember2431(EnhancedTestCase):
         self.assertEqual(
             frappe.get_all("Chapter Join Request", filters={"member": self.current.member.name}), []
         )
+
+    # ----- enabled-only wrong fixes: Pending / Inactive rows with enabled=1 -----
+
+    def _member_with_row_2431(self, tag, status):
+        """A member whose enabled=1 row has `status`. Pending is written by the real
+        Chapter.request_to_join; Inactive has no real writer (add_member derives enabled=0 for it,
+        #1547), so that one is stamped with db_set: a probe shortcut for the legacy
+        enabled=1/Inactive combination, not a flow."""
+        who = self._member_with_user_2431(tag)
+        if status == "Pending":
+            self._chapter_doc().member_manager.request_to_join(who.member.name, introduction="hi", notify=False)
+        else:
+            self._chapter_doc().add_member(who.member.name)
+            frappe.db.set_value(
+                "Chapter Member",
+                {"parent": self.chapter.name, "member": who.member.name},
+                "status",
+                status,
+            )
+        row = self._row_2431(who)
+        self.assertEqual((row.enabled, row.status), (1, status))
+        return who
+
+    def test_enabled_pending_row_blocks_banner_api_and_validator(self):
+        from verenigingen.api.chapter_join import get_chapter_join_context
+
+        who = self._member_with_row_2431("pending", "Pending")
+        with self.as_user(who.user):
+            self.assertTrue(get_chapter_join_context(self.chapter.name)["data"]["already_member"])
+        for route, module in self._modules_2431().items():
+            with self.subTest(route=route):
+                self.assertTrue(self._page_ctx_2431(module, who).already_member)
+        self.expectErrorLog("Chapter Join Request Error")
+        self.expectErrorLog("Error in chapter join request")
+        ctx = self._page_ctx_2431(
+            self._modules_2431()["/chapter_join"], who, method="POST", introduction="Again"
+        )
+        self.assertFalse(ctx.get("join_success"))
+        self.assertEqual(frappe.get_all("Chapter Join Request", filters={"member": who.member.name}), [])
+
+    def test_enabled_inactive_row_is_not_blocked_pinned(self):
+        """Pinned: an enabled row with status Inactive counts as neither active nor pending in
+        the banner or the validator, so the member may file. (Approval then meets add_member's
+        'already_exists' branch; that legacy combination is #1547's territory, not this PR's.)"""
+        from verenigingen.api.chapter_join import get_chapter_join_context
+
+        who = self._member_with_row_2431("inactive", "Inactive")
+        with self.as_user(who.user):
+            self.assertFalse(get_chapter_join_context(self.chapter.name)["data"]["already_member"])
+        for route, module in self._modules_2431().items():
+            with self.subTest(route=route):
+                self.assertFalse(self._page_ctx_2431(module, who).already_member)
+        ctx = self._page_ctx_2431(
+            self._modules_2431()["/chapter_join"], who, method="POST", introduction="Back"
+        )
+        self.assertTrue(ctx.get("join_success"), msg=ctx.get("join_error"))

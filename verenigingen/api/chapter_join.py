@@ -105,10 +105,15 @@ def get_chapter_join_context(chapter_name: str) -> OperationResult[Dict[str, Any
 
         if member:
             # Check if member is already in this chapter to prevent duplicate requests.
-            # enabled AND Active (#2528, #2704): a member who left (disabled row) may rejoin (#2431)
+            # enabled AND Active or Pending (same rule as the join request validator; #2528, #2704): a member who left (disabled row) may rejoin (#2431)
             chapter_membership = frappe.db.exists(
                 "Chapter Member",
-                {"member": member, "parent": chapter_name, "enabled": 1, "status": "Active"},
+                {
+                    "member": member,
+                    "parent": chapter_name,
+                    "enabled": 1,
+                    "status": ["in", ["Active", "Pending"]],
+                },
             )
 
             if chapter_membership:
