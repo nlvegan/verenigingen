@@ -46,6 +46,8 @@ def install_eboekhouden_workspace(force_enable=False):
             frappe.delete_doc("Workspace", workspace_name, force=True)
 
         # Create new workspace
+        # Security: admin-only maintenance endpoint (critical_api, OperationType.ADMIN);
+        # a Workspace is site configuration, not member data.
         workspace_doc = frappe.get_doc(workspace_data)
         workspace_doc.insert(ignore_permissions=True)
 
