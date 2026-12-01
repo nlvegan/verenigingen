@@ -423,16 +423,11 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
         self.assertEqual(self._books(), before)
         self.assertEqual(before["pes"], [])
 
-    def test_a_refund_announced_for_an_invoice_payment_reaches_the_reversal_booking(self):
-        """Routing seam with real code, no booked Payment Entry. Refund discovery commits, so with a
-        forward Payment Entry booked first the harness drain could not delete it (TEST-LEAK); the
-        reversal booking itself is covered for dues in ``test_provider_webhook_urls_guest_reachable``.
-        Here the invoice has no Member, so the forward payment is refused (nothing booked) and the
-        refund the delivery announces is still discovered and handed to the reversal booking, which
-        refuses it because the original payment was never booked: a 5xx naming that. Control: the
-        same delivery with no refund announced answers 2xx (``test_a_payment_for_an_invoice_without_a_member_...``)."""
+    def _refund_delivery_si3090(self):
+        """Deliver a paid-then-refunded payment of an invoice with no Member (so the forward payment is
+        refused and nothing is booked). Returns ``(refund_id, refund_amount, deliver)`` where ``deliver()``
+        is one real Guest webhook delivery announcing that refund; only Mollie's HTTP client is stubbed."""
         self.invoice.db_set("member", None)
-        self.expectErrorLog(UNBOOKABLE_TITLE, "Mollie Webhook Processing Error")
         refunded = round(self.total / 5, 2)
         refund = {
             "id": f"re_{frappe.generate_hash(length=8)}",
@@ -459,23 +454,51 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
             def chargebacks(s):
                 return SimpleNamespace(list=lambda: [])
 
-        self._deliver_si2244(payment, _Refunds())
+        return refund["id"], refunded, lambda: self._deliver_si2244(payment, _Refunds())
 
-        self.assertGreaterEqual(self._si2244_http_status(), 400, "the refund never reached the reversal booking")
+    def _held_todos_si3090(self):
+        return frappe.get_all(
+            "ToDo",
+            filters={"description": ["like", f"%{self.payment_id}%"]},
+            fields=["name", "description", "status", "allocated_to"],
+            order_by="name",
+        )
+
+    def test_a_refund_of_an_unbookable_invoice_payment_is_held_with_one_staff_todo(self):
+        """#3090, by analogy with the #2542 ruling (hold, alert staff, no 5xx retry loop). The forward
+        payment is refused (invoice has no Member) and nothing is booked, so the refund the delivery
+        announces has no Payment Entry to reverse. It is acknowledged (2xx), nothing is booked, and
+        staff get one ToDo per Treasurer for the reversal; a redelivery adds no second one. Control: the forward
+        payment's own alert (Error Log + Staff Alert Event) is still raised, so the money problem
+        stays visible."""
+        self.expectErrorLog(UNBOOKABLE_TITLE)
+        self.create_test_user_with_roles(
+            f"treasurer.3090.{frappe.generate_hash(length=6)}@example.com", ["Verenigingen Treasurer"]
+        )
+        refund_id, refunded, deliver = self._refund_delivery_si3090()
+
+        result = deliver()
+
+        self.assertLess(self._si2244_http_status(), 400, result)
         books = self._books()
         self.assertEqual((books["pes"], books["journal_entries"]), ([], []))
-        logged = frappe.get_all(
-            "Error Log",
-            filters={"method": "Mollie Webhook Processing Error", "error": ["like", f"%{self.payment_id}%"]},
-            pluck="error",
-        )
-        self.assertTrue(
-            any("reversal(s) of" in row and "not booked" in row for row in logged),
-            "the reversal booking was not asked for this payment's refund",
-        )
-        self.addCleanup(
-            frappe.db.delete, "Error Log", {"method": "Mollie Webhook Processing Error", "error": ["like", f"%{self.payment_id}%"]}
-        )
+        todos = self._held_todos_si3090()
+        from verenigingen.verenigingen_payments.mollie.utils.held_reversals import treasurer_users
+
+        treasurers = treasurer_users()
+        self.assertTrue(treasurers, "fixture: a Treasurer must exist to receive the alert")
+        self.assertEqual(sorted(t["allocated_to"] for t in todos), sorted(treasurers), "one ToDo per Treasurer")
+        for todo in todos:
+            self.assertIn(refund_id, todo["description"])
+            self.assertIn(f"{refunded:.2f}", todo["description"])
+            self.assertEqual(todo["status"], "Open")
+        self.assertTrue(self._alert_rows()["logs"], "the unbookable-payment alert must still be raised")
+
+        deliver()
+
+        self.assertLess(self._si2244_http_status(), 400)
+        self.assertEqual(self._held_todos_si3090(), todos, "a redelivery must not alert staff again")
+        self.assertEqual(len([r for r in frappe.get_all("Error Log", filters={"method": "Mollie Webhook Processing Error", "error": ["like", f"%{self.payment_id}%"]})]), 0)
 
     def test_a_redelivery_after_staff_cancelled_the_entry_is_not_booked_again(self):
         """#2406 applies: the dues writer refuses, alerts staff on its own key and still acknowledges."""

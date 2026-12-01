@@ -85,6 +85,36 @@ def hold_unmatched_reversal(
         "Transaction {4} first. Once the payment is matched, the scheduled rediscovery sweep books "
         "the reversal itself, but only within 7 days of the reversal; after that, book it by hand."
     ).format(reversal_type, reversal_id, f"{float(amount):.2f}", payment_id, bank_transaction)
+    return _alert_treasurers(description, key, "Bank Transaction", bank_transaction)
+
+
+def hold_unbookable_invoice_reversal(
+    payment_id: str, reversal_type: str, reversal_id: str, amount: float, invoice_name
+) -> str:
+    """#3090: the same hold for a reversal of a Sales Invoice payment that was refused, not booked.
+
+    Same idempotency and recipients as ``hold_unmatched_reversal``; the ToDo points at the invoice.
+    """
+    key = build_reversal_key(payment_id, reversal_type, reversal_id)
+    existing = _existing_alert(key)
+    if existing:
+        return existing
+
+    description = _(
+        "Mollie {0} {1} of EUR {2} on payment {3} could not be booked: the payment itself was never "
+        "booked (see the Error Log 'Mollie Invoice Payment Not Booked'), so there is no Payment Entry "
+        "to reverse. Check invoice {4} and the money at Mollie, then book it by hand."
+    ).format(reversal_type, reversal_id, f"{float(amount):.2f}", payment_id, invoice_name or "(none)")
+    invoice_exists = bool(invoice_name) and frappe.db.exists("Sales Invoice", invoice_name)
+    return _alert_treasurers(
+        description,
+        key,
+        "Sales Invoice" if invoice_exists else None,
+        invoice_name if invoice_exists else None,
+    )
+
+
+def _alert_treasurers(description: str, key: str, reference_type, reference_name):
     description = f"{description}\n{_LABEL}{key}"
 
     recipients = treasurer_users()
@@ -104,8 +134,8 @@ def hold_unmatched_reversal(
                 "priority": "High",
                 "status": "Open",
                 "allocated_to": user,
-                "reference_type": "Bank Transaction",
-                "reference_name": bank_transaction,
+                "reference_type": reference_type,
+                "reference_name": reference_name,
             }
         )
         todo.insert(ignore_permissions=True)
