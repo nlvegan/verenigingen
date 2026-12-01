@@ -146,6 +146,27 @@ class TestSEPAMandateTransitionEnforcement(EnhancedTestCase):
         mandate.save()
         self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Cancelled")
 
+    def test_suspended_with_past_expiry_is_still_derived_to_expired(self):
+        """Control for the Cancelled carve-out: only Cancelled wins over the date rule.
+
+        Probe shortcut: past dates via db.set_value stand in for time passing.
+        """
+        mandate = self._mandate_in_status("Active")
+        mandate.status = "Suspended"
+        mandate.save()
+        frappe.db.set_value(
+            "SEPA Mandate",
+            mandate.name,
+            {
+                "sign_date": frappe.utils.add_days(today(), -30),
+                "expiry_date": frappe.utils.add_days(today(), -1),
+            },
+        )
+        mandate.reload()
+        mandate.notes = "unrelated edit"
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Expired")
+
     def test_cancelled_row_with_past_expiry_stays_cancelled_on_unrelated_save(self):
         mandate = self._expired_mandate_3266()
         mandate.status = "Cancelled"
