@@ -156,9 +156,47 @@ class JustificationWindowAndVariablePassthroughTest(unittest.TestCase):
         self.assertEqual(1, len(self._scan_bypass("doc.save(ignore_permissions=True)\n")))
 
 
+class StringLiteralBypassTest(unittest.TestCase):
+    """A bypass named inside a string literal (docstring, code template) is not executed."""
+
+    def _scan_str(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "services" / "str_literal.py"
+            path.parent.mkdir()
+            path.write_text(source)
+            return pbv.find_permission_bypasses(str(path))
+
+    def test_triple_quoted_template_is_not_a_finding(self):
+        src = 'T = """\n    doc.save(ignore_permissions=True)\n"""\n'
+        self.assertEqual([], self._scan_str(src))
+
+    def test_docstring_and_single_line_string_are_not_findings(self):
+        src = 'def f():\n    """Never call doc.save(ignore_permissions=True) here."""\n    x = "doc.save(ignore_permissions=True)"\n'
+        self.assertEqual([], self._scan_str(src))
+
+    def test_control_same_text_as_real_code_is_a_finding(self):
+        src = 'T = """x"""\ndoc.save(ignore_permissions=True)\n'
+        (finding,) = self._scan_str(src)
+        self.assertEqual(2, finding.line_number)
+
+    def test_control_code_after_a_string_on_the_same_line_is_a_finding(self):
+        src = 'x = "a"; doc.save(ignore_permissions=True)\n'
+        self.assertEqual(1, len(self._scan_str(src)))
+
+    def test_control_real_bypass_inside_fstring_call_after_template_is_found(self):
+        src = 'T = """\nignore_permissions=True\n"""\ndoc.insert(ignore_permissions=True)\n'
+        (finding,) = self._scan_str(src)
+        self.assertEqual(4, finding.line_number)
+
+    def test_unparseable_file_keeps_the_text_scan(self):
+        self.assertEqual(1, len(self._scan_str("def f(:\n    doc.save(ignore_permissions=True)\n")))
+
+
 class ScriptsWhitelistedEndpointTierTest(unittest.TestCase):
     """#3388: scripts/ paths match no HIGH pattern, so a bypass inside a
-    @frappe.whitelist() endpoint there was MEDIUM (comment-only; exit 1 needs HIGH)."""
+    @frappe.whitelist() function there was MEDIUM (comment-only; exit 1 needs HIGH).
+    A bare scripts/ module is not HTTP-dispatchable; HIGH is a conservative tier
+    because a verenigingen/ wrapper can expose such a function."""
 
     WHITELISTED = "@frappe.whitelist()\ndef ep():\n    doc.save(ignore_permissions=True)\n"
     PLAIN = "def helper():\n    doc.save(ignore_permissions=True)\n"

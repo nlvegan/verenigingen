@@ -82,7 +82,6 @@ def fix_import_code_comprehensive():
                     if relation_id and hasattr(customer_doc, "eboekhouden_relation_code"):
                         customer_doc.eboekhouden_relation_code = relation_id
 
-                    # Security: customer creation inside the admin-triggered eBoekhouden import.
                     customer_doc.save(ignore_permissions=True)
                     customer = customer_doc.name
                     debug_info.append(f"Created customer from mutation data: {customer_name}")

@@ -158,8 +158,11 @@ def classify_risk_level(file_path: str, content: Optional[str] = None) -> RiskLe
             return RiskLevel.LOW
 
     # #3388: scripts/ files have no /api/ in their path, so a whitelisted
-    # endpoint there fell through to MEDIUM, where the check is comment-only
-    # (exit 1 needs HIGH). A scripts/ file serving an endpoint is user-facing.
+    # function there fell through to MEDIUM, where the check is comment-only
+    # (exit 1 needs HIGH). A bare scripts/ module is not HTTP-dispatchable
+    # (frappe.get_attr raises AppNotInstalledError), but a wrapper under
+    # verenigingen/ can expose it (verenigingen/monitoring/zabbix_integration.py
+    # does), so HIGH is a deliberately conservative tier, not "user-facing".
     if content is not None and SCRIPTS_PATH_PATTERN.search(path_str) and has_whitelisted_function(content):
         return RiskLevel.HIGH
 
@@ -245,6 +248,33 @@ def find_variable_bypass_lines(content: str) -> List[int]:
     return sorted(set(lines))
 
 
+def find_string_literal_spans(content: str) -> List[Tuple[int, int, int, int]]:
+    """(lineno, col, end_lineno, end_col) of every str literal / f-string.
+
+    Columns are UTF-8 byte offsets, as the ast module reports them. Returns []
+    when the source does not parse, which keeps the plain text scan.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+    return [
+        (n.lineno, n.col_offset, n.end_lineno, n.end_col_offset)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, str))
+    ]
+
+
+def _inside_string_literal(spans, line_number: int, line: str, char_col: int) -> bool:
+    """Whether the text at char_col of the line sits inside a string literal.
+
+    A bypass named in a docstring or in a code template held in a string is
+    not executed, so it is not a finding.
+    """
+    pos = (line_number, len(line[:char_col].encode("utf-8")))
+    return any(s[0] <= line_number <= s[2] and (s[0], s[1]) <= pos < (s[2], s[3]) for s in spans)
+
+
 def find_permission_bypasses(file_path: str) -> List[PermissionBypassFinding]:
     """Find all ignore_permissions=True usages in a file"""
     findings = []
@@ -263,9 +293,15 @@ def find_permission_bypasses(file_path: str) -> List[PermissionBypassFinding]:
     pattern = r'ignore_permissions\s*=\s*True'
 
     variable_lines = set(find_variable_bypass_lines(content))
+    string_spans = None  # parsed lazily: most lines never match
 
     for i, line in enumerate(lines, 1):
-        if re.search(pattern, line) or i in variable_lines:
+        match = re.search(pattern, line)
+        if match and string_spans is None:
+            string_spans = find_string_literal_spans(content)
+        if match and i not in variable_lines and _inside_string_literal(string_spans, i, line, match.start()):
+            continue
+        if match or i in variable_lines:
             # Skip commented lines
             stripped = line.strip()
             if stripped.startswith('#'):
