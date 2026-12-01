@@ -79,6 +79,14 @@ jinja = {
 override_doctype_class = {"Payment Entry": "verenigingen.overrides.payment_entry.PaymentEntry"}
 
 # =============================================================================
+# CACHE KEYS THAT SURVIVE frappe.clear_cache()
+# =============================================================================
+# The once-a-week staff-alert claim of the department approver sync (#2663). A seat change's own
+# writes (role grant, Employee/Department save) clear the whole site cache, which would
+# otherwise delete the claim between two seat changes and re-alert every time.
+persistent_cache_keys = ["department_approver_sync_skipped:*"]
+
+# =============================================================================
 # CLI COMMANDS
 # =============================================================================
 commands = [

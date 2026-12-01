@@ -137,7 +137,7 @@ def refresh_expense_approvers_for_chapter(chapter_name, departed_volunteers=(), 
     manager.sync_chapter_approvers_for_chapter(
         chapter_name, remove_approvers=stale_users, system_operation=True
     )
-    manager.log_skipped_departments(f"Seat-change approver refresh for chapter {chapter_name}")
+    manager.alert_skipped_departments(f"Seat-change approver refresh for chapter {chapter_name}")
     if not inline and _is_national_chapter(chapter_name):
         _enqueue_once(
             f"{_JOBS}refresh_employee_approvers_for_chapter",
