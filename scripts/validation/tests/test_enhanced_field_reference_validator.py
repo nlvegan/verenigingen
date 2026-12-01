@@ -150,6 +150,12 @@ _TEAM_MEMBER = {
         for name in ("role_in_team", "role_in_sorted_team", "role_in_param_team")
     ],
 }
+# A Table field named `targets` on an unrelated doctype: `ast.Assign.targets` must not borrow it.
+_QUOTA = {
+    "doctype": "DocType",
+    "name": "Sales Quota",
+    "fields": [{"fieldname": "targets", "fieldtype": "Table", "options": "Team Member"}],
+}
 _MANDATE = {
     "doctype": "DocType",
     "name": "SEPA Mandate",
@@ -262,6 +268,64 @@ class VariableNameGuessTests(_AppCase):
 
     def test_exactly_the_seven_controls_are_reported(self):
         self.assertIn("Found 7 field reference issues", self.out)
+
+
+class WindowExclusionTests(_AppCase):
+    """#3004: a read was hidden by TEXT PROXIMITY (a child-table loop within 10 lines, an SQL
+    query within 20, a loop over a get_doc'd table). A name the function binds is judged by
+    that binding, wherever the loop or query sits. No padding: the reads are adjacent."""
+
+    extra_doctypes = (_TEAM, _TEAM_MEMBER, _MANDATE, _QUOTA)
+    sources = {
+        # --- real stale reads that a window used to hide ---
+        "tight_self_loop.py": (
+            "def f(self):\n    for member in self.team_roster:\n        print(member.zzz_tight_row)\n"
+        ),
+        "tight_parent_known_loop.py": (
+            "def f(n):\n    team = frappe.get_doc('Team', n)\n"
+            "    for member in team.team_roster:\n        print(member.zzz_tight_parent_known)\n"
+        ),
+        "tight_sql_then_doc.py": (
+            "def f():\n    rows = frappe.db.sql('select name from tabX', as_dict=True)\n"
+            "    mandate = frappe.get_doc('SEPA Mandate', rows[0].name)\n"
+            "    return mandate.zzz_tight_sql_doc\n"
+        ),
+        # --- controls: rows that really are SQL rows / unknown objects stay quiet ---
+        "tight_sql_rows.py": (
+            "def f():\n    rows = frappe.db.sql('select 1', as_dict=True)\n"
+            "    for member in rows:\n        print(member.zzz_ctl_sql_row)\n"
+        ),
+        "tight_api_object.py": (
+            "def f(customer_obj, i):\n    for mandate in customer_obj.mandates:\n"
+            "        print(mandate.zzz_ctl_api_object)\n"
+        ),
+        # a loop over a parameter's attribute that merely shares a Table field's NAME
+        # (`node.targets` of an ast.Assign) is not that table's rows
+        "tight_param_attr_named_like_table.py": (
+            "def f(node):\n    for t in node.targets:\n        print(t.zzz_ctl_param_attr)\n"
+        ),
+        # a real, valid child field read next to the loop is not a finding
+        "tight_valid_row.py": (
+            "def f(self):\n    for member in self.team_roster:\n        print(member.role_in_team)\n"
+        ),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.out = _run(self.root, "--pre-commit", "--no-baseline").stdout
+
+    def test_reads_next_to_a_loop_or_query_are_reported(self):
+        self.assertIn("zzz_tight_row not in Team Member", self.out)
+        self.assertIn("zzz_tight_parent_known not in Team Member", self.out)
+        self.assertIn("zzz_tight_sql_doc not in SEPA Mandate", self.out)
+
+    def test_sql_rows_api_objects_and_valid_rows_stay_quiet(self):
+        for needle in ("zzz_ctl_sql_row", "zzz_ctl_api_object", "zzz_ctl_param_attr", "role_in_team not in"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, self.out)
+
+    def test_exactly_the_three_window_hidden_reads_are_reported(self):
+        self.assertIn("Found 3 field reference issues", self.out)
 
 
 class NonPythonArgumentsTests(_AppCase):
