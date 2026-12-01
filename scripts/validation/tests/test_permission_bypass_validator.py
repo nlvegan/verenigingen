@@ -188,6 +188,31 @@ class StringLiteralBypassTest(unittest.TestCase):
         (finding,) = self._scan_str(src)
         self.assertEqual(4, finding.line_number)
 
+    def _scan_api_str(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "verenigingen" / "api" / "str_then_real.py"
+            path.parent.mkdir(parents=True)
+            path.write_text(source)
+            return pbv.find_permission_bypasses(str(path))
+
+    def test_real_bypass_after_a_string_mention_on_the_same_line_is_high(self):
+        src = 'msg = "pass ignore_permissions=True"; doc.save(ignore_permissions=True)\n'
+        (finding,) = self._scan_api_str(src)
+        self.assertEqual(pbv.RiskLevel.HIGH, finding.risk_level)
+        self.assertFalse(finding.has_justification)
+
+    def test_real_bypass_after_adjacent_concatenated_string_is_high(self):
+        src = 's = "a" "ignore_permissions=True"; doc.insert(ignore_permissions=True)\n'
+        (finding,) = self._scan_api_str(src)
+        self.assertEqual(pbv.RiskLevel.HIGH, finding.risk_level)
+
+    def test_variable_bypass_on_a_line_that_also_names_the_text_in_a_string(self):
+        # the only regex match is inside the string, so only the variable-line
+        # guard keeps this real (caller-controlled) bypass reported
+        src = 'flag = True\ndoc.save(ignore_permissions=flag, note="ignore_permissions=True")\n'
+        (finding,) = self._scan_api_str(src)
+        self.assertEqual(2, finding.line_number)
+
     def test_unparseable_file_keeps_the_text_scan(self):
         self.assertEqual(1, len(self._scan_str("def f(:\n    doc.save(ignore_permissions=True)\n")))
 

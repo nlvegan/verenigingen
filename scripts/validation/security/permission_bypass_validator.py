@@ -28,6 +28,11 @@ Usage:
     # Check with baseline (only new additions)
     python permission_bypass_validator.py --baseline
 
+Known blind spot (#3388): text inside a string literal is never a finding, so
+an EXECUTED string is not flagged: frappe.safe_eval / exec / eval of a code
+string, or a code template written to a file and imported later. Review those
+by hand; the AST cannot tell a docstring from a program held in a string.
+
 Exit Codes:
     0 - No issues found
     1 - Issues found (new permission bypasses without justification)
@@ -296,10 +301,13 @@ def find_permission_bypasses(file_path: str) -> List[PermissionBypassFinding]:
     string_spans = None  # parsed lazily: most lines never match
 
     for i, line in enumerate(lines, 1):
-        match = re.search(pattern, line)
-        if match and string_spans is None:
+        # Every match on the line is examined: a string mention must not hide a
+        # real bypass later on the same line.
+        matches = list(re.finditer(pattern, line))
+        if matches and string_spans is None:
             string_spans = find_string_literal_spans(content)
-        if match and i not in variable_lines and _inside_string_literal(string_spans, i, line, match.start()):
+        match = any(not _inside_string_literal(string_spans, i, line, m.start()) for m in matches)
+        if matches and not match and i not in variable_lines:
             continue
         if match or i in variable_lines:
             # Skip commented lines
