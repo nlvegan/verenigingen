@@ -88,3 +88,9 @@ class TestReapplicationReferralOther3458(TestDoorPresetReferral3451):
         member = self._reapply3458(member, referral_source=new, referral_source_other="Nieuw")
         self.assertEqual(member.referral_source, new)
         self.assertEqual(member.referral_source_other, "Nieuw")
+
+    def test_blank_payload_source_keeps_both_old_values(self):
+        old, member = self._reapplicant3458()
+        member = self._reapply3458(member, referral_source="", referral_source_other="")
+        self.assertEqual(member.referral_source, old)
+        self.assertEqual(member.referral_source_other, "Old Referral")
