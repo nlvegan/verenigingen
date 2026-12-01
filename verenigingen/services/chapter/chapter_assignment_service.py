@@ -25,7 +25,8 @@ Architecture:
 
 Security:
 - Uses secure_document_operation for all document modifications
-- Required permissions: Member:write, Comment:create
+- Required permissions: Member:write; the audit Comment is written as a system_operation
+  owned by the acting user (#2218 ruling, #2572), so it does not need Comment:create
 - Proper justification logging for all privileged operations
 - No permission bypasses
 
