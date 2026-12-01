@@ -30,10 +30,6 @@
  * @since 1.0.0
  *
  * @requires frappe - Frappe Framework client-side API
- * @requires BoardManager.js - Board member management utilities
- * @requires ChapterController.js - Chapter business logic controller
- * @requires ChapterValidation.js - Validation utilities
- * @requires MemberManager.js - Member assignment utilities
  *
  * @example
  * // Controller is loaded automatically for Chapter DocType forms
