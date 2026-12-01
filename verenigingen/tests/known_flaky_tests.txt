@@ -1,0 +1,18 @@
+# Known order-dependent flaky tests. scripts/testing/retry_known_flaky_failures.py re-runs
+# one of these ONCE, alone, when it fails in a CI shard, and only if EVERY new failure of
+# that shard is listed here. A retry that comes back green is announced (::warning:: and
+# the step summary), never silent; a red one fails the shard as before.
+#
+# Format, one test per line:   <module>.<Class>.<test_method>  #<issue>  [free text]
+# No wildcards, no regexes; the issue number is required. The list is validated by
+# scripts/testing/tests/test_retry_known_flaky_failures.py (which also checks each test
+# still exists). REMOVE a line when its issue is fixed: a listed test that is genuinely
+# broken is otherwise retried until it happens to pass.
+
+# test_retry_failed_payment_tier_2596 deletes the retry_failed_payment_self rule row and it survives
+verenigingen.tests.backend.components.test_setup_critical_operation_rules.TestCriticalOperationRuleFixtureData.test_every_fixture_rule_is_reachable_by_operation_name  #3488
+
+# MemoryMonitor.take_snapshot swallows into an all-zero snapshot in some shard orders
+verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization.test_memory_snapshot  #3489
+verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization.test_memory_monitoring_context  #3489
+verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization.test_memory_cleanup  #3489
