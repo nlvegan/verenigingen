@@ -22,6 +22,7 @@ from verenigingen.tests.utils.error_log_guard import FAIL_ON_ERROR_LOG_ENV
 
 EXPECTED = "ErrorLogLeak2633 expected"
 UNEXPECTED = "ErrorLogLeak2633 unexpected"
+OTHER_TITLE = "ErrorLogLeak2633 other title"
 
 
 def _error_log_names_2633(title):
@@ -67,6 +68,18 @@ class TestExpectErrorLogCleanup2633(VereningingenTestCase):
         self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
         # exactly the control row remains: the provoked one is gone, the older one is not
         self.assertEqual(set(_error_log_names_2633(EXPECTED)), set(before))
+
+    def test_row_matched_only_by_its_body_is_removed(self):
+        body_marker = "ErrorLogLeak2633 body-only marker"
+        before = _error_log_names_2633(OTHER_TITLE)
+
+        def body(case):
+            case.expectErrorLog(body_marker)  # the pattern appears only in the message, not the title
+            frappe.log_error(title=OTHER_TITLE, message=f"detail: {body_marker}")
+
+        result = _run_inner_case_2633(body)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(set(_error_log_names_2633(OTHER_TITLE)), set(before))
 
     def test_unexpected_row_is_still_reported_by_the_guard_and_not_deleted(self):
         expected_before, unexpected_before = _error_log_names_2633(EXPECTED), _error_log_names_2633(UNEXPECTED)

@@ -162,7 +162,12 @@ class ErrorLogGuardMixin:
     def _delete_expected_error_logs(self):
         """Delete rows matching the expected patterns that were created after THIS test
         started. Scoping by the start marker (not title alone) keeps a pre-existing
-        same-title row, which a title-only delete would wrongly remove (#1174)."""
+        same-title row, which a title-only delete would wrongly remove (#1174).
+
+        Trade-off: this deletes ANY process's row matching the expected patterns (title or
+        body substring) created in this test's window -- e.g. an RQ worker's genuine error --
+        not only rows this test wrote. That is exactly the set the automatic check already
+        ignores for this test, so nothing the guard would have reported is removed."""
         start = getattr(self, "_test_start_time", None)
         patterns = tuple(getattr(self, "_expected_error_log_patterns", ()))
         if not start or not patterns:
