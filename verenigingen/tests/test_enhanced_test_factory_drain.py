@@ -1000,3 +1000,79 @@ class TestVereningingenCleanupRemovesAChapterItsMemberIsLinkedTo2745(Vereninging
             "no tracked document may be left undeleted",
         )
         self.assertFalse(frappe.db.exists("Chapter", chapter_name))
+
+
+def _queue_a_mijnrood_step_alert_3478():
+    """Leave one real step-failure alert pending, the way a sync test that skips apply_event does."""
+    from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+        get_related_records_orchestrator,
+    )
+
+    orchestrator = get_related_records_orchestrator()
+    orchestrator.alert_step_failed("membership", "STALE-MEMBER-3478", "left behind by an earlier test")
+    orchestrator.mark_acr_queued("STALE-MEMBER-3478")
+    return orchestrator
+
+
+class TestEnhancedTestCaseMijnroodAlertIsolation3478(EnhancedTestCase):
+    """#3478: the orchestrator singleton's pending alerts must not reach the next test.
+
+    Queue BEFORE super().setUp() (the leaker's alerts are already pending when the victim starts), as
+    the assignment-cache call-site guards above do.
+    """
+
+    def setUp(self):
+        self._leaked_to_this_test = len(_queue_a_mijnrood_step_alert_3478()._pending_alerts)
+        super().setUp()
+
+    def test_alerts_pending_before_setup_are_gone_when_the_test_starts(self):
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        self.assertGreaterEqual(self._leaked_to_this_test, 1, "control: the leaker really queued an alert")
+        self.assertEqual(
+            get_related_records_orchestrator()._pending_alerts,
+            [],
+            "EnhancedTestCase.setUp() must discard the MijnRood orchestrator's pending alerts",
+        )
+        self.assertFalse(
+            get_related_records_orchestrator().is_acr_queued("STALE-MEMBER-3478"),
+            "the per-event ACR dedup set leaks across tests the same way",
+        )
+
+    def test_a_cleanup_drops_the_alert_this_test_queues(self):
+        """The LAST test of a class would otherwise hand its alert to a plain FrappeTestCase.
+
+        Runs the cleanups registered by setUp that are the guard's own (not ``doCleanups()``: that would
+        also unwind the harness's mail/rate-limit patches mid-test).
+        """
+        from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
+
+        orchestrator = _queue_a_mijnrood_step_alert_3478()
+        self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
+        guard_cleanups = [c for c in self._cleanups if c[0] is discard_pending_mijnrood_alerts]
+        self.assertEqual(len(guard_cleanups), 1, "setUp must register the guard as a cleanup")
+        func, args, kwargs = guard_cleanups[0]
+        func(*args, **kwargs)
+        self.assertEqual(orchestrator._pending_alerts, [])
+
+
+class TestVereningingenTestCaseMijnroodAlertIsolation3478(VereningingenTestCase):
+    """Same call-site guard as above, for VereningingenTestCase."""
+
+    def setUp(self):
+        self._leaked_to_this_test = len(_queue_a_mijnrood_step_alert_3478()._pending_alerts)
+        super().setUp()
+
+    def test_alerts_pending_before_setup_are_gone_when_the_test_starts(self):
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        self.assertGreaterEqual(self._leaked_to_this_test, 1, "control: the leaker really queued an alert")
+        self.assertEqual(
+            get_related_records_orchestrator()._pending_alerts,
+            [],
+            "VereningingenTestCase.setUp() must discard the MijnRood orchestrator's pending alerts",
+        )
