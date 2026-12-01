@@ -11,8 +11,10 @@ REST iterator and the EBoekhoudenAPI HTTP boundary. The lock error is injected a
 (``Cursor.execute``) on the ``UPDATE `tabJournal Entry``` that ``submit()`` issues: below
 ``je.submit()``, ``_import_opening_balances`` and the abort handler, i.e. below every layer that
 re-raises or swallows. Probe shortcut, stated: the error is injected, not provoked, and no
-server ROLLBACK is issued, so for the 1213 case the injected run leaves the transaction live
-where a real server would have discarded it (the fix must work in both states).
+server lock is provoked. For 1213 the injector first issues a real ``ROLLBACK`` on the cursor,
+as the server does (the whole transaction and its savepoints are gone, so a raw
+``ROLLBACK TO SAVEPOINT`` would raise 1305); for 1205 only the failed statement is undone and
+the transaction stays live.
 """
 
 from unittest.mock import MagicMock, patch
@@ -25,7 +27,26 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     start_full_rest_import,
 )
 from verenigingen.tests.e_boekhouden.test_opening_balance_import import _OpeningBalanceBase
-from verenigingen.tests.e_boekhouden.test_party_creation_lock_errors_3029 import _lock_error_at_driver_3029
+
+def _lock_error_with_server_rollback_3193(fragment, startswith, code):
+    """Driver-level injector: the first matching statement raises OperationalError(code).
+    For 1213 a real ROLLBACK is issued first, which is what the server does."""
+    hits = []
+    cursor_cls = frappe.db._cursor.__class__
+    real_execute = cursor_cls.execute
+
+    def execute(cursor, query, *args, **kwargs):
+        if isinstance(query, str) and query.lstrip().upper().startswith(startswith) and fragment in query:
+            hits.append(query)
+            if len(hits) == 1:
+                if code == 1213:
+                    real_execute(cursor, "ROLLBACK")
+                raise frappe.db.OperationalError(code, "injected at the driver")
+        return real_execute(cursor, query, *args, **kwargs)
+
+    # Mock justified: fault injection at the driver; calls through for every other statement
+    return patch.object(cursor_cls, "execute", execute), hits
+
 
 _API = "verenigingen.e_boekhouden.utils.eboekhouden_api.EBoekhoudenAPI"
 _ITERATOR = "verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator.EBoekhoudenRESTIterator"
@@ -124,6 +145,7 @@ class TestRestImportOpeningLockCommit3193(_OpeningBalanceBase):
     def _run_import_3193(self, migration):
         self.expectErrorLog("eBoekhouden Import - Custom Types")
         self.expectErrorLog("Opening Balances Complete")
+        self.expectErrorLog("Savepoint rollback skipped")  # the 1213 case: the tolerated 1305
         with patch(_ITERATOR, new=_OpeningIterator3193(self._rows_3193())), patch(
             _API, return_value=self._api_3193()
         ):
@@ -141,7 +163,7 @@ class TestRestImportOpeningLockCommit3193(_OpeningBalanceBase):
             with self.subTest(code=code):
                 self._cleanup_opening_je_3193()
                 migration = self._migration_3193()
-                inject, hits = _lock_error_at_driver_3029("`tabJournal Entry`", ("UPDATE",), code)
+                inject, hits = _lock_error_with_server_rollback_3193("`tabJournal Entry`", ("UPDATE",), code)
                 with inject:
                     first = self._run_import_3193(migration)
                 self.assertTrue(hits, "the injection must have fired at the Journal Entry UPDATE")
@@ -157,12 +179,37 @@ class TestRestImportOpeningLockCommit3193(_OpeningBalanceBase):
                 booked = self._opening_jes_3193()
                 self.assertEqual([je.docstatus for je in booked], [1], "the rerun must book a SUBMITTED JE")
 
+    def test_abort_commit_keeps_work_written_before_the_savepoint(self):
+        """A 1205 abort commits the transaction: a row written before the savepoint survives,
+        and only the JE draft is undone."""
+        import verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration as module
+
+        title = f"Marker 3193 {frappe.generate_hash(length=6)}"
+        real_build = module._build_opening_balance_je
+
+        def build_then_mark(*args, **kwargs):
+            # last step before the savepoint, after the flow's own commits
+            frappe.get_doc({"doctype": "Note", "title": title, "content": "marker"}).insert()
+            return real_build(*args, **kwargs)
+
+        inject, hits = _lock_error_with_server_rollback_3193("`tabJournal Entry`", ("UPDATE",), 1205)
+        try:
+            # Mock justified: call-through wrapper that only adds the marker row
+            with inject, patch.object(module, "_build_opening_balance_je", build_then_mark):
+                self._run_import_3193(self._migration_3193())
+            self.assertTrue(hits)
+            self.assertEqual(self._opening_jes_3193(), [])
+            self.assertTrue(frappe.db.exists("Note", {"title": title}), "pre-savepoint work must persist")
+        finally:
+            frappe.db.delete("Note", {"title": title})
+
     def test_data_path_lock_error_at_submit_leaves_no_draft(self):
         """The sibling ``_import_opening_balances_from_data`` has the same save-then-submit shape."""
         from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
             _import_opening_balances_from_data,
         )
 
+        self.expectErrorLog("Savepoint rollback skipped")
         muts = [
             self._mut("asset", 1000.0, amount_field="balance", mid=1, date=today()),
             self._mut("liability", 1000.0, amount_field="balance", mid=2, date=today()),
@@ -170,7 +217,7 @@ class TestRestImportOpeningLockCommit3193(_OpeningBalanceBase):
         for code, error in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
             with self.subTest(code=code):
                 self._delete_existing_ob()
-                inject, hits = _lock_error_at_driver_3029("`tabJournal Entry`", ("UPDATE",), code)
+                inject, hits = _lock_error_with_server_rollback_3193("`tabJournal Entry`", ("UPDATE",), code)
                 with inject, self.assertRaises(error):
                     _import_opening_balances_from_data(muts, self.company, self.cost_center, [], False)
                 self.assertTrue(hits)
