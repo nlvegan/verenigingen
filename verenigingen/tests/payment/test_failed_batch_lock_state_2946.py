@@ -1,9 +1,12 @@
-"""#2946: a validation-failed Direct Debit Batch is status 'Failed', and its lock state follows docstatus.
+"""#2946: a validation-failed Direct Debit Batch is status 'Failed', and a Failed batch keeps its invoices locked.
 
-Maintainer rulings (issue thread, 2026-11-25): a batch validation failure sets status 'Failed'; a
+Maintainer rulings (issue thread): a batch validation failure sets status 'Failed' (2026-11-25); a
 Failed batch that is still a DRAFT keeps its invoices locked (it can still be submitted, so
-releasing them would debit twice); a SUBMITTED Failed batch is non-locking (written when no Payment Entry was booked after the file
-went to the bank; whether it is re-collectable is an open maintainer question, #1222).
+releasing them would debit twice); and, ruling of 2026-12-01 (recorded on #2946 and #1222, which
+reverses the earlier "submitted Failed is re-collectable" ruling), a SUBMITTED Failed batch ALSO
+keeps its invoices locked: it is written when no Payment Entry was booked, AFTER the SEPA file went
+to the bank, so re-offering the invoice could collect it twice. Only a cancelled (docstatus 2)
+Failed batch is non-locking.
 
 Both Failed states come from their real writers: the draft through
 `handle_automated_batch_validation` (the notification boundary `send_critical_batch_notification`
@@ -97,7 +100,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
 
             locked = get_open_batch_invoice_names()
             self.assertIn(draft, locked)
-            self.assertNotIn(submitted, locked)
+            self.assertIn(submitted, locked)
             self.assertIn(live, locked)
 
         with self.subTest("sepa_conflict_detector._detect_cross_batch_conflicts"):
@@ -113,7 +116,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
                 return [c for c in found if c.conflict_type == "cross_batch_conflict"]
 
             self.assertEqual([c.severity for c in cross(draft)], [ConflictSeverity.CRITICAL])
-            self.assertEqual(cross(submitted), [])
+            self.assertEqual(len(cross(submitted)), 1)
             self.assertEqual(len(cross(live)), 1)
 
         with self.subTest("sepa_race_condition_manager._detect_batch_conflicts"):
@@ -124,7 +127,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
             result = SEPABatchRaceConditionManager()._detect_batch_conflicts([draft, submitted, live], {})
             message = " ".join(result["conflicts"])
             self.assertIn(draft, message)
-            self.assertNotIn(submitted, message)
+            self.assertIn(submitted, message)
             self.assertIn(live, message)
 
         with self.subTest("dd_batch_api.get_eligible_invoices"):
@@ -133,11 +136,16 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
             # PROBE SHORTCUT (declared): the factory invoices carry no dues schedule, which this
             # endpoint joins on, so one is created per invoice and linked by db.set_value, with a past
             # due date. The batches themselves reached their states through the real writers above.
-            for batch in (self.draft_failed2946, self.submitted_failed2946, self.live2946):
+            # CONTROL (without it an empty result could just mean the query returns nothing): the
+            # invoice of a submitted-then-cancelled batch is released and MUST be offered.
+            released_batch = self._submitted_batch2946(11)
+            released_batch.cancel()
+            released = self._invoice2946(released_batch)
+            for batch in (self.draft_failed2946, self.submitted_failed2946, self.live2946, released_batch):
                 self._make_eligible2946(batch)
-            ours = {draft, submitted, live}
+            ours = {draft, submitted, live, released}
             offered = {i["name"] for i in get_eligible_invoices({}).get("invoices", [])} & ours
-            self.assertEqual(offered, {submitted})
+            self.assertEqual(offered, {released})
 
         from verenigingen.verenigingen_payments.api.sepa_batch_ui import create_sepa_batch_validated
         from verenigingen.verenigingen_payments.api.sepa_batch_ui_secure import (
@@ -152,10 +160,9 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
                 refused = self._create_for2946(create, self.draft_failed2946, first_day)
                 self.assertFalse(refused.get("success"), refused)
                 self.assertIn("already in batch", str(refused), refused)
-                created = self._create_for2946(create, self.submitted_failed2946, first_day + 3)
-                self.assertTrue(created.get("success"), created)
-                # Free the invoice again so the next create path meets the same submitted Failed batch.
-                frappe.delete_doc("Direct Debit Batch", created["batch_name"], force=True)
+                refused_submitted = self._create_for2946(create, self.submitted_failed2946, first_day + 3)
+                self.assertFalse(refused_submitted.get("success"), refused_submitted)
+                self.assertIn("already in batch", str(refused_submitted), refused_submitted)
 
     def _make_eligible2946(self, batch):
         row = batch.invoices[0]
@@ -195,7 +202,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
 
         cases = {
             ("Failed", 0): True,
-            ("Failed", 1): False,
+            ("Failed", 1): True,
             ("Rolled Back", 1): False,
             ("Failed", 2): False,
             ("Cancelled", 2): False,
