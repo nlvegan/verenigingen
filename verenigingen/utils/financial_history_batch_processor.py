@@ -54,11 +54,6 @@ class FinancialHistoryBatchProcessor:
     _payment_queue = defaultdict(dict)  # member_name -> {invoice_name: operation_data}
     _expense_queue = defaultdict(dict)  # member_name -> {expense_name: operation_data}
     _last_processed = {}  # queue_type -> timestamp
-    # #3426: savepoint name -> queue contents when it opened; see _track_savepoints.
-    _savepoint_snapshots = {}
-    # Queue contents when tracking was installed on this connection: what a savepoint
-    # opened BEFORE the first queued entry (hence untracked) rolls back to.
-    _savepoint_baseline = None
 
     @classmethod
     def queue_payment_operation(cls, member_name: str, invoice_name: str, operation: str, data: dict = None):
@@ -73,7 +68,6 @@ class FinancialHistoryBatchProcessor:
         """
         operation_data = {"operation": operation, "timestamp": now(), "data": data or {}}
 
-        cls._track_savepoints()
         cls._payment_queue[member_name][invoice_name] = operation_data
 
         frappe.logger("financial_batch").debug(
@@ -97,7 +91,6 @@ class FinancialHistoryBatchProcessor:
         """
         operation_data = {"operation": operation, "timestamp": now(), "data": data or {}}
 
-        cls._track_savepoints()
         cls._expense_queue[member_name][expense_name] = operation_data
 
         frappe.logger("financial_batch").debug(
@@ -133,95 +126,10 @@ class FinancialHistoryBatchProcessor:
             rollbacks.add(cls.reset_queues)
 
     @classmethod
-    def _track_savepoints(cls):
-        """Undo queued entries together with the savepoint that rolled their rows back (#3426).
-
-        ``rollback(save_point=...)`` runs only ``ROLLBACK TO SAVEPOINT`` and fires no
-        callback (frappe documents that rollback watchers cannot see savepoints), so the
-        ``before_rollback`` hook of #3223 never runs for it. The only place to see a
-        savepoint rolled back from ANY caller (``frappe.database.savepoint`` included) is
-        the connection's own ``savepoint`` / ``rollback`` / ``release_savepoint``, so this
-        wraps those on the live ``frappe.db`` once, before the first entry is queued on
-        it. A savepoint remembers the queue as it was when opened; rolling back to it
-        restores that, and anything it did not predate (opened before tracking began)
-        restores the baseline taken at install. Raw ``frappe.db.sql("savepoint ...")`` is
-        not seen. A rollback that raises (savepoint already gone, 1305) restores nothing.
-        """
-        db = frappe.db
-        # Per-method marker, not a connection flag: tests (and a few fault injectors) swap
-        # these attributes and restore the originals, which would silently strip a wrapper.
-        missing = [n for n in ("savepoint", "rollback", "release_savepoint") if not cls._is_tracked(db, n)]
-        if not missing:
-            return
-        if len(missing) == 3:
-            cls._savepoint_baseline = cls._copy_queues()
-        original_savepoint, original_rollback, original_release = (
-            db.savepoint,
-            db.rollback,
-            db.release_savepoint,
-        )
-
-        def savepoint(save_point):
-            original_savepoint(save_point)
-            cls._savepoint_snapshots[save_point] = cls._copy_queues()
-
-        def rollback(*args, save_point=None, **kwargs):
-            original_rollback(*args, save_point=save_point, **kwargs)
-            if not save_point:
-                return  # full rollback: the before_rollback hook already reset the queues
-            snapshots = cls._savepoint_snapshots
-            if save_point in snapshots:
-                # Rolling back to a savepoint discards those opened after it, keeps itself.
-                names = list(snapshots)
-                for later in names[names.index(save_point) + 1 :]:
-                    del snapshots[later]
-                cls._restore_queues(snapshots[save_point])
-            elif cls._savepoint_baseline is not None:
-                cls._restore_queues(cls._savepoint_baseline)
-
-        def release_savepoint(save_point):
-            original_release(save_point)
-            snapshots = cls._savepoint_snapshots
-            if save_point in snapshots:
-                names = list(snapshots)
-                for released in names[names.index(save_point) :]:
-                    del snapshots[released]
-
-        for name, wrapper in (
-            ("savepoint", savepoint),
-            ("rollback", rollback),
-            ("release_savepoint", release_savepoint),
-        ):
-            if name in missing:
-                wrapper._fin_hist_tracked = True
-                setattr(db, name, wrapper)
-
-    @staticmethod
-    def _is_tracked(db, name):
-        return getattr(getattr(db, name), "_fin_hist_tracked", False)
-
-    @classmethod
-    def _copy_queues(cls):
-        return (
-            {member: dict(ops) for member, ops in cls._payment_queue.items()},
-            {member: dict(ops) for member, ops in cls._expense_queue.items()},
-        )
-
-    @classmethod
-    def _restore_queues(cls, snapshot):
-        payments, expenses = snapshot
-        for queue, saved in ((cls._payment_queue, payments), (cls._expense_queue, expenses)):
-            queue.clear()
-            for member, ops in saved.items():
-                queue[member] = dict(ops)
-
-    @classmethod
     def _drain_before_commit(cls):
         """Fail-soft wrapper: history is a derived record, so a failed drain must not abort
         the caller's COMMIT (``CallbackManager.run`` has no try/except, so a raising callback
         would). A deadlock/timeout still propagates: the transaction is dead anyway."""
-        # A commit ends every savepoint (#3426), so none may be rolled back to later.
-        cls._savepoint_snapshots.clear()
         try:
             cls.force_process_all()
         except NON_RESUMABLE_DB_ERRORS:
@@ -368,7 +276,8 @@ class FinancialHistoryBatchProcessor:
                     manager.add_or_update_entry(invoice_name, build_invoice_entry, "invoice")
 
                 elif operation == "remove":
-                    manager.remove_entry(invoice_name, "invoice")
+                    if cls._source_still_cancelled_or_gone("Sales Invoice", invoice_name):
+                        manager.remove_entry(invoice_name, "invoice")
 
             # No commit: this queue is drained INLINE from
             # add_invoice_to_payment_history(), i.e. hook context, where durability
@@ -432,7 +341,8 @@ class FinancialHistoryBatchProcessor:
                     manager.add_or_update_entry(expense_name, build_expense_entry, "expense_claim")
 
                 elif operation == "remove":
-                    manager.remove_entry(expense_name, "expense_claim")
+                    if cls._source_still_cancelled_or_gone("Expense Claim", expense_name):
+                        manager.remove_entry(expense_name, "expense_claim")
 
                 elif operation == "update_payment":
                     # Update payment fields
@@ -445,6 +355,21 @@ class FinancialHistoryBatchProcessor:
         except Exception:
             cls._rollback_to_savepoint(sp, member_name)
             raise
+
+    @staticmethod
+    def _source_still_cancelled_or_gone(doctype: str, name: str) -> bool:
+        """Apply a queued removal only if the document it was queued for is really cancelled (#3426).
+
+        Entries live in a per-process queue and survive a savepoint rollback of the work
+        that queued them (frappe has no savepoint hook, and a rollback to a savepoint
+        fires no callback). Checked at drain time, after the owning commit, so rolled-back
+        work is gone: a cancel that was rolled back leaves a still-submitted document,
+        and its history row must stay. A deleted document counts as gone. A queued
+        add/update needs no such check: it already skips a document that does not exist
+        (invoice miss -> bounded retry, #829; expense builder returns None).
+        """
+        docstatus = frappe.db.get_value(doctype, name, "docstatus")
+        return docstatus is None or docstatus == 2
 
     @classmethod
     def force_process_all(cls):
@@ -511,8 +436,6 @@ class FinancialHistoryBatchProcessor:
         """
         cls._payment_queue.clear()
         cls._expense_queue.clear()
-        cls._savepoint_snapshots.clear()
-        cls._savepoint_baseline = cls._copy_queues()
 
     @classmethod
     def get_queue_status(cls):

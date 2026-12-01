@@ -1,26 +1,30 @@
-"""#3426: queue entries must not outlive a SAVEPOINT rollback that undid their rows.
+"""#3426: a queued entry must not be applied for work a SAVEPOINT rollback undid.
 
-#3223 clears the queues on a full ``frappe.db.rollback()`` (``before_rollback``), but
-``rollback(save_point=...)`` only runs ``ROLLBACK TO SAVEPOINT`` and fires no callback, so
-entries queued after the savepoint survived and drained later naming rows that no longer exist.
+#3223 clears the queues on a full ``frappe.db.rollback()`` (``before_rollback``), but a rollback
+to a savepoint fires no callback, so entries queued inside it survive. Frappe has no savepoint
+hook, so the drain validates each entry against the database right before applying it: a queued
+REMOVE applies only if its Sales Invoice / Expense Claim is really cancelled (or gone). A queued
+add/update already skips a missing document (invoice miss -> bounded retry, #829).
 
-Shortcuts, stated: the savepoint and its rollback are REAL (``frappe.database.savepoint``
-context manager against MariaDB). The fault is a plain ``RuntimeError`` raised by the test's
-own body INSIDE the ``with`` block, i.e. the caller failing after queueing; nothing below
-``savepoint()`` is patched. Entries are queued through the real public
-``queue_payment_operation`` / ``queue_expense_operation`` with synthetic names. The 30 s
-window is forced by stamping ``_last_processed`` so entries are held, not drained inline.
+LATENT: no real caller was shown to queue inside a savepoint.
+
+Shortcuts, stated: savepoints and their rollbacks are REAL (``frappe.database.savepoint``
+against MariaDB; a raw ``frappe.db.sql("savepoint ...")`` for the raw case). The fault is a
+plain ``RuntimeError`` raised by the test body inside the block, i.e. the caller failing after
+queueing; nothing at or below the savepoint is patched. The history rows are produced by the
+real ``Member.add_invoice_to_payment_history`` plus a real drain. The 30 s window is forced by
+stamping ``_last_processed`` so entries are held until the test drains them.
 """
 
 import frappe
 from frappe.database import savepoint
-from frappe.tests import IntegrationTestCase
-from frappe.utils import now
+from frappe.utils import now, today
 
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.financial_history_batch_processor import FinancialHistoryBatchProcessor as BP
 
 
-class TestQueueRestoredOnSavepointRollback3426(IntegrationTestCase):
+class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         saved_clock = dict(BP._last_processed)
@@ -35,60 +39,106 @@ class TestQueueRestoredOnSavepointRollback3426(IntegrationTestCase):
         BP._last_processed.clear()
         BP._last_processed.update(saved)
 
-    @staticmethod
-    def _fail_inside_savepoint3426(queue_fn, *args):
-        with savepoint(catch=RuntimeError):
-            queue_fn(*args)
-            raise RuntimeError("caller failed after queueing")
-
-    def test_payment_entry_queued_inside_a_rolled_back_savepoint_is_dropped(self):
-        BP.queue_payment_operation("M-3426", "INV-BEFORE", "remove")
-        self._fail_inside_savepoint3426(BP.queue_payment_operation, "M-3426", "INV-INSIDE", "remove")
-        self.assertNotIn("INV-INSIDE", BP._payment_queue.get("M-3426", {}))
-        # Control: the entry queued BEFORE the savepoint belongs to the surviving work.
-        self.assertIn("INV-BEFORE", BP._payment_queue["M-3426"])
-
-    def test_expense_entry_queued_inside_a_rolled_back_savepoint_is_dropped(self):
-        BP.queue_expense_operation("M-3426", "EXP-BEFORE", "remove")
-        self._fail_inside_savepoint3426(BP.queue_expense_operation, "M-3426", "EXP-INSIDE", "remove")
-        self.assertNotIn("EXP-INSIDE", BP._expense_queue.get("M-3426", {}))
-        self.assertIn("EXP-BEFORE", BP._expense_queue["M-3426"])
-
-    def test_savepoint_opened_before_the_first_entry_drops_it_too(self):
-        """The queue was EMPTY when the savepoint opened (no tracking installed yet)."""
-        self._fail_inside_savepoint3426(BP.queue_payment_operation, "M-3426", "INV-FIRST", "remove")
-        self.assertNotIn("M-3426", BP._payment_queue)
-
-    def test_entry_queued_inside_a_savepoint_that_is_released_is_kept(self):
-        with savepoint(catch=RuntimeError):
-            BP.queue_payment_operation("M-3426", "INV-KEPT", "remove")
-        self.assertIn("INV-KEPT", BP._payment_queue["M-3426"])
-
-    def test_entry_overwritten_inside_a_rolled_back_savepoint_is_restored(self):
-        BP.queue_payment_operation("M-3426", "INV-SAME", "remove")
-        self._fail_inside_savepoint3426(
-            BP.queue_payment_operation, "M-3426", "INV-SAME", "add_update", {"attempts": 2}
+    def _member3426(self):
+        member = self.create_test_member(
+            first_name="Save3426", last_name="Point", email="save.3426@example.com"
         )
-        self.assertEqual(BP._payment_queue["M-3426"]["INV-SAME"]["operation"], "remove")
+        if not member.customer:
+            customer = frappe.new_doc("Customer")
+            customer.customer_name = "Save3426 Point"
+            customer.customer_type = "Individual"
+            customer.member = member.name
+            customer.save()
+            member.customer = customer.name
+            member.save()
+        return member
 
-    def test_inner_rollback_leaves_entries_of_the_outer_savepoint(self):
+    def _submitted_invoice_in_history3426(self, member):
+        invoice = self.create_test_sales_invoice(
+            customer=member.customer, is_membership_invoice=1, posting_date=today()
+        )
+        if invoice.docstatus == 0:
+            invoice.submit()
+        member.add_invoice_to_payment_history(invoice.name)
+        BP.force_process_all()
+        self.assertIn(invoice.name, self._history3426(member))  # control: the row exists
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 1)
+        return invoice
+
+    @staticmethod
+    def _history3426(member):
+        member.reload()
+        return [row.invoice for row in member.payment_history]
+
+    def test_a_rolled_back_cancel_does_not_remove_the_history_row(self):
+        member = self._member3426()
+        invoice = self._submitted_invoice_in_history3426(member)
         with savepoint(catch=RuntimeError):
-            BP.queue_payment_operation("M-3426", "INV-OUTER", "remove")
-            self._fail_inside_savepoint3426(BP.queue_payment_operation, "M-3426", "INV-INNER", "remove")
-        self.assertIn("INV-OUTER", BP._payment_queue["M-3426"])
-        self.assertNotIn("INV-INNER", BP._payment_queue["M-3426"])
+            invoice.cancel()
+            BP.queue_payment_operation(member.name, invoice.name, "remove")
+            raise RuntimeError("caller failed after queueing")
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 1)
+        BP.force_process_all()
+        self.assertIn(invoice.name, self._history3426(member))
 
-    def test_outer_rollback_after_an_inner_release_drops_both(self):
+    def test_control_a_real_cancel_still_removes_the_history_row(self):
+        member = self._member3426()
+        invoice = self._submitted_invoice_in_history3426(member)
         with savepoint(catch=RuntimeError):
-            with savepoint(catch=RuntimeError):
-                BP.queue_payment_operation("M-3426", "INV-INNER", "remove")
-            BP.queue_payment_operation("M-3426", "INV-OUTER", "remove")
-            raise RuntimeError("outer fails")
-        self.assertNotIn("M-3426", BP._payment_queue)
+            invoice.cancel()
+            BP.queue_payment_operation(member.name, invoice.name, "remove")
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 2)
+        BP.force_process_all()
+        self.assertNotIn(invoice.name, self._history3426(member))
 
-    def test_a_commit_drain_after_a_savepoint_does_not_resurrect_entries(self):
-        self._fail_inside_savepoint3426(BP.queue_payment_operation, "M-3426", "INV-GONE", "remove")
-        BP.queue_payment_operation("M-3426", "INV-NEXT", "remove")
-        frappe.db.before_commit.run()
-        self.assertNotIn("M-3426", BP._payment_queue)
-        self.assertEqual(BP._savepoint_snapshots, {})
+    def test_a_raw_sql_savepoint_rollback_does_no_harm(self):
+        """A savepoint no wrapper could see: a live entry queued before it, a doomed one after."""
+        member = self._member3426()
+        live = self._submitted_invoice_in_history3426(member)
+        gone = self._submitted_invoice_in_history3426(member)
+        live.cancel()  # committed-in-transaction cancel: its queued removal is LIVE
+        BP.queue_payment_operation(member.name, live.name, "remove")
+        frappe.db.sql("savepoint raw3426")
+        gone.cancel()
+        BP.queue_payment_operation(member.name, gone.name, "remove")
+        frappe.db.rollback(save_point="raw3426")
+        self.assertEqual(frappe.db.get_value("Sales Invoice", gone.name, "docstatus"), 1)
+        BP.force_process_all()
+        history = self._history3426(member)
+        self.assertNotIn(live.name, history)  # the live removal was NOT dropped
+        self.assertIn(gone.name, history)  # the rolled-back one was NOT applied
+
+    def test_a_removal_for_a_deleted_document_still_applies(self):
+        """Gone counts as cancelled: the row of an invoice that no longer exists is removed."""
+        member = self._member3426()
+        invoice = self._submitted_invoice_in_history3426(member)
+        invoice.cancel()
+        frappe.delete_doc("Sales Invoice", invoice.name, force=True)
+        BP.queue_payment_operation(member.name, invoice.name, "remove")
+        BP.force_process_all()
+        self.assertNotIn(invoice.name, self._history3426(member))
+
+    def test_a_rolled_back_add_does_not_create_a_history_row(self):
+        """Add/update path (already safe): the invoice was rolled back, so no row appears."""
+        member = self._member3426()
+        names = []
+        with savepoint(catch=RuntimeError):
+            invoice = self.create_test_sales_invoice(
+                customer=member.customer, is_membership_invoice=1, posting_date=today()
+            )
+            names.append(invoice.name)
+            BP.queue_payment_operation(member.name, invoice.name, "add_update")
+            raise RuntimeError("caller failed after queueing")
+        self.assertFalse(frappe.db.exists("Sales Invoice", names[0]))
+        BP.force_process_all()
+        self.assertNotIn(names[0], self._history3426(member))
+
+    def test_control_a_kept_add_is_applied(self):
+        member = self._member3426()
+        with savepoint(catch=RuntimeError):
+            invoice = self.create_test_sales_invoice(
+                customer=member.customer, is_membership_invoice=1, posting_date=today()
+            )
+            BP.queue_payment_operation(member.name, invoice.name, "add_update")
+        BP.force_process_all()
+        self.assertIn(invoice.name, self._history3426(member))
