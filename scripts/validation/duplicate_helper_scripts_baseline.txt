@@ -37,7 +37,6 @@ _counts::4  # clone family, 3 near-identical pair(s)
 _different::2
 _disables_raise::2
 _dotted::3  # clone family, 1 near-identical pair(s)
-_dotted_name::2
 _explain::4  # clone family, 3 near-identical pair(s)
 _extract_function_name::2
 _extract_handlers::2
