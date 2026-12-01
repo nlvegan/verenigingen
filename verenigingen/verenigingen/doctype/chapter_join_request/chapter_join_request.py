@@ -393,6 +393,7 @@ class ChapterJoinRequest(Document):
                     ).format(self.member_name, self.chapter, self.request_date),
                     header=[_("Chapter Join Request"), "blue"],
                     notification_key="chapter_join_request_submitted",
+                    cooldown_scope=self.name,
                     reference_doctype="Chapter Join Request",
                     reference_name=self.name,
                 )
@@ -412,6 +413,7 @@ class ChapterJoinRequest(Document):
                 ).format(self.chapter),
                 header=[_("Request Approved"), "green"],
                 notification_key="chapter_join_request_approved",
+                cooldown_scope=self.name,
                 reference_doctype="Chapter Join Request",
                 reference_name=self.name,
             )
@@ -432,6 +434,7 @@ class ChapterJoinRequest(Document):
                 message=message,
                 header=[_("Request Rejected"), "red"],
                 notification_key="chapter_join_request_rejected",
+                cooldown_scope=self.name,
                 reference_doctype="Chapter Join Request",
                 reference_name=self.name,
             )
