@@ -92,6 +92,7 @@ def sync_chapter_department_approvers(chapter_name):
     try:
         manager = DepartmentHierarchyManager()
         manager.sync_chapter_approvers_for_chapter(chapter_name)
+        manager.log_skipped_departments(f"Department approver sync for chapter {chapter_name}")
     except Exception as e:
         frappe.log_error(
             f"Failed to sync department approvers for chapter {chapter_name}: {str(e)}",

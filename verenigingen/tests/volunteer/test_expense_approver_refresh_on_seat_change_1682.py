@@ -704,3 +704,92 @@ class TestExpenseApproverRefreshOnSeatChange(EnhancedTestCase):
         self._seat_volunteer_on_chapter(self.treasurer.name)
         frappe.set_user(caller)
         self.assertIn("Expense Approver", self._treasurer_roles(self.treasurer_user))
+
+
+    # ---- #2663: when ``Verenigingen Settings.company`` no longer holds the chapter's
+    # departments (changed after department setup), the seat-change refresh must say it skipped
+    # them. Real flow (Chapter saves); the only direct write is the Settings.company change that
+    # creates the scenario, restored in cleanup.
+    def _ensure_chapter_department(self):
+        """The chapter's plain department, the second one the sync targets (setUp builds Board)."""
+        name = f"Chapter {self.chapter.name}"
+        company = frappe.db.get_single_value("Verenigingen Settings", "company")
+        dept = frappe.get_doc(
+            {
+                "doctype": "Department",
+                "department_name": name,
+                "company": company,
+                "parent_department": "All Departments",
+            }
+        ).insert()
+        self._track_test_document("Department", dept.name, priority=2)
+
+    def _skip_log_rows(self):
+        return frappe.get_all(
+            "Error Log",
+            filters={"method": "Department Approver Sync: departments skipped"},
+            fields=["name", "error"],
+        )
+
+    def _skip_log_rows_for_chapter(self):
+        return [r for r in self._skip_log_rows() if self.chapter.name in (r.error or "")]
+
+    def _move_settings_company_away(self):
+        current = frappe.db.get_single_value("Verenigingen Settings", "company")
+        other = frappe.db.get_value("Company", {"name": ["!=", current]}, "name", order_by="name")
+        self.assertIsNotNone(other, "Need a second Company")
+        frappe.db.set_single_value("Verenigingen Settings", "company", other)
+        self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "company", current)
+        return current, other
+
+    def test_ending_a_seat_with_no_department_for_the_company_leaves_a_record(self):
+        self.expectErrorLog("Department Approver Sync: departments skipped")
+        self._ensure_chapter_department()
+        self._seated_treasurer()
+        self.assertEqual(self._dept_approvers(), [self.treasurer_user.email])
+        original_company, other = self._move_settings_company_away()
+        before = len(self._skip_log_rows_for_chapter())
+
+        chapter = frappe.get_doc("Chapter", self.chapter.name)
+        for row in chapter.board_members:
+            if row.volunteer == self.treasurer.name:
+                row.is_active = 0
+        chapter.save()
+
+        rows = self._skip_log_rows_for_chapter()
+        self.assertGreater(len(rows), before, "the skipped removal is recorded")
+        self.assertIn(other, rows[-1].error)
+        self.assertIn(f"Chapter {self.chapter.name} Board", rows[-1].error)
+        # The stale approver is still there (the skip is the signal, not a repair).
+        dept = frappe.db.get_value(
+            "Department",
+            {"department_name": f"Chapter {self.chapter.name} Board", "company": original_company},
+            "name",
+        )
+        self.assertEqual(
+            frappe.get_all("Department Approver", filters={"parent": dept}, pluck="approver"),
+            [self.treasurer_user.email],
+        )
+
+    def test_seating_a_holder_with_no_department_for_the_company_leaves_a_record(self):
+        self.expectErrorLog("Department Approver Sync: departments skipped")
+        self._ensure_chapter_department()
+        _, other = self._move_settings_company_away()
+        before = len(self._skip_log_rows_for_chapter())
+
+        self._seat_volunteer_on_chapter(self.treasurer.name)
+
+        rows = self._skip_log_rows_for_chapter()
+        self.assertGreater(len(rows), before)
+        self.assertIn(other, rows[-1].error)
+
+    def test_no_record_when_the_departments_exist_for_the_company(self):
+        """Control: same flow, Settings.company untouched and both departments present."""
+        self._ensure_chapter_department()
+        self._seated_treasurer()
+        chapter = frappe.get_doc("Chapter", self.chapter.name)
+        for row in chapter.board_members:
+            if row.volunteer == self.treasurer.name:
+                row.is_active = 0
+        chapter.save()
+        self.assertEqual(self._skip_log_rows_for_chapter(), [])

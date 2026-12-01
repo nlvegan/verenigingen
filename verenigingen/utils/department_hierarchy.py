@@ -363,8 +363,13 @@ class DepartmentHierarchyManager:
 
     def _remove_department_approvers(self, dept_name, approver_emails, system_operation=False):
         """Take the given users off a department's expense approvers (others stay)."""
+        if not approver_emails:
+            return
         resolved = self._resolve_department_name(dept_name)
-        if not resolved or not approver_emails:
+        if not resolved:
+            # A departed approver may be left on a department we cannot find for this
+            # company: record it like the update path does (#2663).
+            self._record_skipped_department(dept_name)
             return
 
         dept = frappe.get_doc("Department", resolved)
@@ -388,14 +393,34 @@ class DepartmentHierarchyManager:
                 message=f"Failed to remove approvers from {dept_name}: {'; '.join(result.errors)}",
             )
 
+    def _record_skipped_department(self, dept_name):
+        skipped = {"department": dept_name, "company": self.company}
+        if skipped not in self.skipped_departments:
+            self.skipped_departments.append(skipped)
+
+    def log_skipped_departments(self, context):
+        """Write an Error Log row when departments were skipped for this company (#2663).
+
+        For the seat-change paths (no result dict reaches a user there). Error Log is
+        non-transactional, so the row survives a rollback of the board save.
+        """
+        if not self.skipped_departments:
+            return
+        names = ", ".join(d["department"] for d in self.skipped_departments)
+        frappe.log_error(
+            title="Department Approver Sync: departments skipped",
+            message=(
+                f"{context}: department(s) not found for company {self.company}: {names}. "
+                "Approvers there were not updated or cleared. Re-run department setup for this company."
+            ),
+        )
+
     def _update_department_approvers(self, dept_name, approver_emails, system_operation=False):
         """Update department's expense approvers"""
         resolved = self._resolve_department_name(dept_name)
         if not resolved:
             # Visible skip (#2551): the caller reports it in the sync result.
-            skipped = {"department": dept_name, "company": self.company}
-            if skipped not in self.skipped_departments:
-                self.skipped_departments.append(skipped)
+            self._record_skipped_department(dept_name)
             return
 
         dept = frappe.get_doc("Department", resolved)
