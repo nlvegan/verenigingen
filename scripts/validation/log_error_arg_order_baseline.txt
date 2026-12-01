@@ -253,7 +253,6 @@ verenigingen/services/member/donor/donor_customer_sync.py::sync_customer_to_dono
 verenigingen/services/member/lifecycle/member_event_emission_service.py::MemberEventEmissionService.emit_status_change_events::1
 verenigingen/services/member/utils/member_duration_service.py::MemberDurationService.calculate_cumulative_duration::1
 verenigingen/services/member/utils/member_duration_service.py::MemberDurationService.force_update_duration::1
-verenigingen/services/member/utils/member_duration_service.py::MemberDurationService.update_duration::1
 verenigingen/services/termination/termination_integration.py::cancel_dues_schedule_safe::1
 verenigingen/services/termination/termination_integration.py::cancel_membership_safe::1
 verenigingen/services/termination/termination_integration.py::cancel_sepa_mandate_safe::1
