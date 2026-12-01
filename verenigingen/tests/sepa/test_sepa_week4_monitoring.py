@@ -649,6 +649,45 @@ class TestSEPAMemoryOptimization(VereningingenTestCase):
         self.assertGreater(after_snapshot.process_memory_mb, 0)
 
 
+    def test_snapshot_over_alert_threshold_is_still_a_real_reading(self):
+        """#3489: a process above the alert threshold (any large CI shard) must
+        still yield a real snapshot. The alert path used to raise (a dict was
+        passed as ``reference_doctype``), and take_snapshot's broad except turned
+        that into an all-zero snapshot."""
+        monitor = SEPAMemoryMonitor(alert_threshold_mb=0.001)  # every process is "over"
+        before = frappe.db.count("Error Log", {"method": "SEPA Memory Alert"})
+
+        snapshot = monitor.take_snapshot("over_threshold")
+
+        self.assertGreater(snapshot.process_memory_mb, 0)
+        self.assertTrue(snapshot.valid)
+        self.assertIn(snapshot, monitor.snapshots)
+        # Control: the alert really fired (threshold crossed), it was not skipped.
+        self.assertEqual(frappe.db.count("Error Log", {"method": "SEPA Memory Alert"}), before + 1)
+
+    def test_failed_snapshot_is_distinguishable_and_visible(self):
+        """#3489: when taking the reading really fails, the zero snapshot says so
+        (``valid`` False) and the cause lands in Error Log, not a log file CI never shows."""
+        monitor = SEPAMemoryMonitor()
+        marker = f"psutil-boom-{frappe.generate_hash(length=8)}"
+        before = frappe.db.count("Error Log", {"method": "SEPA Memory Snapshot Failed"})
+
+        with patch(
+            "verenigingen.verenigingen_payments.utils.sepa_memory_optimizer.psutil.virtual_memory",
+            side_effect=RuntimeError(marker),
+        ):
+            snapshot = monitor.take_snapshot("fails")
+
+        self.assertFalse(snapshot.valid)
+        self.assertEqual(snapshot.process_memory_mb, 0.0)
+        self.assertEqual(frappe.db.count("Error Log", {"method": "SEPA Memory Snapshot Failed"}), before + 1)
+        newest = frappe.get_all(
+            "Error Log", filters={"method": "SEPA Memory Snapshot Failed"}, fields=["error"], order_by="creation desc", limit=1
+        )[0]
+        self.assertIn(marker, newest.error)
+        self.assertTrue(monitor.take_snapshot("recovers").valid)
+
+
 class TestSEPABatchPaginatorMemberPagination(VereningingenTestCase):
     """#992: ``SEPABatchPaginator.paginate_member_data``'s ``WHERE m.docstatus
     = 1`` filtered Member, which has no ``is_submittable`` in its DocType

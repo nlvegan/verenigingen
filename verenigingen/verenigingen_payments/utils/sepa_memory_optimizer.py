@@ -37,6 +37,8 @@ class MemoryUsageSnapshot:
     allocated_objects: int
     query_cache_size: int
     frappe_cache_size: int
+    # False only on the placeholder returned when taking the reading failed (#3489).
+    valid: bool = True
 
 
 @dataclass
@@ -120,13 +122,18 @@ class SEPAMemoryMonitor:
 
             # Check for alerts
             if process_memory_mb > self.alert_threshold_mb:
-                self._trigger_memory_alert(snapshot)
+                self._trigger_memory_alert_safely(snapshot)
 
             return snapshot
 
-        except Exception as e:
-            frappe.logger().error(f"Error taking memory snapshot: {str(e)}")
-            # Return empty snapshot on error
+        except Exception:
+            # Batch processing must not crash on a failed reading, but the cause must be
+            # visible (#3489): frappe.logger() output never reaches CI or an operator, and
+            # the all-zero placeholder is marked valid=False so callers can tell it apart.
+            frappe.log_error(
+                title="SEPA Memory Snapshot Failed",
+                message=frappe.get_traceback(with_context=False),
+            )
             return MemoryUsageSnapshot(
                 timestamp=get_datetime(now()),
                 process_memory_mb=0.0,
@@ -135,30 +142,30 @@ class SEPAMemoryMonitor:
                 allocated_objects=0,
                 query_cache_size=0,
                 frappe_cache_size=0,
+                valid=False,
+            )
+
+    def _trigger_memory_alert_safely(self, snapshot: MemoryUsageSnapshot):
+        """Raise the alert without letting a failing alert discard a good reading (#3489)."""
+        try:
+            self._trigger_memory_alert(snapshot)
+        except Exception:
+            frappe.log_error(
+                title="SEPA Memory Alert Failed",
+                message=frappe.get_traceback(with_context=False),
             )
 
     def _trigger_memory_alert(self, snapshot: MemoryUsageSnapshot):
         """Trigger memory usage alert"""
-        alert_data = {
-            "alert_type": "high_memory_usage",
-            "process_memory_mb": snapshot.process_memory_mb,
-            "threshold_mb": self.alert_threshold_mb,
-            "system_memory_percent": snapshot.system_memory_percent,
-            "available_memory_mb": snapshot.available_memory_mb,
-            "timestamp": snapshot.timestamp,
-        }
-
+        # The details go in the message: Error Log.reference_doctype is a Link to a
+        # DocType name, and a dict there made Document.insert raise (#3489).
         frappe.log_error(
             title="SEPA Memory Alert",
             message=f"High memory usage detected: {snapshot.process_memory_mb:.1f}MB "
-            f"(threshold: {self.alert_threshold_mb:.1f}MB)",
-            # Pre-existing (not a #602 concern): reference_doctype expects a DocType
-            # name string, not a dict. Left as-is -- out of scope here.
-            reference_doctype=alert_data,
+            f"(threshold: {self.alert_threshold_mb:.1f}MB), "
+            f"system={snapshot.system_memory_percent:.1f}%, "
+            f"available={snapshot.available_memory_mb:.1f}MB, at {snapshot.timestamp}",
         )
-
-        # Also log to performance monitoring
-        frappe.logger().info(alert_data, "SEPA Memory Monitoring")
 
     def get_memory_trend(self, minutes: int = 10) -> Dict[str, Any]:
         """
