@@ -552,9 +552,30 @@ def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
 
 def get_expense_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for expense history manager."""
-    return MemberFinancialHistoryManager(member_doc, "volunteer_expenses", max_entries=30)
+    return MemberFinancialHistoryManager(
+        member_doc, "volunteer_expenses", max_entries=30, date_field="posting_date", id_field="expense_claim"
+    )
 
 
 def get_fee_change_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for fee change history manager."""
-    return MemberFinancialHistoryManager(member_doc, "fee_change_history", max_entries=50)
+    # change_date is a Datetime and getdate() truncates it, so it is also the
+    # tie-break id: two changes on one day rank by their full timestamp (#3437).
+    return MemberFinancialHistoryManager(
+        member_doc,
+        "fee_change_history",
+        max_entries=50,
+        date_field="change_date",
+        id_field="change_date",
+    )
+
+
+def get_donor_history_manager(donor_doc) -> MemberFinancialHistoryManager:
+    """Factory function for the Donor's donor_history (Mollie webhook path)."""
+    return MemberFinancialHistoryManager(
+        donor_doc,
+        "donor_history",
+        max_entries=30,
+        date_field="donation_date",
+        id_field="donation_reference",
+    )
