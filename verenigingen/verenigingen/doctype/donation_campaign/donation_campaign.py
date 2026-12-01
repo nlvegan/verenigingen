@@ -4,7 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -123,12 +123,16 @@ class DonationCampaign(Document):
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
     def get_recent_donations(self, limit=10):
-        """Get recent donations for this campaign"""
-        # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no
-        # is_submittable in its DocType JSON), so every row stays at docstatus 0
-        # and ``= 1`` made every campaign look donation-free (#350). Cancelled
-        # donations still must not appear in campaign totals.
-        donations = frappe.get_all(
+        """Get recent donations for this campaign that the caller may read.
+
+        Not ``get_all``: that skips the Donation permission query, so any reader of the campaign
+        (Donation Campaign grants read to ``All``) got every donation's donor id, amount and date
+        (#2563). A caller with no Donation read right gets the same empty list as a campaign
+        without donations. The public campaign page uses ``public_recent_donations`` instead.
+        """
+        if not frappe.has_permission("Donation", "read"):
+            return []
+        return frappe.get_list(
             "Donation",
             filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
             fields=["name", "donor", "amount", "donation_date"],
@@ -136,18 +140,74 @@ class DonationCampaign(Document):
             limit=limit,
         )
 
-        # Note: Anonymity is handled at the donor level
-        # Donations with anonymous donors will have donor = None or "Anonymous"
-        return donations
+    def public_recent_donations(self, limit=10):
+        """Recent paid donations for the PUBLIC campaign page (``templates/pages/campaign.py``).
+
+        Deliberately not whitelisted and not permission-checked: Guests hold no Donation read
+        right, and the page itself gates on is_public / show_on_website / show_recent_donations.
+        """
+        # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no
+        # is_submittable in its DocType JSON), so every row stays at docstatus 0
+        # and ``= 1`` made every campaign look donation-free (#350). Cancelled
+        # donations still must not appear in campaign totals.
+        return frappe.get_all(
+            "Donation",
+            filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
+            fields=["name", "donor", "amount", "donation_date"],
+            order_by="donation_date desc",
+            limit=limit,
+        )
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
     def get_top_donors(self, limit=10):
-        """Get top donors for this campaign"""
+        """Get top donors for this campaign, from donations and donors the caller may read.
+
+        A caller lacking Donation or Donor read gets ``[]`` (same as no donors). The public page
+        uses ``public_top_donors`` instead.
+        """
+        if not self.show_donor_list:
+            return []
+        if not (frappe.has_permission("Donation", "read") and frappe.has_permission("Donor", "read")):
+            return []
+
+        donations = frappe.get_list(
+            "Donation",
+            filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2], "anonymous": 0},
+            fields=["name", "donor", "amount"],
+            limit=0,  # the totals below sum every row
+        )
+        donor_ids = {d.donor for d in donations if d.donor}
+        if not donor_ids:
+            return []
+        donor_names = {
+            d.name: d.donor_name
+            for d in frappe.get_list(
+                "Donor", filters={"name": ["in", list(donor_ids)]}, fields=["name", "donor_name"], limit=0
+            )
+        }
+        totals = {}
+        for d in donations:
+            if d.donor in donor_names:  # unreadable donors drop out, as the old inner join did
+                row = totals.setdefault(
+                    d.donor,
+                    frappe._dict(
+                        donor=d.donor, donor_name=donor_names[d.donor], total_amount=0, donation_count=0
+                    ),
+                )
+                row.total_amount += flt(d.amount)
+                row.donation_count += 1
+        return sorted(totals.values(), key=lambda r: r.total_amount, reverse=True)[: cint(limit)]
+
+    def public_top_donors(self, limit=10):
+        """Top non-anonymous donors for the PUBLIC campaign page (``templates/pages/campaign.py``).
+
+        Not whitelisted, not permission-checked, for the same reason as ``public_recent_donations``.
+        """
         if not self.show_donor_list:
             return []
 
-        top_donors = frappe.db.sql(
+        return frappe.db.sql(
             """
             SELECT
                 d.donor,
@@ -167,8 +227,6 @@ class DonationCampaign(Document):
             (self.name, limit),
             as_dict=True,
         )
-
-        return top_donors
 
     def get_campaign_url(self):
         """Get public URL for this campaign"""
@@ -239,6 +297,13 @@ class DonationCampaign(Document):
         if not self.project:
             return None
 
+        # get_list, not get_doc: an unreadable and a nonexistent project (self.project comes from the
+        # client's posted doc) both give None, so the summary is no existence oracle (#2563).
+        if not frappe.has_permission("Project", "read") or not frappe.get_list(
+            "Project", filters={"name": self.project}, limit=1
+        ):
+            return None
+
         project = frappe.get_doc("Project", self.project).as_dict()
         # WHY these are dropped: HRMS rolls EVERY submitted claim on the project into
         # total_expense_claim and derives gross_margin / per_gross_margin from it, so the row
@@ -246,12 +311,7 @@ class DonationCampaign(Document):
         for fieldname in PROJECT_CLAIM_ROLLUP_FIELDS:
             project.pop(fieldname, None)
 
-        # Get project tasks
-        tasks = frappe.get_all(
-            "Task",
-            filters={"project": self.project},
-            fields=["name", "subject", "status", "progress"],
-        )
+        tasks = self._get_readable_project_tasks()
 
         expenses = self._get_readable_project_expenses()
 
@@ -264,6 +324,17 @@ class DonationCampaign(Document):
                 (sum(1 for t in tasks if t.status == "Completed") / len(tasks) * 100) if tasks else 0
             ),
         }
+
+    def _get_readable_project_tasks(self):
+        """Tasks on the linked project that the caller may read (#2563); [] without Task read."""
+        if not frappe.has_permission("Task", "read"):
+            return []
+        return frappe.get_list(
+            "Task",
+            filters={"project": self.project},
+            fields=["name", "subject", "status", "progress"],
+            limit=0,  # task_completion below counts every row
+        )
 
     def _get_readable_project_expenses(self):
         """Submitted claims on the linked project that the caller may read.
