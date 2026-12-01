@@ -487,3 +487,48 @@ class TestFixedDatePlanValidation(FixedDateCase):
         self.assertFalse(self._fixed_schedule(result["member"]).coverage_anchor_date)
         [invoice] = self._fixed_invoices(result["member"])
         self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(today()))
+
+
+class TestFixedDateTemplateFrequency3462(FixedDateCase):
+    """#3462 pins. A Fixed date plan needs an Annual template: an empty or Custom (12-month) frequency is
+    refused on the door, and a template save that changes the frequency is already refused while a door
+    offers it (#1727's guard, which names one door and does not mention the fixed date)."""
+
+    def test_a_fixed_date_plan_is_refused_on_a_custom_twelve_month_template(self):
+        template = self._plan_template("Annual", mode="Fixed", dues_rate=60, minimum_amount=0)
+        frappe.db.set_value(
+            "Membership Dues Schedule",
+            template,
+            {"billing_frequency": "Custom", "custom_frequency_number": 12, "custom_frequency_unit": "Months"},
+        )
+        with self.assertRaises(frappe.ValidationError) as refused:
+            self._door(plans=[self._fixed_plan_row(template, self._anchor_in(45))])
+        self.assertIn("Annual", str(refused.exception))
+
+    def test_a_fixed_date_plan_is_refused_on_a_template_with_an_empty_frequency(self):
+        template = self._plan_template("Annual", mode="Fixed", dues_rate=60, minimum_amount=0)
+        frappe.db.set_value("Membership Dues Schedule", template, "billing_frequency", "")
+        with self.assertRaises(frappe.ValidationError) as refused:
+            self._door(plans=[self._fixed_plan_row(template, self._anchor_in(45))])
+        self.assertIn("Annual", str(refused.exception))
+
+    def test_a_template_save_leaving_annual_is_refused_while_a_fixed_date_door_offers_it(self):
+        door, template = self._fixed_door(self._anchor_in(45))
+        for frequency in ("Monthly", "Quarterly", ""):
+            with self.subTest(frequency=frequency):
+                doc = frappe.get_doc("Membership Dues Schedule", template)
+                doc.billing_frequency = frequency
+                with self.assertRaises(frappe.ValidationError) as refused:
+                    doc.save()
+                self.assertIn(door.name, str(refused.exception))
+                self.assertEqual(
+                    frappe.db.get_value("Membership Dues Schedule", template, "billing_frequency"), "Annual"
+                )
+
+    def test_an_unused_template_changes_frequency_freely(self):
+        """Control: the refusal is about a door offering the template, not about templates in general."""
+        template = self._plan_template("Annual", mode="Fixed", dues_rate=60, minimum_amount=0)
+        doc = frappe.get_doc("Membership Dues Schedule", template)
+        doc.billing_frequency = "Monthly"
+        doc.save()
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", template, "billing_frequency"), "Monthly")
