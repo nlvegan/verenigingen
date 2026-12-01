@@ -532,3 +532,28 @@ class TestFixedDateTemplateFrequency3462(FixedDateCase):
         doc.billing_frequency = "Monthly"
         doc.save()
         self.assertEqual(frappe.db.get_value("Membership Dues Schedule", template, "billing_frequency"), "Monthly")
+
+    def test_the_refusal_names_every_door_and_the_fixed_date_rule(self):
+        door, template = self._fixed_door(self._anchor_in(45))
+        other = self._door(plans=[self._fixed_plan_row(template, self._anchor_in(50))])
+        doc = frappe.get_doc("Membership Dues Schedule", template)
+        doc.billing_frequency = "Monthly"
+        with self.assertRaises(frappe.ValidationError) as refused:
+            doc.save()
+        message = str(refused.exception)
+        self.assertIn(door.name, message)
+        self.assertIn(other.name, message)
+        self.assertIn("fixed-date", message.lower())
+
+    def test_the_refusal_for_join_date_doors_names_them_without_the_fixed_date_rule(self):
+        """Control: Join date doors stay refused (#1727), and the fixed-date sentence is only for Fixed date."""
+        template = self._plan_template("Annual", mode="Fixed", dues_rate=60, minimum_amount=0)
+        doors = [self._door(plans=[{"dues_template": template, "is_default": 1}]) for _ in range(2)]
+        doc = frappe.get_doc("Membership Dues Schedule", template)
+        doc.billing_frequency = "Monthly"
+        with self.assertRaises(frappe.ValidationError) as refused:
+            doc.save()
+        message = str(refused.exception)
+        for door in doors:
+            self.assertIn(door.name, message)
+        self.assertNotIn("fixed-date", message.lower())
