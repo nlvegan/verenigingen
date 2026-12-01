@@ -3,6 +3,7 @@ Sales Invoice hooks to automatically populate member field and chapter
 """
 
 import frappe
+from frappe.utils import add_days, getdate
 
 from verenigingen.services.chapter.chapter_utils import get_member_primary_chapter
 
@@ -133,3 +134,44 @@ def populate_member_chapter(doc, method=None):
             f"Customer {doc.customer}: {str(e)}",
             exc_info=True,  # Include full traceback for debugging
         )
+
+
+def extend_membership_renewal_on_submit(doc, method=None):
+    """Move the Membership's renewal_date to the day after the dues period this invoice pays for (#3461).
+
+    renewal_date drives the expiry job, so without this a member whose later periods are paid is expired
+    one period after joining and the dues schedule then refuses to invoice them. Only ever moves forward:
+    max(renewal_date, custom_coverage_end_date + 1). Cancelling the invoice deliberately does not roll it
+    back (no rule has been ruled on).
+
+    Written with db_set, like MembershipCreationService._move_renewal_date_to_anchor: renewal_date is a
+    read-only, derived field and the update-after-submit save would only add status/member side effects
+    for a date that moves forward and never changes the status.
+    """
+    if (
+        not doc.get("is_membership_invoice")
+        or doc.get("is_return")
+        or not doc.get("custom_coverage_end_date")
+    ):
+        return
+    membership_name = _membership_to_extend(doc)
+    if not membership_name:
+        return
+    renewal = frappe.db.get_value("Membership", membership_name, "renewal_date")
+    paid_until_next_day = getdate(add_days(doc.custom_coverage_end_date, 1))
+    if renewal and getdate(renewal) >= paid_until_next_day:
+        return
+    frappe.db.set_value(
+        "Membership", membership_name, "renewal_date", paid_until_next_day, update_modified=False
+    )
+
+
+def _membership_to_extend(doc):
+    """The invoice's own Membership when it is live; else the member's single live one (never a guess among several)."""
+    live = {"docstatus": 1, "status": "Active"}
+    if doc.get("membership"):
+        return frappe.db.exists("Membership", {"name": doc.membership, **live})
+    if not doc.get("member"):
+        return None
+    names = frappe.get_all("Membership", {"member": doc.member, **live}, pluck="name", limit=2)
+    return names[0] if len(names) == 1 else None
