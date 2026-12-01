@@ -157,6 +157,66 @@ class TestJudge(unittest.TestCase):
         self.assertNotEqual(retry.judge_retry(1, GREEN_RETRY), "green")
 
 
+class TestJudgeSkipsAreNotGreen(unittest.TestCase):
+    def test_skipped_ok_is_not_green(self):
+        out = GREEN_RETRY.replace("\nOK\n", "\nOK (skipped=1)\n")
+        self.assertIn("OK (skipped=1)", out)  # control: the replace hit
+        self.assertNotEqual(retry.judge_retry(0, out), "green")
+
+    def test_expected_failures_ok_is_not_green(self):
+        out = GREEN_RETRY.replace("\nOK\n", "\nOK (expected failures=1)\n")
+        self.assertIn("expected failures", out)
+        self.assertNotEqual(retry.judge_retry(0, out), "green")
+
+
+class TestBenchRunner(unittest.TestCase):
+    def _capture(self, side_effect=None):
+        import unittest.mock as mock
+
+        proc = mock.Mock(returncode=0, stdout=GREEN_RETRY)
+        patcher = mock.patch.object(retry.subprocess, "run", return_value=proc, side_effect=side_effect)
+        run = patcher.start()
+        self.addCleanup(patcher.stop)
+        return run
+
+    def test_argv_pins_module_class_and_method(self):
+        run = self._capture()
+        retry.bench_runner(LISTED[0], "verenigingen", "test_site")
+        argv = run.call_args.args[0]
+        self.assertEqual(
+            argv,
+            ["bench", "--site", "test_site", "run-tests", "--app", "verenigingen",
+             "--module", "verenigingen.tests.sepa.test_sepa_week4_monitoring",
+             "--case", "TestSEPAMemoryOptimization", "--test", "test_memory_cleanup"],
+        )
+        self.assertIsInstance(argv, list)  # never a shell string
+
+    def test_timeout_is_passed_and_is_unjudgeable(self):
+        import subprocess
+
+        self._capture(side_effect=subprocess.TimeoutExpired(cmd="bench", timeout=1))
+        rc, out = retry.bench_runner(LISTED[0], "verenigingen", "test_site")
+        self.assertEqual(retry.judge_retry(rc, out), "unjudgeable")
+        run = self._capture()
+        retry.bench_runner(LISTED[0], "verenigingen", "test_site")
+        self.assertTrue(run.call_args.kwargs.get("timeout"))
+
+
+class TestDecideMatchesFullyQualified(unittest.TestCase):
+    def test_same_method_name_in_another_class_or_module_is_not_listed(self):
+        flaky = retry.parse_flaky_list(FLAKY_TEXT)
+        for other in (
+            "verenigingen.tests.other.test_other.TestOther.test_memory_snapshot",
+            f"{MEM.rsplit('.', 1)[0]}.TestSomethingElse.test_memory_snapshot",
+        ):
+            line = f" FAIL  test_memory_snapshot ({other})\n"
+            text = RED_SHARD.replace("Tests: 2639, Failing: 3", line + "Tests: 2639, Failing: 4")
+            with self.subTest(other=other):
+                verdict = retry.decide(text, set(), flaky)
+                self.assertEqual(verdict.action, "skip")
+                self.assertEqual(verdict.to_retry, [])
+
+
 class _MainCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

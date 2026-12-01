@@ -90,7 +90,8 @@ def decide(results_text: str, baseline: set, flaky: dict) -> Verdict:
 
 
 _RAN_ONE = re.compile(r"^Ran 1 test in ", re.M)
-_OK = re.compile(r"^OK(?: \(.*\))?$", re.M)
+# Bare OK only: `OK (skipped=1)` / `OK (expected failures=1)` mean the test did not really pass.
+_OK = re.compile(r"^OK$", re.M)
 _FAILED = re.compile(r"^FAILED \(", re.M)
 
 
@@ -106,17 +107,25 @@ def judge_retry(rc: int, out: str) -> str:
     return "red" if rc != 0 else "unjudgeable"
 
 
+RETRY_TIMEOUT_SECONDS = 900
+
+
 def bench_runner(dotted: str, app: str, site: str):
     """Run one test by itself. `--test` takes a bare method name, so the module and
     class are pinned with --module/--case (verified: it runs exactly 'Ran 1 test')."""
     module, cls, method = dotted.rsplit(".", 2)
-    proc = subprocess.run(
-        ["bench", "--site", site, "run-tests", "--app", app, "--module", module, "--case", cls, "--test", method],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-    )
+    try:
+        proc = subprocess.run(
+            ["bench", "--site", site, "run-tests", "--app", app, "--module", module, "--case", cls, "--test", method],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=RETRY_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        # No unittest summary in this text, so judge_retry calls it unjudgeable.
+        return -1, f"retry timed out after {RETRY_TIMEOUT_SECONDS}s"
     return proc.returncode, proc.stdout
 
 
