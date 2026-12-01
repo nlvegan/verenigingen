@@ -3130,7 +3130,7 @@ class UnifiedWebhookWrapperService:
 
             # Add to donor_history using MemberFinancialHistoryManager for atomic updates
             if hasattr(donor, "donor_history"):
-                from verenigingen.utils.member_financial_history_manager import MemberFinancialHistoryManager
+                from verenigingen.utils.member_financial_history_manager import get_donor_history_manager
 
                 # Self-healing: Fix any existing broken entries missing mandatory donation_date
                 # This handles legacy entries created with wrong field names
@@ -3156,11 +3156,7 @@ class UnifiedWebhookWrapperService:
                     donor.save()
 
                 # Use centralized history manager for atomic child table updates
-                history_manager = MemberFinancialHistoryManager(
-                    doc=donor,
-                    history_field_name="donor_history",
-                    max_entries=30,
-                )
+                history_manager = get_donor_history_manager(donor)
 
                 # Extract payment details using centralized extractor
                 extractor = get_payment_data_extractor()

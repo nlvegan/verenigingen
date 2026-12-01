@@ -1,0 +1,204 @@
+"""#3437: the #3240 newest-N trim also holds for fee_change_history, volunteer_expenses, donor_history.
+
+These three managers kept `history_list[:max_entries]` (the first N in drain order).
+Each test drives the factory manager the production caller uses, against a real
+Member / Donor, with rows drained oldest-first so the newest row arrives LAST (the
+order the legacy trim drops). `max_entries` is lowered to 3 to keep the run short;
+the factory's own cap is asserted separately. Rows are read back from the DB.
+"""
+
+import random
+
+import frappe
+from frappe.utils import add_days, now_datetime, today
+
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.utils.member_financial_history_manager import (
+    get_donor_history_manager,
+    get_expense_history_manager,
+    get_fee_change_history_manager,
+)
+
+CAP_3437 = 3
+
+
+class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
+    def _member_3437(self, suffix):
+        member = self.create_test_member(
+            first_name=f"Trim{suffix}", last_name="Three437", email=f"trim3437.{suffix}@example.com"
+        )
+        member.reload()
+        return member
+
+    def _persisted_3437(self, child_doctype, parent, fields):
+        return frappe.get_all(
+            child_doctype,
+            filters={"parent": parent},
+            fields=fields + ["idx"],
+            order_by="idx asc",
+        )
+
+    # --- fee_change_history -------------------------------------------------
+    def _fee_change_rows_3437(self, hours_ago):
+        base = now_datetime()
+        return [
+            {
+                "change_date": frappe.utils.add_to_date(base, hours=-h),
+                "old_dues_rate": 10.0,
+                "new_dues_rate": 11.0 + n,
+                "change_type": "Manual Adjustment",
+                "reason": f"row {n}",
+                "changed_by": "Administrator",
+            }
+            for n, h in enumerate(hours_ago)
+        ]
+
+    def _drain_fee_changes_3437(self, member, rows):
+        manager = get_fee_change_history_manager(member)
+        manager.max_entries = CAP_3437
+        for n, data in enumerate(rows):
+            ok = manager.add_or_update_entry(f"fee_{n}", lambda data=data: data, "change_date")
+            self.assertTrue(ok, "fee change write failed; nothing below is meaningful")
+
+    def test_fee_change_history_keeps_the_newest_rows_drained_oldest_first(self):
+        member = self._member_3437("fee")
+        # Hours ago; all within ONE calendar day is not guaranteed, so use whole days too.
+        rows = self._fee_change_rows_3437([24 * d for d in (9, 7, 5, 3, 1)])  # oldest -> newest
+        self._drain_fee_changes_3437(member, rows)
+        kept = self._persisted_3437("Member Fee Change History", member.name, ["reason"])
+        self.assertEqual([r.reason for r in kept], ["row 4", "row 3", "row 2"], "newest 3, newest first")
+        self.assertEqual([r.idx for r in kept], [1, 2, 3])
+
+    def test_fee_change_same_day_rows_rank_by_full_timestamp_not_drain_order(self):
+        member = self._member_3437("feeday")
+        # Control: rows within ~1 minute of each other, so getdate() ties them all.
+        stamp = now_datetime().replace(microsecond=0)
+        rows = self._fee_change_rows_3437([0, 0, 0, 0, 0])
+        for n, row in enumerate(rows):
+            row["change_date"] = frappe.utils.add_to_date(stamp, seconds=n)  # row 4 newest
+        shuffled = list(rows)
+        random.Random(3437).shuffle(shuffled)
+        self._drain_fee_changes_3437(member, shuffled)
+        kept = self._persisted_3437("Member Fee Change History", member.name, ["reason"])
+        self.assertEqual([r.reason for r in kept], ["row 4", "row 3", "row 2"])
+
+    def test_the_factories_keep_their_real_caps(self):
+        member = self._member_3437("caps")
+        self.assertEqual(get_fee_change_history_manager(member).max_entries, 50)
+        self.assertEqual(get_expense_history_manager(member).max_entries, 30)
+        self.assertEqual(get_donor_history_manager(member).max_entries, 30)
+
+    # --- donor_history ------------------------------------------------------
+    def test_donor_history_keeps_the_newest_donations_drained_oldest_first(self):
+        donor = self.create_test_donor(donor_name="Trim3437 Donor")
+        days_ago = [9, 7, 5, 3, 1]  # oldest -> newest, also the drain order
+        # Created NEWEST first so the newest donation has the LOWEST name: a fix that
+        # ranked by the id column (or ignored dates) would then keep the wrong rows.
+        by_age = {
+            d: self.create_test_donation(donor=donor.name, donation_date=add_days(today(), -d))
+            for d in reversed(days_ago)
+        }
+        donations = [by_age[d] for d in days_ago]
+        donor.reload()
+        # Start from the state the Mollie webhook sees: a donor whose history we control.
+        donor.set("donor_history", [])
+        donor.save()
+        manager = get_donor_history_manager(donor)
+        manager.max_entries = CAP_3437
+        for donation, d in zip(donations, days_ago):
+            ok = manager.add_or_update_entry(
+                donation.name,
+                lambda donation=donation, d=d: {
+                    "donation_reference": donation.name,
+                    "donation_date": add_days(today(), -d),
+                    "donation_amount": 10.0,
+                    "donation_status": "One-time",
+                    "payment_method": "Mollie",
+                    "paid": 1,
+                },
+                "donation_reference",
+            )
+            self.assertTrue(ok, "donor history write failed; nothing below is meaningful")
+        kept = self._persisted_3437("Donation History", donor.name, ["donation_reference"])
+        self.assertEqual(
+            [r.donation_reference for r in kept],
+            [d.name for d in reversed(donations)][:CAP_3437],
+            "newest 3 donations by donation_date, newest first",
+        )
+        self.assertEqual([r.idx for r in kept], [1, 2, 3])
+
+    # --- volunteer_expenses -------------------------------------------------
+    def _expense_claim_3437(self, employee, company, posting_date):
+        expense_acct = frappe.db.get_value(
+            "Account", {"account_type": "Expense Account", "company": company, "is_group": 0}, "name"
+        )
+        payable = frappe.db.get_value(
+            "Account", {"account_type": "Payable", "company": company, "is_group": 0}, "name"
+        )
+        if not expense_acct or not payable:
+            self.skipTest("No expense/payable accounts available")
+        claim = frappe.get_doc(
+            {
+                "doctype": "Expense Claim",
+                "employee": employee,
+                "company": company,
+                "custom_organization_type": "National",
+                "posting_date": posting_date,
+                "currency": "EUR",
+                "exchange_rate": 1,
+                "payable_account": payable,
+                "expenses": [
+                    {
+                        "expense_type": "Food",
+                        "amount": 12.5,
+                        "sanctioned_amount": 12.5,
+                        "expense_date": posting_date,
+                        "default_account": expense_acct,
+                    }
+                ],
+            }
+        ).insert()
+        self._track_test_document("Expense Claim", claim.name, priority=6)
+        return claim
+
+    def test_volunteer_expenses_keep_the_newest_claims_drained_oldest_first(self):
+        from verenigingen.services.volunteer.expense_history_entry_builder import ExpenseHistoryEntryBuilder
+
+        company = get_eur_test_company()
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": f"T3437{frappe.generate_hash(length=5)}",
+                "gender": "Other",
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+                "company": company,
+            }
+        ).insert()
+        self._track_test_document("Employee", employee.name, priority=2)
+        member = self._member_3437("exp")
+        days_ago = [9, 7, 5, 3, 1]  # oldest -> newest, also the drain order
+        # Created NEWEST first (lowest name = newest date), drained oldest first.
+        by_age = {
+            d: self._expense_claim_3437(employee.name, company, add_days(today(), -d))
+            for d in reversed(days_ago)
+        }
+        claims = [by_age[d] for d in days_ago]
+
+        manager = get_expense_history_manager(member)
+        manager.max_entries = CAP_3437
+        for claim in claims:
+            ok = manager.add_or_update_entry(
+                claim.name,
+                lambda claim=claim: ExpenseHistoryEntryBuilder.build_from_expense_doc(claim, member.name),
+                "expense_claim",
+            )
+            self.assertTrue(ok, "expense history write failed; nothing below is meaningful")
+        kept = self._persisted_3437("Member Volunteer Expenses", member.name, ["expense_claim"])
+        self.assertEqual(
+            [r.expense_claim for r in kept],
+            [c.name for c in reversed(claims)][:CAP_3437],
+            "newest 3 claims by posting_date, newest first",
+        )
