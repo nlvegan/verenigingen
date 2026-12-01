@@ -75,3 +75,19 @@ class LinkDonorsToMembers3288(EnhancedTestCase):
         member = self._member_for_link3288(f"nouser3288-{now_datetime().strftime('%H%M%S%f')}@example.com", with_user=False)
         donor = self.create_test_donor(donor_email=member.email)
         self.assertNotIn(donor.name, self._planned_links3288())
+
+    def test_member_that_already_has_a_linked_donor_is_not_linked_a_second(self):
+        member = self._member_for_link3288(f"two3288-{now_datetime().strftime('%H%M%S%f')}@example.com")
+        linked = self.create_test_donor(donor_email=f"elsewhere-{member.email}")
+        linked.db_set("member", member.name)
+        stray = self.create_test_donor(donor_email=member.email)
+        self.assertNotIn(stray.name, self._planned_links3288())
+        patch_3288.execute()
+        self.assertFalse(frappe.db.get_value("Donor", stray.name, "member"))
+
+    def test_second_run_plans_nothing(self):
+        member = self._member_for_link3288(f"idem3288-{now_datetime().strftime('%H%M%S%f')}@example.com")
+        donor = self.create_test_donor(donor_email=member.email)
+        self.assertIn(donor.name, self._planned_links3288())
+        patch_3288.execute()
+        self.assertEqual(patch_3288.plan_links(), [])

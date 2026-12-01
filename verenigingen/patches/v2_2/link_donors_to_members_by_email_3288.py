@@ -3,7 +3,8 @@
 /manage_donations keys on ``Donor.member`` (a typed e-mail proves nothing), but most Donors were
 created by the donate form / website-user flow and carry no link. This links ``Donor.member`` only when
 ALL of: exactly one Donor and exactly one Member share the e-mail (compared case-insensitively, after
-trimming whitespace), the Donor has no member yet, and the Member has a user. Everything else is left
+trimming whitespace), the Donor has no member yet, the Member has a user, and no other Donor is already
+linked to that Member (a second link would make Donor.member match two Donors). Everything else is left
 alone. Accepted trade-off (maintainer ruling 2): past guest gifts already on such a Donor count as the
 member's.
 
@@ -25,7 +26,10 @@ def _norm(email):
 def plan_links():
     """The (donor_name, member_name) pairs this patch would link. Writes nothing."""
     donors = defaultdict(list)
+    already_linked = set()
     for row in frappe.get_all("Donor", fields=["name", "donor_email", "member"], limit_page_length=0):
+        if row.member:
+            already_linked.add(row.member)
         if _norm(row.donor_email):
             donors[_norm(row.donor_email)].append(row)
     members = defaultdict(list)
@@ -39,7 +43,7 @@ def plan_links():
         if len(donor_rows) != 1 or len(member_rows) != 1:
             continue
         donor, member = donor_rows[0], member_rows[0]
-        if donor.member or not member.user:
+        if donor.member or not member.user or member.name in already_linked:
             continue
         links.append((donor.name, member.name))
     return sorted(links)

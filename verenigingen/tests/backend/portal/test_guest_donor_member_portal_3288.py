@@ -296,7 +296,9 @@ class GuestDonorMemberPortal3288(EnhancedTestCase):
         self.assertIn(result["donation_id"], listed)
 
     def test_logged_in_member_without_a_donor_gets_a_new_linked_donor(self):
+        # The member has NO Donor at all here: the existing one is unlinked and under another e-mail.
         self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        self.member_donor.db_set("member", None)
         result = self._submit_as_guest(self.email, as_user=self.user)
         donor_name = self._donor_of(result)
         self.assertNotEqual(donor_name, self.member_donor.name)
@@ -320,3 +322,48 @@ class GuestDonorMemberPortal3288(EnhancedTestCase):
         twins = {self.create_test_donor(donor_email=email).name, self.create_test_donor(donor_email=email).name}
         donor_name = self._donor_of(self._submit_as_guest(email))
         self.assertNotIn(donor_name, twins)
+
+    # -- round 3: adoption edges (delta review A1 / two-linked-Donors / duplicate e-mail) ----
+
+    def _second_member_with_unlinked_donor(self):
+        ts = now_datetime().strftime("%H%M%S%f")
+        other = self.create_test_member(
+            first_name="Other", last_name="Member", email=f"y3288-{ts}@example.com", birth_date="1991-01-01"
+        )
+        return other, self.create_test_donor(donor_email=other.email)
+
+    def test_member_typing_someone_elses_email_never_adopts_that_donor(self):
+        # Kills A1 "adopt on ANY typed e-mail". Member X is logged in and types Y's e-mail.
+        # X must have no linked Donor, or the one-linked-Donor guard would mask the mutant.
+        self.member_donor.db_set("member", None)
+        other, other_donor = self._second_member_with_unlinked_donor()
+        self.assertFalse(frappe.db.get_value("Donor", other_donor.name, "member"))
+        result = self._submit_as_guest(other.email, as_user=self.user)
+        self.assertTrue(result.get("success"), result)
+        self.assertFalse(frappe.db.get_value("Donor", other_donor.name, "member"))
+        self.assertNotEqual(frappe.db.get_value("Donor", self._donor_of(result), "member"), self.member.name)
+
+    def test_member_with_a_linked_donor_under_another_email_does_not_get_a_second_link(self):
+        # self.member_donor stays linked (setUp) but carries a different e-mail; an unlinked Donor
+        # carries the member's e-mail. Linking it would give Donor.member two matches.
+        self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        stray = self.create_test_donor(donor_email=self.email)
+        self._submit_as_guest(self.email, as_user=self.user)
+        self.assertFalse(frappe.db.get_value("Donor", stray.name, "member"))
+        self.assertEqual(frappe.db.count("Donor", {"member": self.member.name}), 1)
+
+    def test_member_with_a_linked_donor_under_another_email_gets_no_second_new_donor_link(self):
+        self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        result = self._submit_as_guest(self.email, as_user=self.user)
+        self.assertFalse(frappe.db.get_value("Donor", self._donor_of(result), "member"))
+        self.assertEqual(frappe.db.count("Donor", {"member": self.member.name}), 1)
+
+    def test_adoption_is_skipped_when_another_member_shares_the_email(self):
+        # Member insert forbids a duplicate e-mail, so the duplicate is made with a direct write.
+        self.member_donor.db_set("member", None)
+        twin = self.create_test_member(
+            first_name="Twin", last_name="Member", email=f"twin-{self.email}", birth_date="1992-01-01"
+        )
+        twin.db_set("email", self.email)
+        self._submit_as_guest(self.email, as_user=self.user)
+        self.assertFalse(frappe.db.get_value("Donor", self.member_donor.name, "member"))

@@ -314,6 +314,15 @@ class DonationDonorService(StatelessService):
         member_email = frappe.db.get_value("Member", member_name, "email")
         if (member_email or "").strip().lower() != (email or "").strip().lower():
             return None
+        if frappe.db.exists("Donor", {"member": member_name}):
+            # Already has a linked Donor (maybe under another e-mail): a second link would make
+            # Donor.member match two Donors and the portal would refuse the member.
+            return None
+        shared = frappe.db.sql(
+            "SELECT COUNT(*) FROM `tabMember` WHERE LOWER(TRIM(email)) = %s", (member_email.strip().lower(),)
+        )[0][0]
+        if shared > 1:
+            return None  # another Member shares the e-mail: the typed e-mail proves nothing (patch rule)
         return member_name
 
     def _resolve_public_form_donor(self, email):
