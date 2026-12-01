@@ -116,3 +116,32 @@ class TestCategoryClaimType2529(LimitBase):
         self.assertTrue(frappe.db.exists("Expense Claim Type", self.category))
         self.assertEqual(frappe.db.count("Expense Claim Type", {"name": self.category}), 1)
         self.assertEqual(len(self._type_accounts(self.category)), 1)
+
+    def test_losing_the_first_submit_race_returns_normally_without_error_log(self):
+        from unittest.mock import patch
+
+        from verenigingen.services.volunteer.volunteer_expense_setup import (
+            ensure_expense_claim_type_for_category,
+            get_or_create_expense_type,
+        )
+
+        cat = self._new_category("race")
+        real_exists = frappe.db.exists
+        calls = []
+
+        def exists_once_stale(doctype, name=None, *args, **kwargs):
+            # The concurrent winner committed its type after our check: report "missing" once.
+            if doctype == "Expense Claim Type" and not calls:
+                calls.append(1)
+                return None
+            return real_exists(doctype, name, *args, **kwargs)
+
+        before = frappe.db.count("Error Log")
+        with patch.object(frappe.db, "exists", side_effect=exists_once_stale):
+            self.assertEqual(ensure_expense_claim_type_for_category(cat.name), cat.name)
+        self.assertEqual(calls, [1], "the stale check must actually have been served")
+        calls.clear()
+        with patch.object(frappe.db, "exists", side_effect=exists_once_stale):
+            self.assertEqual(get_or_create_expense_type(cat.name), cat.name)
+        self.assertEqual(frappe.db.count("Error Log"), before)
+        self.assertEqual(frappe.db.count("Expense Claim Type", {"name": cat.name}), 1)
