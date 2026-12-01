@@ -234,7 +234,7 @@ class DonationDonorService(StatelessService):
         Returns the donor DOCUMENT (not the name), matching the donate.py contract.
         Uses the public-donation secure_user_context framework for guest writes.
         """
-        existing_donor = get_donor_by_email(form_data.donor_email)
+        existing_donor = self._resolve_public_form_donor(form_data.donor_email)
         if existing_donor:
             if form_data.get("donor_phone") and not existing_donor.phone:
                 existing_donor.phone = form_data.donor_phone
@@ -292,6 +292,29 @@ class DonationDonorService(StatelessService):
                 "Public Donation - Donor Creation Error",
             )
             frappe.throw(_("Unable to process donation: Failed to create donor record"))
+
+    def _resolve_public_form_donor(self, email):
+        """The existing Donor a public-form gift for ``email`` may attach to, or None (#3288).
+
+        A typed e-mail proves nothing, so a MEMBER-LINKED Donor (``Donor.member`` set) is matched
+        only for the logged-in user who IS that member; everyone else is matched against the
+        non-member Donors only, so a guest never lands on, or writes to, a member's record.
+        Exactly one non-member Donor is reused (no proliferation). Non-member Donors keep the
+        e-mail match and its #1396 rule: more than one non-member match -> None (create new).
+        The caller sees the same result shape whether or not the e-mail belongs to a member.
+        """
+        from verenigingen.services.member.donor.donor_member_reconciliation import find_donors_by_field
+        from verenigingen.utils.member_utils import get_current_user_member_name
+
+        matches = find_donors_by_field("donor_email", email, fields=("name", "member"))
+        caller_member = get_current_user_member_name() if frappe.session.user != "Guest" else None
+        own = [d for d in matches if d.member and d.member == caller_member]
+        if len(own) == 1:
+            return frappe.get_doc("Donor", own[0].name)
+        non_member = [d for d in matches if not d.member]
+        if len(non_member) == 1:
+            return frappe.get_doc("Donor", non_member[0].name)
+        return None
 
     def update_donor_donation_history(self, donor_name: str) -> None:
         """Update donor's donation history with this donation"""

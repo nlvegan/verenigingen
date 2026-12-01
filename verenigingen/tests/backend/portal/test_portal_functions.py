@@ -47,6 +47,8 @@ class TestPortalFunctions(EnhancedTestCase):
             donor_name="Test Portal Donor",
             donor_email=self.shared_email,
         )
+        # Portal ownership is the Donor -> Member link (#3288); the factory ignores a member kwarg.
+        self.test_donor.db_set("member", self.test_member.name)
 
     def _ensure_member_user(self, member, email):
         """Create (or reuse) a User and link it to the member."""
