@@ -1,26 +1,22 @@
 # Copyright (c) 2026, Verenigingen
 # License: MIT
 
-"""A member's Sales Invoice paid through Mollie checkout (#2244).
+"""The webhook half of a member's Sales Invoice paid through Mollie (#2244).
 
-Two halves, tested separately because the harness company's currency is site-dependent (INR on
-some test sites) while Mollie refuses INR:
+``TestSalesInvoiceWebhookBooking2244``: the anonymous Mollie notification, through Frappe's
+real Guest dispatch (so rate limit, webhook authentication and the webhook-user switch run).
+Only ``fetch_payment`` and the SDK client the refund discovery lists from are stubbed. The
+payment is in the company's own currency, the Bank Transaction's account requiring that.
 
-* ``TestSalesInvoiceCheckoutIdempotency2244``: ``mollie_checkout.make_payment``. The invoice is
-  pinned to EUR (``db_set``) so a missing refusal would reach ``payments.create``. Only Mollie's
-  HTTP client is stubbed (``_Si2244MollieHttp``).
-* ``TestSalesInvoiceWebhookBooking2244``: the anonymous Mollie notification, through Frappe's
-  real Guest dispatch (so rate limit, webhook authentication and the webhook-user switch run).
-  Only ``fetch_payment`` and the SDK client the refund discovery lists from are stubbed. The
-  payment is in the company's own currency, the Bank Transaction's account requiring that.
+The checkout half of #2244 (idempotent ``make_payment``: reuse an open payment, replace a stale
+one, row-locked id read) lived in the guest ``mollie_checkout`` page and was deleted with it
+in #2237, together with its tests.
 
 Probe shortcuts (stated): ``outstanding_amount`` is set with ``db_set`` where a test needs a
-changed amount, and the invoice's ``payment_id`` is written with ``db_set`` in the webhook half
-(the checkout half writes it through the real ``make_payment``).
+changed amount, and the invoice's ``payment_id`` is written with ``db_set`` (nothing creates
+that payment any more).
 """
 
-import json
-from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -28,10 +24,6 @@ import frappe
 from frappe.utils import flt
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.payment.test_mollie_gateway_sales_invoice_amount import (
-    _GET_CLIENT,
-    _GET_WEBHOOK_URL,
-)
 from verenigingen.tests.payment.test_provider_webhook_urls_guest_reachable import (
     _dotted_method,
     _GuestDispatchMixin,
@@ -39,46 +31,6 @@ from verenigingen.tests.payment.test_provider_webhook_urls_guest_reachable impor
 
 UNBOOKABLE_KEY = "mollie_invoice_payment_unbookable"
 UNBOOKABLE_TITLE = "Mollie Invoice Payment Not Booked"
-
-
-class _Si2244MollieHttp:
-    """Mollie's HTTP boundary: remembers what was created and deleted, answers ``get``."""
-
-    def __init__(self):
-        self.payments = self
-        self.created = []
-        self.idempotency_keys = []
-        self.deleted = []
-        self.state = "open"
-        self.delete_raises = False
-
-    def create(self, data=None, idempotency_key='', **params):
-        payment_id = f"tr_si2244_{len(self.created) + 1}_{frappe.generate_hash(length=6)}"
-        self.created.append((payment_id, data))
-        self.idempotency_keys.append(idempotency_key)
-        return SimpleNamespace(
-            id=payment_id,
-            status="open",
-            expires_at=datetime.now() + timedelta(days=1),
-            checkout_url=f"https://pay.mollie.test/checkout/{payment_id}",
-        )
-
-    def get(self, resource_id, **params):
-        data = dict(self.created)[resource_id]
-        state = self.state
-        return SimpleNamespace(
-            id=resource_id,
-            amount=data["amount"],
-            checkout_url=f"https://pay.mollie.test/checkout/{resource_id}",
-            is_paid=lambda: state == "paid",
-            is_pending=lambda: state == "pending",
-            is_open=lambda: state == "open",
-        )
-
-    def delete(self, resource_id, idempotency_key='', **params):
-        if self.delete_raises:
-            raise RuntimeError("mollie refuses to cancel")
-        self.deleted.append(resource_id)
 
 
 def _si2244_member_invoice(case, *, with_member=True, currency=None, grand_total=40.0):
@@ -92,151 +44,6 @@ def _si2244_member_invoice(case, *, with_member=True, currency=None, grand_total
         invoice.db_set("currency", currency)
     invoice.reload()
     return member, invoice, email
-
-
-class TestSalesInvoiceCheckoutIdempotency2244(EnhancedTestCase):
-    def setUp(self):
-        super().setUp()
-        self._original_user = frappe.session.user
-        self.mollie = _Si2244MollieHttp()
-
-    def tearDown(self):
-        frappe.set_user(self._original_user)
-        super().tearDown()
-
-    def _checkout(self, invoice, email):
-        from verenigingen.verenigingen_payments.templates.pages.mollie_checkout import make_payment
-
-        data = json.dumps(
-            {
-                "amount": 1.23,
-                "title": "Invoice",
-                "description": "Invoice",
-                "payer_name": "Someone",
-                "payer_email": email,
-                "order_id": "ORD-2244",
-                "currency": "EUR",
-            }
-        )
-        with self.as_user("Administrator"), patch(_GET_CLIENT, return_value=self.mollie), patch(
-            _GET_WEBHOOK_URL, return_value="https://example.test/webhook"
-        ):
-            return make_payment(
-                data=data,
-                reference_doctype="Sales Invoice",
-                reference_docname=invoice.name,
-                gateway_name="Default",
-            )
-
-    def _stored_payment_id(self, invoice):
-        return frappe.db.get_value("Sales Invoice", invoice.name, "payment_id")
-
-    def test_the_second_checkout_reuses_the_open_payment(self):
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR")
-
-        first = self._checkout(invoice, email)
-        second = self._checkout(invoice, email)
-
-        self.assertEqual(len(self.mollie.created), 1, "a second live Mollie payment was created")
-        self.assertEqual(first["status"], "Open", first)
-        self.assertEqual(second["status"], "Open", second)
-        self.assertEqual(second["paymentUrl"], first["paymentUrl"])
-        self.assertEqual(self._stored_payment_id(invoice), self.mollie.created[0][0])
-        self.assertEqual(self.mollie.deleted, [], "an up-to-date open payment must not be cancelled")
-
-    def test_an_open_payment_for_an_amount_no_longer_owed_is_cancelled_and_replaced(self):
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR", grand_total=40.0)
-        self._checkout(invoice, email)
-        old_id, old_data = self.mollie.created[0]
-        # Probe shortcut: a part-payment is stood in for by setting the outstanding directly.
-        frappe.db.set_value("Sales Invoice", invoice.name, "outstanding_amount", 15.0)
-
-        second = self._checkout(invoice, email)
-
-        self.assertEqual(second["status"], "Open", second)
-        self.assertEqual(self.mollie.deleted, [old_id])
-        self.assertEqual(len(self.mollie.created), 2)
-        new_id, new_data = self.mollie.created[1]
-        self.assertEqual(new_data["amount"]["value"], "15.00")
-        self.assertNotEqual(new_data["amount"], old_data["amount"], "fixture: the amounts must differ")
-        self.assertEqual(self._stored_payment_id(invoice), new_id)
-
-    def test_a_failed_cancel_of_the_stale_payment_keeps_the_old_payment_instead_of_a_second_live_one(self):
-        """If Mollie will not cancel the stale payment it is still payable, so creating a second
-        live one would open a double-charge window: the payer is sent to the old one."""
-        self.expectErrorLog("Mollie Stale Payment Cancel Failed")
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR", grand_total=40.0)
-        first = self._checkout(invoice, email)
-        frappe.db.set_value("Sales Invoice", invoice.name, "outstanding_amount", 15.0)
-        self.mollie.delete_raises = True
-
-        second = self._checkout(invoice, email)
-
-        self.assertEqual(second["status"], "Open", second)
-        self.assertEqual(second["paymentUrl"], first["paymentUrl"])
-        self.assertEqual(len(self.mollie.created), 1, "a second live payment was created")
-        self.assertEqual(self._stored_payment_id(invoice), self.mollie.created[0][0])
-
-    def test_a_cancelled_payment_is_replaced_without_a_cancel_call(self):
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR")
-        self._checkout(invoice, email)
-        self.mollie.state = "cancelled"
-
-        second = self._checkout(invoice, email)
-
-        self.assertEqual(second["status"], "Open", second)
-        self.assertEqual(len(self.mollie.created), 2)
-        self.assertEqual(self.mollie.deleted, [])
-
-    def test_a_paid_payment_is_not_replaced(self):
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR")
-        self._checkout(invoice, email)
-        self.mollie.state = "paid"
-
-        second = self._checkout(invoice, email)
-
-        self.assertEqual(second["status"], "Completed", second)
-        self.assertEqual(len(self.mollie.created), 1)
-
-    def test_an_invoice_without_a_member_is_refused_before_mollie(self):
-        _m, invoice, email = _si2244_member_invoice(self, with_member=False, currency="EUR")
-
-        result = self._checkout(invoice, email)
-
-        self.assertEqual(self.mollie.created, [])
-        self.assertEqual(result["status"], "Error", result)
-        self.assertEqual(result["message"], "This invoice cannot be paid through this page.")
-        self.assertFalse(self._stored_payment_id(invoice))
-
-    def test_a_settled_invoice_creates_no_payment(self):
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR")
-        frappe.db.set_value("Sales Invoice", invoice.name, "outstanding_amount", 0.0)
-
-        result = self._checkout(invoice, email)
-
-        self.assertEqual(self.mollie.created, [])
-        self.assertEqual(result["status"], "Error", result)
-
-    def test_the_stored_id_is_read_under_a_row_lock(self):
-        """Mechanism check only: two concurrent checkouts are serialised by the row lock, which a
-        single-connection test cannot exercise, so this asserts the locking read is issued."""
-        _m, invoice, email = _si2244_member_invoice(self, currency="EUR")
-        real = frappe.db.get_value
-        seen = []
-
-        def spy(*args, **kwargs):
-            if args and args[0] == "Sales Invoice" and "payment_id" in args:
-                seen.append(kwargs.get("for_update"))
-            return real(*args, **kwargs)
-
-        # Mock justified: call-through spy; every read still runs for real, the spy only records the flag
-        with patch.object(frappe.db, "get_value", side_effect=spy):
-            self._checkout(invoice, email)
-
-        self.assertIn(True, seen)
-
-    def test_a_copied_invoice_does_not_inherit_the_payment_id(self):
-        self.assertEqual(frappe.get_meta("Sales Invoice").get_field("payment_id").no_copy, 1)
 
 
 class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
@@ -268,7 +75,7 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
         frappe.db.delete("Error Log", {"method": UNBOOKABLE_TITLE, "error": ["like", f"%{payment_id}%"]})
 
     def _paid_invoice_payment(self, amount=None, status="paid", payment_id=None, invoice_name=None, **extra):
-        """What Mollie returns for a payment ``make_payment`` created: the metadata and the default
+        """What Mollie returns for a payment the (deleted, #2237) checkout created: the metadata and the default
         ``Donation <name>`` description are exactly what the gateway sends, and no customer id."""
         invoice_name = invoice_name or self.invoice.name
         return SimpleNamespace(

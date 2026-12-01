@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 130 sites across 108 functions -- LOOP_CONTINUES 4, RETURNS_TRUTHY 14, FALLS_THROUGH 112
+# Totals at generation: 129 sites across 107 functions -- LOOP_CONTINUES 4, RETURNS_TRUTHY 14, FALLS_THROUGH 111
 
 scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
@@ -125,5 +125,4 @@ verenigingen/verenigingen_payments/ponto/services/oauth2_service.py::PontoOAuth2
 verenigingen/verenigingen_payments/ponto/services/oauth2_service.py::PontoOAuth2Service.revoke_tokens::1
 verenigingen/verenigingen_payments/ponto/utils/token_manager.py::PontoTokenManager._fetch_new_token::1
 verenigingen/verenigingen_payments/services/settlement_bank_transaction_processor.py::SettlementBankTransactionProcessor._link_payment_entries::2
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::make_payment::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::_activate_direct_subscription_after_first_payment::1

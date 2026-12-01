@@ -15,22 +15,17 @@ import subprocess
 import sys
 import textwrap
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import frappe
-from frappe.utils import get_bench_path, today
+from frappe.utils import get_bench_path
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.gateway_stub import stub_redirect_gateway
 from verenigingen.tests.support.ing_return import create_ing_order
 from verenigingen.utils.security.guest_return_tokens import verify_guest_return_token
 from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings import get_mollie_settings
 from verenigingen.verenigingen_payments.utils.payment_gateways import MollieGateway
-
-_GATEWAY_FACTORY_PATH = (
-    "verenigingen.verenigingen_payments.utils.payment_gateways.PaymentGatewayFactory.get_gateway"
-)
 
 
 class ReturnUrlCase(EnhancedTestCase):
@@ -96,86 +91,6 @@ class TestIngReturnUrl(ReturnUrlCase):
     def test_a_stored_default_return_url_override_still_wins(self):
         _name, url = create_ing_order(self, "https://example.org/ing-back")
         self.assertEqual(url, "https://example.org/ing-back")
-
-
-class TestCheckoutScriptReturnUrl(ReturnUrlCase):
-    # The checkout script's own redirect is covered behaviourally by
-    # tests/unit/mollie-checkout-return-url.test.js (jest), which runs the real script.
-
-    def _make_unpaid_mollie_donation(self, donor_email):
-        donor = self.create_test_donor(donor_email=donor_email)
-        return frappe.get_doc(
-            {
-                "doctype": "Donation",
-                "donor": donor.name,
-                "donation_date": today(),
-                "amount": 20.0,
-                "mode_of_payment": "Mollie",
-                "status": "One-time",
-                "donation_purpose_type": "General",
-                "paid": 0,
-            }
-        ).insert(ignore_permissions=True)
-
-    def _checkout_payload_json(self, payer_email):
-        return json.dumps(
-            {"amount": 20.0, "title": "D", "description": "D", "payer_name": "S", "payer_email": payer_email,
-             "order_id": "ORD-1", "currency": "EUR"}
-        )
-
-    def test_make_payment_returns_a_token_the_underscore_page_accepts(self):
-        """A Sales Invoice carries no payment_id field, so payment_id alone is always refused there."""
-        from verenigingen.verenigingen_payments.templates.pages.mollie_checkout import make_payment
-
-        donor_email = f"owner-{frappe.generate_hash()[:8]}@example.com"
-        donation = self._make_unpaid_mollie_donation(donor_email)
-        with self.as_user("Guest"), patch(_GATEWAY_FACTORY_PATH, return_value=stub_redirect_gateway()):
-            result = make_payment(
-                data=self._checkout_payload_json(donor_email),
-                reference_doctype="Donation",
-                reference_docname=donation.name,
-            )
-
-        self.assertEqual(result["status"], "Open")
-        self.assertTrue(
-            verify_guest_return_token("payment_success", f"Donation:{donation.name}", result.get("returnToken"))
-        )
-
-    def test_make_payment_mints_no_token_for_a_wrong_email_on_a_real_document(self):
-        """Control: the document exists, only the payer's email is wrong, so there must be no token."""
-        from verenigingen.verenigingen_payments.templates.pages.mollie_checkout import make_payment
-
-        self.expectErrorLog("Mollie Payment Error")
-        owner_email = f"owner-{frappe.generate_hash()[:8]}@example.com"
-        donation = self._make_unpaid_mollie_donation(owner_email)
-        data = self._checkout_payload_json(f"stranger-{frappe.generate_hash()[:8]}@example.com")
-        with self.as_user("Guest"), patch(_GATEWAY_FACTORY_PATH, return_value=stub_redirect_gateway()):
-            result = make_payment(data=data, reference_doctype="Donation", reference_docname=donation.name)
-
-        self.assertEqual(result["status"], "Error")
-        self.assertNotIn("returnToken", result)
-
-    def test_the_token_is_minted_for_the_verified_document_name(self):
-        """A case-variant docname resolves to the real document; the token must name the real one."""
-        from verenigingen.verenigingen_payments.templates.pages.mollie_checkout import make_payment
-
-        owner_email = f"owner-{frappe.generate_hash()[:8]}@example.com"
-        donation = self._make_unpaid_mollie_donation(owner_email)
-        with self.as_user("Guest"), patch(_GATEWAY_FACTORY_PATH, return_value=stub_redirect_gateway()):
-            result = make_payment(
-                data=self._checkout_payload_json(owner_email),
-                reference_doctype="Donation",
-                reference_docname=donation.name.lower(),
-            )
-        self.assertFalse(
-            verify_guest_return_token(
-                "payment_success", f"Donation:{donation.name.lower()}", result.get("returnToken")
-            )
-        )
-        self.assertTrue(
-            verify_guest_return_token("payment_success", f"Donation:{donation.name}", result.get("returnToken"))
-        )
-
 
 
 class TestReturnUrlOverWsgi(ReturnUrlCase):
