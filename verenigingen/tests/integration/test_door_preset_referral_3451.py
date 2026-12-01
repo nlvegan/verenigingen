@@ -41,3 +41,50 @@ class TestDoorPresetReferral3451(ApprovalCase):
 
         self.assertEqual(member.referral_source, posted)
         self.assertEqual(member.referral_source_other, "via een vriend")
+
+
+class TestReapplicationReferralOther3458(TestDoorPresetReferral3451):
+    """#3458: `referral_source_other` belongs to `referral_source`. A changed source clears a stale "other" text;
+    an unchanged one keeps it (Ruling AQ: blank keeps old).
+
+    PROBE SHORTCUT, stated: the earlier application's source and text are written onto the Quit Member with
+    db_set; the termination, the reapplication through /word-lid (submit, confirm) and the approval are real."""
+
+    def _reapplicant3458(self, **form):
+        old = self._preset3451_source()
+        member = self._voluntarily_quit_member_with_iban()
+        member.db_set({"referral_source": old, "referral_source_other": "Old Referral"})
+        return old, member
+
+    def _reapply3458(self, member, door_fields=None, **form):
+        name = self._stage_short_and_confirm(door_fields=door_fields or {}, **form)
+        self.assertTrue(self._approve_as(name)["success"])
+        member.reload()
+        return member
+
+    def test_preset_door_clears_the_old_other_text(self):
+        _, member = self._reapplicant3458()
+        preset = self._preset3451_source()
+        member = self._reapply3458(member, {"preset_referral_source": preset})
+        self.assertEqual(member.referral_source, preset)
+        self.assertFalse(member.referral_source_other)
+
+    def test_a_different_posted_source_with_blank_other_clears_it(self):
+        _, member = self._reapplicant3458()
+        new = self._preset3451_source()
+        member = self._reapply3458(member, referral_source=new, referral_source_other="")
+        self.assertEqual(member.referral_source, new)
+        self.assertFalse(member.referral_source_other)
+
+    def test_same_source_with_blank_other_keeps_the_old_text(self):
+        old, member = self._reapplicant3458()
+        member = self._reapply3458(member, referral_source=old, referral_source_other="")
+        self.assertEqual(member.referral_source, old)
+        self.assertEqual(member.referral_source_other, "Old Referral")
+
+    def test_a_different_source_with_new_other_stores_the_new_text(self):
+        _, member = self._reapplicant3458()
+        new = self._preset3451_source()
+        member = self._reapply3458(member, referral_source=new, referral_source_other="Nieuw")
+        self.assertEqual(member.referral_source, new)
+        self.assertEqual(member.referral_source_other, "Nieuw")
