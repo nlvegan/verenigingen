@@ -42,7 +42,25 @@ class TestChapterAssignmentClassLeavesNothing(unittest.TestCase):
             self.assertTrue(frappe.db.exists("Chapter", chapter), chapter)
             self.assertEqual(frappe.db.get_value("Cost Center", cost_center, "company"), OTHER_COMPANY)
 
+        # A real Volunteer for a seeded member, as the board-membership tests create: it links the member
+        # and blocks its deletion, so the cleanup must remove it first.
+        member = frappe.get_doc("Member", Leaker.test_members[0])
+        volunteer = frappe.get_doc(
+            {
+                "doctype": "Volunteer",
+                "member": member.name,
+                "volunteer_name": member.full_name or member.name,
+                "status": "Active",
+            }
+        ).insert()
+        members = list(Leaker.test_members)
+        self.assertEqual(len(members), 5)
+
         Leaker.doClassCleanups()
+
+        for name in members:
+            self.assertFalse(frappe.db.exists("Member", name), f"{name} leaked")
+        self.assertFalse(frappe.db.exists("Volunteer", volunteer.name), f"{volunteer.name} leaked")
 
         for chapter, cost_center in zip(chapters, cost_centers, strict=True):
             self.assertFalse(frappe.db.exists("Chapter", chapter), f"{chapter} leaked")

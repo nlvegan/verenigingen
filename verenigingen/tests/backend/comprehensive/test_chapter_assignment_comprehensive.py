@@ -29,6 +29,10 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
         # 1".."3" outlived this class, each with a cost center under whatever company the settings named,
         # and every later approval in postal code 1234AB was placed in them and invoiced against it.
         cls.test_chapters = []
+        cls.test_members = []
+        # Registered BEFORE the first insert, over the lists that grow below: a setUp failure part-way
+        # still removes what was already created (a chapter and its cost center come from one insert).
+        cls.addClassCleanup(cls._delete_test_chapters, cls.test_chapters, cls.test_members)
         suffix = frappe.generate_hash(length=6)
         for i in range(3):
             chapter_name = f"Test Chapter {i + 1} {suffix}"
@@ -41,13 +45,12 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
                     "postal_codes": f"{1000 + i}-{1999 + i}",
                     "introduction": f"Test chapter {i + 1} for assignment testing"}
             )
-            chapter.insert()
             cls.test_chapters.append(chapter_name)
+            chapter.insert()
 
         # Create test members. Member is NOT submittable and is auto-named via a
         # naming series, so capture the actual document name (not a hardcoded id)
         # for use as a Link target in the tests.
-        cls.test_members = []
         for i in range(5):
             member = frappe.get_doc(
                 {
@@ -60,20 +63,32 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
             )
             member.insert()
             cls.test_members.append(member.name)
-        cls.addClassCleanup(cls._delete_test_chapters, list(cls.test_chapters), list(cls.test_members))
 
     @staticmethod
     def _delete_test_chapters(chapter_names, member_names):
-        # Members first, volunteers before them: either one linked to a chapter blocks its deletion.
+        """Delete what setUpClass created. Each delete is attempted on its own so one failure does not
+        strand the rest; the failures are raised together at the end so the cleanup is never silent."""
+        failures = []
+
+        def attempt(doctype, name):
+            try:
+                if frappe.db.exists(doctype, name):
+                    frappe.delete_doc(doctype, name, force=1)
+            except Exception as exc:
+                failures.append(f"{doctype} {name}: {exc!r}")
+
+        # Volunteers, then members, then chapters: each linked to the next blocks its deletion.
         for member_name in member_names:
             for volunteer in frappe.get_all("Volunteer", {"member": member_name}, pluck="name"):
-                frappe.delete_doc("Volunteer", volunteer, force=1)
-            frappe.delete_doc("Member", member_name, force=1)
+                attempt("Volunteer", volunteer)
+            attempt("Member", member_name)
         for chapter_name in chapter_names:
             cost_center = frappe.db.get_value("Chapter", chapter_name, "cost_center")
-            frappe.delete_doc("Chapter", chapter_name, force=1)
+            attempt("Chapter", chapter_name)
             if cost_center:
-                frappe.delete_doc("Cost Center", cost_center, force=1)
+                attempt("Cost Center", cost_center)
+        if failures:
+            raise AssertionError("test data cleanup failed: " + "; ".join(failures))
 
     def setUp(self):
         """Set up for each test"""
