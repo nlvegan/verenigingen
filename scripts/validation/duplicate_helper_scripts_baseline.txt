@@ -66,7 +66,6 @@ _is_test_file::3
 _is_test_path::3
 _iter_api_python_files::2
 _iter_files::2
-_iter_py::5  # clone family, 6 near-identical pair(s)
 _iter_python_files::3  # clone family, 1 near-identical pair(s)
 _kinds::2
 _load::6  # clone family, 15 near-identical pair(s)
@@ -102,6 +101,6 @@ _to_title_case::2  # clone family, 1 near-identical pair(s)
 _tree::6
 _unrelated::2  # clone family, 1 near-identical pair(s)
 _validate_file::2
-_write::12  # clone family, 7 near-identical pair(s)
+_write::7
 _write_app::2
 _write_baseline::2
