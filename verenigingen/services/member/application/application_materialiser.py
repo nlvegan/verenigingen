@@ -306,10 +306,12 @@ def _set_answers(member, application, keep_blank=True):
     if application.source != "Short Form":
         return
     payload = json.loads(application.payload)
+    previous_source = member.get("referral_source")
     for field in _ANSWER_FIELDS:
         value = payload.get(field) or None
         if value is not None or not keep_blank:
             member.set(field, value)
+    _clear_other_of_changed_source(member, payload, previous_source)
     reasons = payload.get("join_reasons") or []
     if reasons or not keep_blank:
         member.set("join_reasons", [{"join_reason": reason} for reason in reasons])
@@ -321,6 +323,14 @@ def _set_answers(member, application, keep_blank=True):
     member.application_consent_version = payload.get("consent_text_version")
     consent = payload.get("consent_given_at")
     member.application_consent_at = get_datetime(consent) if consent else None
+
+
+def _clear_other_of_changed_source(member, payload, previous_source):
+    """`referral_source_other` explains its source (#3458): when the source changes, a blank "other" does
+    not keep the text that belonged to the old one. An unchanged source still keeps it (Ruling AQ)."""
+    new_source = payload.get("referral_source") or None
+    if new_source and new_source != previous_source and not payload.get("referral_source_other"):
+        member.set("referral_source_other", None)
 
 
 def _add_volunteer_and_chapter(member, application, data):
