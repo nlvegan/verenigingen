@@ -79,6 +79,7 @@ class TestSepaContextIsEscapedInTheSubject(DoorAlertCase):
         [log, *_] = self._send("batch_success", context)
         self.assertNotIn("<img", log.subject)
         self.assertNotIn("<a ", log.subject)
+        self.assertIn("&lt;img", log.subject, "control: the value is shown, as text, not dropped")
         self.assertIn("&lt;a", log.subject)
 
     def test_markup_in_alert_type_is_not_live_in_the_subject(self):
@@ -94,6 +95,7 @@ class TestSepaContextIsEscapedInTheSubject(DoorAlertCase):
         self.assertTrue(logs, "control: a performance alert reached the staff user")
         self.assertNotIn("<img", logs[0].subject)
         self.assertNotIn("<a ", logs[0].subject)
+        self.assertIn("&lt;img", logs[0].subject, "control: the value is shown, as text, not dropped")
 
     def test_markup_in_expiring_count_is_not_live_in_the_subject(self):
         """The fifth subject template interpolates a caller-typed value too."""
@@ -101,6 +103,26 @@ class TestSepaContextIsEscapedInTheSubject(DoorAlertCase):
         [log, *_] = self._send("mandate_expiry", context)
         self.assertNotIn("<img", log.subject)
         self.assertNotIn("<a ", log.subject)
+        self.assertIn("&lt;img", log.subject, "control: the value is shown, as text, not dropped")
+
+    def _batch_context(self, batch_name):
+        return {
+            "batch_name": batch_name,
+            "collection_date": "2026-12-01",
+            "total_amount": 10,
+            "transaction_count": 1,
+            "processing_time": "1s",
+        }
+
+    def test_a_list_or_dict_batch_name_is_not_live_in_the_subject(self):
+        """The API takes JSON, so the value need not be a string; str() of a list is still markup."""
+        for value in ([MARKUP], {"k": MARKUP}):
+            with self.subTest(type=type(value).__name__):
+                frappe.db.delete("Notification Log", {"for_user": self.staff})
+                [log, *_] = self._send("batch_success", self._batch_context(value))
+                self.assertNotIn("<img", log.subject)
+                self.assertNotIn("<a ", log.subject)
+                self.assertIn("&lt;img", log.subject, "control: the value is shown, as text, not dropped")
 
     def test_an_ordinary_batch_name_is_unchanged(self):
         context = {
