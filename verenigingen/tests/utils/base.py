@@ -46,6 +46,7 @@ from verenigingen.tests.utils.force_delete import (
     chapters_last,
     delete_role_and_grants,
     release_single_links_to_chapter,
+    vacate_board_rows_naming_3480,
 )
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
 from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
@@ -577,6 +578,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doc_info["doctype"] == "Chapter":
                             release_single_links_to_chapter(doc_info["name"])
+                        vacate_board_rows_naming_3480(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
                     # Commit the deletion to release locks
                     frappe.db.commit()

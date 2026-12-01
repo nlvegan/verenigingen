@@ -31,6 +31,19 @@ class ChapterRole(Document):
                     alert=True,
                 )
 
+    def on_trash(self):
+        """Refuse while a Chapter Board Member row still names this role (#3480).
+
+        ``on_trash`` also runs under ``force=1``, which skips Frappe's own link checks and
+        leaves a dangling ``chapter_role`` on the board row; Frappe's link validation then
+        refuses every later save of that Chapter. So the two checks run here
+        unconditionally, as for Chapter (#2745). Remove or reassign the seats first.
+        """
+        from frappe.model.delete_doc import check_if_doc_is_dynamically_linked, check_if_doc_is_linked
+
+        check_if_doc_is_linked(self)
+        check_if_doc_is_dynamically_linked(self)
+
     def on_update(self):
         """Update chapter heads if this is a chair role.
 

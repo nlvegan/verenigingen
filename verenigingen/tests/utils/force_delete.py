@@ -86,6 +86,25 @@ def vacate_board_seats_of_chapters(chapter_names) -> None:
                 frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
 
 
+def vacate_board_rows_naming_3480(doctype: str, name: str) -> None:
+    """Delete the Chapter Board Member rows that name a Chapter Role or Volunteer about to be drained (#3480).
+
+    A Chapter Role (and, with #3250, a Volunteer) delete is refused while a board row names
+    it, forced or not. Drain order is reverse creation, which reaches the role before the
+    seat row that a test added through a Chapter save, so the rows go first, through the
+    normal delete while their Volunteer still exists. A row that cannot be removed is rolled
+    back to its savepoint and left for the delete, which then fails and is recorded as a leak.
+    """
+    from frappe.database import savepoint
+
+    field = {"Chapter Role": "chapter_role", "Volunteer": "volunteer"}.get(doctype)
+    if not field:
+        return
+    for seat in frappe.get_all("Chapter Board Member", filters={field: name}, pluck="name"):
+        with savepoint(catch=Exception):
+            frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+
+
 def chapters_last(doc_infos) -> list:
     """``doc_infos`` in the same order, except every Chapter goes after everything else (#2745).
 
