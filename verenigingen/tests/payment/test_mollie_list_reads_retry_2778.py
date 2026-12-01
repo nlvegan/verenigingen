@@ -1,0 +1,229 @@
+"""#2778: the bulk/admin Mollie `.list()` reads that held the raw SDK retry through `retried_sdk_read`.
+
+One transient 429 on these reads used to be a failure, and on the bulk subscription
+creation page a failed duplicate check is swallowed and the subscription is created
+anyway. Each test drives the REAL entry point over a fake SDK boundary whose `.list()`
+raises a 429 on its first call(s); only `time.sleep` (the retry backoff) is stubbed, and
+the retry policy itself is real. Fault injection point: the fake SDK resource's `.list()`.
+
+Per site: one 429 is retried and the caller completes normally; a persistent failure
+exhausts exactly three attempts and the caller's own existing error contract still applies.
+
+Run:
+    PYTHONPATH=<worktree> scripts/testing/run_without_credentials.sh test_site_8 \\
+        verenigingen.tests.payment.test_mollie_list_reads_retry_2778
+"""
+
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from verenigingen.templates.pages import mollie_bulk_payment_creation as bulk_page
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
+from verenigingen.utils.constants import Roles
+from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
+from verenigingen.verenigingen_payments.mollie.services.subscription_service import SubscriptionService
+from verenigingen.verenigingen_payments.mollie.utils import payment_checker
+
+_SLEEP = "verenigingen.verenigingen_payments.core.resilience.retry_policy.time.sleep"
+_GET_GATEWAY = (
+    "verenigingen.verenigingen_payments.mollie.utils.payment_checker.PaymentGatewayFactory.get_gateway"
+)
+_GET_SDK = (
+    "verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings."
+    "MollieSettings.get_mollie_client"
+)
+
+
+def _mollie_429_2778():
+    from mollie.api.error import RequestError
+
+    return RequestError("429 Too Many Requests")
+
+
+class _FlakyList2778:
+    """`<resource>.list(**kw)`: raises a 429 for the first `failures` calls, then returns `items`."""
+
+    def __init__(self, items, failures):
+        self.items, self.failures, self.calls = list(items), failures, 0
+
+    def list(self, **_kwargs):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise _mollie_429_2778()
+        return list(self.items)
+
+
+class _SdkWithCustomerList2778:
+    """`client.customers.get(id)` -> customer with the given flaky `subscriptions`/`mandates` lists."""
+
+    def __init__(self, subscriptions=None, mandates=None):
+        self.subs = subscriptions
+        self.mands = mandates
+        self.customers = self
+
+    def get(self, _customer_id):
+        return SimpleNamespace(subscriptions=self.subs, mandates=self.mands)
+
+
+def _sub_2778(charge_date):
+    return SimpleNamespace(
+        id="sub_existing_2778",
+        status="active",
+        startDate=charge_date,
+        amount={"value": "12.50", "currency": "EUR"},
+    )
+
+
+class _RecordingService2778:
+    """MollieDebugService stand-in: records whether a subscription was created."""
+
+    def __init__(self):
+        self.created = None
+
+    def create_subscription(self, **kwargs):
+        self.created = kwargs
+        return {"status": "success", "subscription_id": "sub_new"}
+
+
+class _ListRetry2778(EnhancedTestCase):
+    def run_with_sleep(self, fn):
+        with patch(_SLEEP) as sleep:
+            self.sleep = sleep
+            return fn()
+
+
+class TestBulkSubscriptionDuplicateCheck2778(_ListRetry2778):
+    """mollie_bulk_payment_creation: the duplicate check swallows its own failure and creates anyway."""
+
+    def _create(self, failures):
+        charge_date = (datetime.now() + timedelta(days=10)).strftime("%Y-%m-%d")
+        subs = _FlakyList2778([_sub_2778(charge_date)], failures)
+        payload = json.dumps(
+            [
+                {
+                    "customer_id": "cst_dup_2778",
+                    "member_name": "Dup Member",
+                    "amount": 12.5,
+                    "charge_date": charge_date,
+                    "description": "Membership payment",
+                    "mandate_id": "mdt_valid",
+                    "interval": "1 month",
+                    "times": 1,
+                }
+            ]
+        )
+        service = _RecordingService2778()
+        with self.as_role(Roles.VERENIGINGEN_ADMIN), patch.object(
+            bulk_page, "MollieDebugService", lambda: service
+        ), patch(_GET_SDK, return_value=_SdkWithCustomerList2778(subscriptions=subs)):
+            result = self.run_with_sleep(lambda: bulk_page.create_bulk_payments(payload))
+        return result, subs, service.created
+
+    def test_one_429_is_retried_and_the_duplicate_is_still_skipped(self):
+        result, subs, created = self._create(failures=1)
+        self.assertEqual(subs.calls, 2)
+        self.assertEqual(result["summary"]["skipped"], 1)
+        self.assertEqual(result["summary"]["success"], 0)
+        self.assertIsNone(created, "a duplicate subscription was created after a retryable 429")
+
+    def test_persistent_failure_keeps_the_existing_fail_open_contract_after_three_attempts(self):
+        """Control: a duplicate check that keeps failing still falls through to creation (unchanged)."""
+        result, subs, created = self._create(failures=99)
+        self.assertEqual(subs.calls, 3)
+        self.assertEqual(result["summary"]["success"], 1)
+        self.assertIsNotNone(created)
+
+
+class TestMandateSyncList2778(_ListRetry2778):
+    def _process(self, failures):
+        mandate = SimpleNamespace(
+            id="mdt_2778",
+            status="valid",
+            method="directdebit",
+            created_at="2026-01-01T00:00:00+00:00",
+            signature_date="2026-01-01",
+        )
+        mands = _FlakyList2778([mandate], failures)
+        member = SimpleNamespace(
+            name="MEM-2778", full_name="M 2778", mollie_customer_id="cst_2778", mollie_mandate_id=None
+        )
+        util = MandateSyncUtility()
+        with patch.object(MollieClient, "_get_api_key", return_value="test_dummy"), patch.object(
+            MollieClient, "_get_mollie_client", return_value=_SdkWithCustomerList2778(mandates=mands)
+        ):
+            self.expectErrorLog("Mandate Sync Error")
+            self.run_with_sleep(lambda: util._process_member(member, dry_run=True))
+        return util.results, mands
+
+    def test_one_429_is_retried_and_the_mandate_is_found(self):
+        results, mands = self._process(failures=1)
+        self.assertEqual(mands.calls, 2)
+        self.assertEqual([u["mandate_id"] for u in results["updated"]], ["mdt_2778"])
+        self.assertEqual(results["errors"], [])
+
+    def test_persistent_failure_is_an_error_row_after_three_attempts(self):
+        results, mands = self._process(failures=99)
+        self.assertEqual(mands.calls, 3)
+        self.assertEqual(results["updated"], [])
+        self.assertEqual(len(results["errors"]), 1)
+
+
+class TestSubscriptionServiceList2778(_ListRetry2778):
+    def _list(self, failures):
+        sub = SimpleNamespace(
+            id="sub_2778",
+            status="active",
+            amount={"value": "25.00", "currency": "EUR"},
+            interval="1 month",
+            description="d",
+            created_at="2026-01-01",
+        )
+        subs = _FlakyList2778([sub], failures)
+        with patch.object(MollieClient, "_get_api_key", return_value="test_dummy"), patch.object(
+            MollieClient, "_get_mollie_client", return_value=_SdkWithCustomerList2778(subscriptions=subs)
+        ), patch.object(MollieClient, "is_test_mode", return_value=True):
+            result = self.run_with_sleep(lambda: SubscriptionService().list_subscriptions("cst_2778"))
+        return result, subs
+
+    def test_one_429_is_retried_and_the_subscription_is_listed(self):
+        result, subs = self._list(failures=1)
+        self.assertEqual(subs.calls, 2)
+        self.assertIsNone(result["error"])
+        self.assertEqual([s["id"] for s in result["subscriptions"]], ["sub_2778"])
+
+    def test_persistent_failure_reports_the_error_after_three_attempts(self):
+        result, subs = self._list(failures=99)
+        self.assertEqual(subs.calls, 3)
+        self.assertIsNotNone(result["error"])
+        self.assertEqual(result["subscriptions"], [])
+
+
+class TestPaymentCheckerList2778(_ListRetry2778):
+    def _list_all(self, failures):
+        payment = SimpleNamespace(
+            id="tr_2778",
+            status="paid",
+            amount={"value": "25.00", "currency": "EUR"},
+            created_at="2026-06-10T10:00:00+00:00",
+            description="d",
+            method="directdebit",
+        )
+        payments = _FlakyList2778([payment], failures)
+        gateway = SimpleNamespace(client=SimpleNamespace(payments=payments))
+        with patch(_GET_GATEWAY, return_value=gateway):
+            result = self.run_with_sleep(payment_checker.list_all_mollie_payments)
+        return result, payments
+
+    def test_one_429_is_retried_and_the_payments_are_listed(self):
+        result, payments = self._list_all(failures=1)
+        self.assertEqual(payments.calls, 2)
+        self.assertTrue(result["success"])
+        self.assertEqual([p["id"] for p in result["payments"]], ["tr_2778"])
+
+    def test_persistent_failure_returns_error_after_three_attempts(self):
+        result, payments = self._list_all(failures=99)
+        self.assertEqual(payments.calls, 3)
+        self.assertIn("error", result)
