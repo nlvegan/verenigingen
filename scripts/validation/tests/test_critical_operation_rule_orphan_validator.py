@@ -171,20 +171,94 @@ def _string_literals_in_app_code(root: Path) -> set:
     return found
 
 
-class AllowlistReadersExistTest(unittest.TestCase):
-    def test_every_allowlisted_name_other_than_the_fallback_has_a_literal_reader(self):
-        literals = _string_literals_in_app_code(corov.REPO_ROOT)
-        for name in sorted(corov.ALLOWLIST - {"_generic_api_fallback"}):
-            self.assertIn(name, literals, f"ALLOWLIST entry {name!r} has no reader literal in app code")
+def _tick_key_names_in_app_code(root: Path) -> set:
+    """Names the engine is actually TICKED under: the trailing segment of an
+    f"{__name__}.<name>" key that reaches ``check_rate_limit`` (directly, or via a
+    local variable in the same function). Same skips as the literal scan.
 
-    def test_control_the_literal_scan_misses_a_name_nobody_reads(self):
+    A bare string constant is not enough for an allowlist reader (#3276): the
+    fail-closed ``frappe.db.exists`` guard or any stray literal carries the name
+    too, and renaming only the tick key would drop the limit to
+    ``_generic_api_fallback`` while a literal scan stayed green."""
+    import ast
+
+    def key_name(node):
+        # f"{__name__}.<name>" -> "<name>"
+        if not (isinstance(node, ast.JoinedStr) and len(node.values) == 2):
+            return None
+        head, tail = node.values
+        if not (
+            isinstance(head, ast.FormattedValue)
+            and isinstance(head.value, ast.Name)
+            and head.value.id == "__name__"
+            and isinstance(tail, ast.Constant)
+            and isinstance(tail.value, str)
+            and tail.value.startswith(".")
+        ):
+            return None
+        return tail.value[1:]
+
+    found = set()
+    for path in (root / "verenigingen").rglob("*.py"):
+        if {"tests", "patches"} & set(path.relative_to(root).parts):
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            bound = {}
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Assign) and key_name(n.value):
+                    for t in n.targets:
+                        if isinstance(t, ast.Name):
+                            bound[t.id] = key_name(n.value)
+            for n in ast.walk(fn):
+                if not (isinstance(n, ast.Call) and n.args):
+                    continue
+                f = n.func
+                if (getattr(f, "attr", None) or getattr(f, "id", None)) != "check_rate_limit":
+                    continue
+                arg = n.args[0]
+                name = key_name(arg) or (bound.get(arg.id) if isinstance(arg, ast.Name) else None)
+                if name:
+                    found.add(name)
+    return found
+
+
+class AllowlistReadersExistTest(unittest.TestCase):
+    def test_every_allowlisted_name_other_than_the_fallback_is_a_rate_limit_tick_key(self):
+        keys = _tick_key_names_in_app_code(corov.REPO_ROOT)
+        for name in sorted(corov.ALLOWLIST - {"_generic_api_fallback"}):
+            # assertTrue, not assertIn: a failing assertIn dumps the whole set.
+            self.assertTrue(name in keys, f"ALLOWLIST entry {name!r} is not ticked via check_rate_limit")
+
+    def _scan(self, source: str) -> set:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "verenigingen").mkdir()
-            (root / "verenigingen" / "a.py").write_text('x = "present"\n')
-            lits = _string_literals_in_app_code(root)
-        self.assertIn("present", lits)
-        self.assertNotIn("retry_failed_payment_self", lits)
+            (root / "verenigingen" / "a.py").write_text(source)
+            return _tick_key_names_in_app_code(root)
+
+    def test_control_tick_key_via_variable_is_found(self):
+        src = 'def f(e):\n    key = f"{__name__}.the_name"\n    return e.check_rate_limit(key)\n'
+        self.assertTrue("the_name" in self._scan(src))
+
+    def test_control_renamed_tick_key_with_the_other_literal_left_is_not_found(self):
+        # The #3276 mutant: only the key renamed; the db.exists literal remains.
+        src = (
+            "def f(e, frappe):\n"
+            '    frappe.db.exists("Critical Operation Rule", {"operation_name": "the_name"})\n'
+            '    key = f"{__name__}.renamed"\n'
+            "    return e.check_rate_limit(key)\n"
+        )
+        keys = self._scan(src)
+        self.assertTrue("renamed" in keys)
+        self.assertFalse("the_name" in keys)
+
+    def test_control_stray_fstring_not_reaching_check_rate_limit_is_not_found(self):
+        src = 'def f():\n    key = f"{__name__}.the_name"\n    return key\n'
+        self.assertFalse("the_name" in self._scan(src))
 
 
 class NewFindingsTest(unittest.TestCase):
