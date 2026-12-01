@@ -245,7 +245,12 @@ def ensure_expense_claim_type_for_category(category):
     company = frappe.db.get_value("Account", expense_account, "company") if expense_account else None
     if expense_account and company:
         expense_type.append("accounts", {"company": company, "default_account": expense_account})
-    expense_type.insert(ignore_permissions=True)
+    try:
+        expense_type.insert(ignore_permissions=True)
+    except frappe.DuplicateEntryError:
+        # A concurrent first submit created it between our check and insert; the
+        # type now exists, which is all the caller needs.
+        pass
     return category
 
 
