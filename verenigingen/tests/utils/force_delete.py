@@ -100,6 +100,12 @@ def vacate_board_rows_naming_3480(doctype: str, name: str) -> None:
     field = {"Chapter Role": "chapter_role", "Volunteer": "volunteer"}.get(doctype)
     if not field:
         return
+    if doctype == "Chapter Role":
+        # Other child tables that link the role refuse its delete the same way (a Chapter's
+        # `board_role_specific_profiles` mapping, a MijnRood role mapping); a teardown
+        # removal has no hooks worth running, so drop those rows directly.
+        for mapping in ("Chapter Role Profile Mapping", "MijnRood Role Mapping"):
+            frappe.db.delete(mapping, {"chapter_role": name})
     for seat in frappe.get_all("Chapter Board Member", filters={field: name}, pluck="name"):
         with savepoint(catch=Exception):
             frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
