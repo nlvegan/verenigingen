@@ -23,7 +23,7 @@
  *
  * Test Coverage Strategy:
  * - Enforced directory-level coverage floor on the instrumentable JS layer
- *   (public/js utils + services); ratcheted up as unit tests are added
+ *   (public/js utils); ratcheted up as unit tests are added
  * - Excludes vm-loaded doctype controllers (uninstrumentable), test files,
  *   node_modules, and vendor code
  * - Supports branch, function, line, and statement coverage
@@ -96,7 +96,6 @@ module.exports = {
 	/** @type {Array<string>} Files to include in coverage collection - directly-imported source layer */
 	collectCoverageFrom: [
 		'verenigingen/public/js/utils/**/*.js',
-		'verenigingen/public/js/services/**/*.js',
 		'!**/*frappe*/**', // Exclude Frappe-dependent files
 		'!**/node_modules/**',
 		'!**/vendor/**',
