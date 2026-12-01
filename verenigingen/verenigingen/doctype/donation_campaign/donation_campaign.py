@@ -128,29 +128,11 @@ class DonationCampaign(Document):
         Not ``get_all``: that skips the Donation permission query, so any reader of the campaign
         (Donation Campaign grants read to ``All``) got every donation's donor id, amount and date
         (#2563). A caller with no Donation read right gets the same empty list as a campaign
-        without donations. The public campaign page uses ``public_recent_donations`` instead.
+        without donations.
         """
         if not frappe.has_permission("Donation", "read"):
             return []
         return frappe.get_list(
-            "Donation",
-            filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
-            fields=["name", "donor", "amount", "donation_date"],
-            order_by="donation_date desc",
-            limit=limit,
-        )
-
-    def public_recent_donations(self, limit=10):
-        """Recent paid donations for the PUBLIC campaign page (``templates/pages/campaign.py``).
-
-        Deliberately not whitelisted and not permission-checked: Guests hold no Donation read
-        right, and the page itself gates on is_public / show_on_website / show_recent_donations.
-        """
-        # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no
-        # is_submittable in its DocType JSON), so every row stays at docstatus 0
-        # and ``= 1`` made every campaign look donation-free (#350). Cancelled
-        # donations still must not appear in campaign totals.
-        return frappe.get_all(
             "Donation",
             filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
             fields=["name", "donor", "amount", "donation_date"],
@@ -163,10 +145,10 @@ class DonationCampaign(Document):
     def get_top_donors(self, limit=10):
         """Get top donors for this campaign, from donations and donors the caller may read.
 
-        A caller lacking Donation or Donor read gets ``[]`` (same as no donors). The public page
-        uses ``public_top_donors`` instead.
+        A caller lacking Donation or Donor read gets ``[]`` (same as no donors). A non-positive
+        ``limit`` gives ``[]``, as the old ``LIMIT 0`` did; ties on the total sort by donor name.
         """
-        if not self.show_donor_list:
+        if not self.show_donor_list or cint(limit) < 1:
             return []
         if not (frappe.has_permission("Donation", "read") and frappe.has_permission("Donor", "read")):
             return []
@@ -197,36 +179,9 @@ class DonationCampaign(Document):
                 )
                 row.total_amount += flt(d.amount)
                 row.donation_count += 1
-        return sorted(totals.values(), key=lambda r: r.total_amount, reverse=True)[: cint(limit)]
-
-    def public_top_donors(self, limit=10):
-        """Top non-anonymous donors for the PUBLIC campaign page (``templates/pages/campaign.py``).
-
-        Not whitelisted, not permission-checked, for the same reason as ``public_recent_donations``.
-        """
-        if not self.show_donor_list:
-            return []
-
-        return frappe.db.sql(
-            """
-            SELECT
-                d.donor,
-                dn.donor_name,
-                SUM(d.amount) as total_amount,
-                COUNT(d.name) as donation_count
-            FROM `tabDonation` d
-            INNER JOIN `tabDonor` dn ON d.donor = dn.name
-            WHERE d.campaign = %s
-                AND d.paid = 1
-                AND d.docstatus < 2
-                AND d.anonymous = 0
-            GROUP BY d.donor
-            ORDER BY total_amount DESC
-            LIMIT %s
-        """,
-            (self.name, limit),
-            as_dict=True,
-        )
+        return sorted(totals.values(), key=lambda r: (-r.total_amount, r.donor_name or "", r.donor))[
+            : cint(limit)
+        ]
 
     def get_campaign_url(self):
         """Get public URL for this campaign"""

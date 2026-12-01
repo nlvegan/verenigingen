@@ -25,11 +25,11 @@ def get_context(context):
 
     # Get recent donations if enabled
     if campaign.show_recent_donations:
-        context.recent_donations = campaign.public_recent_donations(limit=10)
+        context.recent_donations = campaign.get_recent_donations(limit=10)
 
     # Get top donors if enabled
     if campaign.show_donor_list:
-        context.top_donors = campaign.public_top_donors(limit=10)
+        context.top_donors = campaign.get_top_donors(limit=10)
 
     # Calculate progress percentage for display
     context.progress_percentage = min(campaign.monetary_progress or 0, 100)

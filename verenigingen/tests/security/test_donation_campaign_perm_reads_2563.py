@@ -5,8 +5,7 @@ campaign doc check (role Accounts User, or owning the row) got donors, amounts a
 Driven through the real doc-method dispatch (``frappe.handler.run_doc_method``). The weak caller is
 a real Verenigingen Volunteer who owns the campaign row (passes the campaign doc check, nothing else under test); the
 permitted caller is a Verenigingen Administrator who also holds the Project roles. The PUBLIC
-campaign page (templates/pages/campaign.py) must keep showing the donor sections to Guests: it uses
-the non-whitelisted ``public_*`` helpers.
+campaign page (templates/pages/campaign.py) is unchanged: it the whitelisted methods exactly as on develop, so Guests are refused (403) while either donor flag is on.
 """
 
 import json
@@ -103,7 +102,7 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
             "error_logs": frappe.db.count("Error Log") - errors_before,
         }
 
-    def _guest_page_context_2563(self):
+    def _guest_page_2563(self):
         from verenigingen.templates.pages.campaign import get_context
 
         previous_user = frappe.session.user
@@ -131,14 +130,24 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
 
 
     # ---------------------------------------------------------------- the public page (control)
-    def test_guest_page_still_shows_recent_donations_and_top_donors(self):
-        context = self._guest_page_context_2563()
-        self.assertEqual(
-            sorted(d.name for d in context.recent_donations),
-            sorted(frappe.get_all("Donation", filters={"campaign": self.campaign.name}, pluck="name")),
+    def test_guest_page_is_unchanged_refused_while_a_donor_section_is_on(self):
+        """Same on develop and here: the page calls the whitelisted methods, which refuse Guests
+        (measured over WSGI by the reviewer: 403 for the default flags, 200 only for (0, 0))."""
+        for recent, donors in ((1, 1), (1, 0), (0, 1)):
+            frappe.db.set_value(
+                "Donation Campaign",
+                self.campaign.name,
+                {"show_recent_donations": recent, "show_donor_list": donors},
+            )
+            with self.assertRaises(frappe.PermissionError, msg=f"flags {(recent, donors)}"):
+                self._guest_page_2563()
+
+    def test_guest_page_renders_when_both_donor_sections_are_off(self):
+        frappe.db.set_value(
+            "Donation Campaign", self.campaign.name, {"show_recent_donations": 0, "show_donor_list": 0}
         )
-        self.assertEqual([d.donor for d in context.top_donors], [self.donor.name], "anonymous donor excluded")
-        self.assertEqual(float(context.top_donors[0].total_amount), 100.0)
+        context = self._guest_page_2563()
+        self.assertEqual(context.campaign.name, self.campaign.name)
 
     # ---------------------------------------------------------------- whitelisted methods
     def test_weak_caller_gets_no_donations_donors_or_project(self):
@@ -153,6 +162,7 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
         self.assertTrue(self._has_2563(self.weak, "Project"), "precondition")
         self.assertFalse(self._has_2563(self.weak, "Task"), "precondition: Projects Manager has no Task read")
         summary = self._dispatch_2563(self.weak, "get_project_summary")
+        self.assertIsNotNone(summary)
         self.assertNotIn(self.task.name, json.dumps(summary, default=str))
 
     def test_permitted_caller_still_gets_everything(self):
@@ -185,3 +195,29 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
             finally:
                 self.campaign = original
             self.assertEqual(with_data, without_data, method)
+
+    def test_row_level_user_permission_is_respected(self):
+        """get_list applies User Permissions; the old get_all did not (pins the switch)."""
+        other_donor = self._doc_2563(
+            {"doctype": "Donor", "donor_name": f"O2563 {self.token}", "donor_type": "Individual",
+             "donor_email": f"o2563-{self.token}@example.com"}, 5)
+        other_donation = self._donation_2563(other_donor, 50)
+        self.assertIn(other_donation.name, [d["name"] for d in self._dispatch_2563(self.strong, "get_recent_donations")],
+                      "control: unrestricted, the other donation is visible")
+        self._doc_2563({"doctype": "User Permission", "user": self.strong.name, "allow": "Donor",
+                        "for_value": self.donor.name}, 3)
+        frappe.clear_cache(user=self.strong.name)
+        recent = [d["name"] for d in self._dispatch_2563(self.strong, "get_recent_donations")]
+        self.assertEqual(recent, [self.donation.name])
+        self.assertEqual([d["donor"] for d in self._dispatch_2563(self.strong, "get_top_donors")], [self.donor.name])
+
+    def test_top_donors_ties_are_ordered_by_name_and_bad_limit_gives_empty(self):
+        twin = self._doc_2563(
+            {"doctype": "Donor", "donor_name": f"AAA2563 {self.token}", "donor_type": "Individual",
+             "donor_email": f"t2563-{self.token}@example.com"}, 5)
+        self._donation_2563(twin, 100)
+        top = self._dispatch_2563(self.strong, "get_top_donors")
+        self.assertEqual([d["donor"] for d in top], [twin.name, self.donor.name], "equal totals: by donor_name")
+        self.assertEqual(self._dispatch_2563(self.strong, "get_top_donors", limit=1)[0]["donor"], twin.name)
+        for bad in (0, -1):
+            self.assertEqual(self._dispatch_2563(self.strong, "get_top_donors", limit=bad), [])
