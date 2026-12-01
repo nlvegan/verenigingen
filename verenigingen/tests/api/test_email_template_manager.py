@@ -18,6 +18,8 @@ Every Email Template the module manages is force-deleted in tearDown so we never
 leave duplicate/garbage template docs on the test site.
 """
 
+import json
+import re
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -25,6 +27,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.api.email_template_manager import (
+    SHIPPED_TEMPLATES_PATH,
     create_comprehensive_email_templates,
     get_email_template,
     send_template_email,
@@ -33,6 +36,39 @@ from verenigingen.api.email_template_manager import (
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.stock_email_templates import _cleanup_stock_email_templates
 from verenigingen.utils.operation_result import OperationResult
+
+# `{{ name.attr|filter }}` and `{{ (name or "x")|e }}`: the variable each interpolation reads.
+VARIABLE_READ_RE = re.compile(r"\{\{\s*\(?\s*([A-Za-z_][\w.]*)")
+
+# What callers supply to each stock template (#3331). A template reading anything outside its set
+# renders blank for it, so a rename or a new variable must be reflected here on purpose.
+_EXPENSE = {"expense.name", "expense.description", "company", "volunteer_name", "formatted_amount"}
+_DONATION = {"organization_name", "donor_name", "donation_id", "donation_amount", "earmarking"}
+SUPPLIED_CONTEXT_3331 = {
+    "expense_approval_request": _EXPENSE | {"approver_name", "required_level", "approval_url"},
+    "expense_approved": _EXPENSE | {"approved_by_name"},
+    "expense_rejected": _EXPENSE | {"rejected_by_name", "rejection_reason"},
+    "donation_confirmation": _DONATION
+    | {"donation_date", "donation_status", "donation_notes", "organization_email"},
+    "donation_payment_confirmation": _DONATION | {"payment_date", "payment_method", "payment_reference"},
+    "anbi_tax_receipt": {
+        "anbi_number",
+        "doc.amount",
+        "donor_name",
+        "organization_name",
+        "receipt_number",
+        "tax_year",
+    },
+    "member_contact_request_received": {
+        "contact_name",
+        "doc.message",
+        "doc.name",
+        "doc.priority",
+        "doc.request_category",
+        "organization_name",
+        "submission_date",
+    },
+}
 
 # The exact set of Email Templates create_comprehensive_email_templates() manages.
 REFUSAL_1984 = "Access denied. You do not have permission for this operation."
@@ -491,71 +527,49 @@ class TestEmailTemplateManager(VereningingenTestCase):
         self.assertNotIn("{{ doc.name }}", data["subject"])
 
     def test_stock_templates_render_every_variable_they_read_3331(self):
-        """Each stock expense/donation/termination template must render every variable it reads.
+        """Each stock template must render every variable its own text reads.
 
-        The endpoint's built-in `doc` sample context is blank for these templates (#3331), so
-        the default-context test above proves nothing about them. Here each template gets a
-        context carrying a unique sentinel for every name its text reads (the contract its
-        callers supply), and the rendered subject+message must contain every sentinel. A
-        template that renames or drops a variable renders blank for it and fails here.
+        The endpoint's built-in `doc` sample context is blank for most of these templates
+        (#3331), so the default-context test above proves nothing about them. The variable
+        names are PARSED from each template's subject + response_html (not hand-listed), each
+        gets a unique sentinel (`a.b` becomes an object with attribute b), and the rendered
+        subject+message must contain every sentinel. Names read must be within what callers
+        supply (SUPPLIED_CONTEXT_3331), so a rename or a new variable fails on purpose;
+        deriving the context alone could never catch a rename, as the context would follow it.
         """
         self._delete_managed_templates()
         create_comprehensive_email_templates()
 
-        def sentinel(key):
-            return f"SENT3331{key.replace('.', 'X').replace('_', 'Z')}"
+        # termination_overdue_notification: its stored `response` loses the loop (#3537).
+        excluded = {"termination_overdue_notification"}
+        tested = set(MANAGED_TEMPLATES) - excluded
+        self.assertEqual(set(SUPPLIED_CONTEXT_3331), tested, "supplied-context table out of step")
+        with open(SHIPPED_TEMPLATES_PATH, encoding="utf-8") as f:
+            seeded_names = {row["name"] for row in json.load(f)}
+        self.assertEqual(
+            seeded_names - excluded - tested,
+            set(),
+            "a stock template is neither tested nor explicitly excluded",
+        )
 
-        expense_attrs = {"expense": ["name", "description"]}
-        # name -> (flat top-level names the template reads, {object: attributes it reads})
-        contracts = {
-            "expense_approval_request": (
-                ["company", "approver_name", "required_level", "volunteer_name", "formatted_amount"],
-                expense_attrs,
-            ),
-            "expense_approved": (
-                ["company", "volunteer_name", "approved_by_name", "formatted_amount"],
-                expense_attrs,
-            ),
-            "expense_rejected": (
-                ["company", "volunteer_name", "rejected_by_name", "formatted_amount", "rejection_reason"],
-                expense_attrs,
-            ),
-            "donation_confirmation": (
-                [
-                    "organization_name",
-                    "donor_name",
-                    "donation_id",
-                    "donation_amount",
-                    "donation_date",
-                    "earmarking",
-                    "donation_status",
-                    "donation_notes",
-                    "organization_email",
-                ],
-                {},
-            ),
-            "donation_payment_confirmation": (
-                [
-                    "organization_name",
-                    "donor_name",
-                    "donation_id",
-                    "donation_amount",
-                    "payment_date",
-                    "payment_method",
-                    "payment_reference",
-                    "earmarking",
-                ],
-                {},
-            ),
-            # termination_overdue_notification is deliberately absent: its stored `response`
-            # loses the loop (#3537), so its preview cannot render yet.
-        }
-        for template_name, (flat, objects) in contracts.items():
-            context = {key: sentinel(key) for key in flat}
-            expected = [sentinel(key) for key in flat]
-            for obj, attrs in objects.items():
-                context[obj] = frappe._dict({a: sentinel(f"{obj}.{a}") for a in attrs})
-                expected += [sentinel(f"{obj}.{a}") for a in attrs]
+        for template_name in sorted(tested):
+            doc = frappe.get_doc("Email Template", template_name)
+            names = set(VARIABLE_READ_RE.findall(doc.subject + (doc.response_html or doc.response)))
+            self.assertTrue(names, f"{template_name}: parsed no variables (parser broken?)")
+            self.assertEqual(
+                names - SUPPLIED_CONTEXT_3331[template_name],
+                set(),
+                f"{template_name} reads variables its callers do not supply",
+            )
+            context, expected = {}, []
+            for name in sorted(names):
+                token = "SENT3331" + name.replace(".", "X").replace("_", "Z")
+                expected.append(token)
+                head, _, attr = name.partition(".")
+                if attr:
+                    context.setdefault(head, frappe._dict())[attr] = token
+                else:
+                    context[head] = token
 
             result = test_email_template(template_name, test_context=context)
             self.assertTrue(result["success"], f"{template_name}: {result.get('error')}")
