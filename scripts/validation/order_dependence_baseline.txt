@@ -131,8 +131,6 @@ COMMIT tests/e_boekhouden/test_rest_orchestration_dispatch.py::1  # order-depend
 COMMIT tests/e_boekhouden/test_rest_orchestration_start.py::6  # order-dependence
 COMMIT tests/e_boekhouden/test_rest_party_dispatch.py::2  # order-dependence
 COMMIT tests/e_boekhouden/test_settings.py::4  # order-dependence
-COMMIT tests/e_boekhouden/test_transaction_utils_coverage.py::1  # order-dependence
-COMMIT tests/e_boekhouden/test_transaction_utils_invoice_lines.py::1  # order-dependence
 COMMIT tests/email/test_email_newsletter_system.py::1  # order-dependence
 COMMIT tests/email/test_email_system_edge_cases_unit.py::1  # order-dependence
 COMMIT tests/financial/test_mollie_financial_safeguards.py::4  # order-dependence
