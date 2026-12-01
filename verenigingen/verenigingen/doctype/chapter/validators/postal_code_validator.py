@@ -4,6 +4,7 @@ from typing import Dict, List, Optional
 
 import frappe
 
+from verenigingen.utils.postal_code_patterns import parse_comma_separated_postal_patterns
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from .base_validator import BaseValidator, ValidationResult
@@ -109,10 +110,7 @@ class PostalCodeValidator(BaseValidator):
 
     def _parse_postal_codes(self, postal_codes: str) -> List[str]:
         """Parse comma-separated postal codes into list"""
-        if not postal_codes:
-            return []
-
-        return [p.strip() for p in postal_codes.split(",") if p.strip()]
+        return parse_comma_separated_postal_patterns(postal_codes)
 
     def _is_wildcard_range_pattern(self, pattern: str) -> bool:
         """Check if pattern is a range of wildcards (e.g., 1*-9*)"""
