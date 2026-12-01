@@ -454,7 +454,9 @@ def create_bulk_payments(payments_json: str) -> Dict:
                 # Skip cancelled subscriptions - they didn't actually charge the customer
                 is_duplicate = False
                 try:
-                    customer = mollie_client.customers.get(customer_id)
+                    customer = retried_sdk_read(
+                        "get_customer", lambda: mollie_client.customers.get(customer_id)
+                    )
                     # Check existing subscriptions
                     existing_subscriptions = retried_sdk_read(
                         "list_customer_subscriptions", lambda: customer.subscriptions.list()

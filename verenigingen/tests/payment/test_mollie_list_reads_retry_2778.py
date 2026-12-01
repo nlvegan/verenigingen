@@ -59,12 +59,16 @@ class _FlakyList2778:
 class _SdkWithCustomerList2778:
     """`client.customers.get(id)` -> customer with the given flaky `subscriptions`/`mandates` lists."""
 
-    def __init__(self, subscriptions=None, mandates=None):
+    def __init__(self, subscriptions=None, mandates=None, get_failures=0):
         self.subs = subscriptions
         self.mands = mandates
+        self.get_failures, self.get_calls = get_failures, 0
         self.customers = self
 
     def get(self, _customer_id):
+        self.get_calls += 1
+        if self.get_calls <= self.get_failures:
+            raise _mollie_429_2778()
         return SimpleNamespace(subscriptions=self.subs, mandates=self.mands)
 
 
@@ -98,7 +102,7 @@ class _ListRetry2778(EnhancedTestCase):
 class TestBulkSubscriptionDuplicateCheck2778(_ListRetry2778):
     """mollie_bulk_payment_creation: the duplicate check swallows its own failure and creates anyway."""
 
-    def _create(self, failures):
+    def _create(self, failures, get_failures=0):
         charge_date = (datetime.now() + timedelta(days=10)).strftime("%Y-%m-%d")
         subs = _FlakyList2778([_sub_2778(charge_date)], failures)
         payload = json.dumps(
@@ -116,9 +120,10 @@ class TestBulkSubscriptionDuplicateCheck2778(_ListRetry2778):
             ]
         )
         service = _RecordingService2778()
+        sdk = _SdkWithCustomerList2778(subscriptions=subs, get_failures=get_failures)
         with self.as_role(Roles.VERENIGINGEN_ADMIN), patch.object(
             bulk_page, "MollieDebugService", lambda: service
-        ), patch(_GET_SDK, return_value=_SdkWithCustomerList2778(subscriptions=subs)):
+        ), patch(_GET_SDK, return_value=sdk):
             result = self.run_with_sleep(lambda: bulk_page.create_bulk_payments(payload))
         return result, subs, service.created
 
@@ -128,6 +133,13 @@ class TestBulkSubscriptionDuplicateCheck2778(_ListRetry2778):
         self.assertEqual(result["summary"]["skipped"], 1)
         self.assertEqual(result["summary"]["success"], 0)
         self.assertIsNone(created, "a duplicate subscription was created after a retryable 429")
+
+    def test_one_429_on_the_customer_get_is_retried_and_the_duplicate_is_still_skipped(self):
+        """The customer lookup runs in the same swallowing try, before the .list()."""
+        result, subs, created = self._create(failures=0, get_failures=1)
+        self.assertEqual(subs.calls, 1)
+        self.assertEqual(result["summary"]["skipped"], 1)
+        self.assertIsNone(created, "a duplicate subscription was created after a retryable 429 on get")
 
     def test_persistent_failure_keeps_the_existing_fail_open_contract_after_three_attempts(self):
         """Control: a duplicate check that keeps failing still falls through to creation (unchanged)."""
@@ -227,3 +239,39 @@ class TestPaymentCheckerList2778(_ListRetry2778):
         result, payments = self._list_all(failures=99)
         self.assertEqual(payments.calls, 3)
         self.assertIn("error", result)
+
+
+class TestRetriedSdkReadContract2778(_ListRetry2778):
+    """The helper re-raises the SDK's own exception: callers' `except` clauses keep working."""
+
+    def _always_raises(self, exc):
+        calls = []
+
+        def read():
+            calls.append(1)
+            raise exc
+
+        return read, calls
+
+    def test_persistent_429_reraises_the_original_exception_type_after_three_attempts(self):
+        from mollie.api.error import RequestError
+
+        from verenigingen.verenigingen_payments.mollie.core.client import retried_sdk_read
+        from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
+
+        original = _mollie_429_2778()
+        read, calls = self._always_raises(original)
+        with patch(_SLEEP):
+            with self.assertRaises(RequestError) as ctx:
+                retried_sdk_read("op_2778", read)
+        self.assertIs(ctx.exception, original)
+        self.assertNotIsInstance(ctx.exception, MolliePaymentError)
+        self.assertEqual(len(calls), 3)
+
+    def test_non_429_error_comes_through_unwrapped(self):
+        from verenigingen.verenigingen_payments.mollie.core.client import retried_sdk_read
+
+        read, _ = self._always_raises(KeyError("boom_2778"))
+        with patch(_SLEEP):
+            with self.assertRaises(KeyError):
+                retried_sdk_read("op_2778", read)
