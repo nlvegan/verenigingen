@@ -101,9 +101,10 @@ def hold_unbookable_invoice_reversal(
         return existing
 
     description = _(
-        "Mollie {0} {1} of EUR {2} on payment {3} could not be booked: the payment itself was never "
-        "booked (see the Error Log 'Mollie Invoice Payment Not Booked'), so there is no Payment Entry "
-        "to reverse. Check invoice {4} and the money at Mollie, then book it by hand."
+        "Mollie {0} {1} of EUR {2} on payment {3} is held: the payment itself was never booked (see the "
+        "Error Log 'Mollie Invoice Payment Not Booked'). Check invoice {4} and book the PAYMENT by hand; "
+        "the {0} is then booked automatically on the next delivery or by the daily rediscovery sweep. "
+        "Do NOT also book the {0} by hand."
     ).format(reversal_type, reversal_id, f"{float(amount):.2f}", payment_id, invoice_name or "(none)")
     invoice_exists = bool(invoice_name) and frappe.db.exists("Sales Invoice", invoice_name)
     return _alert_treasurers(

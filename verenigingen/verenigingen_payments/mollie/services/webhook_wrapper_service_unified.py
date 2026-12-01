@@ -842,7 +842,7 @@ class UnifiedWebhookWrapperService:
             )
             message = (
                 f"{reversal_type.capitalize()} {reversal_id} held: payment {payment_id} was never booked "
-                f"(Sales Invoice payment refused); staff alerted via ToDo {todo}"
+                f"(Sales Invoice payment refused); staff alerted (ToDo {todo or 'none, no Treasurer user'})"
             )
             self.logger.warning(message)
             outcomes.append({"status": "held", "message": message, "todo": todo})
