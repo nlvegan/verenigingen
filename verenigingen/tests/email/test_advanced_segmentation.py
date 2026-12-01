@@ -469,19 +469,25 @@ class TestSegmentDonationHistoryBug(SegmentationCohortMixin, EnhancedTestCase):
             donation.submit()
         return member
 
-    @unittest.expectedFailure
     def test_donors_segment_contains_members_who_donated(self):
-        """EXPECTED FAILURE - product bug, see class docstring."""
+        """Fixed in #3484: the join goes through Donor.member (see class docstring)."""
         donor_member = self._make_donor_member("donoryes")
         self._member("donorno")
+        # Controls with real rows: a Donor with no donation, and a Donor linked to
+        # nobody who did donate, must not make any cohort member a donor.
+        idle_member = self._member("donoridle")
+        idle_donor = self.create_test_donor(donor_name="Donor idle", donor_type="Individual")
+        idle_donor.member = idle_member.name
+        idle_donor.save()
+        orphan_donor = self.create_test_donor(donor_name="Donor orphan", donor_type="Individual")
+        self.create_test_donation(donor=orphan_donor.name, amount=10.0)
 
         result = self.manager.get_segment_recipients("donors")
 
         self.assertEqual(self._mine(result), {donor_member.email})
 
-    @unittest.expectedFailure
     def test_non_donors_segment_excludes_members_who_donated(self):
-        """EXPECTED FAILURE - product bug, see class docstring."""
+        """Fixed in #3484: the join goes through Donor.member (see class docstring)."""
         donor_member = self._make_donor_member("nondonoryes")
         non_donor = self._member("nondonorno")
 
@@ -490,6 +496,19 @@ class TestSegmentDonationHistoryBug(SegmentationCohortMixin, EnhancedTestCase):
 
         self.assertIn(non_donor.email, mine)
         self.assertNotIn(donor_member.email, mine, "an existing donor was targeted as a 'Non-Donor'")
+
+    def test_suggestions_donor_count_counts_chapter_members_who_donated(self):
+        """get_segment_suggestions' `donors` stat (chapter and all-members queries)."""
+        donor_member = self._make_donor_member("sugdonor")
+        self._join_chapter(donor_member)
+        self._join_chapter(self._member("sugnodonor"))
+
+        chapter_stats = self.manager.get_segment_suggestions(self.chapter.name)["chapter_stats"]
+        self.assertEqual(chapter_stats["total_members"], 2)
+        self.assertEqual(chapter_stats["donors"], 1)
+
+        everyone = self.manager.get_segment_suggestions()["chapter_stats"]
+        self.assertGreaterEqual(everyone["donors"], 1)
 
 
 class TestUnimplementedSegmentsMailEveryone(SegmentationCohortMixin, EnhancedTestCase):
