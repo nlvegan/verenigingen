@@ -28,6 +28,7 @@ from verenigingen.services.billing.fixed_date_period_anchor import anchor_for_ap
 from verenigingen.services.member.application.short_application_confirm import CONFIRM_TOKEN_PURPOSE
 from verenigingen.tests.integration.test_application_record_approval import IBAN, SUBMISSION, ApprovalCase
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
+from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
 
 
@@ -267,7 +268,7 @@ class TestFixedDateApproval(FixedDateCase):
 
         [invoice] = self._fixed_invoices(result["member"])
         self.assertEqual(getdate(invoice.custom_coverage_start_date), anchor)
-        self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(today()))
+        assert_written_today(self, invoice.custom_coverage_start_date)
 
     def test_approved_the_day_before_the_anchor_bills_nothing_yet(self):
         anchor = self._anchor_in(1)
@@ -298,7 +299,7 @@ class TestFixedDateApproval(FixedDateCase):
         _application, result = self._apply_and_approve(door, template)
 
         [invoice] = self._fixed_invoices(result["member"])
-        self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(today()))
+        assert_written_today(self, invoice.custom_coverage_start_date)
         self.assertFalse(self._fixed_schedule(result["member"]).coverage_anchor_date)
         membership = frappe.get_doc("Membership", frappe.db.get_value("Member", result["member"], "current_membership_plan"))
         self.assertEqual(getdate(membership.renewal_date), getdate(add_months(membership.start_date, 12)))
@@ -320,7 +321,7 @@ class TestFixedDateApproval(FixedDateCase):
 
         self.assertFalse(self._fixed_schedule(result["member"]).coverage_anchor_date)
         [invoice] = self._fixed_invoices(result["member"])
-        self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(today()))
+        assert_written_today(self, invoice.custom_coverage_start_date)
 
     def test_a_quit_member_rejoining_on_a_fixed_date_plan_gets_the_anchor_on_the_reused_schedule(self):
         """The writer that sets coverage_anchor_date for a rejoin (reactivate_for_rejoin, anchor = start date)
@@ -422,7 +423,7 @@ class TestFixedDateTypeChange(FixedDateCase):
         after = frappe.get_doc("Membership Dues Schedule", before.name)
         self.assertEqual(after.membership_type != before.membership_type, True, "the schedule was edited in place")
         self.assertFalse(after.coverage_anchor_date)
-        self.assertEqual(getdate(after.next_invoice_date), getdate(today()), "the next invoice runs from the change")
+        assert_written_today(self, after.next_invoice_date, "the next invoice runs from the change")
         self.assertTrue(after.should_generate_for_cutoff_period(add_days(today(), 20)), "no longer held back")
 
     def test_a_type_change_after_the_anchor_period_was_invoiced_changes_nothing_billing_wise(self):
@@ -486,4 +487,4 @@ class TestFixedDatePlanValidation(FixedDateCase):
 
         self.assertFalse(self._fixed_schedule(result["member"]).coverage_anchor_date)
         [invoice] = self._fixed_invoices(result["member"])
-        self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(today()))
+        assert_written_today(self, invoice.custom_coverage_start_date)

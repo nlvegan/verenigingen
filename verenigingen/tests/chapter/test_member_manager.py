@@ -782,7 +782,7 @@ class TestMemberManager(VereningingenTestCase):
 
         inactive = self._history_2500(self.member.name, self.chapter.name, "Inactive")
         self.assertEqual(len(inactive), 1, "rejection must still write its audit row")
-        self.assertEqual(str(inactive[0].end_date), today(), "rejected request must not stay open")
+        assert_written_today(self, inactive[0].end_date, "rejected request must not stay open")
 
     def test_reject_closes_only_this_chapters_row_2500(self):
         """Control: another chapter's open Active row of the same member is untouched."""
@@ -825,7 +825,7 @@ class TestMemberManager(VereningingenTestCase):
 
         again = self._history_2500(self.member.name, self.chapter.name, "Inactive")
         self.assertEqual([r.name for r in again], [closed[0].name])
-        self.assertEqual(str(again[0].end_date), today())
+        assert_written_today(self, again[0].end_date)
         active = self._history_2500(self.member.name, self.chapter.name, "Active")
         self.assertEqual(len(active), 1)
         self.assertIsNone(active[0].end_date)

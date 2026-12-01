@@ -55,6 +55,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.non_resumable_errors import deadlock
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 ABBR = "EBJC"
 COMPANY = "TEST-EB-Journal-Company"
@@ -636,7 +637,7 @@ class TestCreateJournalEntryEndToEnd(_JournalClusterBase):
         self.assertEqual(je.doctype, "Journal Entry")
         self.assertEqual(je.docstatus, 1, "memorial JE should be submitted")
         self.assertEqual(je.company, self.company)
-        self.assertEqual(getdate(je.posting_date), getdate(nowdate()))
+        assert_written_today(self, je.posting_date)
         self.assertEqual(je.eboekhouden_mutation_nr, "700100")
         # Two legs, balanced.
         self.assertEqual(len(je.accounts), 2)
