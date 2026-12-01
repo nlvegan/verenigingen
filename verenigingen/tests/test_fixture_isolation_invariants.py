@@ -744,8 +744,9 @@ class TestLedgerBearingCancelThenDeleteIsPurged(VereningingenTestCase):
       since fixed by dropping the force delete (the script now only cancels;
       no purge of REAL ledgers was added). That one file is scanned by
       `test_the_period_closing_voucher_script_does_not_force_delete_a_cancelled_voucher`.
-      The rest of `scripts/` is still unscanned: `scripts/cleanup/delete_cancelled_invoices.py`
-      force-deletes cancelled Sales Invoices with no purge.
+      The rest of `scripts/` is still unscanned. `scripts/cleanup/delete_cancelled_invoices.py`
+      still force-deletes, but only a cancelled Sales Invoice that owns no ledger rows (#2828,
+      same decision as #1413; behaviour pinned in `test_delete_cancelled_invoices_2828`).
     """
 
     #: Per-process cache: `get_controller` does its own site-scoped cache, but
