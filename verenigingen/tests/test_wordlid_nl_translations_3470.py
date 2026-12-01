@@ -22,7 +22,11 @@ WORDLID_FILES = (
     "www/word_lid.py",
     "www/word-lid.html",
     "public/js/short_application.js",
+    "www/word-lid-bevestig.html",
+    "services/member/application/door_plans.py",
 )
+#: Borrowed/identical in Dutch (loanword), so an identity row is legitimate.
+IDENTITY_ALLOWED = {"Magazine", "IBAN"}
 #: Strings whose source text is already Dutch; a nl row would be an identity mapping.
 DUTCH_SOURCE = {
     "Er ging iets mis. Probeer het later opnieuw.",
@@ -58,6 +62,17 @@ class TestWordLidNlTranslations(VereningingenTestCase):
             {s for strings in scanned.values() for s in strings if s not in rows and s not in DUTCH_SOURCE}
         )
         self.assertEqual(missing, [], f"{len(missing)} /word-lid strings missing from nl.csv")
+
+    def test_wordlid_translations_are_real_translations(self):
+        rows = _nl_rows()
+        for path in WORDLID_FILES:
+            for source in _literal_strings(path):
+                if source in DUTCH_SOURCE:
+                    continue
+                translation = rows.get(source, "").strip()
+                self.assertTrue(translation, f"blank translation: {source!r}")
+                if source not in IDENTITY_ALLOWED:
+                    self.assertNotEqual(translation, source, f"identity row: {source!r}")
 
     def test_translations_keep_their_placeholders(self):
         rows = _nl_rows()
