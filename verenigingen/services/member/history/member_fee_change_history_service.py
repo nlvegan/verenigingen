@@ -174,10 +174,14 @@ class MemberFeeChangeHistoryService(StatelessService):
                 # Add new entry using append method (Frappe converts dict to child doc)
                 member_doc.append("fee_change_history", entry_data)
 
-                # Keep only 50 most recent entries to prevent unlimited growth
-                if len(member_doc.fee_change_history) > 50:
-                    # Remove oldest entries (at the end)
-                    member_doc.fee_change_history = member_doc.fee_change_history[:50]
+                # Keep the 50 newest entries by change_date. The row was appended at the
+                # END, so slicing [:50] dropped the entry just added once the history was
+                # full (#3437); the shared trim ranks by date instead.
+                from verenigingen.utils.member_financial_history_manager import (
+                    get_fee_change_history_manager,
+                )
+
+                get_fee_change_history_manager(member_doc)._trim_history()
 
             # NOTE: Don't save here - caller is responsible for saving after all updates
             # This prevents multiple saves when refreshing history

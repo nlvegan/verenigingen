@@ -202,3 +202,93 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
             [c.name for c in reversed(claims)][:CAP_3437],
             "newest 3 claims by posting_date, newest first",
         )
+
+
+class TestProductionCallers3437(EnhancedTestCase):
+    """The production entry points, not the factory managers."""
+
+    def test_the_mollie_webhook_keeps_the_newest_donations_at_the_real_cap(self):
+        """Drives `_update_donor_record` (the real Mollie webhook writer) with more donations than
+        the real cap of 30, drained oldest first. Reverting its manager to one without a
+        date_field keeps the OLDEST 30 rows instead. Donations are created newest first so
+        the id tie-break cannot stand in for the date."""
+        from types import SimpleNamespace
+
+        from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
+            UnifiedWebhookWrapperService,
+        )
+
+        donor = self.create_test_donor(donor_name="Trim3437 Webhook Donor")
+        days_ago = list(range(33, 0, -1))  # 33 donations, oldest first
+        by_age = {
+            d: self.create_test_donation(donor=donor.name, donation_date=add_days(today(), -d))
+            for d in reversed(days_ago)
+        }
+        donor.reload()
+        donor.set("donor_history", [])
+        donor.save()  # the Donation hooks already wrote rows; start from the webhook's own state
+        service = UnifiedWebhookWrapperService()
+        for d in days_ago:
+            donation = by_age[d]
+            ok = service._update_donor_record(
+                SimpleNamespace(donor=donor.name, name=donation.name, amount=10, donation_date=None),
+                {
+                    "id": f"tr_3437_{d}",
+                    "paid_at": f"{add_days(today(), -d)}T10:00:00+00:00",
+                    "metadata": {},
+                    "amount": {"value": "10.00", "currency": "EUR"},
+                },
+            )
+            self.assertTrue(ok, "webhook donor update failed; nothing below is meaningful")
+        kept = frappe.get_all(
+            "Donation History",
+            filters={"parent": donor.name},
+            fields=["donation_reference", "idx"],
+            order_by="idx asc",
+        )
+        newest_30 = [by_age[d].name for d in range(1, 31)]
+        self.assertEqual([r.donation_reference for r in kept], newest_30, "newest 30, newest first")
+        self.assertEqual([r.idx for r in kept], list(range(1, 31)))
+
+    def test_adding_a_fee_change_to_a_full_history_keeps_the_new_entry(self):
+        """`MemberFeeChangeHistoryService.add_fee_change_to_history` appended at the end and then
+        sliced [:50], so at the cap the entry it had just added was the one dropped."""
+        from verenigingen.services.member.history.member_fee_change_history_service import (
+            get_member_fee_change_history_service,
+        )
+
+        member = self.create_test_member(
+            first_name="Trim3437", last_name="FeeSvc", email="trim3437.feesvc@example.com"
+        )
+        member.reload()
+        member.set("fee_change_history", [])
+        base = now_datetime()
+        for n in range(50):  # n=0 is the NEWEST of the existing rows
+            member.append(
+                "fee_change_history",
+                {
+                    "change_date": frappe.utils.add_to_date(base, days=-(n + 1)),
+                    "old_dues_rate": 10.0,
+                    "new_dues_rate": 11.0,
+                    "change_type": "Manual Adjustment",
+                    "reason": f"existing {n}",
+                    "changed_by": "Administrator",
+                },
+            )
+        get_member_fee_change_history_service().add_fee_change_to_history(
+            member,
+            {
+                "change_date": base,
+                "name": None,
+                "dues_rate": 12.0,
+                "old_dues_rate": 11.0,
+                "change_type": "Fee Adjustment",
+                "reason": "the newest change",
+                "changed_by": "Administrator",
+            },
+        )
+        reasons = [r.reason for r in member.fee_change_history]
+        self.assertEqual(len(reasons), 50)
+        self.assertEqual(reasons[0], "the newest change", "the entry just added is the newest")
+        self.assertNotIn("existing 49", reasons, "the oldest existing row is the one that goes")
+        self.assertEqual([r.idx for r in member.fee_change_history], list(range(1, 51)))
