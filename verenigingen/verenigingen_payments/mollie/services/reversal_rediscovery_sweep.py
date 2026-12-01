@@ -147,10 +147,12 @@ def _payments_with_unbooked_reversals(client: MollieClient, summary: Dict[str, A
             reversal_id = read_payment_field(reversal, "id")
             if not payment_id or not reversal_id:
                 continue
-            if find_booked_reversal(
-                build_reversal_key(payment_id, reversal_type, reversal_id), mollie_amount_or_none(reversal)
-            ):
-                continue
+            amount = mollie_amount_or_none(reversal)
+            if find_booked_reversal(build_reversal_key(payment_id, reversal_type, reversal_id), amount):
+                if not _booked_chargeback_awaits_counter(
+                    reversal_type, reversal, payment_id, reversal_id, amount
+                ):
+                    continue
             if payment_id not in seen:
                 seen.add(payment_id)
                 if not find_booked_payment(payment_id):
@@ -165,6 +167,21 @@ def _payments_with_unbooked_reversals(client: MollieClient, summary: Dict[str, A
                 wanted[payment_id].add(reversal_id)
 
     return wanted
+
+
+def _booked_chargeback_awaits_counter(
+    reversal_type: str, reversal: Any, payment_id: str, reversal_id: str, amount: Optional[float]
+) -> bool:
+    """A chargeback booked earlier that Mollie now reports reversed, with no counter-entry yet (#638, #3422).
+
+    Its forward key is booked, so the plain "already booked" test would drop it and the sweep
+    would never reach the discovery that books the counter. Only the booked-and-reversed
+    case is let through; every other booked reversal is still skipped.
+    """
+    if reversal_type != "chargeback" or not read_payment_field(reversal, "reversed_at", "reversedAt"):
+        return False
+    counter_key = build_reversal_key(payment_id, "chargeback", f"{reversal_id}_reversed")
+    return not find_booked_reversal(counter_key, amount)
 
 
 def _created_at(reversal: Any) -> Optional[datetime]:
@@ -226,6 +243,9 @@ def _book_for_payment(
     # the lookback (possibly settled by hand). Book only what the lookback selected.
     state.pending_refunds = [r for r in state.pending_refunds if r["refund_id"] in reversal_ids]
     state.pending_chargebacks = [c for c in state.pending_chargebacks if c["chargeback_id"] in reversal_ids]
+    state.pending_chargeback_reversals = [
+        c for c in state.pending_chargeback_reversals if c["chargeback_id"] in reversal_ids
+    ]
 
     for outcome in wrapper.book_pending_reversals(payment_id, state):
         if outcome.get("status") == "success" and not outcome.get("idempotent"):
