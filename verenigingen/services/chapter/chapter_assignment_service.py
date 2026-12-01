@@ -460,15 +460,23 @@ class ChapterAssignmentService(StatelessService):
                 "comment_type": "Info",
                 "reference_doctype": "Member",
                 "reference_name": member,
-                "content": _("Changed chapter to {0}. Note: {1}").format(chapter, note),
+                # escape_html: the note is typed by staff and this insert is elevated, so a mention span
+                # in it would otherwise survive sanitising and notify the mentioned user (#2492 review).
+                "content": _("Changed chapter to {0}. Note: {1}").format(
+                    frappe.utils.escape_html(chapter), frappe.utils.escape_html(note)
+                ),
             }
         )
 
+        # WHY system_operation: audit sink on a Member whose chapter move the caller was just authorised
+        # to make. A staff actor without Comment:create was either dropped or recorded as the shared
+        # system user, not the actor (#2572, ruling #2218). Only this insert skips the DocPerm check;
+        # the Comment stays owned by the acting user and Comment permissions are unchanged.
         note_result = secure_document_operation(
             operation="insert",
             doc=comment_doc,
             justification=f"Add chapter change note for member {member}",
-            required_permissions=["Comment:create"],
+            system_operation=True,
         )
 
         if not note_result.success:
