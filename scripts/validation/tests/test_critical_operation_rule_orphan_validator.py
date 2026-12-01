@@ -233,7 +233,7 @@ class AllowlistReadersExistTest(unittest.TestCase):
             # assertTrue, not assertIn: a failing assertIn dumps the whole set.
             self.assertTrue(name in keys, f"ALLOWLIST entry {name!r} is not ticked via check_rate_limit")
 
-    def _scan(self, source: str) -> set:
+    def _scan_tick_keys_3276(self, source: str) -> set:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "verenigingen").mkdir()
@@ -242,7 +242,7 @@ class AllowlistReadersExistTest(unittest.TestCase):
 
     def test_control_tick_key_via_variable_is_found(self):
         src = 'def f(e):\n    key = f"{__name__}.the_name"\n    return e.check_rate_limit(key)\n'
-        self.assertTrue("the_name" in self._scan(src))
+        self.assertTrue("the_name" in self._scan_tick_keys_3276(src))
 
     def test_control_renamed_tick_key_with_the_other_literal_left_is_not_found(self):
         # The #3276 mutant: only the key renamed; the db.exists literal remains.
@@ -252,13 +252,13 @@ class AllowlistReadersExistTest(unittest.TestCase):
             '    key = f"{__name__}.renamed"\n'
             "    return e.check_rate_limit(key)\n"
         )
-        keys = self._scan(src)
+        keys = self._scan_tick_keys_3276(src)
         self.assertTrue("renamed" in keys)
         self.assertFalse("the_name" in keys)
 
     def test_control_stray_fstring_not_reaching_check_rate_limit_is_not_found(self):
         src = 'def f():\n    key = f"{__name__}.the_name"\n    return key\n'
-        self.assertFalse("the_name" in self._scan(src))
+        self.assertFalse("the_name" in self._scan_tick_keys_3276(src))
 
 
 class NewFindingsTest(unittest.TestCase):
