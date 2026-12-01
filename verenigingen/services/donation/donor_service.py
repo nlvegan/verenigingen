@@ -235,7 +235,14 @@ class DonationDonorService(StatelessService):
         Uses the public-donation secure_user_context framework for guest writes.
         """
         existing_donor = self._resolve_public_form_donor(form_data.donor_email)
+        caller_member = self._caller_member_for_email(form_data.donor_email)
         if existing_donor:
+            if caller_member and not existing_donor.member:
+                # The session proves this is the member (#3288 ruling 2): adopt their unlinked Donor.
+                frappe.db.set_value(
+                    "Donor", existing_donor.name, "member", caller_member, update_modified=False
+                )
+                existing_donor.member = caller_member
             if form_data.get("donor_phone") and not existing_donor.phone:
                 existing_donor.phone = form_data.donor_phone
                 try:
@@ -273,6 +280,8 @@ class DonationDonorService(StatelessService):
             contact_person=form_data.donor_name,
             donor_category="Regular Donor",
         )
+        if caller_member:
+            donor_doc.member = caller_member
         try:
             system_user = get_system_user_for_operation("public_donation_donor_creation")
             with secure_user_context(
@@ -292,6 +301,20 @@ class DonationDonorService(StatelessService):
                 "Public Donation - Donor Creation Error",
             )
             frappe.throw(_("Unable to process donation: Failed to create donor record"))
+
+    def _caller_member_for_email(self, email):
+        """The logged-in caller's Member name, only when they typed their OWN member e-mail (#3288)."""
+        from verenigingen.utils.member_utils import get_current_user_member_name
+
+        if frappe.session.user == "Guest":
+            return None
+        member_name = get_current_user_member_name()
+        if not member_name:
+            return None
+        member_email = frappe.db.get_value("Member", member_name, "email")
+        if (member_email or "").strip().lower() != (email or "").strip().lower():
+            return None
+        return member_name
 
     def _resolve_public_form_donor(self, email):
         """The existing Donor a public-form gift for ``email`` may attach to, or None (#3288).

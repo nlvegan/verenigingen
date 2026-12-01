@@ -94,13 +94,13 @@ class GuestDonorMemberPortal3288(EnhancedTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _submit_as_guest(self, email, **overrides):
+    def _submit_as_guest(self, email, as_user="Guest", **overrides):
         from verenigingen.templates.pages.donate import submit_donation
 
         form = make_donation_form_data(
             label="Guest Typist", payment_key="payment_method", donor_email=email, **overrides
         )
-        frappe.set_user("Guest")
+        frappe.set_user(as_user)
         try:
             return submit_donation(**form)
         finally:
@@ -278,3 +278,45 @@ class GuestDonorMemberPortal3288(EnhancedTestCase):
             }
 
         self.assertEqual(probe(self.email), probe(stranger))
+
+    # -- ruling 2: a logged-in member's unlinked Donor is adopted -----------------
+
+    def test_logged_in_member_with_unlinked_donor_sees_history_after_a_gift(self):
+        # Probe shortcut, stated: production Donors are unlinked by every flow but the Member-form
+        # button, so the member's Donor is unlinked here with db_set.
+        self.member_donor.db_set("member", None)
+        old = self._own_donation(amount=11.0, paid=1)
+        self.assertEqual(self._context_as_member().recent_donations, [])
+        result = self._submit_as_guest(self.email, as_user=self.user, amount="13.00")
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(self._donor_of(result), self.member_donor.name)
+        self.assertEqual(frappe.db.get_value("Donor", self.member_donor.name, "member"), self.member.name)
+        listed = [d.name for d in self._context_as_member().recent_donations]
+        self.assertIn(old.name, listed)
+        self.assertIn(result["donation_id"], listed)
+
+    def test_logged_in_member_without_a_donor_gets_a_new_linked_donor(self):
+        self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        result = self._submit_as_guest(self.email, as_user=self.user)
+        donor_name = self._donor_of(result)
+        self.assertNotEqual(donor_name, self.member_donor.name)
+        self.assertEqual(frappe.db.get_value("Donor", donor_name, "member"), self.member.name)
+
+    def test_logged_in_user_who_is_not_that_member_gets_a_separate_unlinked_donor(self):
+        # Kills "any logged-in non-Guest user may match member-linked Donors" (review mutant M3).
+        other = f"notmember3288-{now_datetime().strftime('%H%M%S%f')}@example.com"
+        frappe.get_doc(
+            {"doctype": "User", "email": other, "first_name": "Other", "send_welcome_email": 0}
+        ).insert()
+        result = self._submit_as_guest(self.email, as_user=other)
+        donor_name = self._donor_of(result)
+        self.assertNotEqual(donor_name, self.member_donor.name)
+        self.assertFalse(frappe.db.get_value("Donor", donor_name, "member"))
+        self.assertTrue(frappe.db.get_value("Donor", self.member_donor.name, "member"))
+
+    def test_control_two_non_member_donors_on_one_email_make_a_new_donor(self):
+        # #1396: ambiguity among non-member Donors is not resolved by picking one (review mutant M4).
+        email = f"twin3288-{now_datetime().strftime('%H%M%S%f')}@example.com"
+        twins = {self.create_test_donor(donor_email=email).name, self.create_test_donor(donor_email=email).name}
+        donor_name = self._donor_of(self._submit_as_guest(email))
+        self.assertNotIn(donor_name, twins)
