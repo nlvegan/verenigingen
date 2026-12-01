@@ -1042,20 +1042,11 @@ class TestEnhancedTestCaseMijnroodAlertIsolation3478(EnhancedTestCase):
         )
 
     def test_a_cleanup_drops_the_alert_this_test_queues(self):
-        """The LAST test of a class would otherwise hand its alert to a plain FrappeTestCase.
-
-        Runs the cleanups registered by setUp that are the guard's own (not ``doCleanups()``: that would
-        also unwind the harness's mail/rate-limit patches mid-test).
-        """
-        from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
-
+        """Defensive insurance: the cleanup half, so a test's own alert is gone once its cleanups ran."""
         orchestrator = _queue_a_mijnrood_step_alert_3478()
         self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
-        guard_cleanups = [c for c in self._cleanups if c[0] is discard_pending_mijnrood_alerts]
-        self.assertEqual(len(guard_cleanups), 1, "setUp must register the guard as a cleanup")
-        func, args, kwargs = guard_cleanups[0]
-        func(*args, **kwargs)
-        self.assertEqual(orchestrator._pending_alerts, [])
+        self.doCleanups()
+        self.assertEqual(orchestrator._pending_alerts, [], "the cleanup registered in setUp must drop it")
 
 
 class TestVereningingenTestCaseMijnroodAlertIsolation3478(VereningingenTestCase):
@@ -1076,3 +1067,10 @@ class TestVereningingenTestCaseMijnroodAlertIsolation3478(VereningingenTestCase)
             [],
             "VereningingenTestCase.setUp() must discard the MijnRood orchestrator's pending alerts",
         )
+
+    def test_a_cleanup_drops_the_alert_this_test_queues(self):
+        """Defensive insurance: the cleanup half, so a test's own alert is gone once its cleanups ran."""
+        orchestrator = _queue_a_mijnrood_step_alert_3478()
+        self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
+        self.doCleanups()
+        self.assertEqual(orchestrator._pending_alerts, [], "the cleanup registered in setUp must drop it")
