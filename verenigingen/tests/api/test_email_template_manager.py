@@ -490,6 +490,79 @@ class TestEmailTemplateManager(VereningingenTestCase):
         self.assertIn("TEST-001", data["subject"])
         self.assertNotIn("{{ doc.name }}", data["subject"])
 
+    def test_stock_templates_render_every_variable_they_read_3331(self):
+        """Each stock expense/donation/termination template must render every variable it reads.
+
+        The endpoint's built-in `doc` sample context is blank for these templates (#3331), so
+        the default-context test above proves nothing about them. Here each template gets a
+        context carrying a unique sentinel for every name its text reads (the contract its
+        callers supply), and the rendered subject+message must contain every sentinel. A
+        template that renames or drops a variable renders blank for it and fails here.
+        """
+        self._delete_managed_templates()
+        create_comprehensive_email_templates()
+
+        def sentinel(key):
+            return f"SENT3331{key.replace('.', 'X').replace('_', 'Z')}"
+
+        expense_attrs = {"expense": ["name", "description"]}
+        # name -> (flat top-level names the template reads, {object: attributes it reads})
+        contracts = {
+            "expense_approval_request": (
+                ["company", "approver_name", "required_level", "volunteer_name", "formatted_amount"],
+                expense_attrs,
+            ),
+            "expense_approved": (
+                ["company", "volunteer_name", "approved_by_name", "formatted_amount"],
+                expense_attrs,
+            ),
+            "expense_rejected": (
+                ["company", "volunteer_name", "rejected_by_name", "formatted_amount", "rejection_reason"],
+                expense_attrs,
+            ),
+            "donation_confirmation": (
+                [
+                    "organization_name",
+                    "donor_name",
+                    "donation_id",
+                    "donation_amount",
+                    "donation_date",
+                    "earmarking",
+                    "donation_status",
+                    "donation_notes",
+                    "organization_email",
+                ],
+                {},
+            ),
+            "donation_payment_confirmation": (
+                [
+                    "organization_name",
+                    "donor_name",
+                    "donation_id",
+                    "donation_amount",
+                    "payment_date",
+                    "payment_method",
+                    "payment_reference",
+                    "earmarking",
+                ],
+                {},
+            ),
+            # termination_overdue_notification is deliberately absent: its stored `response`
+            # loses the loop (#3537), so its preview cannot render yet.
+        }
+        for template_name, (flat, objects) in contracts.items():
+            context = {key: sentinel(key) for key in flat}
+            expected = [sentinel(key) for key in flat]
+            for obj, attrs in objects.items():
+                context[obj] = frappe._dict({a: sentinel(f"{obj}.{a}") for a in attrs})
+                expected += [sentinel(f"{obj}.{a}") for a in attrs]
+
+            result = test_email_template(template_name, test_context=context)
+            self.assertTrue(result["success"], f"{template_name}: {result.get('error')}")
+            rendered = result["data"]["subject"] + result["data"]["message"]
+            missing = [token for token in expected if token not in rendered]
+            self.assertEqual(missing, [], f"{template_name} does not render: {missing}")
+
     def test_test_email_template_endpoint_custom_context(self):
         """A caller-supplied context is honoured by the endpoint."""
         self._delete_managed_templates()
