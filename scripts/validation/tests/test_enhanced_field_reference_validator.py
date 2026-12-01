@@ -8,6 +8,7 @@ The validator was blind: `child_table_patterns` / `property_patterns` were assig
 Each case builds a small synthetic app under a temp dir and copies the real validator into
 its `scripts/validation/`, so `main()` resolves the app root exactly as in CI. Stdlib only.
 """
+import importlib
 import json
 import shutil
 import subprocess
@@ -150,12 +151,6 @@ _TEAM_MEMBER = {
         for name in ("role_in_team", "role_in_sorted_team", "role_in_param_team")
     ],
 }
-# A Table field named `targets` on an unrelated doctype: `ast.Assign.targets` must not borrow it.
-_QUOTA = {
-    "doctype": "DocType",
-    "name": "Sales Quota",
-    "fields": [{"fieldname": "targets", "fieldtype": "Table", "options": "Team Member"}],
-}
 _MANDATE = {
     "doctype": "DocType",
     "name": "SEPA Mandate",
@@ -275,7 +270,7 @@ class WindowExclusionTests(_AppCase):
     query within 20, a loop over a get_doc'd table). A name the function binds is judged by
     that binding, wherever the loop or query sits. No padding: the reads are adjacent."""
 
-    extra_doctypes = (_TEAM, _TEAM_MEMBER, _MANDATE, _QUOTA)
+    extra_doctypes = (_TEAM, _TEAM_MEMBER, _MANDATE)
     sources = {
         # --- real stale reads that a window used to hide ---
         "tight_self_loop.py": (
@@ -299,10 +294,20 @@ class WindowExclusionTests(_AppCase):
             "def f(customer_obj, i):\n    for mandate in customer_obj.mandates:\n"
             "        print(mandate.zzz_ctl_api_object)\n"
         ),
-        # a loop over a parameter's attribute that merely shares a Table field's NAME
-        # (`node.targets` of an ast.Assign) is not that table's rows
-        "tight_param_attr_named_like_table.py": (
-            "def f(node):\n    for t in node.targets:\n        print(t.zzz_ctl_param_attr)\n"
+        # a parameter's table is still resolved by name when the Table field is THIS app's
+        # (Team.team_roster), or by its annotation; only other apps' tables are not borrowed
+        "tight_param_own_table.py": (
+            "def f(team):\n    for m in team.team_roster:\n        print(m.zzz_param_own_table)\n"
+        ),
+        "tight_annotated_param.py": (
+            "def f(team: 'Team'):\n    for m in team.team_roster:\n        print(m.zzz_annotated_param)\n"
+        ),
+        # CONTROL (documented limitation): a name no function binds (module level) keeps the
+        # window exclusions, so an SQL query within 20 lines still hides this read
+        "unbound_in_sql_window.py": (
+            "rows = frappe.db.sql('select 1', as_dict=True)\n"
+            "team = frappe.get_doc('Team', 'x')\n"
+            "print(team.zzz_ctl_unbound_window)\n"
         ),
         # a real, valid child field read next to the loop is not a finding
         "tight_valid_row.py": (
@@ -318,14 +323,37 @@ class WindowExclusionTests(_AppCase):
         self.assertIn("zzz_tight_row not in Team Member", self.out)
         self.assertIn("zzz_tight_parent_known not in Team Member", self.out)
         self.assertIn("zzz_tight_sql_doc not in SEPA Mandate", self.out)
+        self.assertIn("zzz_param_own_table not in Team Member", self.out)
+        self.assertIn("zzz_annotated_param not in Team Member", self.out)
 
     def test_sql_rows_api_objects_and_valid_rows_stay_quiet(self):
-        for needle in ("zzz_ctl_sql_row", "zzz_ctl_api_object", "zzz_ctl_param_attr", "role_in_team not in"):
+        for needle in ("zzz_ctl_sql_row", "zzz_ctl_api_object", "zzz_ctl_unbound_window", "role_in_team not in"):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, self.out)
 
-    def test_exactly_the_three_window_hidden_reads_are_reported(self):
-        self.assertIn("Found 3 field reference issues", self.out)
+    def test_exactly_the_five_window_hidden_reads_are_reported(self):
+        self.assertIn("Found 5 field reference issues", self.out)
+
+
+class ForeignTableNameTests(_AppCase):
+    """#3004: `for t in node.targets` (an ast.Assign) must not resolve to another app's Table
+    field of that name. The synthetic app has only its own doctypes, so the foreign mapping
+    entry is added by hand, exactly as the bench loader would add erpnext's."""
+
+    extra_doctypes = (_TEAM, _TEAM_MEMBER)
+    sources = {"x.py": "def f(node, team):\n    for t in node.targets:\n        pass\n    for m in team.team_roster:\n        pass\n"}
+
+    def test_a_foreign_table_name_is_not_borrowed_but_an_own_one_is(self):
+        sys.path.insert(0, str(self.root / "scripts" / "validation"))
+        self.addCleanup(sys.path.remove, str(self.root / "scripts" / "validation"))
+        module = importlib.import_module("enhanced_field_reference_validator")
+        self.addCleanup(sys.modules.pop, "enhanced_field_reference_validator", None)
+        validator = module.ContextAwareFieldValidator(str(self.root))
+        validator.child_table_mapping["Sales Person.targets"] = "Target Detail"
+        src = (self.root / "verenigingen" / "services" / "x.py").read_text()
+        context = validator._build_code_context(src, src.splitlines())
+        self.assertEqual(validator._scoped_doctype("t", 3, context), (True, None))
+        self.assertEqual(validator._scoped_doctype("m", 5, context), (True, "Team Member"))
 
 
 class NonPythonArgumentsTests(_AppCase):
