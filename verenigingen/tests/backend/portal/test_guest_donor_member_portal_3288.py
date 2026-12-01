@@ -344,19 +344,54 @@ class GuestDonorMemberPortal3288(EnhancedTestCase):
         self.assertNotEqual(frappe.db.get_value("Donor", self._donor_of(result), "member"), self.member.name)
 
     def test_member_with_a_linked_donor_under_another_email_does_not_get_a_second_link(self):
-        # self.member_donor stays linked (setUp) but carries a different e-mail; an unlinked Donor
-        # carries the member's e-mail. Linking it would give Donor.member two matches.
+        # Maintainer ruling 3 (2026-12-01): the gift goes to the member's EXISTING linked Donor,
+        # not to the unlinked Donor carrying the typed e-mail, and that one is not adopted.
         self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
         stray = self.create_test_donor(donor_email=self.email)
-        self._submit_as_guest(self.email, as_user=self.user)
+        result = self._submit_as_guest(self.email, as_user=self.user)
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(self._donor_of(result), self.member_donor.name)
         self.assertFalse(frappe.db.get_value("Donor", stray.name, "member"))
         self.assertEqual(frappe.db.count("Donor", {"member": self.member.name}), 1)
 
     def test_member_with_a_linked_donor_under_another_email_gets_no_second_new_donor_link(self):
+        # Ruling 3: no new Donor at all; the gift lands on the linked Donor and shows on the portal.
         self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        donors_before = frappe.db.count("Donor")
         result = self._submit_as_guest(self.email, as_user=self.user)
-        self.assertFalse(frappe.db.get_value("Donor", self._donor_of(result), "member"))
+        self.assertTrue(result.get("success"), result)
+        self.assertEqual(self._donor_of(result), self.member_donor.name)
+        self.assertEqual(frappe.db.count("Donor"), donors_before)
         self.assertEqual(frappe.db.count("Donor", {"member": self.member.name}), 1)
+        listed = [d.name for d in self._context_as_member().recent_donations]
+        self.assertIn(result["donation_id"], listed)
+
+    def test_member_with_two_linked_donors_keeps_the_previous_behaviour(self):
+        # Legacy data: more than one linked Donor is ambiguous, so nothing is routed or linked.
+        self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        second = self.create_test_donor(donor_email=f"second-{self.email}")
+        second.db_set("member", self.member.name)
+        result = self._submit_as_guest(self.email, as_user=self.user)
+        self.assertTrue(result.get("success"), result)
+        self.assertNotIn(self._donor_of(result), (self.member_donor.name, second.name))
+        self.assertEqual(frappe.db.count("Donor", {"member": self.member.name}), 2)
+
+    def test_member_typing_someone_elses_email_is_never_routed_to_own_linked_donor(self):
+        # Kills "route even when the typed e-mail is not the caller's own".
+        self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        other, other_donor = self._second_member_with_unlinked_donor()
+        result = self._submit_as_guest(other.email, as_user=self.user)
+        self.assertTrue(result.get("success"), result)
+        self.assertNotEqual(self._donor_of(result), self.member_donor.name)
+        self.assertEqual(frappe.db.count("Donor", {"member": self.member.name}), 1)
+
+    def test_guest_typing_the_email_of_a_member_with_a_linked_donor_elsewhere_is_not_routed(self):
+        # Kills "route for any caller": a guest typing the member's e-mail never lands on the member's Donor.
+        self.member_donor.db_set("donor_email", f"elsewhere-{self.email}")
+        result = self._submit_as_guest(self.email)
+        self.assertTrue(result.get("success"), result)
+        self.assertNotEqual(self._donor_of(result), self.member_donor.name)
+        self.assertFalse(frappe.db.get_value("Donor", self._donor_of(result), "member"))
 
     def test_adoption_is_skipped_when_another_member_shares_the_email(self):
         # Member insert forbids a duplicate e-mail, so the duplicate is made with a direct write.
