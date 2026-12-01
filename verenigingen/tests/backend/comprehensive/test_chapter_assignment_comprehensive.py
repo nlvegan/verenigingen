@@ -25,21 +25,23 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
         # so use the docname the one shared owner returns (#406).
         cls.test_region = ensure_test_region()
 
-        # Create test chapters
+        # Create test chapters. Unique names and removed again at class end (#3483): fixed "Test Chapter
+        # 1".."3" outlived this class, each with a cost center under whatever company the settings named,
+        # and every later approval in postal code 1234AB was placed in them and invoiced against it.
         cls.test_chapters = []
+        suffix = frappe.generate_hash(length=6)
         for i in range(3):
-            chapter_name = f"Test Chapter {i + 1}"
-            if not frappe.db.exists("Chapter", chapter_name):
-                chapter = frappe.get_doc(
-                    {
-                        "doctype": "Chapter",
-                        "name": chapter_name,
-                        "region": cls.test_region,
-                        "published": 1,
-                        "postal_codes": f"{1000 + i}-{1999 + i}",
-                        "introduction": f"Test chapter {i + 1} for assignment testing"}
-                )
-                chapter.insert()
+            chapter_name = f"Test Chapter {i + 1} {suffix}"
+            chapter = frappe.get_doc(
+                {
+                    "doctype": "Chapter",
+                    "name": chapter_name,
+                    "region": cls.test_region,
+                    "published": 1,
+                    "postal_codes": f"{1000 + i}-{1999 + i}",
+                    "introduction": f"Test chapter {i + 1} for assignment testing"}
+            )
+            chapter.insert()
             cls.test_chapters.append(chapter_name)
 
         # Create test members. Member is NOT submittable and is auto-named via a
@@ -58,6 +60,20 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
             )
             member.insert()
             cls.test_members.append(member.name)
+        cls.addClassCleanup(cls._delete_test_chapters, list(cls.test_chapters), list(cls.test_members))
+
+    @staticmethod
+    def _delete_test_chapters(chapter_names, member_names):
+        # Members first, volunteers before them: either one linked to a chapter blocks its deletion.
+        for member_name in member_names:
+            for volunteer in frappe.get_all("Volunteer", {"member": member_name}, pluck="name"):
+                frappe.delete_doc("Volunteer", volunteer, force=1)
+            frappe.delete_doc("Member", member_name, force=1)
+        for chapter_name in chapter_names:
+            cost_center = frappe.db.get_value("Chapter", chapter_name, "cost_center")
+            frappe.delete_doc("Chapter", chapter_name, force=1)
+            if cost_center:
+                frappe.delete_doc("Cost Center", cost_center, force=1)
 
     def setUp(self):
         """Set up for each test"""
