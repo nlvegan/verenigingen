@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, get_datetime, now, today
+from frappe.utils import add_days, escape_html, get_datetime, now, today
 
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
@@ -49,6 +49,12 @@ class NotificationType(Enum):
 # whitelisted endpoints and tests). Alias keeps the historical name and type
 # identity for isinstance checks and ``NotificationPriority(value)`` round-trips.
 NotificationPriority = PriorityLevel
+
+SUBJECT_TYPED_KEYS = (
+    "batch_name",
+    "alert_type",
+    "expiring_count",
+)  # the context values the subject templates interpolate
 
 
 class NotificationChannel(Enum):
@@ -750,6 +756,7 @@ def send_sepa_notification(notification_type: str, context: str, priority: str =
 
     try:
         parsed_context = json.loads(context) if isinstance(context, str) else context
+        parsed_context = _escape_subject_values(parsed_context)
         notification_type_enum = NotificationType(notification_type)
         priority_enum = NotificationPriority(priority) if priority else None
 
@@ -758,6 +765,18 @@ def send_sepa_notification(notification_type: str, context: str, priority: str =
 
     except (ValueError, json.JSONDecodeError) as e:
         return {"success": False, "error": f"Invalid parameter: {str(e)}"}
+
+
+def _escape_subject_values(context):
+    """The API caller types batch_name / alert_type / expiring_count; they land in a Notification Log subject, which the
+    bell and the mail body render unescaped (#2350). Escaped here, at the typed-value site, not in
+    create_system_notification (membership_adjustment escapes its own subject)."""
+    if not isinstance(context, dict):
+        return context
+    return {
+        key: escape_html(value) if key in SUBJECT_TYPED_KEYS and isinstance(value, str) else value
+        for key, value in context.items()
+    }
 
 
 def _ensure_staff_only_notification_history_access():
