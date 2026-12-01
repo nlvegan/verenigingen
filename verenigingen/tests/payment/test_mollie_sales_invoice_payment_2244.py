@@ -468,6 +468,20 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
             order_by="name",
         )
 
+    def _assert_held_wording_si3090(self, description, kind, reversal_id):
+        """The ToDo must not promise automatic booking: it names the Reference No, the sweep's limits
+        and the double-reversal check."""
+        reference = f"{self.payment_id}_{kind}_{reversal_id}"
+        for phrase in (
+            "Mollie Invoice Payment Not Booked",
+            f"book the PAYMENT by hand, with {self.payment_id} as the Payment Entry's Reference No",
+            "only if Mollie created it within the last 7 days",
+            f"otherwise book the {kind} by hand",
+            f"no Journal Entry or Payment Entry with reference {reference} exists",
+        ):
+            self.assertIn(phrase, description)
+        self.assertNotIn("automatically", description)
+
     def test_a_refund_of_an_unbookable_invoice_payment_is_held_with_one_staff_todo(self):
         """#3090, by analogy with the #2542 ruling (hold, alert staff, no 5xx retry loop). The forward
         payment is refused (invoice has no Member) and nothing is booked, so the refund the delivery
@@ -497,8 +511,7 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
             self.assertIn(f"{refunded:.2f}", todo["description"])
             self.assertEqual(todo["status"], "Open")
             # operational: staff book the PAYMENT; booking the refund by hand too would double-reverse
-            self.assertIn("book the PAYMENT by hand", todo["description"])
-            self.assertIn("Do NOT also book the refund by hand", todo["description"])
+            self._assert_held_wording_si3090(todo["description"], "refund", refund_id)
         self.assertTrue(self._alert_rows()["logs"], "the unbookable-payment alert must still be raised")
 
         deliver()
@@ -528,6 +541,7 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
         self.assertTrue(todos, "fixture: a Treasurer must exist to receive the alert")
         for todo in todos:
             self.assertIn(f"{self.payment_id}_chargeback_{chargeback_id}", todo["description"])
+            self._assert_held_wording_si3090(todo["description"], "chargeback", chargeback_id)
 
         deliver()
 
@@ -545,6 +559,8 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
         # frappe.db.commit is stubbed (infrastructure, not business logic): the reversal booking commits,
         # which would leave a Payment Entry and Journal Entry the drain cannot remove (TEST-LEAK, and a
         # row lock against the Member the drain deletes). Everything stays inside the test transaction.
+        # This control asserts JE count only; commit-dependent side effects (after_commit hooks,
+        # savepoint destruction) are not exercised.
         with patch.object(frappe.db, "commit"):
             self._deliver_si2244(self._paid_invoice_payment())
             pes = self._books()["pes"]
