@@ -9,6 +9,7 @@ ensuring the system can handle large datasets efficiently without memory exhaust
 """
 
 import gc
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -59,6 +60,11 @@ class SEPAMemoryMonitor:
 
     Tracks memory consumption and provides alerts when thresholds are exceeded.
     """
+
+    # Process-wide: monitors are built per request and per page loop, so a per-instance
+    # throttle would not stop an Error Log row per snapshot while above threshold.
+    ALERT_INTERVAL_SECONDS = 15 * 60
+    _last_alert_monotonic: Optional[float] = None
 
     def __init__(self, alert_threshold_mb: float = 1024.0):
         self.alert_threshold_mb = alert_threshold_mb
@@ -130,10 +136,13 @@ class SEPAMemoryMonitor:
             # Batch processing must not crash on a failed reading, but the cause must be
             # visible (#3489): frappe.logger() output never reaches CI or an operator, and
             # the all-zero placeholder is marked valid=False so callers can tell it apart.
-            frappe.log_error(
-                title="SEPA Memory Snapshot Failed",
-                message=frappe.get_traceback(with_context=False),
-            )
+            traceback_text = frappe.get_traceback(with_context=False)
+            try:
+                frappe.log_error(title="SEPA Memory Snapshot Failed", message=traceback_text)
+            except Exception:
+                # The Error Log insert can be the very thing that failed; never let
+                # reporting crash a SEPA batch.
+                print(f"SEPA Memory Snapshot Failed:\n{traceback_text}", file=sys.stderr)
             return MemoryUsageSnapshot(
                 timestamp=get_datetime(now()),
                 process_memory_mb=0.0,
@@ -147,13 +156,20 @@ class SEPAMemoryMonitor:
 
     def _trigger_memory_alert_safely(self, snapshot: MemoryUsageSnapshot):
         """Raise the alert without letting a failing alert discard a good reading (#3489)."""
+        now_monotonic = time.monotonic()
+        last = SEPAMemoryMonitor._last_alert_monotonic
+        if last is not None and now_monotonic - last < self.ALERT_INTERVAL_SECONDS:
+            return
+        SEPAMemoryMonitor._last_alert_monotonic = now_monotonic
+
         try:
             self._trigger_memory_alert(snapshot)
         except Exception:
-            frappe.log_error(
-                title="SEPA Memory Alert Failed",
-                message=frappe.get_traceback(with_context=False),
-            )
+            traceback_text = frappe.get_traceback(with_context=False)
+            try:
+                frappe.log_error(title="SEPA Memory Alert Failed", message=traceback_text)
+            except Exception:
+                print(f"SEPA Memory Alert Failed:\n{traceback_text}", file=sys.stderr)
 
     def _trigger_memory_alert(self, snapshot: MemoryUsageSnapshot):
         """Trigger memory usage alert"""

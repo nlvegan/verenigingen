@@ -585,6 +585,9 @@ class TestSEPAMemoryOptimization(VereningingenTestCase):
     def setUp(self):
         super().setUp()
         self.memory_monitor = SEPAMemoryMonitor()
+        # The alert throttle is process-wide; start each test un-throttled and leave no trace.
+        SEPAMemoryMonitor._last_alert_monotonic = None
+        self.addCleanup(setattr, SEPAMemoryMonitor, "_last_alert_monotonic", None)
     
     def test_memory_snapshot(self):
         """Test memory snapshot functionality"""
@@ -654,6 +657,7 @@ class TestSEPAMemoryOptimization(VereningingenTestCase):
         still yield a real snapshot. The alert path used to raise (a dict was
         passed as ``reference_doctype``), and take_snapshot's broad except turned
         that into an all-zero snapshot."""
+        self.expectErrorLog("SEPA Memory Alert")
         monitor = SEPAMemoryMonitor(alert_threshold_mb=0.001)  # every process is "over"
         before = frappe.db.count("Error Log", {"method": "SEPA Memory Alert"})
 
@@ -665,9 +669,53 @@ class TestSEPAMemoryOptimization(VereningingenTestCase):
         # Control: the alert really fired (threshold crossed), it was not skipped.
         self.assertEqual(frappe.db.count("Error Log", {"method": "SEPA Memory Alert"}), before + 1)
 
+    def test_over_threshold_alert_is_throttled_across_snapshots_and_monitors(self):
+        """Above threshold every snapshot would otherwise write an Error Log row
+        (one per 1000-row page, four per dashboard refresh)."""
+        self.expectErrorLog("SEPA Memory Alert")
+        before = frappe.db.count("Error Log", {"method": "SEPA Memory Alert"})
+
+        SEPAMemoryMonitor(alert_threshold_mb=0.001).take_snapshot("first")
+        SEPAMemoryMonitor(alert_threshold_mb=0.001).take_snapshot("second")  # a different monitor
+
+        self.assertEqual(frappe.db.count("Error Log", {"method": "SEPA Memory Alert"}), before + 1)
+
+    def test_alert_fires_again_once_the_throttle_interval_has_passed(self):
+        self.expectErrorLog("SEPA Memory Alert")
+        monitor = SEPAMemoryMonitor(alert_threshold_mb=0.001)
+        monitor.take_snapshot("first")
+        before = frappe.db.count("Error Log", {"method": "SEPA Memory Alert"})
+        SEPAMemoryMonitor._last_alert_monotonic -= SEPAMemoryMonitor.ALERT_INTERVAL_SECONDS + 1
+
+        monitor.take_snapshot("later")
+
+        self.assertEqual(frappe.db.count("Error Log", {"method": "SEPA Memory Alert"}), before + 1)
+
+    def test_a_failing_alert_does_not_discard_the_reading(self):
+        """The alert is isolated: whatever it raises, the snapshot stays real and
+        the cause is recorded under its own title."""
+        self.expectErrorLog("SEPA Memory Alert Failed")
+        marker = f"alert-boom-{frappe.generate_hash(length=8)}"
+        monitor = SEPAMemoryMonitor(alert_threshold_mb=0.001)
+
+        with patch.object(SEPAMemoryMonitor, "_trigger_memory_alert", side_effect=RuntimeError(marker)):
+            snapshot = monitor.take_snapshot("alert_fails")
+
+        self.assertTrue(snapshot.valid)
+        self.assertGreater(snapshot.process_memory_mb, 0)
+        newest = frappe.get_all(
+            "Error Log",
+            filters={"method": "SEPA Memory Alert Failed"},
+            fields=["error"],
+            order_by="creation desc",
+            limit=1,
+        )[0]
+        self.assertIn(marker, newest.error)
+
     def test_failed_snapshot_is_distinguishable_and_visible(self):
         """#3489: when taking the reading really fails, the zero snapshot says so
         (``valid`` False) and the cause lands in Error Log, not a log file CI never shows."""
+        self.expectErrorLog("SEPA Memory Snapshot Failed")
         monitor = SEPAMemoryMonitor()
         marker = f"psutil-boom-{frappe.generate_hash(length=8)}"
         before = frappe.db.count("Error Log", {"method": "SEPA Memory Snapshot Failed"})
@@ -682,10 +730,30 @@ class TestSEPAMemoryOptimization(VereningingenTestCase):
         self.assertEqual(snapshot.process_memory_mb, 0.0)
         self.assertEqual(frappe.db.count("Error Log", {"method": "SEPA Memory Snapshot Failed"}), before + 1)
         newest = frappe.get_all(
-            "Error Log", filters={"method": "SEPA Memory Snapshot Failed"}, fields=["error"], order_by="creation desc", limit=1
+            "Error Log",
+            filters={"method": "SEPA Memory Snapshot Failed"},
+            fields=["error"],
+            order_by="creation desc",
+            limit=1,
         )[0]
         self.assertIn(marker, newest.error)
         self.assertTrue(monitor.take_snapshot("recovers").valid)
+
+    def test_error_log_failure_cannot_escape_take_snapshot(self):
+        """Reporting must never crash a SEPA batch: the Error Log insert is the very
+        thing that failed in #3489, so it can fail again inside the handlers."""
+        monitor = SEPAMemoryMonitor(alert_threshold_mb=0.001)
+        mod = "verenigingen.verenigingen_payments.utils.sepa_memory_optimizer"
+
+        with patch("frappe.log_error", side_effect=RuntimeError("insert failed")):
+            with patch(f"{mod}.psutil.virtual_memory", side_effect=RuntimeError("psutil failed")):
+                failed = monitor.take_snapshot("reading_fails")
+            with patch.object(SEPAMemoryMonitor, "_trigger_memory_alert", side_effect=RuntimeError("alert")):
+                kept = monitor.take_snapshot("alert_fails")
+
+        self.assertFalse(failed.valid)
+        self.assertTrue(kept.valid)
+        self.assertGreater(kept.process_memory_mb, 0)
 
 
 class TestSEPABatchPaginatorMemberPagination(VereningingenTestCase):
