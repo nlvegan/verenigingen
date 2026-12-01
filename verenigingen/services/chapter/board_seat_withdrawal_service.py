@@ -1,7 +1,8 @@
 """End board seats and withdraw board access when the person behind them goes away (#2471).
 
-Maintainer ruling (2026-11-25): when a seated Volunteer is deleted, a Member is deleted, or the
-User is disabled, the board role is withdrawn AND the seat ends.
+Maintainer ruling (2026-11-25): when a Member is deleted or the User is disabled, the board role
+is withdrawn AND the seat ends. A seated Volunteer is not deleted at all: ruling 2 of 2026-12-01
+(#3480) refuses that delete (see volunteer_trash_service), so no seat-ending exists for it.
 
 No role removal is hand-rolled here. The seats are ended through their parent Chapter save, the
 route termination's ``end_board_positions_safe`` already uses: the save defers and flushes the
@@ -20,23 +21,8 @@ from frappe.utils import today
 from verenigingen.services.termination.termination_integration import end_board_positions_safe
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
-REASON_VOLUNTEER_DELETED = "Volunteer deleted"
 REASON_MEMBER_DELETED = "Member deleted"
 REASON_USER_DISABLED = "User disabled"
-
-
-def end_seats_for_deleted_volunteer(volunteer_name: str) -> None:
-    """Volunteer.on_trash: end the volunteer's live seats and withdraw their board access."""
-    failures = []
-    end_board_positions_safe(
-        None,
-        today(),
-        REASON_VOLUNTEER_DELETED,
-        failures,
-        volunteer_names=[volunteer_name],
-        ignore_permissions=True,  # Security: the delete/disable mandates the seat-end, whatever Chapter rights the caller has (#2471)
-    )
-    _refuse_if_any(failures, volunteer_name)
 
 
 def end_seats_for_deleted_member(member_name: str) -> None:

@@ -1,5 +1,9 @@
-"""#2471: deleting a seated Volunteer or Member, or disabling the User, ends the seat and
-withdraws the board role (maintainer ruling 2026-11-25, option a).
+"""#2471: deleting a seated Member, or disabling the User, ends the seat and withdraws the
+board role (maintainer ruling 2026-11-25, option a).
+
+A Volunteer that still has ANY Chapter Board Member row (live or ended) is NOT deleted at all:
+maintainer ruling 2 of 2026-12-01 (#3480) supersedes #2471 for Volunteer delete only, the
+delete is refused, ``force=1`` included, like #2745 does for a Chapter.
 
 Real flows: seats are added through a Chapter save, then a real ``frappe.delete_doc`` /
 User save with ``enabled=0``. Probe shortcut: ``Member.user`` is set with ``db_set`` (what
@@ -101,27 +105,38 @@ class TestWithdrawBoardAccessOnPersonRemoval2471(VereningingenTestCase):
         self._assert_seated_2471(bystander)
         return leaver, bystander
 
-    def test_deleting_a_seated_volunteer_ends_the_seat_and_withdraws_the_role(self):
+    def _refused_delete_2471(self, volunteer):
+        with self.assertRaises(frappe.LinkExistsError) as ctx:
+            frappe.delete_doc("Volunteer", volunteer, force=1)
+        self.assertIn("Chapter Board Member", str(ctx.exception))
+        self.assertTrue(frappe.db.exists("Volunteer", volunteer), "the refused delete removed the Volunteer")
+
+    def test_deleting_a_seated_volunteer_is_refused_and_the_seat_stays(self):
         leaver, bystander = self._two_holders_2471()
 
-        frappe.delete_doc("Volunteer", leaver.volunteer, force=1)
+        self._refused_delete_2471(leaver.volunteer)
 
-        self.assertFalse(frappe.db.exists("Volunteer", leaver.volunteer), "control: really deleted")
-        self._assert_unseated_2471(leaver)
+        self._assert_seated_2471(leaver)  # live seat and role untouched: nothing was ended
         self._assert_seated_2471(bystander)
 
-    def test_deleting_a_second_seated_volunteer_in_the_same_chapter_still_ends_its_seat(self):
-        """The first delete leaves its ENDED row behind pointing at a Volunteer that is gone
-        (the delete is forced, so links are not enforced). The seat-ending Chapter save for the
-        NEXT leaver must not be refused over that unrelated dangling row."""
-        first, second = self._two_holders_2471()
-        frappe.delete_doc("Volunteer", first.volunteer, force=1)
-        self._assert_unseated_2471(first)
+    def test_deleting_a_volunteer_whose_seat_already_ended_is_still_refused(self):
+        """An ENDED row still dangles if its Volunteer goes, so it blocks the delete too."""
+        leaver, bystander = self._two_holders_2471()
+        self._disable_2471(leaver.user)
+        self._assert_unseated_2471(leaver)
 
-        frappe.delete_doc("Volunteer", second.volunteer, force=1)
+        self._refused_delete_2471(leaver.volunteer)
 
-        self.assertFalse(frappe.db.exists("Volunteer", second.volunteer), "control: really deleted")
-        self._assert_unseated_2471(second)
+        self.assertTrue(self._seat_rows_2471(leaver.volunteer), "the ended row must survive")
+
+    def test_deleting_an_unseated_volunteer_still_works(self):
+        seated, unseated = self._person_2471("Seated"), self._person_2471("Unseated")
+        self._seat_2471(seated)
+
+        frappe.delete_doc("Volunteer", unseated.volunteer, force=1)
+
+        self.assertFalse(frappe.db.exists("Volunteer", unseated.volunteer), "control: really deleted")
+        self._assert_seated_2471(seated)
 
     def test_deleting_a_seated_member_ends_the_seat_and_withdraws_the_role(self):
         leaver, bystander = self._two_holders_2471()
@@ -152,7 +167,7 @@ class TestWithdrawBoardAccessOnPersonRemoval2471(VereningingenTestCase):
         self._seat_2471(leaver, other_chapter)
         self._assert_seated_2471(leaver, other_chapter)
 
-        frappe.delete_doc("Volunteer", leaver.volunteer, force=1)
+        frappe.delete_doc("Member", leaver.member, force=1)
 
         self.assertFalse(any(r.is_active for r in self._seat_rows_2471(leaver.volunteer)))
         self.assertFalse(any(r.is_active for r in self._seat_rows_2471(leaver.volunteer, other_chapter)))
@@ -185,17 +200,16 @@ class TestWithdrawBoardAccessOnPersonRemoval2471(VereningingenTestCase):
         )
         return admin.name
 
-    def test_a_system_manager_without_chapter_write_can_delete_a_seated_volunteer(self):
+    def test_a_system_manager_without_chapter_write_is_refused_deleting_a_seated_volunteer(self):
         leaver, bystander = self._two_holders_2471()
         caller = frappe.session.user
         self.addCleanup(frappe.set_user, caller)
         frappe.set_user(self._system_manager_only_2471())
 
-        frappe.delete_doc("Volunteer", leaver.volunteer, force=1)
+        self._refused_delete_2471(leaver.volunteer)
 
         frappe.set_user(caller)
-        self.assertFalse(frappe.db.exists("Volunteer", leaver.volunteer), "control: really deleted")
-        self._assert_unseated_2471(leaver)
+        self._assert_seated_2471(leaver)
         self._assert_seated_2471(bystander)
 
     def test_a_system_manager_without_chapter_write_can_delete_a_seated_member(self):

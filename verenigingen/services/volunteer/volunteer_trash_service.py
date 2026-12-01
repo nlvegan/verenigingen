@@ -1,5 +1,5 @@
 """
-Volunteer deletion cleanup (#2471).
+Volunteer deletion cleanup (#2471, #3480).
 
 Extracted from the Volunteer controller so the controller stays inside its size
 budget (scripts/check_controller_size.py); `Volunteer.on_trash` calls
@@ -7,14 +7,36 @@ budget (scripts/check_controller_size.py); `Volunteer.on_trash` calls
 """
 
 import frappe
-
-from verenigingen.services.chapter.board_seat_withdrawal_service import end_seats_for_deleted_volunteer
+from frappe import _
 
 
 def cleanup_on_trash(volunteer_name):
-    """End the volunteer's board seats first (#2471), then clear orphan-prone child rows."""
-    end_seats_for_deleted_volunteer(volunteer_name)  # before the Member/User chain is gone
+    """Refuse while a board row references the Volunteer (#3480), then clear orphan-prone child rows."""
+    _refuse_if_on_a_board(volunteer_name)
     _delete_child_table_rows(volunteer_name)
+
+
+def _refuse_if_on_a_board(volunteer_name):
+    """A Chapter Board Member row, live OR ended, would dangle if the Volunteer went (#3480).
+
+    Maintainer ruling 2 of 2026-12-01 (supersedes #2471 for Volunteer delete only): refuse,
+    ``force=1`` included, the way Chapter.on_trash does for a Chapter (#2745). ``on_trash`` runs
+    under ``force=1``, which skips Frappe's own link check, so the refusal is made here. The seat
+    is NOT ended: the board row has to be removed from its Chapter first, deliberately.
+    """
+    chapters = frappe.get_all(
+        "Chapter Board Member",
+        filters={"volunteer": volunteer_name, "parenttype": "Chapter"},
+        pluck="parent",
+        distinct=True,
+    )
+    if chapters:
+        frappe.throw(
+            _("Cannot delete Volunteer {0}: it is referenced by Chapter Board Member rows in {1}").format(
+                volunteer_name, ", ".join(sorted(chapters))
+            ),
+            frappe.LinkExistsError,
+        )
 
 
 def _delete_child_table_rows(volunteer_name):

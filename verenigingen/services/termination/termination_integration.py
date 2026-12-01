@@ -579,9 +579,7 @@ def _record_board_position_failure(failures, title, message, user_message):
     _record_termination_failure(failures, title, message, user_message)
 
 
-def end_board_positions_safe(
-    member_name, end_date, reason, failures=None, volunteer_names=None, ignore_permissions=False
-):
+def end_board_positions_safe(member_name, end_date, reason, failures=None, ignore_permissions=False):
     """
     End board positions safely by updating through parent Chapter document
     Child table records must be saved through their parent, not directly
@@ -600,16 +598,10 @@ def end_board_positions_safe(
     `ignore_permissions` (#2471): save the Chapter with permissions ignored. A delete-triggered
     seat-end must not depend on the deleting user's Chapter write right (a System Manager can
     delete a Member but may not write Chapter). Termination keeps the default (False).
-
-    `volunteer_names` (#2471): end only these Volunteers' seats instead of every Volunteer of
-    `member_name` (a Volunteer being deleted may have no Member left to look up).
     """
     try:
         # Get volunteer records for this member
-        if volunteer_names is not None:
-            volunteer_records = [frappe._dict(name=name) for name in volunteer_names]
-        else:
-            volunteer_records = frappe.get_all("Volunteer", filters={"member": member_name}, fields=["name"])
+        volunteer_records = frappe.get_all("Volunteer", filters={"member": member_name}, fields=["name"])
 
         positions_marked_by_chapter = {}  # chapter_name -> count of positions marked in it
         chapters_to_save = {}  # Track chapters that need saving
