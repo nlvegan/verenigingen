@@ -478,6 +478,10 @@ class ChapterJoinRequest(Document):
                 reason=f"Joined via approved join request {self.name}",
                 status="Active",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock already rolled the approval's earlier writes back; logging it and carrying
+            # on would report success with nothing persisted (#3446).
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to add membership history: {str(e)}")
 
@@ -545,6 +549,9 @@ def approve_join_request(request_name: str, notes=None):
         doc.approve_request(notes=notes)
         return {"success": True, "message": _("Chapter join request approved successfully")}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Same as reject_join_request: do not flatten a rolled-back transaction into {"success": False} (#3446).
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to approve join request {request_name}: {str(e)}")
         return {"success": False, "error": str(e)}
