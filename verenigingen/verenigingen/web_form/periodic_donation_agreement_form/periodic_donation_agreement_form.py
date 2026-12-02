@@ -332,6 +332,9 @@ def process_agreement_form(data):
             "message": _("Your periodic donation agreement has been submitted successfully!"),
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Agreement form error: {str(e)}", "Agreement Form Error")
         return {"success": False, "message": str(e)}
@@ -484,6 +487,9 @@ def send_agreement_submission_confirmation(agreement):
                 reference_name=agreement.name,
                 notification_key="periodic_donation_confirmation",
             )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to send submission confirmation: {str(e)}", "Agreement Email Error")
 

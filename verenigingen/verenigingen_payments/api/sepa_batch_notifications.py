@@ -16,6 +16,7 @@ from verenigingen.utils.security.authorization import (
     require_sepa_permission,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 NO_RECIPIENTS_LOG_TITLE = "SEPA notification recipients"
@@ -400,6 +401,9 @@ def test_notification_system():
             "recipients": recipients,
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error testing notification system: {str(e)}", "Notification System")
         return {"success": False, "error": str(e)}
