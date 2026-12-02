@@ -298,6 +298,66 @@ class TestErrorLogFlagCiSetterValidator(unittest.TestCase):
         self.assertIn("suppressed", output)
         self.assertIn("anything at all, no review needed", output)
 
+    # -- #1192: the harness root where the flag is READ ------------------------
+
+    def test_default_scan_roots_include_the_harness_utils_dir(self):
+        roots = v.default_paths()
+        self.assertIn(str(v.REPO_ROOT / "verenigingen" / "tests" / "utils"), roots)
+
+    def test_python_monkeypatch_setenv_is_a_setting(self):
+        path = self._write(
+            "setter.py",
+            """\
+            def test_x(monkeypatch):
+                monkeypatch.setenv("VERENIGINGEN_FAIL_ON_ERROR_LOG", "1")
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_python_os_putenv_is_a_setting(self):
+        path = self._write(
+            "setter.py",
+            """\
+            import os
+
+            os.putenv("VERENIGINGEN_FAIL_ON_ERROR_LOG", "1")
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_setenv_of_another_variable_is_not_a_setting(self):
+        path = self._write(
+            "other.py",
+            """\
+            def test_x(monkeypatch):
+                monkeypatch.setenv("SOME_OTHER_VARIABLE", "1")
+            """,
+        )
+        self.assertEqual(self._findings(path), [])
+
+    def test_a_reader_is_not_a_setting(self):
+        path = self._write(
+            "reader.py",
+            """\
+            import os
+
+            A = os.environ.get("VERENIGINGEN_FAIL_ON_ERROR_LOG", "")
+            B = os.getenv("VERENIGINGEN_FAIL_ON_ERROR_LOG")
+            C = os.environ["VERENIGINGEN_FAIL_ON_ERROR_LOG"]
+            """,
+        )
+        self.assertEqual(self._findings(path), [])
+
+    def test_the_real_harness_reader_dir_is_clean_and_is_actually_scanned(self):
+        utils = v.REPO_ROOT / "verenigingen" / "tests" / "utils"
+        reader = utils / "error_log_guard.py"
+        # Control: the file that READS the flag exists and is part of this scan.
+        self.assertIn(reader, list(v._iter_files([str(utils)])))
+        self.assertIn("os.environ.get(FAIL_ON_ERROR_LOG_ENV", reader.read_text(encoding="utf-8"))
+        result = v.scan([str(utils)])
+        self.assertEqual(result.findings, [])
+        self.assertEqual(result.unscannable, [])
+
     # -- non-Python, non-text extensions are skipped ---------------------------
 
     def test_unrecognised_extension_is_not_scanned(self):

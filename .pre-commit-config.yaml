@@ -687,7 +687,7 @@ repos:
         entry: python scripts/validation/error_log_flag_ci_setter_validator.py
         language: system
         pass_filenames: true
-        files: '^(\.github/|scripts/)'
+        files: '^(\.github/|scripts/|verenigingen/tests/utils/)'
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/)'
 

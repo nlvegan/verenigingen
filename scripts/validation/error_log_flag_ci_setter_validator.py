@@ -79,24 +79,19 @@ above, which are exactly this shape and score zero findings.
 
 SCOPE
 -----
-``.github/`` and ``scripts/`` -- the same two roots #1132 named, and the same
+``.github/``, ``scripts/`` and ``verenigingen/tests/utils`` -- the first two roots #1132 named, and the same
 reasoning ``vacuous_error_log_test_validator.py`` already gives: ``scripts/``
 is live code (121 whitelisted endpoints, every ratchet in this suite), and a
 validator that only looks at ``.github/`` would miss a wrapper script under
 ``scripts/`` that sets the flag before invoking a test run.
 
-**Left deliberately unmonitored:** the flag is READ in
-``verenigingen/tests/utils/error_log_guard.py`` and consulted from
-``verenigingen/tests/utils/base.py`` (:282, :2327). A setter added inside the
-test harness itself -- as opposed to CI/tooling wiring it in from outside --
-would falsify the pinned claim just as thoroughly, and this gate does not
-watch that root. Today's population there is 0 (every hit is a read, a
-comment, or a test-scoped ``patch.dict(os.environ, ...)`` exercising the
-guard's own behaviour, not a persistent setting), and #1132 scoped its
-suggested direction to ``.github/`` and ``scripts/`` specifically, which this
-gate follows. Narrowing to those two roots was a choice, not an oversight;
-tracked as **#1192** rather than silently expanding this gate's scope
-mid-review.
+``verenigingen/tests/utils`` is a third root (#1192): the flag is READ in
+``error_log_guard.py`` there and consulted from ``base.py``, so a setter inside
+the harness itself would falsify the pinned claim just as thoroughly as CI
+wiring. Readers (``os.environ.get`` / ``os.getenv`` / subscript loads) are not
+settings. Test-scoped ``patch.dict(os.environ, {...})`` is NOT detected: the
+guard's own tests use it, via the ``FAIL_ON_ERROR_LOG_ENV`` constant, to
+exercise the guard.  ``monkeypatch.setenv("<flag>", ...)`` IS detected.
 
 SUPPRESSING A FALSE POSITIVE
 -----------------------------
@@ -142,7 +137,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # check below asks "is this a setting", not "does this text contain the name".
 TARGET_VAR = "VERENIGINGEN_FAIL_ON_ERROR_LOG"
 
-SCAN_ROOTS = (".github", "scripts")
+SCAN_ROOTS = (".github", "scripts", "verenigingen/tests/utils")
 
 # This validator's own file: it names TARGET_VAR throughout its docstring and
 # holds the string as a plain constant, neither of which is an os.environ
@@ -331,6 +326,10 @@ def _call_sets_target(call: ast.Call) -> bool:
                 if kw.value is not None and _dict_has_target_key(kw.value):
                     return True
             return False
+    # monkeypatch.setenv("KEY", ...) -- any receiver, as pytest's fixture name
+    # is conventional but not fixed.
+    if isinstance(func, ast.Attribute) and func.attr == "setenv":
+        return bool(call.args) and _str_const(call.args[0]) == TARGET_VAR
     # os.putenv("KEY", ...)
     if (
         isinstance(func, ast.Attribute)
@@ -461,7 +460,7 @@ def main(argv: list[str]) -> int:
 
     if findings:
         print(
-            f"\n\U0001f6d1 {TARGET_VAR} is now SET somewhere in .github/ or scripts/\n"
+            f"\n\U0001f6d1 {TARGET_VAR} is now SET somewhere in .github/, scripts/ or verenigingen/tests/utils/\n"
         )
         for f in findings:
             print(f"  {f.file}:{f.lineno}  {f.snippet}")
@@ -485,7 +484,7 @@ def main(argv: list[str]) -> int:
     _print_suppressed_block()
 
     if whole_tree:
-        print(f"✅ {TARGET_VAR} is not set anywhere in .github/ or scripts/ that isn't pragma-suppressed.")
+        print(f"✅ {TARGET_VAR} is not set anywhere in .github/, scripts/ or verenigingen/tests/utils/ that isn't pragma-suppressed.")
     return 0
 
 
