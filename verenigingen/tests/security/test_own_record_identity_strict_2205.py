@@ -127,7 +127,6 @@ class TestOwnRecordIdentityStrict2205(EnhancedTestCase):
             "SEPA Mandate": bool(
                 perms.has_sepa_mandate_permission(frappe._dict(member=rec["member"]), user, "read")
             ),
-            "Donation": bool(perms.has_donation_permission(rec["donation"], user, "read")),
             "Address": bool(perms.has_address_permission(rec["address"], user, "read")),
             "Membership": bool(perms.has_membership_permission(rec["membership"], user, "read")),
         }
@@ -136,7 +135,6 @@ class TestOwnRecordIdentityStrict2205(EnhancedTestCase):
         return {
             "Donor": perms.get_donor_permission_query(user),
             "SEPA Mandate": perms.get_sepa_mandate_permission_query(user),
-            "Donation": perms.get_donation_permission_query(user),
             "Address": perms.get_address_permission_query(user),
             "Membership": perms.get_membership_permission_query(user),
             "Chapter Member": perms.get_chapter_member_permission_query(user),
@@ -147,7 +145,6 @@ class TestOwnRecordIdentityStrict2205(EnhancedTestCase):
     def _row_listed_by_2205(self, label, condition, rec):
         key = {
             "Donor": "donor",
-            "Donation": "donation",
             "Address": "address",
             "Membership": "membership",
             "Chapter Member": "chapter_member",

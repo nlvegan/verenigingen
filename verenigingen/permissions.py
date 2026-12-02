@@ -1029,11 +1029,13 @@ def refuse_unknown_run_doc_method_target():
 def has_donation_permission(doc, user=None, ptype=None):
     """Direct permission check for Donation doctype
 
-    Grants access to:
+    Donations are staff/admin-only (#1567). Grants access to:
     - Admins (System Manager, Verenigingen Staff, Verenigingen Administrator)
     - Service accounts (Webhooks) - Defer to standard DocPerm
-    - Chapter Board Members (for donations linked to donors/members in their chapters)
-    - Members (for their own donation records)
+
+    Everyone else is refused. Chapter board members and members used to have branches
+    here, but no base DocPerm grants either role read on Donation and a controller hook
+    can only deny, so those branches never granted anything; they were deleted.
     """
     if not user:
         user = frappe.session.user
@@ -1049,104 +1051,7 @@ def has_donation_permission(doc, user=None, ptype=None):
     if service_result is not None:
         return service_result
 
-    # Get donation's donor and member
-    if isinstance(doc, str):
-        if not DocumentExistenceValidator.check_document_exists("Donation", doc):
-            return False
-        donor_name = frappe.db.get_value("Donation", doc, "donor")
-    else:
-        donor_name = getattr(doc, "donor", None)
-
-    if not donor_name:
-        return False
-
-    # Get the member linked to this donor
-    donor_member = frappe.db.get_value("Donor", donor_name, "member")
-    if not donor_member:
-        return False
-
-    # Chapter Board Members can access donations for members in their chapters
-    if Roles.CHAPTER_BOARD_MEMBER in user_roles:
-        try:
-            if _check_chapter_board_access(user, donor_member):
-                return True
-        except Exception as e:
-            frappe.logger().error(f"Error checking chapter board member donation permission: {str(e)}")
-
-    # For regular members, check if donation is linked to their donor record
-    if Roles.VERENIGINGEN_MEMBER in user_roles:
-        try:
-            user_member = get_member_name_for_board_access(user)
-            if not user_member:
-                return False
-
-            return donor_member == user_member
-
-        except Exception as e:
-            frappe.logger().error(f"Error checking donation permission for user {user}: {str(e)}")
-            return False
-
     return False
-
-
-def get_donation_permission_query(user):
-    """Permission query for Donation doctype - limits records to those the user can access
-
-    Filters for:
-    - Admins: All records (no filter)
-    - Chapter Board Members: Donations for members in their chapters
-    - Members: Only their own donation records
-    """
-    if not user:
-        user = frappe.session.user
-
-    user_roles = frappe.get_roles(user)
-
-    # Admin roles get access to all records (org-wide)
-    if _has_admin_access(user_roles):
-        return ""  # No filter needed
-
-    conditions = []
-
-    # Chapter Board Members can see donations for members in their chapters.
-    # #1546: board access resolved strictly (Member.user only), separately
-    # from the own-record lookup below.
-    if Roles.CHAPTER_BOARD_MEMBER in user_roles:
-        board_member = get_member_name_for_board_access(user)
-        if board_member:
-            board_chapters = _get_board_chapters_for_member(board_member)
-            if board_chapters:
-                chapter_names = [frappe.db.escape(ch) for ch in board_chapters]
-                conditions.append(
-                    f"""
-                    `tabDonation`.donor IN (
-                        SELECT d.name
-                        FROM `tabDonor` d
-                        JOIN `tabChapter Member` cm ON cm.member = d.member
-                        WHERE cm.parent IN ({','.join(chapter_names)})
-                          AND cm.status = 'Active'
-                    )
-                """
-                )
-
-    # For regular members, limit to donations linked to their donor records
-    if Roles.VERENIGINGEN_MEMBER in user_roles:
-        user_member = get_member_name_for_board_access(user)
-        if user_member:
-            conditions.append(
-                f"""
-                `tabDonation`.donor IN (
-                    SELECT name FROM `tabDonor`
-                    WHERE member = {frappe.db.escape(user_member)}
-                )
-            """
-            )
-
-    if conditions:
-        return f"({' OR '.join(conditions)})"
-
-    # Users without proper roles see no records
-    return "1=0"
 
 
 def has_address_permission(doc, user=None, ptype=None):
