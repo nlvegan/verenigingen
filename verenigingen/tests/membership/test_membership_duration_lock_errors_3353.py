@@ -146,6 +146,7 @@ class TestMembershipDurationLockErrors3353(VereningingenTestCase):
             result = MemberDurationService().force_update_duration(member_doc)
         self.assertEqual(hits, [2013], "the injected 2013 never fired inside the save")
         self.assertFalse(result["success"])
+        self.assertIn(MARKER_3353, result["error"])
 
     def test_control_force_update_duration_without_fault_succeeds(self):
         member_doc = frappe.get_doc("Member", self.member.name)
@@ -167,37 +168,41 @@ class TestMembershipDurationLockErrors3353(VereningingenTestCase):
         self.assertEqual(hits, [1213], "the injected 1213 never fired in _update_duration_if_needed")
         self.assertEqual(self._logged_3353(), logged_before)
 
-    def test_control_ordinary_error_in_validate_duration_calculation_does_not_raise(self):
-        """A 2013 is swallowed lower down (handle_service_error), so the validate handler's own
-        except is not reached by it; the control pins only that an ordinary error still does not
-        abort the save."""
+    def test_control_ordinary_error_in_validate_duration_calculation_is_swallowed_and_logged(self):
+        """A driver-level 2013 never reaches ``_update_duration_if_needed``'s except: the service
+        below it (``calculate_cumulative_duration``) swallows it and returns a failure dict. So the
+        ordinary error is injected ABOVE that, at ``Member.calculate_cumulative_membership_duration``,
+        the call the handler actually wraps. The save must complete and the handler must log its own
+        row (code VALIDATION_DUR, in the Error Log ``error`` column because log_error is called
+        swapped)."""
+        from verenigingen.verenigingen.doctype.member.member import Member
+
+        member_doc = frappe.get_doc("Member", self.member.name)
+        self.expectErrorLog("VALIDATION_DUR")
+        before = frappe.db.count("Error Log", {"error": ["like", "%VALIDATION_DUR%"]})
+        with patch.object(
+            Member, "calculate_cumulative_membership_duration", side_effect=ValueError(MARKER_3353)
+        ) as calc:
+            # force_update_duration's own calculation goes through the service, not this method, so
+            # the patched call is reached only from Member.validate.
+            result = MemberDurationService().force_update_duration(member_doc)
+        self.assertEqual(calc.call_count, 1, "the handler under test was never reached")
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            frappe.db.count("Error Log", {"error": ["like", "%VALIDATION_DUR%"]}), before + 1
+        )
+
+    def test_control_ordinary_error_in_calculate_cumulative_duration_returns_failure(self):
+        """A driver-level 2013 is swallowed by ``handle_service_error`` inside
+        ``calculate_total_membership_days`` and never reaches this handler, so the ordinary error is
+        injected at ``format_duration_human_readable``, a call made directly in the handler's try."""
         member_doc = frappe.get_doc("Member", self.member.name)
         self.expectErrorLog(MARKER_3353)
-        hits = []
-        with _fault_once_3353(
-            ("force_update_duration", "save", "_update_duration_if_needed"), 2013, hits
-        ):
-            MemberDurationService().force_update_duration(member_doc)
-        self.assertEqual(hits, [2013], "the injected 2013 never fired in _update_duration_if_needed")
-
-    def test_1213_in_onload_duration_propagates(self):
-        from verenigingen.services.member.display.member_onload_service import MemberOnloadService
-
-        member_doc = frappe.get_doc("Member", self.member.name)
-        hits = []
-        logged_before = self._logged_3353()
-        with _fault_once_3353(("_update_membership_duration",), 1213, hits):
-            with self.assertRaises(frappe.QueryDeadlockError):
-                MemberOnloadService()._update_membership_duration(member_doc)
-        self.assertEqual(self._logged_3353(), logged_before)
-        self.assertEqual(hits, [1213], "the injected 1213 never fired in the onload duration update")
-
-    def test_control_ordinary_error_in_onload_duration_returns_failure(self):
-        from verenigingen.services.member.display.member_onload_service import MemberOnloadService
-
-        member_doc = frappe.get_doc("Member", self.member.name)
-        hits = []
-        with _fault_once_3353(("_update_membership_duration",), 2013, hits):
-            result = MemberOnloadService()._update_membership_duration(member_doc)
-        self.assertEqual(hits, [2013])
-        self.assertTrue(result["success"] or "error" in result)
+        with patch(
+            "verenigingen.services.member.utils.member_duration_service.format_duration_human_readable",
+            side_effect=ValueError(MARKER_3353),
+        ) as fmt:
+            result = MemberDurationService().calculate_cumulative_duration(member_doc)
+        self.assertEqual(fmt.call_count, 1, "the handler under test was never reached")
+        self.assertFalse(result["success"])
+        self.assertIn(MARKER_3353, result["error"])

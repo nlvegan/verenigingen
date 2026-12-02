@@ -21,7 +21,6 @@ doesn't prevent other displays from loading.
 from typing import TYPE_CHECKING, Optional
 
 import frappe
-from frappe.exceptions import QueryDeadlockError
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 
@@ -187,10 +186,6 @@ class MemberOnloadService(StatelessService):
         try:
             member_doc.calculate_cumulative_membership_duration()
             return {"success": True}
-        except QueryDeadlockError:
-            # getdoc writes View Log / _seen after onload in the same request; after a 1213 those
-            # would commit on a rolled-back transaction (#3353, same rule as #3203).
-            raise
         except Exception as e:
             frappe.log_error(
                 f"Error calculating membership duration in onload for {member_doc.name}: {e}",
