@@ -198,6 +198,36 @@ class TestFinancialMixin(EnhancedTestCase):
         self.assertIn("sepa_mandates", result["results"])
         self.assertIsInstance(result["results"]["errors"], list)
 
+    def test_refresh_financial_data_rebuilds_fee_change_history(self):
+        """The dues-schedule-history step rebuilds fee_change_history (#3606).
+
+        Real flow: a member with a real dues schedule. The step used to call a
+        Member method that never existed, so every call returned an AttributeError
+        in ``errors`` and the table was never rebuilt.
+        """
+        membership_type = self.create_test_membership_type(amount=15.0)
+        member, schedule = self.create_test_member_with_schedule(
+            first_name="FinMixin",
+            last_name="FeeHist",
+            membership_type_name=membership_type.name,
+            start_date=today(),
+        )
+        # Probe shortcut (direct row delete, not a real flow): schedule creation already
+        # wrote the history row, so simulate a drifted table the refresh has to rebuild.
+        frappe.db.delete("Member Fee Change History", {"parent": member.name})
+        member.reload()
+        self.assertEqual([r for r in member.fee_change_history if r.dues_schedule == schedule.name], [])
+
+        result = member.refresh_financial_data()
+
+        self.assertEqual(
+            [e for e in result["results"]["errors"] if e.startswith("Dues schedule history")], []
+        )
+        self.assertTrue(result["results"]["dues_schedule_history"])
+        member.reload()
+        rows = [r for r in member.fee_change_history if r.dues_schedule == schedule.name]
+        self.assertEqual(len(rows), 1)
+
     # ------------------------------------------------------------------
     # mark_as_paid - payment entry creation
     # ------------------------------------------------------------------
