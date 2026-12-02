@@ -76,15 +76,18 @@ def get_active_sepa_mandate(member: str, iban: str = None):
     # returns something, so answering with a
     # member's DONATION mandate hid the button that would have created the
     # membership mandate their dues collection needs.
-    manager = get_sepa_mandate_manager()
-    mandates = manager.get_active_mandates(member, iban=iban, purpose="used_for_memberships")
+    # Ambiguity is decided per member + purpose, WITHOUT the form's IBAN -- the canonical
+    # #607/#2289 rule (`get_active_sepa_mandate_choice`). The form always passes its IBAN,
+    # so filtering first would miss two mandates on different IBANs, and an unrelated IBAN
+    # would get None, which `sepa-utils.js` reads as "no mandate" and offers Create (#2405).
+    from verenigingen.services.payment.sepa_mandate_manager import get_active_sepa_mandate_choice
 
-    # Several Active same-purpose mandates are NOT "the newest one" and NOT "none":
-    # collection refuses to debit either, and a falsy answer makes `sepa-utils.js` offer
-    # "Create SEPA Mandate" (#607). Say so explicitly, with the same key as #2289's
-    # `check_sepa_mandate_status` (#2405).
-    if len(mandates) > 1:
-        return {"mandate_ambiguous": True, "mandates": [m.name for m in mandates]}
+    manager = get_sepa_mandate_manager()
+    if get_active_sepa_mandate_choice(member, "used_for_memberships").is_ambiguous:
+        candidates = manager.get_active_mandates(member, purpose="used_for_memberships")
+        return {"mandate_ambiguous": True, "mandates": [m.name for m in candidates]}
+
+    mandates = manager.get_active_mandates(member, iban=iban, purpose="used_for_memberships")
 
     # Return the single mandate or None (legacy API returned single mandate)
     if mandates:

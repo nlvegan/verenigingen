@@ -17,6 +17,8 @@ from verenigingen.api.member.sepa_api import get_active_sepa_mandate
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 SHARED_IBAN = "NL91ABNA0417164300"
+OTHER_IBAN = "NL39RABO0300065264"
+UNRELATED_IBAN = "NL02ABNA0123456789"
 
 
 class TestMemberFormMandateIndicatorAmbiguous(EnhancedTestCase):
@@ -24,10 +26,10 @@ class TestMemberFormMandateIndicatorAmbiguous(EnhancedTestCase):
         super().setUp()
         self.member = self.create_test_member(first_name="Ambig", last_name="Indicator", status="Active")
 
-    def _mandate(self, status="Active"):
+    def _mandate(self, status="Active", iban=SHARED_IBAN):
         return self.create_test_sepa_mandate(
             member=self.member.name,
-            iban=SHARED_IBAN,
+            iban=iban,
             status=status,
             used_for_memberships=1,
             used_for_donations=0,
@@ -49,8 +51,8 @@ class TestMemberFormMandateIndicatorAmbiguous(EnhancedTestCase):
         )
         return first, second
 
-    def _call(self, **kwargs):
-        result = get_active_sepa_mandate(self.member.name, iban=SHARED_IBAN, **kwargs)
+    def _call(self, iban=SHARED_IBAN):
+        result = get_active_sepa_mandate(self.member.name, iban=iban)
         return result.to_dict().get("data", result) if hasattr(result, "to_dict") else result
 
     def test_two_active_mandates_are_marked_ambiguous_not_returned_as_newest(self):
@@ -76,3 +78,40 @@ class TestMemberFormMandateIndicatorAmbiguous(EnhancedTestCase):
 
     def test_no_mandate_keeps_the_unchanged_none(self):
         self.assertIsNone(self._call())
+
+    def _two_active_on_different_ibans(self, second_is_active=1):
+        first = self._mandate(iban=SHARED_IBAN)
+        second = self._mandate(status="Draft", iban=OTHER_IBAN)
+        # Probe shortcut: db.set_value stands in for the legacy/race write.
+        frappe.db.set_value(
+            "SEPA Mandate",
+            second.name,
+            {"status": "Active", "is_active": second_is_active},
+            update_modified=False,
+        )
+        return first, second
+
+    def test_ambiguity_is_decided_without_the_form_iban(self):
+        """The form always passes its IBAN; an IBAN-filtered ambiguity check misses
+        two mandates on different IBANs, and an unrelated IBAN gets None, which the
+        form reads as "no mandate" and offers Create (#607)."""
+        first, second = self._two_active_on_different_ibans()
+
+        for iban in (SHARED_IBAN, OTHER_IBAN, UNRELATED_IBAN, None):
+            data = self._call(iban=iban)
+            self.assertTrue(data and data.get("mandate_ambiguous"), f"iban={iban!r}: {data}")
+            self.assertEqual(sorted(data["mandates"]), sorted([first.name, second.name]))
+
+    def test_a_second_active_status_row_with_is_active_0_is_not_ambiguous(self):
+        """Pins the canonical #2289 rule (get_active_sepa_mandate_choice filters is_active=1)."""
+        first, _second = self._two_active_on_different_ibans(second_is_active=0)
+
+        data = self._call(iban=SHARED_IBAN)
+
+        self.assertNotIn("mandate_ambiguous", data)
+        self.assertEqual(data["name"], first.name)
+
+    def test_single_mandate_with_an_unrelated_form_iban_is_still_none(self):
+        self._mandate()
+
+        self.assertIsNone(self._call(iban=UNRELATED_IBAN))

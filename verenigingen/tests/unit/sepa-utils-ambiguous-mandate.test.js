@@ -11,7 +11,8 @@ function runCheck(serverMessage, frmOverrides = {}) {
 	global.unwrapOperationResult = (msg) => msg;
 	global.frappe = {
 		call: jest.fn((opts) => opts.callback({ message: serverMessage })),
-		set_route: jest.fn()
+		set_route: jest.fn(),
+		utils: { escape_html: (t) => String(t).replace(/</g, '&lt;').replace(/>/g, '&gt;') }
 	};
 	// eslint-disable-next-line no-eval
 	(0, eval)(source);
@@ -53,5 +54,17 @@ describe('check_sepa_mandate_status', () => {
 
 		expect(indicators(frm)).toEqual(['No SEPA Mandate']);
 		expect(labels(frm)).toEqual(['Create SEPA Mandate']);
+	});
+
+	it('escapes mandate names in ambiguous button labels', () => {
+		const frm = runCheck({ mandate_ambiguous: true, mandates: ['<img onerror=x>'] });
+
+		expect(labels(frm)).toEqual(['View SEPA Mandate &lt;img onerror=x&gt;']);
+	});
+
+	it('escapes the mandate id in the single mandate indicator', () => {
+		const frm = runCheck({ name: 'SM-1', mandate_id: '<img onerror=x>', status: 'Active' });
+
+		expect(indicators(frm)).toEqual(['SEPA Mandate: &lt;img onerror=x&gt;']);
 	});
 });
