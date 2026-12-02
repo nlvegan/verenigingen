@@ -47,8 +47,15 @@ from verenigingen.verenigingen_payments.utils.webhook_ack import message_log_len
 
 
 def _paid_amount_from_payload(order_object: dict):
-    """The amount (EUR) the Pay.nl exchange reports, or None when absent or not a number."""
-    value = (order_object.get("amount") or {}).get("value")
+    """The amount (EUR) the Pay.nl exchange reports, or None when absent, not a number or not EUR.
+
+    A figure in another currency, or with no currency stated, is not comparable with the EUR
+    installment, so it is reported as None, which the finalizer refuses (#3607, as Mollie's #3355).
+    """
+    amount = order_object.get("amount") or {}
+    if amount.get("currency") != "EUR":
+        return None
+    value = amount.get("value")
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
     try:

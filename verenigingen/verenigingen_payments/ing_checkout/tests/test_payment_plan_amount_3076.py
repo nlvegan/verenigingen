@@ -49,8 +49,10 @@ class TestIdealPaymentPlanAmount3076(_Fake3023Mixin, VereningingenTestCase):
         self.assertTrue(result["success"], result)
         return result["transaction_id"]
 
-    def _paid_webhook(self, order_id, cents):
-        amount = {} if cents is None else {"amount": {"value": cents, "currency": "EUR"}}
+    def _paid_webhook(self, order_id, cents, currency="EUR"):
+        amount = {} if cents is None else {"amount": {"value": cents, "currency": currency}}
+        if currency is None and cents is not None:
+            amount = {"amount": {"value": cents}}
         payload = {
             "id": order_id,
             "object": {
@@ -116,6 +118,27 @@ class TestIdealPaymentPlanAmount3076(_Fake3023Mixin, VereningingenTestCase):
         before = self._mismatch_rows()
 
         self._paid_webhook("EX-3076-none", None)
+
+        self.assertEqual(self._installment_status(), "Pending")
+        self.assertEqual(self._mismatch_rows(), before + 1)
+
+    def test_matching_figure_in_another_currency_is_flagged_not_booked(self):
+        """#3607: 2500 USD cents is not 25.00 EUR, even when the figure equals the row's cents."""
+        self.expectErrorLog(MISMATCH_TITLE)
+        before = self._mismatch_rows()
+
+        self.assertTrue(self._paid_webhook("EX-3607-usd", self.row_cents, currency="USD"))
+
+        self.assertEqual(self._intent_status(), "Pending")
+        self.assertEqual(self._installment_status(), "Pending")
+        self.assertEqual(self._mismatch_rows(), before + 1)
+
+    def test_matching_figure_without_a_currency_is_flagged_not_booked(self):
+        """#3607: fail closed when the exchange omits the currency."""
+        self.expectErrorLog(MISMATCH_TITLE)
+        before = self._mismatch_rows()
+
+        self._paid_webhook("EX-3607-nocur", self.row_cents, currency=None)
 
         self.assertEqual(self._installment_status(), "Pending")
         self.assertEqual(self._mismatch_rows(), before + 1)
