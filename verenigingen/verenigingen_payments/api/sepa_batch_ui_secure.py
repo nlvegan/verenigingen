@@ -51,7 +51,7 @@ from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAI
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
+@critical_api(operation_type=OperationType.FINANCIAL)
 def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | None = None, limit=100):
     """
     Securely load unpaid invoices for batch processing
@@ -943,7 +943,9 @@ def validate_batch_invoices_secure(invoice_list: str | list):
     return result
 
 
-# API endpoint to get SEPA validation constraints with security
+# API endpoint to get SEPA validation constraints with security.
+# Deliberately below its twin `get_sepa_validation_constraints` (HIGH, #1244): this only returns static
+# validation constants (no member or financial data), so it needs neither an audit trail nor CSRF.
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.UTILITY)
 def get_sepa_validation_constraints_secure():
