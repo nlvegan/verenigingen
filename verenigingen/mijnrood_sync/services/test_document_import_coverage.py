@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, now_datetime
+from frappe.utils import add_days, get_system_timezone, now_datetime
 from freezegun import freeze_time
 
 from verenigingen.mijnrood_sync.services import document_reclassify_service as recl_mod
@@ -668,8 +668,27 @@ class TestLogErrorOncePerDayHelper3431(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         self.expectErrorLog(self.MARK)
+        self._pin_site_timezone_3431()
         self._purge_helper_logs_3431()
         self.addCleanup(self._purge_helper_logs_3431)
+
+    def _pin_site_timezone_3431(self, zone="Asia/Kolkata"):
+        """Pin the site timezone the day-boundary tests are written for, whatever the site is set to.
+
+        Same lever as ``site_timezone_diverging_from_process`` in tests/test_site_timezone_today.py:
+        ``frappe.local.system_settings`` is consulted first by ``get_system_settings``. Restored in cleanup.
+        """
+        original = getattr(frappe.local, "system_settings", None)
+
+        def restore():
+            frappe.local.system_settings = original
+
+        self.addCleanup(restore)
+        settings = frappe.get_doc("System Settings")
+        settings.time_zone = zone
+        frappe.local.system_settings = settings
+        if get_system_timezone() != zone:
+            raise RuntimeError(f"site timezone pin did not take: {get_system_timezone()}")
 
     def _purge_helper_logs_3431(self):
         frappe.db.delete("Error Log", {"method": ["like", f"%{self.MARK}%"]})
