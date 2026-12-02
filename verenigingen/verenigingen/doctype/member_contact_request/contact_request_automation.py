@@ -12,6 +12,7 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def process_contact_request_automation():
@@ -30,6 +31,9 @@ def process_contact_request_automation():
 
         frappe.logger().info("Contact request automation completed successfully")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error in contact request automation: {str(e)}", "Contact Request Automation")
 
@@ -89,6 +93,9 @@ def send_follow_up_reminders():
 
                 frappe.logger().info(f"Sent follow-up reminder for contact request {request.name}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error sending follow-up reminder for {request.name}: {str(e)}", "Follow-up Reminder Error"
@@ -271,6 +278,9 @@ def auto_close_resolved_requests():
 
             frappe.logger().info(f"Auto-closed contact request {request.name}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error auto-closing contact request {request.name}: {str(e)}", "Auto-close Error"
