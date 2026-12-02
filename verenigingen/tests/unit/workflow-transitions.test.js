@@ -329,7 +329,8 @@ describe('Workflow Transitions', () => {
 			const member = {
 				active_membership: true,
 				membership_type: 'Annual',
-				membership_end_date: '2025-12-31',
+				// Relative to today: a hardcoded date expires and flips the refund negative
+				membership_end_date: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString().split('T')[0],
 				membership_fee: 600, // Higher fee to ensure refund > 300
 				teams: [
 					{ name: 'Communications', role: 'Member' },

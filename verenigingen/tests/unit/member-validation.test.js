@@ -290,23 +290,27 @@ describe('Member Form Validations', () => {
 
 		it('should calculate age correctly', () => {
 			// Mock current date
-			jest.spyOn(Date, 'now').mockImplementation(() => new Date('2025-01-05').getTime());
+			// calculateAge reads `new Date()`, which Date.now spying does not affect
+			jest.useFakeTimers();
+			jest.setSystemTime(new Date('2025-01-05T12:00:00Z'));
 
 			expect(calculateAge('2000-01-01')).toBe(25);
-			expect(calculateAge('2008-01-06')).toBe(17); // Not 18 yet
+			expect(calculateAge('2007-01-06')).toBe(17); // Not 18 yet
 			expect(calculateAge('2007-01-05')).toBe(18); // Birthday today
 
-			Date.now.mockRestore();
+			jest.useRealTimers();
 		});
 
 		it('should validate minimum age requirement', () => {
-			jest.spyOn(Date, 'now').mockImplementation(() => new Date('2025-01-05').getTime());
+			// calculateAge reads `new Date()`, which Date.now spying does not affect
+			jest.useFakeTimers();
+			jest.setSystemTime(new Date('2025-01-05T12:00:00Z'));
 
 			expect(validateAge('2000-01-01', 18)).toBe(true);
 			expect(validateAge('2010-01-01', 18)).toBe(false);
 			expect(validateAge('2007-01-05', 18)).toBe(true); // Exactly 18
 
-			Date.now.mockRestore();
+			jest.useRealTimers();
 		});
 	});
 });
