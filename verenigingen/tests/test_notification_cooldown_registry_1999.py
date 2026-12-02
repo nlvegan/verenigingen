@@ -20,7 +20,7 @@ from frappe.utils import cint
 from verenigingen.hooks.lifecycle import after_install
 from verenigingen.notification_registry import NOTIFICATION_KEYS
 from verenigingen.services.communication.email_service import EmailService
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 from verenigingen.tests.utils.v15_cooldowns import ruled_v15_cooldowns
 from verenigingen.verenigingen.doctype.verenigingen_email_configuration.verenigingen_email_configuration import (
     add_notification_types,
@@ -68,7 +68,7 @@ def _run_install_seed_for_cooldowns():
 
 class TestSeededCooldowns(FrappeTestCase):
     def test_each_ruled_key_is_seeded_with_its_cooldown(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _empty_notification_config_for_cooldowns()
             _run_install_seed_for_cooldowns()
             rows = _cooldown_rows_by_key()
@@ -78,7 +78,7 @@ class TestSeededCooldowns(FrappeTestCase):
     def test_every_key_outside_the_rulings_keeps_the_default_of_60(self):
         # #2012 moved the keys the v15 patches hard-code (see test_notification_cooldown_v15_parity_2012),
         # so "every other key is 60" now excludes them. The control below keeps the 60 set non-empty.
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _empty_notification_config_for_cooldowns()
             _run_install_seed_for_cooldowns()
             rows = _cooldown_rows_by_key()
@@ -91,7 +91,7 @@ class TestSeededCooldowns(FrappeTestCase):
                 self.assertEqual(cint(rows[key].cooldown_minutes), 60, key)
 
     def test_seeding_does_not_touch_a_row_an_admin_already_set(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _empty_notification_config_for_cooldowns()
             config = frappe.get_single(DOCTYPE)
             config.append(
@@ -116,13 +116,13 @@ class TestSyncRegistryUsesTheRegistryCooldown(FrappeTestCase):
         return add_notification_types(json.dumps([entry]))
 
     def test_sync_registry_row_takes_the_registry_cooldown(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _empty_notification_config_for_cooldowns()
             self.assertEqual(self._sync()["added"], 1)
             self.assertEqual(cint(_cooldown_rows_by_key()["payment_failure_first"].cooldown_minutes), 1440)
 
     def test_sync_registry_keeps_zero_and_an_explicit_value(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _empty_notification_config_for_cooldowns()
             self._sync(notification_key="subscription_cancelled")
             self.assertEqual(cint(_cooldown_rows_by_key()["subscription_cancelled"].cooldown_minutes), 0)
@@ -136,7 +136,7 @@ class TestZeroMeansNoCooldown(FrappeTestCase):
     def test_a_zero_cooldown_key_can_be_resent_at_once_and_a_1440_key_cannot(self):
         service = EmailService()._get_config_service()
         recipient = f"cooldown-{uuid.uuid4().hex[:8]}@example.com"
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _empty_notification_config_for_cooldowns()
             _run_install_seed_for_cooldowns()
             for key in ("payment_failure_final", "payment_failure_first"):

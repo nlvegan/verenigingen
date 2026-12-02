@@ -17,7 +17,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 from verenigingen.utils.operation_result import OperationResult
 import unittest
 
@@ -31,7 +31,7 @@ class TestEmailConfigurationValidation(FrappeTestCase):
 
     def test_validates_unique_notification_keys(self):
         """Test validation fails for duplicate notification keys."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             # Add two notification types with same key
@@ -56,7 +56,7 @@ class TestEmailConfigurationValidation(FrappeTestCase):
 
     def test_validates_email_format_in_admin_emails(self):
         """Test validation fails for invalid email in admin_notification_emails."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.admin_notification_emails = "valid@test.com, invalid-email, another@test.com"
 
@@ -67,7 +67,7 @@ class TestEmailConfigurationValidation(FrappeTestCase):
 
     def test_validates_email_format_in_financial_emails(self):
         """Test validation fails for invalid email in financial_admin_emails."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.financial_admin_emails = "not-an-email"
 
@@ -78,7 +78,7 @@ class TestEmailConfigurationValidation(FrappeTestCase):
 
     def test_warns_about_pause_without_resume_time(self):
         """Test warns when paused without pause_until set."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.email_mode = "Paused"
             config.pause_until = None
@@ -96,7 +96,7 @@ class TestEmailConfigurationIsEmailEnabled(FrappeTestCase):
 
     def test_returns_false_when_master_disabled(self):
         """Test returns False when master_email_enabled is off."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 0
             config.email_mode = "Active"
@@ -105,7 +105,7 @@ class TestEmailConfigurationIsEmailEnabled(FrappeTestCase):
 
     def test_returns_true_when_active(self):
         """Test returns True when enabled and active."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Active"
@@ -114,7 +114,7 @@ class TestEmailConfigurationIsEmailEnabled(FrappeTestCase):
 
     def test_returns_false_when_paused_indefinitely(self):
         """Test returns False when paused with no resume time."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Paused"
@@ -124,7 +124,7 @@ class TestEmailConfigurationIsEmailEnabled(FrappeTestCase):
 
     def test_returns_false_when_paused_until_future(self):
         """Test returns False when paused until future time."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Paused"
@@ -134,7 +134,7 @@ class TestEmailConfigurationIsEmailEnabled(FrappeTestCase):
 
     def test_auto_resumes_when_pause_expires(self):
         """Test auto-resumes to Active when pause_until is past."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Paused"
@@ -153,14 +153,14 @@ class TestEmailConfigurationGetNotificationConfig(FrappeTestCase):
 
     def test_returns_empty_dict_for_unknown_key(self):
         """Test returns empty dict for unknown notification key."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             result = config.get_notification_config("nonexistent_key")
             self.assertEqual(result, {})
 
     def test_returns_full_config_for_known_key(self):
         """Test returns full configuration for known notification key."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             # Add a test notification type
@@ -195,7 +195,7 @@ class TestEmailConfigurationIsNotificationEnabled(FrappeTestCase):
 
     def test_returns_false_for_disabled_notification(self):
         """Test returns False for disabled notification type."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             config.notification_types = []
@@ -210,7 +210,7 @@ class TestEmailConfigurationIsNotificationEnabled(FrappeTestCase):
 
     def test_returns_true_for_enabled_notification(self):
         """Test returns True for enabled notification type."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             config.notification_types = []
@@ -225,7 +225,7 @@ class TestEmailConfigurationIsNotificationEnabled(FrappeTestCase):
 
     def test_returns_false_for_unknown_key(self):
         """Test returns False for unknown notification key."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             self.assertFalse(config.is_notification_enabled("unknown_key"))
 
@@ -235,7 +235,7 @@ class TestEmailConfigurationGetRecipientsForCategory(FrappeTestCase):
 
     def test_returns_system_emails_for_system_category(self):
         """Test returns system_alert_emails for System category."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.system_alert_emails = "system@test.com, alerts@test.com"
 
@@ -244,7 +244,7 @@ class TestEmailConfigurationGetRecipientsForCategory(FrappeTestCase):
 
     def test_returns_admin_emails_for_admin_category(self):
         """Test returns admin_notification_emails for Admin category."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.admin_notification_emails = "admin@test.com"
             config.system_alert_emails = None
@@ -254,7 +254,7 @@ class TestEmailConfigurationGetRecipientsForCategory(FrappeTestCase):
 
     def test_returns_financial_emails_for_payment_category(self):
         """Test returns financial_admin_emails for Payment category."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.financial_admin_emails = "finance@test.com"
 
@@ -263,7 +263,7 @@ class TestEmailConfigurationGetRecipientsForCategory(FrappeTestCase):
 
     def test_falls_back_to_role_based_lookup(self):
         """Test falls back to role-based lookup when no category emails."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.admin_notification_emails = None
             config.fallback_admin_role = "System Manager"
@@ -278,7 +278,7 @@ class TestEmailConfigurationHelperMethods(FrappeTestCase):
 
     def test_parse_email_list_handles_empty(self):
         """Test _parse_email_list handles empty input."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             self.assertEqual(config._parse_email_list(""), [])
@@ -286,7 +286,7 @@ class TestEmailConfigurationHelperMethods(FrappeTestCase):
 
     def test_parse_email_list_splits_and_strips(self):
         """Test _parse_email_list properly splits and strips."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             result = config._parse_email_list("  a@test.com , b@test.com  , c@test.com  ")
@@ -294,7 +294,7 @@ class TestEmailConfigurationHelperMethods(FrappeTestCase):
 
     def test_get_users_with_role_returns_emails(self):
         """Test _get_users_with_role returns user emails."""
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
 
             # This depends on actual database state, so we mock it

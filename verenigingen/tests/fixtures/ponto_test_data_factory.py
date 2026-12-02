@@ -564,12 +564,12 @@ class PontoTestDataFactory:
         """
         Create or update Ponto Settings for testing.
 
-        WARNING: This modifies a singleton DocType. Always use with SingletonBackup
+        WARNING: This modifies a singleton DocType. Always use with CommittingSingletonBackup
         to prevent test data from leaking into the database:
 
-            from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+            from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 
-            with singleton_backup("Ponto Settings"):
+            with committing_singleton_backup("Ponto Settings"):
                 PontoTestDataFactory.create_ponto_settings(...)
                 # ... your test code ...
             # Settings automatically restored

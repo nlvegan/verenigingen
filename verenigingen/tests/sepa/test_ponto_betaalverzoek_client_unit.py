@@ -20,7 +20,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.tests.fixtures.ponto_test_data_factory import TestIBAN
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 
 
 def _payment_request_api_data(
@@ -62,7 +62,7 @@ class TestBetaalverzoekClientUnit(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls._singleton_backup = SingletonBackup("Ponto Settings")
+        cls._singleton_backup = CommittingSingletonBackup("Ponto Settings")
         cls._singleton_backup.backup()
         cls._setup_settings()
 

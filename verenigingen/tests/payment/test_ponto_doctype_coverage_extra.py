@@ -43,9 +43,9 @@ class TestPontoSettingsExtra(EnhancedTestCase):
         state (under singleton backup so it is restored) so the unset-secret
         branch is exercised deterministically on a fresh / polluted site alike.
         """
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             # validate_credentials_configured requires a sandbox client id when
@@ -302,9 +302,9 @@ class TestPontoPaymentRequestExtra(EnhancedTestCase):
         run inside frappe.flags.in_test so the test-credential guard is skipped,
         and restore the original mappings afterwards.
         """
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id-for-test"
@@ -381,9 +381,9 @@ class TestPontoPaymentRequestExtra(EnhancedTestCase):
         TestPontoSettingsExtra.test_get_active_client_secret_sandbox_empty)
         instead of depending on whatever a sibling test left behind.
         """
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
-        ctx = singleton_backup("Ponto Settings")
+        ctx = singleton_snapshot("Ponto Settings")
         ctx.__enter__()
         settings = frappe.get_single("Ponto Settings")
         settings.sandbox_mode = 1

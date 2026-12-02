@@ -23,7 +23,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.tests.fixtures.ponto_test_data_factory import PontoTestDataFactory
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.verenigingen_payments.ponto.exceptions import PontoAuthenticationError
 from verenigingen.verenigingen_payments.ponto.utils.token_manager import (
     PontoTokenManager,
@@ -48,7 +48,7 @@ class TestPontoTokenManagerUnit(FrappeTestCase):
         super().setUpClass()
         # Token manager __init__ reads Ponto Settings (use_ibanity_mtls). Back up
         # and force the non-mTLS MyPonto path so client_credentials flow is used.
-        cls._singleton_backup = SingletonBackup("Ponto Settings")
+        cls._singleton_backup = CommittingSingletonBackup("Ponto Settings")
         cls._singleton_backup.backup()
         settings = frappe.get_single("Ponto Settings")
         settings.sandbox_mode = 1

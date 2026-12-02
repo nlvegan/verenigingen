@@ -28,7 +28,7 @@ from frappe.utils import flt, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.payment.test_ponto_payment_entry_creation import _ensure_ponto_clearing_account
 from verenigingen.tests.payment.test_ponto_payment_request_paid_after_pe import (
     PAY_CLIENT_PATH,
@@ -677,7 +677,7 @@ class TestSubmittedPontoPaymentRequest(_PontoUsers, _PontoPaymentRequestFixtures
             frappe.db.exists("User", {"email": administrator_email, "name": ["!=", "Administrator"]}),
             "control: no other user shares Administrator's address",
         )
-        backup = SingletonBackup("Verenigingen Email Configuration")
+        backup = CommittingSingletonBackup("Verenigingen Email Configuration")
         backup.backup()
         self.addCleanup(backup.restore)
         config = frappe.get_single("Verenigingen Email Configuration")
@@ -716,7 +716,7 @@ class TestSubmittedPontoPaymentRequest(_PontoUsers, _PontoPaymentRequestFixtures
         is skipped. That must not be silent."""
         req = self._cancelled_request("Unseeded")
         self.expectErrorLog(ALERT_TITLE, self.UNDELIVERED_TITLE)
-        backup = SingletonBackup("Verenigingen Email Configuration")
+        backup = CommittingSingletonBackup("Verenigingen Email Configuration")
         backup.backup()
         self.addCleanup(backup.restore)
         config = frappe.get_single("Verenigingen Email Configuration")
@@ -740,7 +740,7 @@ class TestSubmittedPontoPaymentRequest(_PontoUsers, _PontoPaymentRequestFixtures
         """Fixed recipients that are only the Administrator user leave nobody once it is excluded."""
         req = self._cancelled_request("NoOne")
         self.expectErrorLog(ALERT_TITLE, self.UNDELIVERED_TITLE)
-        backup = SingletonBackup("Verenigingen Email Configuration")
+        backup = CommittingSingletonBackup("Verenigingen Email Configuration")
         backup.backup()
         self.addCleanup(backup.restore)
         config = frappe.get_single("Verenigingen Email Configuration")
@@ -1141,7 +1141,7 @@ class TestSubmittedPontoPaymentLink(_PontoUsers, EnhancedTestCase):
         member, invoice = self._member_and_invoice()
         link = self._make_submitted_link(member)  # no sales_invoice: the matcher links it
         link.update_status_from_webhook("Executed")
-        self._wsgi_backup = SingletonBackup("Verenigingen Payments Settings")
+        self._wsgi_backup = CommittingSingletonBackup("Verenigingen Payments Settings")
         self._wsgi_backup.backup()
         self.addCleanup(self._cleanup_committed_webhook_state)
         self.addCleanup(frappe.set_user, "Administrator")
@@ -1258,7 +1258,7 @@ class TestSubmittedPontoPaymentLink(_PontoUsers, EnhancedTestCase):
 
     def _create_committed_webhook_state(self):
         """Commit what a SEPARATE process must see: the settings that let an unsigned webhook in, and the rows."""
-        self._wsgi_backup = SingletonBackup("Ponto Settings", "Verenigingen Payments Settings")
+        self._wsgi_backup = CommittingSingletonBackup("Ponto Settings", "Verenigingen Payments Settings")
         self._wsgi_backup.backup()
         self.addCleanup(self._cleanup_committed_webhook_state)
         frappe.db.set_single_value("Ponto Settings", {"enable_webhooks": 1, "require_webhook_signature": 0})

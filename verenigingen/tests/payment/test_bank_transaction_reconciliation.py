@@ -1414,13 +1414,13 @@ class TestMatchMollieSettlementEarlyReturns(BTRBase):
         # with no bank account configured, get_bank_account_gl throws
         # ValidationError and match_mollie_settlement returns None.
         bt = self._make_bank_transaction(deposit=100.0, description="mollie settlement payout", date=today())
-        with provisioned_mollie_settings(mollie_bank_account=""):
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=""):
             self.assertIsNone(self.mgr.match_mollie_settlement(self._txn_dict(bt)))
 
     def test_returns_none_for_non_mollie_keyword_when_account_set(self):
         # A configured account that DOES match the transaction, but a description
         # without any mollie keyword -> still None, via the keyword branch.
-        with provisioned_mollie_settings() as accounts:
+        with provisioned_mollie_settings(commits=False) as accounts:
             bt = self._make_bank_transaction(
                 deposit=100.0,
                 description="ordinary deposit no keyword",
@@ -1442,7 +1442,7 @@ class TestMatchMollieSettlementEarlyReturns(BTRBase):
         bt = self._make_bank_transaction(deposit=100.0, description="mollie settlement", date=today())
         txn = self._txn_dict(bt)
         txn["bank_account"] = "SOME-OTHER-BANK-ACCOUNT"
-        with provisioned_mollie_settings() as accounts:
+        with provisioned_mollie_settings(commits=False) as accounts:
             self.assertNotEqual(
                 txn["bank_account"],
                 accounts["bank_account_doc"],

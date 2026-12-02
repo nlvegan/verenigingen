@@ -55,7 +55,7 @@ class TestValidateConfiguration(EnhancedTestCase):
     def test_a_provisioned_configuration_is_accepted(self):
         """A control: this passes against develop too. It pins that the guard does
         not close on the configuration it exists to permit."""
-        with provisioned_mollie_settings():
+        with provisioned_mollie_settings(commits=False):
             out = SettlementBankTransactionProcessor._validate_configuration(None)
         self.assertEqual(out["status"], "valid", f"expected a provisioned config to pass: {out}")
         self.assertTrue(out["bank_account"], "the Bank Account record the fixture creates must resolve")
@@ -85,7 +85,7 @@ class TestValidateConfiguration(EnhancedTestCase):
         # exactly what an earlier version of this test did.
         ensure_bank_account_record(frappe.db.get_value("Account", foreign, "company"), foreign)
 
-        with provisioned_mollie_settings(mollie_bank_account=foreign):
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=foreign):
             out = SettlementBankTransactionProcessor._validate_configuration(None)
         self.assertEqual(out["status"], "error", "a foreign-company account must stop processing")
         self.assertIn(
@@ -111,7 +111,7 @@ class TestValidateConfiguration(EnhancedTestCase):
         # shared account has one.
         ensure_bank_account_record(accounts["company"], shared)
 
-        with provisioned_mollie_settings(mollie_bank_account=shared):
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=shared):
             out = SettlementBankTransactionProcessor._validate_configuration(None)
         self.assertEqual(
             out["status"], "valid", f"one account as both sides is supported: {out.get('error')}"
@@ -121,7 +121,7 @@ class TestValidateConfiguration(EnhancedTestCase):
         """The pre-existing per-account validation still bites, and says which
         account. Without this the test above is equally consistent with "the guard
         fires" and "any override at all produces an error"."""
-        with provisioned_mollie_settings(mollie_clearing_account=""):
+        with provisioned_mollie_settings(commits=False, mollie_clearing_account=""):
             out = SettlementBankTransactionProcessor._validate_configuration(None)
         self.assertEqual(out["status"], "error")
         self.assertIn("clearing", out["error"].lower())

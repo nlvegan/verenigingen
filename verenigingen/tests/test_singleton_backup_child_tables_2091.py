@@ -1,7 +1,7 @@
 """``singleton_backup`` must put a Single's CHILD TABLES back too (#2091).
 
 ``SingletonBackup`` skipped every ``Table`` field, so a test that replaced
-``Verenigingen Email Configuration.notification_types`` inside ``singleton_backup(...)`` left the
+``Verenigingen Email Configuration.notification_types`` inside ``committing_singleton_backup(...)`` left the
 replacement in place, and ``restore()`` ends in ``frappe.db.commit()``, which made it permanent for
 every later module in the CI shard. Measured on test_site_2: running
 ``test_unregistered_notification_description`` then ``test_approval_without_invoice`` in one process
@@ -20,7 +20,10 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup, singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import (
+    CommittingSingletonBackup,
+    committing_singleton_backup,
+)
 
 DT = "Verenigingen Email Configuration"
 CHILD = "Email Notification Type"
@@ -54,7 +57,7 @@ class TestSingletonBackupRestoresChildTables(FrappeTestCase):
         return keep
 
     def test_replaced_rows_come_back_although_restore_commits(self):
-        with singleton_backup(DT):
+        with committing_singleton_backup(DT):
             keep = self._strip_and_disable()
             self.assertEqual(len(_rows()), 2, "control: the strip really reached the database")
         self.assertEqual(_rows(), self._snapshot)
@@ -65,9 +68,9 @@ class TestSingletonBackupRestoresChildTables(FrappeTestCase):
     def test_restore_also_removes_rows_added_to_an_empty_table(self):
         # The OUTER backup, taken before the delete, is what puts the site back: this test's own
         # `restore()` commits an EMPTY table, which the uncommitted cleanup could not undo (#2158 S1).
-        with singleton_backup(DT):
+        with committing_singleton_backup(DT):
             frappe.db.delete(CHILD, FILTERS)
-            backup = SingletonBackup(DT)
+            backup = CommittingSingletonBackup(DT)
             backup.backup()
             config = frappe.get_single(DT)
             config.append(
@@ -81,7 +84,7 @@ class TestSingletonBackupRestoresChildTables(FrappeTestCase):
         """N1: the captured row's NAME is taken by a row the parentfield filter does not match, so a
         filter-only delete leaves it and the re-insert raises IntegrityError mid-restore."""
         moved = self._snapshot[0].name
-        backup = SingletonBackup(DT)
+        backup = CommittingSingletonBackup(DT)
         backup.backup()
         frappe.db.set_value(CHILD, moved, "parentfield", "moved_2091", update_modified=False)
         backup.restore()
@@ -95,7 +98,7 @@ class TestSingletonBackupRestoresChildTables(FrappeTestCase):
 
         class _Case(EnhancedTestCase):
             def test_body(inner):
-                with singleton_backup(DT):
+                with committing_singleton_backup(DT):
                     self._strip_and_disable()
 
         result = unittest.TestResult()
@@ -157,7 +160,7 @@ class TestSingletonBackupSingleWithSeveralTables(FrappeTestCase):
         ).db_insert()
 
     def test_changes_to_two_tables_both_come_back_whole(self):
-        with singleton_backup(SETTINGS):
+        with committing_singleton_backup(SETTINGS):
             self._change_two_tables()
             self.assertEqual(len(_settings_rows("board_document_categories")), 1, "control: table one changed")
             self.assertEqual(len(_settings_rows("application_payment_methods")), 1, "control: table two changed")
@@ -171,7 +174,7 @@ class TestSingletonBackupSingleWithSeveralTables(FrappeTestCase):
         matters only for a Single with no scalar field, where that write is skipped; this class does
         not pin that case."""
         names = [r.name for r in self._snapshot["board_document_categories"]]
-        with singleton_backup(SETTINGS):
+        with committing_singleton_backup(SETTINGS):
             self._change_two_tables()
             cached = frappe.get_cached_doc(SETTINGS)
             self.assertEqual(len(cached.board_document_categories), 1, "control: the cache holds the change")
@@ -205,7 +208,7 @@ class TestSingletonBackupTwoTablesOfOneChildDoctype(FrappeTestCase):
         # The site's own rows cannot be relied on: a fresh install (CI) has an EMPTY
         # settings_dropdown. So this class backs up whatever is there, seeds two rows in each
         # table itself, and the outer backup's restore (which commits) puts the site back as found.
-        outer = SingletonBackup(NAVBAR)
+        outer = CommittingSingletonBackup(NAVBAR)
         outer.backup()
         self.addCleanup(outer.restore)
         for fieldname in NAVBAR_FIELDS:
@@ -228,7 +231,7 @@ class TestSingletonBackupTwoTablesOfOneChildDoctype(FrappeTestCase):
             self.assertGreaterEqual(len(self._snapshot[fieldname]), 2, f"precondition: {fieldname} has rows")
 
     def test_both_tables_of_a_shared_child_doctype_come_back_whole(self):
-        with singleton_backup(NAVBAR):
+        with committing_singleton_backup(NAVBAR):
             for fieldname in NAVBAR_FIELDS:
                 first = self._snapshot[fieldname][0]
                 frappe.db.delete("Navbar Item", {"name": first.name})
@@ -246,7 +249,7 @@ class TestSingletonBackupCapturesPasswordsEvenIfAChildCaptureFails(FrappeTestCas
         # Written uncommitted; this class' rollback removes it. `backup()` is never followed by `restore()`.
         set_encrypted_password("Ponto Settings", "Ponto Settings", "probe-2091", fieldname="sandbox_client_secret")
 
-        class _BrokenChildCapture(SingletonBackup):
+        class _BrokenChildCapture(CommittingSingletonBackup):
             @staticmethod
             def _child_rows(doctype_name, fieldname, child_doctype):
                 raise RuntimeError("child capture failed")

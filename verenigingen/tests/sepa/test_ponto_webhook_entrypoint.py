@@ -35,7 +35,7 @@ from verenigingen.tests.fixtures.ponto_test_data_factory import (
     PontoEventType,
     PontoTestDataFactory,
 )
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 
 WEBHOOK_MODULE = "verenigingen.verenigingen_payments.ponto.api.webhook"
 
@@ -200,7 +200,7 @@ class TestPontoWebhookEntryPointHelpers(FrappeTestCase):
         )
 
         account_id = f"acct-{frappe.generate_hash(length=10)}"
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             row = settings.append(
                 "bank_account_mappings",
@@ -227,7 +227,7 @@ class TestPontoWebhookEntryPointHelpers(FrappeTestCase):
         )
 
         account_id = f"acct-{frappe.generate_hash(length=10)}"
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             row = settings.append(
                 "bank_account_mappings",
