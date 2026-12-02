@@ -39,7 +39,7 @@ class FinancialMixin:
 
                 history_result = get_member_history_update_service().refresh_fee_change_history(self.name)
                 if not history_result.success:
-                    raise RuntimeError(history_result.message or "; ".join(history_result.errors))
+                    raise RuntimeError(history_result.error_message or "; ".join(history_result.errors or []))
                 if history_result.data.get("reload_doc"):
                     self.reload()
                 results["dues_schedule_history"] = True
