@@ -39,6 +39,9 @@ class TestSiteAllowlist(unittest.TestCase):
             "test_site_100",
             "test_site_1x",
             "foo",
+            "test_site_23a",
+            "xtest_site_1",
+            "test_site_1/../veg11",
         ):
             with self.subTest(site=site):
                 result = _gate(site)

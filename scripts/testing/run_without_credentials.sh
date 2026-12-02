@@ -63,7 +63,10 @@ case "$SITE" in
 esac
 
 # Test hook: stop after the allowlist so it can be tested without touching a site.
-[[ "${RWC_CHECK_ONLY:-}" == "1" ]] && exit 0
+if [[ "${RWC_CHECK_ONLY:-}" == "1" ]]; then
+    echo "[run_without_credentials] RWC_CHECK_ONLY=1: site allowlist passed for $SITE, nothing run" >&2
+    exit 0
+fi
 
 SITE_CONFIG="$BENCH/sites/$SITE/site_config.json"
 BACKUP="$(mktemp "${TMPDIR:-/tmp}/site_config.$SITE.XXXXXX.json")"
