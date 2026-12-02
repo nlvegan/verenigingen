@@ -594,10 +594,11 @@ class BulkInvoiceGenerationService(StatefulService):
         """Process schedules sequentially."""
         self.logger.info(f"Using sequential processing for {len(schedules)} schedules")
 
-        members_to_update = set()
+        history_updated_members = set()
         successful_invoices = []
 
         for schedule_name in schedules:
+            invoice_data = None
             try:
                 schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
 
@@ -630,9 +631,6 @@ class BulkInvoiceGenerationService(StatefulService):
                         result.invoices.append(invoice_data)
                         successful_invoices.append(invoice_data)
 
-                        if schedule.member:
-                            members_to_update.add(schedule.member)
-
                         schedule._clear_retry_tracking()
                     else:
                         error_msg = f"Schedule {schedule_name} returned None from generate_invoice()"
@@ -661,22 +659,16 @@ class BulkInvoiceGenerationService(StatefulService):
                 frappe.log_error(error_msg, "Membership Dues Generation")
                 result.errors.append(error_msg)
 
+            # #2446 item 3: the history entry belongs to the same unit as its invoice. The
+            # invoice hook skips it under bulk_invoice_generation, so this is its only writer,
+            # and run after the loop a job timeout lost it for every already-committed invoice.
+            if invoice_data and invoice_data["member_id"]:
+                self._update_history_for_schedule(invoice_data, history_updated_members, result)
+
             _commit_schedule_progress()
 
         # Commit changes
         frappe.db.commit()
-
-        # Bulk update payment history
-        if members_to_update:
-            try:
-                result.payment_history_updates = self.bulk_update_payment_history(
-                    members_to_update, successful_invoices
-                )
-            except Exception as e:
-                reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
-                error_msg = f"Error in bulk payment history update: {str(e)[:100]}"
-                frappe.log_error(error_msg, "Bulk Payment History Update Error")
-                result.errors.append(error_msg)
 
         # Detect coverage gaps
         result.coverage_gaps, result.coverage_gap_count = self._detect_coverage_gaps(
@@ -691,6 +683,20 @@ class BulkInvoiceGenerationService(StatefulService):
             result.rejection_reasons = frappe.local.generation_rejections
 
         return result
+
+    def _update_history_for_schedule(self, invoice_data: Dict, updated_members: Set[str], result) -> None:
+        """Write one schedule's payment history; count each member once, as the post-loop call did."""
+        member_id = invoice_data["member_id"]
+        try:
+            updated = self.bulk_update_payment_history({member_id}, [invoice_data])
+            if updated and member_id not in updated_members:
+                updated_members.add(member_id)
+                result.payment_history_updates += updated
+        except Exception as e:
+            reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
+            error_msg = f"Error in bulk payment history update: {str(e)[:100]}"
+            frappe.log_error(title="Bulk Payment History Update Error", message=error_msg)
+            result.errors.append(error_msg)
 
     def _format_validation_error(self, schedule_name: str, error: Exception, recovery_result: Dict) -> str:
         """Format validation error message based on recovery action."""
