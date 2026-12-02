@@ -97,6 +97,9 @@ def request_payment_plan(
             message=_("Payment plan request submitted successfully. You will be notified once reviewed."),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             title=_("Error requesting payment plan"), message=f"{str(e)}\n\n{traceback.format_exc()}"

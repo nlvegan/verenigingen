@@ -200,6 +200,131 @@ class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
     def test_emergency_notice_still_swallows_an_ordinary_error(self):
         self._assert_ordinary_swallowed(self._emergency_call(), QUEUE_INSERT_B2)
 
+    # --- OUTER entry points: a helper's guard is dead unless every handler above it re-raises too ---
+
+    def _log_event_call(self):
+        """``log_event`` -> _check_alert_conditions -> _trigger_security_alert -> _send_security_notification.
+        The recent-event count is stubbed past the threshold (stated) so the real alert path runs;
+        the audit row itself is a real insert."""
+        from verenigingen.utils.security import audit_logging as mod
+        from verenigingen.utils.security.types import AuditEventType, AuditSeverity
+
+        self._stub(
+            "verenigingen.utils.security.audit_logging.resolve_admin_recipients",
+            return_value=["o3002@test.invalid"],
+        )
+        logger = mod.SEPAAuditLogger()
+        patcher = mock.patch.object(mod.SEPAAuditLogger, "_count_recent_events", return_value=10**6)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return lambda: logger.log_event(
+            AuditEventType.FAILED_LOGIN_ATTEMPT, AuditSeverity.WARNING, details={"probe": "3002"}
+        )
+
+    def test_log_event_entry_propagates_deadlock_and_lock_timeout(self):
+        call = self._log_event_call()
+        self._assert_deadlock_propagates(call, QUEUE_INSERT_B2)
+        self._assert_lock_timeout_propagates(call, "send_simple_email")
+
+    def test_log_event_entry_still_swallows_an_ordinary_error(self):
+        self._assert_ordinary_swallowed(self._log_event_call(), QUEUE_INSERT_B2)
+
+    def _monitoring_cycle_call(self):
+        """``run_monitoring_cycle`` -> _take_automated_actions -> _send_emergency_notification, with one
+        negative balance. Stated stubs: the balances client and the audit trail (no Mollie, no audit
+        doctype), the financial recipient resolver."""
+        from verenigingen.verenigingen_payments.monitoring.balance_monitor import BalanceMonitor
+
+        self._stub(
+            "verenigingen.verenigingen_payments.api.sepa_batch_notifications.get_financial_admin_emails",
+            return_value=["m3002@test.invalid"],
+        )
+        money = SimpleNamespace(decimal_value="-5.00", currency="EUR")
+        balance = SimpleNamespace(
+            id="bal_3002", currency="EUR", available_amount=money, pending_amount=None
+        )
+        monitor = BalanceMonitor.__new__(BalanceMonitor)
+        monitor.audit_trail = mock.Mock()
+        monitor.balances_client = SimpleNamespace(list_balances=lambda: [balance])
+        monitor.recent_alerts = []
+        monitor.config = {
+            "thresholds": {
+                "low_balance_eur": 1000,
+                "critical_balance_eur": 100,
+                "high_pending_ratio": 0.5,
+                "rapid_decrease_percent": 20,
+            },
+            "alert_cooldown_minutes": 60,
+            "predictive_enabled": False,
+            "auto_response_enabled": True,
+        }
+        for name in ("_check_cross_balance_issues", "_process_alerts"):
+            patcher = mock.patch.object(BalanceMonitor, name, return_value=[])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.monitor_3002 = monitor
+        return monitor.run_monitoring_cycle
+
+    def test_monitoring_cycle_entry_propagates_deadlock_and_lock_timeout(self):
+        call = self._monitoring_cycle_call()
+        self._assert_deadlock_propagates(call, QUEUE_INSERT_B2)
+        self._assert_lock_timeout_propagates(call, "send_simple_email")
+
+    def test_monitoring_cycle_entry_still_marks_an_ordinary_error_as_failed(self):
+        """Control with a real row: the same cycle, a non-lock failure inside it -> status 'failed'."""
+        from verenigingen.verenigingen_payments.monitoring.balance_monitor import BalanceMonitor
+
+        call = self._monitoring_cycle_call()
+        with mock.patch.object(BalanceMonitor, "_check_balance", side_effect=ValueError("ordinary 3002")):
+            result = call()
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("ordinary 3002", result["error"])
+        # and an ordinary mail error inside the cycle is still swallowed by the notifier: the escalation
+        # action is still recorded (final status not asserted, see #3660:
+        # AuditEventType.MONITORING_CHECK does not exist)
+        with _driver_error_on_3002_b2(QUEUE_INSERT_B2, 1064) as state:
+            cycle = self._monitoring_cycle_call()()
+        self.assertGreaterEqual(state["hits"], 1)
+        self.assertEqual([a["type"] for a in cycle["actions_taken"]], ["emergency_escalation"])
+
+    def _request_plan_call(self):
+        """``request_payment_plan`` as Administrator (skips the member-ownership gate, stated), real
+        Payment Plan save, real notification path."""
+        from verenigingen.api import payment_plan_management as mod
+
+        suffix = frappe.generate_hash(length=6)
+        member = self.create_test_member(
+            first_name="Req",
+            last_name=f"Three{suffix}",
+            email=f"req-3002-{suffix}@example.org",
+            contact_number="+31611111113",
+        )
+        self._stub(
+            "verenigingen.api.payment_plan_management.resolve_admin_recipients",
+            return_value=["q3002@test.invalid"],
+        )
+        return lambda: mod.request_payment_plan(
+            member=member.name, total_amount=60, preferred_installments=3, preferred_frequency="Monthly"
+        )
+
+    def test_request_payment_plan_entry_propagates_deadlock_and_lock_timeout(self):
+        call = self._request_plan_call()
+        self._assert_deadlock_propagates(call, TEMPLATE_SELECT_B2)
+        self._assert_lock_timeout_propagates(call, "send_templated_email")
+
+    def test_request_payment_plan_entry_still_returns_a_failure_for_an_ordinary_error(self):
+        call = self._request_plan_call()
+        with _driver_error_on_3002_b2(TEMPLATE_SELECT_B2, 1064) as state:
+            result = call()
+        self.assertGreaterEqual(state["hits"], 1)
+        self.assertTrue(result.get("success"), "the plan was saved; a failed notification is swallowed by the helper")
+        with mock.patch(
+            "verenigingen.api.payment_plan_management.get_member_active_sepa_mandate",
+            side_effect=ValueError("ordinary 3002"),
+        ):
+            failed = call()
+        self.assertFalse(failed.get("success"))
+
 
 # ---------------------------------------------------------------------------------------------
 # Static pin for the batch-2 sites. ``(path, function)`` -> every broad handler that encloses an
@@ -226,7 +351,7 @@ BATCH_2_SITES_3002 = (
 )
 
 
-def _unguarded_email_handlers_3002_b2(source):
+def _unguarded_email_handlers_3002_b2(source, names=EMAIL_SEND_NAMES_B2):
     """(function, line) of broad handlers around an email send that lack a preceding re-raise guard."""
     tree = ast.parse(source)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -234,7 +359,7 @@ def _unguarded_email_handlers_3002_b2(source):
     for call in ast.walk(tree):
         func = getattr(call, "func", None)
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-        if not isinstance(call, ast.Call) or name not in EMAIL_SEND_NAMES_B2:
+        if not isinstance(call, ast.Call) or name not in names:
             continue
         node = call
         while node in parents:
@@ -261,7 +386,52 @@ def _enclosing_function_3002_b2(parents, node):
     return None
 
 
+def _functions_calling_3002_b2(source, names):
+    """Names of functions whose body contains a call to one of ``names``."""
+    found = set()
+    for fn in ast.walk(ast.parse(source)):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for call in ast.walk(fn):
+                func = getattr(call, "func", None)
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+                if isinstance(call, ast.Call) and name in names:
+                    found.add(fn.name)
+    return found
+
+
+# (path, outer function, the callee it wraps). The guard in the helper is dead unless every broad
+# handler on the way up to the entry point re-raises too (reviewer-confirmed for three of these).
+OUTER_GUARDED_SITES_3002 = (
+    ("utils/security/audit_logging.py", "_trigger_security_alert", "_send_security_notification"),
+    ("utils/security/audit_logging.py", "_check_alert_conditions", "_trigger_security_alert"),
+    ("utils/security/audit_logging.py", "log_event", "_check_alert_conditions"),
+    ("verenigingen_payments/monitoring/balance_monitor.py", "run_monitoring_cycle", "_take_automated_actions"),
+    ("verenigingen_payments/monitoring/balance_monitor.py", "_take_automated_actions", "_send_emergency_notification"),
+    ("api/payment_plan_management.py", "request_payment_plan", "send_payment_plan_request_notification"),
+)
+
+
 class TestBatchTwoSitesAreGuarded3002(VereningingenTestCase):
+    def test_every_listed_site_still_exists_and_still_sends(self):
+        """A renamed or moved function would otherwise leave the pin vacuously green (fails closed)."""
+        for path, function in BATCH_2_SITES_3002:
+            with self.subTest(path=path, function=function):
+                found = _functions_calling_3002_b2((APP_B2 / path).read_text(), EMAIL_SEND_NAMES_B2)
+                self.assertIn(function, found)
+
+    def test_outer_functions_exist_and_reraise_non_resumable_errors_ahead_of_their_broad_handler(self):
+        for path, function, callee in OUTER_GUARDED_SITES_3002:
+            source = (APP_B2 / path).read_text()
+            with self.subTest(path=path, function=function):
+                self.assertIn(function, _functions_calling_3002_b2(source, {callee}))
+                unguarded = _unguarded_email_handlers_3002_b2(source, names={callee})
+                self.assertEqual([line for name, line in unguarded if name == function], [])
+
+    def test_the_outer_scan_notices_an_unguarded_outer_handler_and_a_rename(self):
+        bad = "def outer(s):\n    try:\n        s._inner()\n    except Exception:\n        pass\n"
+        self.assertEqual(_unguarded_email_handlers_3002_b2(bad, names={"_inner"}), [("outer", 4)])
+        self.assertNotIn("outer", _functions_calling_3002_b2(bad.replace("_inner", "_renamed"), {"_inner"}))
+
     def test_every_batch_2_handler_reraises_non_resumable_errors(self):
         by_file = {}
         for path, function in BATCH_2_SITES_3002:

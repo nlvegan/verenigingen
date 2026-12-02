@@ -139,6 +139,9 @@ class BalanceMonitor:
                 details=cycle_result,
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             cycle_result["status"] = "failed"
             cycle_result["error"] = str(e)

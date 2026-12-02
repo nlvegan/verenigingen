@@ -303,6 +303,9 @@ class SEPAAuditLogger:
 
             return event_id
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:  # swallow-ok: false-positive - truthy failed_<ts> id, not a falsy swallow
             # Fallback logging if audit system fails
             frappe.log_error(f"Audit logging failed for event {event_type}: {str(e)}", "Audit System Error")
@@ -514,6 +517,9 @@ class SEPAAuditLogger:
             if recent_events >= threshold_config["count"]:
                 self._trigger_security_alert(event_type, recent_events, threshold_config)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Alert checking failed: {str(e)}", "Audit Alert Error")
 
@@ -572,6 +578,9 @@ class SEPAAuditLogger:
             # Send notification to administrators
             self._send_security_notification(alert_message, event_type, count)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Security alert failed: {str(e)}", "Security Alert Error")
 
