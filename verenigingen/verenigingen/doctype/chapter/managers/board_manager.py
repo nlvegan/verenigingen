@@ -936,6 +936,7 @@ class BoardManager(BaseManager):
         Args:
             old_doc: Previous version of the chapter document
         """
+        # Relies on prelock_volunteers_for_save, run once by handle_board_member_changes (#841).
         if not old_doc:
             # For new chapters, add all active board members to history + assign roles
             for board_member in self.chapter_doc.board_members or []:

@@ -757,6 +757,53 @@ class TestVolunteerRowLockOrderWithinOneChapterSave(VereningingenTestCase):
         )
         self.assertEqual(order_a, [lo, hi])
 
+    def test_swapping_two_roles_locks_volunteers_in_name_order(self):
+        """`handle_board_member_changes`, ROLE-CHANGE branch: hi holds role X (idx 0), lo
+        role Y (idx 1); one save swaps the roles. Both volunteers are touched only via the
+        role-change predicate, so dropping it from the pre-lock leaves idx order (#841)."""
+        lo, hi = self._two_volunteers()
+        chapter = self.create_test_chapter()
+        role_x = self.create_test_chapter_role().name
+        role_y = self.create_test_chapter_role().name
+        doc = frappe.get_doc("Chapter", chapter.name)
+        self._seat_volunteer_on_board841(doc, hi, role_x)
+        self._seat_volunteer_on_board841(doc, lo, role_y)
+        doc.save()
+        self.addCleanup(frappe.db.commit)
+
+        doc = frappe.get_doc("Chapter", chapter.name)
+        for row in doc.board_members:
+            row.chapter_role = role_y if row.volunteer == hi else role_x
+
+        with ParentLockRecorder() as recorder:
+            doc.save()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"board_members role change locked Volunteers in idx order: {recorder.locks} (#841)",
+        )
+
+    def test_handing_a_seat_from_lo_to_hi_locks_volunteers_in_name_order(self):
+        """`handle_board_member_changes`, HANDOVER branch. Only lo -> hi discriminates: the
+        old holder (lo) is ended in the changes pass and the new one (hi) is seated later,
+        so without the handover predicate the pre-lock takes hi first. hi -> lo agrees with
+        name order by accident and would pass on the mutant."""
+        lo, hi = self._two_volunteers()
+        chapter, _role = self._chapter_seating(lo)
+
+        doc = frappe.get_doc("Chapter", chapter)
+        doc.board_members[0].volunteer = hi
+
+        with ParentLockRecorder() as recorder:
+            doc.save()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"board seat handover (lo -> hi) did not lock in name order: {recorder.locks} (#841)",
+        )
+
     def test_an_untouched_board_member_is_not_locked(self):
         """The pre-lock covers the rows a save touches, not the whole board."""
         lo, hi = self._two_volunteers()
