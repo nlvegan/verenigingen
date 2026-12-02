@@ -91,6 +91,10 @@ def _load_readable_doc(doctype, name):
         # SEPA Mandate <name>"), which the response renders as `_error_message`; the
         # unknown branch never sets it. A channel the message_log trim does not reach.
         frappe.flags.error_message = error_message
+        # Core's forbidden branch (Document.check_permission) also sets `disable_traceback`, which
+        # shrinks the response to {"exc_type": ...}; an unknown name never set it and got a
+        # ~1.7KB body with `exc`. Set it on both, matching core's forbidden response.
+        frappe.flags.disable_traceback = True
         raise frappe.PermissionError(_("Not permitted")) from None
 
 
