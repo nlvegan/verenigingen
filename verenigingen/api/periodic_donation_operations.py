@@ -323,6 +323,9 @@ def send_renewal_reminders(days_before_expiry=90) -> OperationResult[Dict[str, A
 
                 sent_count += 1
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 failed_count += 1
                 frappe.log_error(
@@ -344,6 +347,9 @@ def send_renewal_reminders(days_before_expiry=90) -> OperationResult[Dict[str, A
             ),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             f"Failed to send renewal reminders: {str(e)}\n{traceback.format_exc()}", "Renewal Reminder Error"

@@ -719,6 +719,9 @@ def send_consent_requests(filters: dict | str | None = None) -> OperationResult[
                         message=f"{donor.donor_email}: {result.error_message or '; '.join(result.errors)}",
                     )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 failed_count += 1
                 frappe.log_error(
@@ -741,6 +744,9 @@ def send_consent_requests(filters: dict | str | None = None) -> OperationResult[
             ),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             title="ANBI Consent Request Error",

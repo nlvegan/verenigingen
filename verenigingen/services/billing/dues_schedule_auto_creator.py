@@ -18,6 +18,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def _calculate_next_invoice_date(billing_frequency):
@@ -637,6 +638,9 @@ def _send_summary_email(result):
             reference_name=None,
             notification_key="dues_schedule_manual_creation",
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Error sending manual dues schedule creation email: {str(e)}")
 

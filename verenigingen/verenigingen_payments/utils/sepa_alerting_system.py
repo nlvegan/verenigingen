@@ -30,6 +30,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.security.security_monitoring import get_security_monitor
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.sepa_notification_manager import SEPANotificationManager
 from verenigingen.verenigingen_payments.utils.shared.severity import Severity
 
@@ -714,6 +715,9 @@ Please investigate and acknowledge this alert when resolved.
                 ),
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to send email to {recipient}: {str(e)}")
 
@@ -793,6 +797,9 @@ Please take immediate action to resolve this issue.
                     notification_key=SEPA_ALERT_NOTIFICATION_KEY,
                     cooldown_scope=_cooldown_scope(alert.alert_id, alert.escalation_level),
                 )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.logger().error(f"Failed to send escalation email: {str(e)}")
 

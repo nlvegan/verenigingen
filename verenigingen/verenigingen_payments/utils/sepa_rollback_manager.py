@@ -900,9 +900,15 @@ class SEPARollbackManager:
                         reference_name=operation.batch_name,
                         notification_key="sepa_batch_error",
                     )
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                    raise
                 except Exception as e:
                     frappe.logger().warning(f"Failed to send notification to {recipient}: {str(e)}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.logger().error(f"Error sending rollback notifications: {str(e)}")
 
