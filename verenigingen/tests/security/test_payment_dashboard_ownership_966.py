@@ -11,9 +11,9 @@ second real member's data. Two attackers: one WITH their own Member record
 import json
 
 import frappe
+from frappe.handler import execute_cmd
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
-from frappe.handler import execute_cmd
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
@@ -40,7 +40,7 @@ class TestPaymentDashboardOwnership966(EnhancedTestCase):
         self.victim = self.create_test_member(first_name="Victim", last_name="Nine66", status="Active")
         self.mandate = self.create_test_sepa_mandate(member=self.victim.name, status="Active")
 
-    def _user(self, tag, with_member):
+    def _user(self, tag, with_member, profile="Verenigingen Chapter Board Member"):
         from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
 
         email = f"probe966.{tag}.{self.victim.name}@example.com".lower()
@@ -54,13 +54,14 @@ class TestPaymentDashboardOwnership966(EnhancedTestCase):
                     "roles": [{"role": "Verenigingen Member"}],
                 }
             ).insert()
-        grant_matching_role_profiles(email, "Verenigingen Chapter Board Member")
+        grant_matching_role_profiles(email, profile)
         if with_member:
             own = self.create_test_member(first_name="Probe", last_name=tag, status="Active")
             frappe.db.set_value("Member", own.name, "user", email)
         from verenigingen.utils.constants import Roles
 
-        self.assertFalse(set(frappe.get_roles(email)) & Roles.ADMIN_ROLES)
+        is_admin = bool(set(frappe.get_roles(email)) & Roles.ADMIN_ROLES)
+        self.assertEqual(is_admin, profile == "Verenigingen Staff", f"test setup: roles of {email}")
         return email
 
     def _call(self, user, cmd, member):
@@ -127,6 +128,25 @@ class TestPaymentDashboardOwnership966(EnhancedTestCase):
 
     def test_memberless_attacker_refused_and_oracle_closed_on_all_six(self):
         self._attacker_test(self._user("memberless", False), "memberless")
+
+    def test_memberless_staff_still_reads_foreign_member_and_gets_not_found_for_unknown(self):
+        """Control: an admin-set user with no Member record (Verenigingen Staff, granted through
+        the ROLE PROFILE: a direct add_roles is stripped by the profile sync) must not be locked
+        out by the own_member-is-None refusal; the admin check still has to run."""
+        user = self._user("staff", False, profile="Verenigingen Staff")
+        for cmd in SIX:
+            foreign = self._call(user, cmd, self.victim.name)
+            self.assertEqual(foreign["raw"][0], "returned", f"{cmd}: {foreign['raw']}")
+            self.assertIn('"success": true', foreign["raw"][1].replace('"success":true', '"success": true'))
+            unknown = self._call(user, cmd, UNKNOWN_ID)
+            # get_next_payment's own wording for an unresolvable id is "No member found ..."
+            unknown_text = json.dumps(unknown["raw"]).lower()
+            self.assertTrue(
+                "member not found" in unknown_text or "no member found" in unknown_text,
+                f"{cmd}: {unknown['raw']}",
+            )
+        data = self._call(user, "get_payment_method", self.victim.name)["raw"][1]
+        self.assertIn(self.mandate.mandate_id, data)
 
     def test_owner_still_reads_own_data_on_all_six(self):
         user = self._user("owner", False)
