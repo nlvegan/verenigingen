@@ -18,6 +18,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 def _calculate_next_invoice_date(billing_frequency):
@@ -413,8 +414,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                         billing_frequency = template.billing_frequency
                     if template.currency:
                         schedule_currency = template.currency
-                except Exception:
-                    pass
+                except Exception as template_error:
+                    reraise_if_job_timeout(template_error)
             dues_schedule.billing_frequency = billing_frequency
             # Ensure the mandatory currency field is populated (default to EUR for
             # the association rather than relying on the system default currency).
@@ -428,8 +429,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                         "Membership Dues Schedule", membership_type_doc.dues_schedule_template
                     )
                     template_dues_rate = _get_template_dues_rate(template)
-                except Exception:
-                    pass
+                except Exception as template_error:
+                    reraise_if_job_timeout(template_error)
 
             # Validate dues rate - require explicit configuration
             dues_rate = _validate_final_dues_rate(template_dues_rate, membership_type_doc)
@@ -496,6 +497,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 member_doc.save()
 
             except Exception as sync_error:
+                reraise_if_job_timeout(sync_error)
                 # Don't fail the entire operation if sync fails, just log it
                 frappe.log_error(
                     f"Failed to sync member fields for {member.member_name}: {str(sync_error)}",
@@ -514,12 +516,18 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             result["created_count"] += 1
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             # NOTE: the SQL row exposes `full_name` (aliased from Member.full_name)
             # and `member_name` (aliased from Membership.member). `member_full_name`
             # does not exist on the row, so referencing it here used to raise
             # AttributeError inside the handler and mask the real error.
             result["errors"].append(f"Error creating schedule for {member.full_name}: {str(e)}")
             result["error_count"] += 1
+
+        # Per member, not once at the end: a job timeout propagates and execute_job rolls back
+        # everything uncommitted, so the schedules created so far must already be committed (#2446,
+        # as #2359 did for the invoice chunks). Not in a `finally`: the in-flight member rolls back.
+        frappe.db.commit()
 
     if result["created_count"] > 0:
         frappe.db.commit()
