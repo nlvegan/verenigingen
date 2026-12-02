@@ -38,7 +38,7 @@ class TestAutoCreatorCommitsPerMember(EnhancedTestCase):
                 frappe.delete_doc("Membership Dues Schedule", name, force=True, ignore_permissions=True)
             self.members.append(member.name)
 
-    def _schedules(self, member):
+    def _schedule_names_of(self, member):
         return set(frappe.get_all("Membership Dues Schedule", filters={"member": member}, pluck="name"))
 
     def _run(self, timeout_on_second):
@@ -63,7 +63,7 @@ class TestAutoCreatorCommitsPerMember(EnhancedTestCase):
             frappe.db,
             "commit",
             side_effect=lambda *a, **k: snapshots.append(
-                {m: self._schedules(m) for m in self.members}
+                {m: self._schedule_names_of(m) for m in self.members}
             ),
         ):
             try:
@@ -79,7 +79,7 @@ class TestAutoCreatorCommitsPerMember(EnhancedTestCase):
 
     def test_the_first_member_is_committed_before_a_later_member_times_out(self):
         first, snapshots, _ = self._run(timeout_on_second=True)
-        self.assertTrue(self._schedules(first), "fixture: the first member must have got a schedule")
+        self.assertTrue(self._schedule_names_of(first), "fixture: the first member must have got a schedule")
         self.assertTrue(
             any(snap[first] for snap in snapshots),
             "no commit was issued after the first schedule was created; the timeout rollback takes it",
@@ -93,10 +93,45 @@ class TestAutoCreatorCommitsPerMember(EnhancedTestCase):
             any(snap[second] for snap in snapshots), "the timed-out member's schedule was committed"
         )
 
+    def _run_with_timeout_at(self, target_patch):
+        raised = None
+        with target_patch, patch.object(frappe.db, "commit"):
+            try:
+                creator.auto_create_missing_dues_schedules_enhanced(preview_mode=False, send_emails=False)
+            except JobTimeoutException as e:
+                raised = e
+        return raised
+
+    def test_a_job_timeout_in_the_member_sync_step_propagates(self):
+        """The sync handler logs and continues on any Exception; a timeout must still escape it."""
+        from verenigingen.services.member.history import member_fee_change_history_service as svc
+
+        def timing_out_service():
+            raise JobTimeoutException("t")
+
+        raised = self._run_with_timeout_at(
+            patch.object(svc, "get_member_fee_change_history_service", timing_out_service)
+        )
+        self.assertIsNotNone(raised, "the member-sync handler swallowed the job timeout")
+
+    def test_a_job_timeout_in_the_template_read_propagates(self):
+        """The template-read handlers used to `pass` on any Exception."""
+        template = frappe.get_all("Membership Dues Schedule", filters={"is_template": 1}, pluck="name", limit=1)
+        self.assertTrue(template, "fixture: no template schedule on the site")
+        for member in self.members:
+            membership_type = frappe.db.get_value("Membership", {"member": member, "docstatus": 1}, "membership_type")
+            frappe.db.set_value("Membership Type", membership_type, "dues_schedule_template", template[0])
+
+        def timing_out_rate(_template):
+            raise JobTimeoutException("t")
+
+        raised = self._run_with_timeout_at(patch.object(creator, "_get_template_dues_rate", timing_out_rate))
+        self.assertIsNotNone(raised, "a template-read handler swallowed the job timeout")
+
     def test_a_full_run_creates_both_and_reports_them(self):
         """Control: without a timeout both members get a schedule and the result accounting is unchanged."""
         with patch.object(frappe.db, "commit"):
             result = creator.auto_create_missing_dues_schedules_enhanced(preview_mode=False, send_emails=False)
         for member in self.members:
-            self.assertEqual(len(self._schedules(member)), 1)
+            self.assertEqual(len(self._schedule_names_of(member)), 1)
             self.assertIn(member, [s["member"] for s in result["created_schedules"]])

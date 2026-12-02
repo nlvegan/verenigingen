@@ -526,7 +526,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
 
         # Per member, not once at the end: a job timeout propagates and execute_job rolls back
         # everything uncommitted, so the schedules created so far must already be committed (#2446,
-        # as #2359 did for the invoice chunks). Not in a `finally`: the in-flight member rolls back.
+        # as #2359 did for the invoice chunks). Not in a `finally`, so on a timeout the in-flight
+        # member rolls back. An ordinary caught error or `continue` rolls nothing back: the next
+        # commit persists any partial write, as the single end-of-loop commit always did.
         frappe.db.commit()
 
     if result["created_count"] > 0:
