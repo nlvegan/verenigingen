@@ -20,6 +20,7 @@ from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.validation.iban_validator import generate_test_iban
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
+    bulk_fix_mandate_issues,
     fix_member_mandate_issues,
 )
 
@@ -80,7 +81,7 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
         else:
             self.fail(f"{error.__name__} was swallowed")
 
-    def _get_all_raising(self, doctype, error):
+    def _get_all_raising_2969(self, doctype, error):
         real = frappe.get_all
 
         def get_all(dt, *args, **kwargs):
@@ -124,14 +125,18 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
         self._make_member_a_direct_debit_member()
         for error in LOCK_ERRORS:
             with self.subTest(error=error.__name__):
-                with self._get_all_raising("SEPA Mandate", error):
-                    self._assert_propagates(error, self.manager.check_discrepancies, "sepa_mandate_manager.py")
+                with self._get_all_raising_2969("SEPA Mandate", error):
+                    self._assert_propagates(
+                        error, self.manager.check_discrepancies, "sepa_mandate_manager.py"
+                    )
 
     def test_check_discrepancies_outer_handler_propagates(self):
         for error in LOCK_ERRORS:
             with self.subTest(error=error.__name__):
-                with self._get_all_raising("Member", error):
-                    self._assert_propagates(error, self.manager.check_discrepancies, "sepa_mandate_manager.py")
+                with self._get_all_raising_2969("Member", error):
+                    self._assert_propagates(
+                        error, self.manager.check_discrepancies, "sepa_mandate_manager.py"
+                    )
 
     def test_iban_auto_fix_handler_propagates(self):
         other_iban = generate_test_iban("INGB", "9876543210")
@@ -163,11 +168,13 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
     def test_company_settings_check_propagates(self):
         for error in LOCK_ERRORS:
             with self.subTest(error=error.__name__), self._get_single_raising(error):
-                self._assert_propagates(error, self.manager._check_company_sepa_settings, "sepa_mandate_manager.py")
+                self._assert_propagates(
+                    error, self.manager._check_company_sepa_settings, "sepa_mandate_manager.py"
+                )
 
     def test_refresh_financial_data_propagates_from_the_mandate_sync(self):
         for error in LOCK_ERRORS:
-            with self.subTest(error=error.__name__), self._get_all_raising("SEPA Mandate", error):
+            with self.subTest(error=error.__name__), self._get_all_raising_2969("SEPA Mandate", error):
                 member = frappe.get_doc("Member", self.member.name)
                 self._assert_propagates(error, member.refresh_financial_data, "sepa_mandate_manager.py")
 
@@ -183,11 +190,51 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
                     # Mock justified: fault injection at the step's DB work
                     # (refresh_dues_schedule_history is not defined on Member at all today; create=True)
                     with patch.object(type(member), step, boom, create=True):
-                        self._assert_propagates(error, member.refresh_financial_data, "test_sepa_mandate_manager_check_discrepancies_lock_errors_2969.py")
+                        self._assert_propagates(
+                            error,
+                            member.refresh_financial_data,
+                            "test_sepa_mandate_manager_check_discrepancies_lock_errors_2969.py",
+                        )
+
+    def test_bulk_fix_aborts_on_a_lock_error_for_the_second_member(self):
+        """The whitelisted bulk endpoint must abort, not count a failure and go on.
+
+        Raising (no partial results dict) is what lets the request roll back the first
+        member's fix together with everything else; the in-process test can only show the
+        abort, the rollback itself is the framework's request-level behaviour.
+        """
+        second = self.create_test_member(
+            first_name="Lock",
+            last_name="Second",
+            birth_date="1990-01-01",
+            email=f"lock.second.{frappe.generate_hash(length=8)}@example.com",
+        )
+        real = frappe.get_all
+        seen = []
+
+        def get_all(dt, *args, **kwargs):
+            if dt == "SEPA Mandate" and second.name in repr((args, kwargs)):
+                raise self._error("injected for the second member")
+            if dt == "SEPA Mandate":
+                seen.append(repr((args, kwargs)))
+            return real(dt, *args, **kwargs)
+
+        for error in LOCK_ERRORS:
+            with self.subTest(error=error.__name__):
+                self._error = error
+                seen.clear()
+                # Mock justified: fault injection, calls through for everything else
+                with patch("frappe.get_all", get_all):
+                    self._assert_propagates(
+                        error,
+                        lambda: bulk_fix_mandate_issues(member_ids=[self.member.name, second.name]),
+                        "sepa_mandate_diagnostics.py",
+                    )
+                self.assertTrue(seen, "the first member must actually have been processed")
 
     def test_fix_member_mandate_issues_propagates(self):
         for error in LOCK_ERRORS:
-            with self.subTest(error=error.__name__), self._get_all_raising("SEPA Mandate", error):
+            with self.subTest(error=error.__name__), self._get_all_raising_2969("SEPA Mandate", error):
                 self._assert_propagates(
                     error, lambda: fix_member_mandate_issues(self.member.name), "sepa_mandate_manager.py"
                 )
@@ -196,12 +243,12 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
 
     def test_ordinary_errors_keep_the_results_contract(self):
         self._make_member_a_direct_debit_member()
-        with self._get_all_raising("SEPA Mandate", frappe.ValidationError):
+        with self._get_all_raising_2969("SEPA Mandate", frappe.ValidationError):
             results = self.manager.check_discrepancies()
         self.assertEqual(results["errors"][0]["action"], "member_processing_failed")
         self.assertEqual(results["errors"][0]["member"], self.member.name)
 
-        with self._get_all_raising("Member", frappe.ValidationError):
+        with self._get_all_raising_2969("Member", frappe.ValidationError):
             self.assertIn("injected", self.manager.check_discrepancies()["error"])
 
         other_iban = generate_test_iban("INGB", "9876543210")
@@ -216,11 +263,13 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
         )
 
         with self._get_single_raising(frappe.ValidationError):
-            self.assertIn("Could not check company SEPA settings", self.manager._check_company_sepa_settings())
+            self.assertIn(
+                "Could not check company SEPA settings", self.manager._check_company_sepa_settings()
+            )
 
     def test_ordinary_errors_keep_the_member_refresh_and_fix_contracts(self):
         member = frappe.get_doc("Member", self.member.name)
-        with self._get_all_raising("SEPA Mandate", frappe.ValidationError):
+        with self._get_all_raising_2969("SEPA Mandate", frappe.ValidationError):
             result = member.refresh_financial_data()
             fixed = fix_member_mandate_issues(self.member.name)
         self.assertFalse(result["results"]["sepa_mandates"])
