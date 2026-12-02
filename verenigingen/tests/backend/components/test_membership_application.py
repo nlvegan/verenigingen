@@ -1091,35 +1091,29 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
         negative_data["uses_custom_amount"] = True
         negative_data["email"] = f"negative_{self.test_email}"
 
-        # This should either fail during submission or be corrected
+        # This should either fail during submission or be corrected. Only the submission itself may
+        # raise a rejection; an assertion (or any later failure) must not be swallowed.
         try:
             result = self._post_application_form(negative_data)
-            # Check if result indicates failure
-            if not result.get("success", False):
-                print(f"✅ Negative amount rejected during submission: {result.get('error', '')}")
-                return
-
-            member_name = self._materialised(negative_data)
-
-            # If submission succeeds, check that amount was corrected
-            member = frappe.get_doc("Member", member_name)
-
-            # Should either have no custom amount or positive amount
-            fee_override = getattr(member, "dues_rate", 0)
-            if fee_override:
-                self.assertGreater(fee_override, 0, "Custom amount should not be negative")
-
-            print(f"✅ Negative amount handled gracefully: {fee_override}")
-
-            # Clean up
-            if member.customer:
-                frappe.delete_doc("Customer", member.customer, force=True)
-            frappe.delete_doc("Member", member_name, force=True)
-
-        except Exception as e:
-            # If it fails during submission, that's also acceptable
+        except frappe.ValidationError as e:
             print(f"✅ Negative amount rejected during submission: {str(e)}")
-            # Accept any exception as the test is checking validation works
+            return
+
+        # Check if result indicates failure
+        if not result.get("success", False):
+            print(f"✅ Negative amount rejected during submission: {result.get('error', '')}")
+            return
+
+        member_name = self._materialised(negative_data)
+        member = frappe.get_doc("Member", member_name)
+        self.addCleanup(self._cleanup_member_completely, member_name)
+
+        # Should either have no custom amount or positive amount
+        fee_override = getattr(member, "dues_rate", 0)
+        if fee_override:
+            self.assertGreater(fee_override, 0, "Custom amount should not be negative")
+
+        print(f"✅ Negative amount handled gracefully: {fee_override}")
 
 
 class TestChapterSelection(ApplicationFlowCase):

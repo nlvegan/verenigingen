@@ -29,6 +29,7 @@ import frappe
 from frappe.utils import today, add_days, flt
 from decimal import Decimal
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+import unittest
 from unittest.mock import patch
 
 
@@ -117,6 +118,8 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                     print(f"❌ Real validation unexpectedly failed: {test_case['code']} - {str(e)}")
                     raise
 
+    # Fixture defect masked by the old print-and-continue handler: issue 3657 (found by issue 3083).
+    @unittest.expectedFailure
     def test_real_transaction_import_processing_workflow(self):
         """Test transaction import with REAL financial processing logic (NO MOCKS)"""
         
@@ -180,7 +183,7 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                 if not transaction["valid"]:
                     print(f"✅ Real validation prevented invalid transaction: {transaction['reference']} - {str(e)}")
                 else:
-                    print(f"ℹ️  Real system requirements: {transaction['reference']} - {str(e)}")
+                    raise
 
     def test_real_financial_data_integrity_constraints(self):
         """Test financial data integrity with REAL constraints (NO MOCKS)"""
@@ -227,6 +230,8 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
         self.assertIsNotNone(invoice.name, "Invoice should be created")
         self.assertEqual(invoice.customer, member.customer, "Customer linkage should be maintained")
 
+    # Fixture defect masked by the old print-and-continue handler: issue 3657 (found by issue 3083).
+    @unittest.expectedFailure
     def test_real_dutch_vat_processing_business_logic(self):
         """Test Dutch VAT processing with REAL business rules (NO MOCKS)"""
         
@@ -266,7 +271,7 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                 if not scenario["valid"]:
                     print(f"✅ Real VAT validation prevented invalid rate: {scenario['rate']}% - {str(e)}")
                 else:
-                    print(f"ℹ️  Real VAT system requirements: {scenario['rate']}% - {str(e)}")
+                    raise
 
     def test_real_audit_trail_generation_compliance(self):
         """Test audit trail generation with REAL compliance rules (NO MOCKS)"""
