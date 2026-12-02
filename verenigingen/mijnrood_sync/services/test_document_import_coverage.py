@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import add_days, now_datetime
 
 from verenigingen.mijnrood_sync.services import document_reclassify_service as recl_mod
 from verenigingen.mijnrood_sync.services.document_import_service import DocumentImportService
@@ -426,6 +427,235 @@ class TestImportAllOrchestration(EnhancedTestCase):
         self.assertEqual(result["imported"], 1)
         self.assertFalse(result["success"])  # has errors
         self.assertTrue(any("missing.pdf" in e for e in result["errors"]))
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# #3431: skip categories on the status, once-per-day config Error Log, zero-document run
+# ──────────────────────────────────────────────────────────────────────────
+class TestImportAllSkipCategories3431(EnhancedTestCase):
+    """Drives the module-level ``import_all`` the enqueued job runs, with REAL mapping rows.
+
+    The rows are appended in memory to the real MijnRood Sync Settings single and loaded by the real
+    ``_load_folder_mapping`` (never saved). Stubbed boundary: the MijnRood DB client and the SFTP client.
+    Probe shortcut, stated: ``document_import_status`` / ``last_document_import`` are reset in setUp to the
+    values ``import_documents`` leaves at enqueue time instead of calling that endpoint.
+    """
+
+    MARK = "ZZ3431"
+    CONFIG_PREFIX = "MijnRood document import config"
+    GONE_A = "ZZ3431 Gone Chapter A"
+    GONE_B = "ZZ3431 Gone Chapter B"
+    FOLDERS = [
+        {"id": 1, "name": "Landelijk", "parent_id": None},
+        {"id": 2, "name": "ZZ3431 NoEntity", "parent_id": None},
+        {"id": 3, "name": "ZZ3431 GoneA", "parent_id": None},
+        {"id": 4, "name": "ZZ3431 Unmapped", "parent_id": None},
+        {"id": 5, "name": "ZZ3431 GoneB", "parent_id": None},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.chapter = self.create_test_chapter()
+        self._orig = {
+            f: frappe.db.get_single_value("MijnRood Sync Settings", f)
+            for f in ("document_import_status", "last_document_import")
+        }
+        frappe.db.set_single_value("MijnRood Sync Settings", "document_import_status", "Import job enqueued")
+        frappe.db.set_single_value("MijnRood Sync Settings", "last_document_import", None)
+        self._stamp_at_enqueue = self._stamp()
+        self._purge_logs()
+        self.addCleanup(self._purge_logs)
+        self.addCleanup(self._restore_settings)
+
+    def _restore_settings(self):
+        for field, value in self._orig.items():
+            frappe.db.set_single_value("MijnRood Sync Settings", field, value)
+
+    def _purge_logs(self):
+        frappe.db.delete("Error Log", {"method": ["like", f"{self.CONFIG_PREFIX}%"]})
+
+    def _status(self):
+        return frappe.db.get_single_value("MijnRood Sync Settings", "document_import_status")
+
+    def _stamp(self):
+        return frappe.db.get_single_value("MijnRood Sync Settings", "last_document_import")
+
+    def _config_logs(self):
+        return frappe.get_all(
+            "Error Log",
+            filters={"method": ["like", f"{self.CONFIG_PREFIX}%"]},
+            fields=["name", "method", "error"],
+        )
+
+    def _run_job_3431(self, mapping_rows, documents, files=None, dry_run=False):
+        """Run the module-level job body. mapping_rows: (folder_id, org_type, entity, document_type)."""
+        settings = frappe.get_single("MijnRood Sync Settings")
+        settings.set("document_folder_mapping", [])
+        for fid, org_type, entity, doc_type in mapping_rows:
+            settings.append(
+                "document_folder_mapping",
+                {
+                    "mijnrood_folder_id": fid,
+                    "folder_name": f"folder {fid}",
+                    "organization_type": org_type,
+                    "chapter": entity,
+                    "document_type": doc_type,
+                },
+            )
+        service = DocumentImportService(settings=settings)
+        with (
+            _patch_db_client(_FakeDBClient(folders=self.FOLDERS, documents=documents)),
+            patch(
+                "verenigingen.mijnrood_sync.sftp_client.MijnRoodSFTPClient",
+                return_value=_FakeSFTPClient(files or {}),
+            ),
+            patch.object(frappe, "publish_realtime"),
+        ):
+            return service.import_all(dry_run=dry_run)
+
+    def _doc_file_3431(self, doc_id, folder_id, marker=b"", upload=True):
+        name = f"d{doc_id}.pdf"
+        return {
+            "id": doc_id,
+            "folder_id": folder_id,
+            "name": name,
+            "upload_file_name": name if upload else "",
+        }, {name: _pdf(marker or f"3431-{doc_id}".encode())}
+
+    def _run_expecting_config_logs(self, *args, **kwargs):
+        """Run the job; the config Error Log it writes is the behaviour under test, so assert it."""
+        self.expectErrorLog(self.CONFIG_PREFIX)
+        with self.assertErrorLog(self.CONFIG_PREFIX):
+            return self._run_job_3431(*args, **kwargs)
+
+    def _mixed(self):
+        """1 imported, 1 hash-duplicate, 3 config (2 distinct problems), 1 unmapped."""
+        specs = [
+            self._doc_file_3431(1, 1, b"3431-shared"),
+            self._doc_file_3431(2, 1, b"3431-shared"),
+            self._doc_file_3431(3, 2),
+            self._doc_file_3431(4, 3),
+            self._doc_file_3431(5, 3),
+            self._doc_file_3431(6, 4),
+        ]
+        docs = [d for d, _f in specs]
+        files = {k: v for _d, f in specs for k, v in f.items()}
+        rows = [
+            (1, "Chapter", self.chapter.name, "Other"),
+            (2, "Chapter", "", "Other"),
+            (3, "Chapter", self.GONE_A, "Other"),
+        ]
+        return rows, docs, files
+
+    def test_status_separates_duplicate_config_and_unmapped_skips(self):
+        rows, docs, files = self._mixed()
+        result = self._run_expecting_config_logs(rows, docs, files)
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self._status(),
+            "Imported: 1, Skipped (duplicate): 1, Skipped (config): 3, Unmapped: 1, Errors: 0",
+        )
+        self.assertEqual(
+            (result["imported"], result["skipped_duplicate"], result["skipped_config"], result["unmapped"]),
+            (1, 1, 3, 1),
+        )
+
+    def test_config_skips_write_one_error_log_per_distinct_problem(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        logs = self._config_logs()
+        # Three config-skipped documents, but only two distinct problems (folder 3 has two documents).
+        self.assertEqual(len(logs), 2)
+        titles = " | ".join(entry.method for entry in logs)
+        self.assertIn(self.GONE_A, titles)
+        self.assertIn("NoEntity", titles)
+        self.assertTrue(all(entry.error for entry in logs))
+
+    def test_same_problem_the_same_day_writes_no_new_row(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        before = {entry.name for entry in self._config_logs()}
+        with self.assertNoErrorLog():
+            self._run_job_3431(rows, docs, files)
+        self.assertEqual({entry.name for entry in self._config_logs()}, before)
+
+    def test_a_different_problem_writes_a_new_row(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        before = len(self._config_logs())
+        extra, extra_files = self._doc_file_3431(7, 5)
+        self._run_expecting_config_logs(
+            rows + [(5, "Chapter", self.GONE_B, "Other")], docs + [extra], {**files, **extra_files}
+        )
+        logs = self._config_logs()
+        self.assertEqual(len(logs), before + 1)
+        self.assertIn(self.GONE_B, " | ".join(entry.method for entry in logs))
+
+    def test_the_same_problem_logs_again_on_a_later_day(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        for entry in self._config_logs():
+            frappe.db.set_value("Error Log", entry.name, "creation", add_days(now_datetime(), -1))
+        self._run_expecting_config_logs(rows, docs, files)
+        self.assertEqual(len(self._config_logs()), 4)
+
+    def test_unmapped_root_folders_are_counted_and_never_logged(self):
+        specs = [self._doc_file_3431(10, 4), self._doc_file_3431(11, 4)]
+        docs = [d for d, _f in specs]
+        with self.assertNoErrorLog():
+            self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], docs, {})
+        self.assertEqual(
+            self._status(),
+            "Imported: 0, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 2, Errors: 0",
+        )
+        self.assertEqual(self._config_logs(), [])
+
+    def test_hash_duplicates_stay_duplicates_and_log_nothing(self):
+        """Control: a real, already-imported hash match is a duplicate, not a config problem."""
+        specs = [self._doc_file_3431(20, 1, b"3431-dup"), self._doc_file_3431(21, 1, b"3431-dup")]
+        docs = [d for d, _f in specs]
+        files = {k: v for _d, f in specs for k, v in f.items()}
+        with self.assertNoErrorLog():
+            self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], docs, files)
+        self.assertEqual(
+            self._status(),
+            "Imported: 1, Skipped (duplicate): 1, Skipped (config): 0, Unmapped: 0, Errors: 0",
+        )
+        self.assertEqual(self._config_logs(), [])
+
+    def test_a_clean_import_reports_only_imported(self):
+        doc, files = self._doc_file_3431(30, 1, b"3431-clean")
+        result = self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [doc], files)
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self._status(),
+            "Imported: 1, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 0, Errors: 0",
+        )
+        self.assertEqual(self._config_logs(), [])
+
+    def test_a_document_without_a_file_is_not_counted_as_a_duplicate(self):
+        doc, _files = self._doc_file_3431(40, 1, upload=False)
+        self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [doc])
+        self.assertEqual(
+            self._status(),
+            "Imported: 0, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 0, Errors: 0,"
+            " Skipped (no file): 1",
+        )
+
+    def test_a_zero_document_run_writes_the_zero_status_and_timestamp(self):
+        result = self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [])
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self._status(),
+            "Imported: 0, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 0, Errors: 0",
+        )
+        self.assertNotEqual(self._stamp(), self._stamp_at_enqueue)
+
+    def test_a_zero_document_dry_run_leaves_the_status_alone(self):
+        """Control: a dry run is interactive; it must not stamp the status or the timestamp."""
+        self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [], dry_run=True)
+        self.assertEqual(self._status(), "Import job enqueued")
+        self.assertEqual(self._stamp(), self._stamp_at_enqueue)
 
 
 # ──────────────────────────────────────────────────────────────────────────
