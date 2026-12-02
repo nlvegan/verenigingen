@@ -326,6 +326,7 @@ doc_events = {
         # return booked against another invoice.
         "on_submit": [
             "verenigingen.events.invoice_events.emit_invoice_submitted",
+            "verenigingen.services.billing.sales_invoice_hooks.extend_membership_renewal_on_submit",
             "verenigingen.utils.background_jobs.queue_credit_note_payment_history_update_handler",
             "verenigingen.utils.cache_invalidation.on_document_submit",
         ],
