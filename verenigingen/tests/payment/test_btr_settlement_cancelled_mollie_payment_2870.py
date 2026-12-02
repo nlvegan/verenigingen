@@ -46,7 +46,7 @@ class TestSettlementRefusesStaffCancelledMolliePayment(BTRBase):
 
         return refusal.book_then_staff_cancel(self, self.payment_id, book)
 
-    def _payment(self, payment_id, invoice):
+    def _settlement_payment_payload(self, payment_id, invoice):
         return {
             "id": payment_id,
             "metadata": {"invoice_id": invoice.name},
@@ -88,7 +88,7 @@ class TestSettlementRefusesStaffCancelledMolliePayment(BTRBase):
         cancelled = self._book_forward_entry_and_staff_cancel(forward["invoice"].name)
         other = self._make_member_with_invoice(first_name="Stl2870", grand_total=40.0)
 
-        result = self._run_settlement([self._payment(self.payment_id, other["invoice"])])
+        result = self._run_settlement([self._settlement_payment_payload(self.payment_id, other["invoice"])])
 
         self.assertEqual(self._status_of(result, self.payment_id), ["refused_staff_cancelled"])
         refusal.assert_not_rebooked(self, self.payment_id, cancelled)
@@ -100,7 +100,7 @@ class TestSettlementRefusesStaffCancelledMolliePayment(BTRBase):
         same = self._make_member_with_invoice(first_name="Same2870", grand_total=40.0)
         cancelled = self._book_forward_entry_and_staff_cancel(same["invoice"].name)
 
-        result = self._run_settlement([self._payment(self.payment_id, same["invoice"])])
+        result = self._run_settlement([self._settlement_payment_payload(self.payment_id, same["invoice"])])
 
         self.assertEqual(self._status_of(result, self.payment_id), ["refused_staff_cancelled"])
         refusal.assert_not_rebooked(self, self.payment_id, cancelled)
@@ -113,7 +113,7 @@ class TestSettlementRefusesStaffCancelledMolliePayment(BTRBase):
         normal = self._make_member_with_invoice(first_name="Nrm2870", grand_total=40.0)
 
         result = self._run_settlement(
-            [self._payment(self.payment_id, other["invoice"]), self._payment(self.control_id, normal["invoice"])]
+            [self._settlement_payment_payload(self.payment_id, other["invoice"]), self._settlement_payment_payload(self.control_id, normal["invoice"])]
         )
 
         self.assertEqual(self._status_of(result, self.control_id), ["success"])
@@ -126,7 +126,7 @@ class TestSettlementRefusesStaffCancelledMolliePayment(BTRBase):
     def test_control_a_settlement_without_a_cancelled_payment_completes(self):
         normal = self._make_member_with_invoice(first_name="Nrm2870", grand_total=40.0)
 
-        result = self._run_settlement([self._payment(self.control_id, normal["invoice"])])
+        result = self._run_settlement([self._settlement_payment_payload(self.control_id, normal["invoice"])])
 
         self.assertEqual(self._status_of(result, self.control_id), ["success"])
         self.assertTrue(result["fully_reconciled"])
