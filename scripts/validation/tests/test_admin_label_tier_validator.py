@@ -106,5 +106,51 @@ class RatchetTest(unittest.TestCase):
             self.assertEqual(alt.scan_tree(root), {"verenigingen/ok.py::clear_things::high_security_api(ADMIN)"})
 
 
+class MainExitCodeTest(unittest.TestCase):
+    """main() is what CI runs: its exit code is the gate (a bare compare() test cannot see it)."""
+
+    def _admin_label_main_rc(self, tree_src, baseline_keys):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "verenigingen").mkdir()
+            (root / "verenigingen" / "m.py").write_text(tree_src)
+            baseline = root / "baseline.txt"
+            baseline.write_text("# header\n" + "\n".join(sorted(baseline_keys)) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = alt.main(["--root", str(root), "--baseline", str(baseline)])
+            return rc, out.getvalue()
+
+    def test_main_returns_1_for_a_site_not_in_the_baseline(self):
+        grown = PLAIN + "\n@high_security_api(operation_type=OperationType.ADMIN)\ndef another():\n    pass\n"
+        rc, out = self._admin_label_main_rc(grown, _keys(PLAIN))
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen/m.py::another::high_security_api(ADMIN)", out)
+
+    def test_main_returns_0_on_a_shrink_and_names_the_stale_entry(self):
+        fixed = PLAIN.replace(
+            "high_security_api(operation_type=OperationType.ADMIN)",
+            "critical_api(operation_type=OperationType.ADMIN)",
+        )
+        rc, out = self._admin_label_main_rc(fixed, _keys(PLAIN))
+        self.assertEqual(rc, 0)
+        self.assertIn("baseline entry no longer present", out)
+
+    def test_main_returns_0_when_tree_equals_baseline(self):
+        rc, _out = self._admin_label_main_rc(PLAIN, _keys(PLAIN))
+        self.assertEqual(rc, 0)
+
+    def test_update_baseline_takes_a_path_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "verenigingen").mkdir()
+            (root / "verenigingen" / "m.py").write_text(PLAIN)
+            target = root / "out.txt"
+            self.assertEqual(alt.main(["--root", str(root), "--update-baseline", str(target)]), 0)
+            self.assertEqual(alt.read_baseline(target), _keys(PLAIN))
+
+
 if __name__ == "__main__":
     unittest.main()

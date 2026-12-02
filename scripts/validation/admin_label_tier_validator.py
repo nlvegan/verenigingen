@@ -13,6 +13,13 @@ and compares them with scripts/validation/admin_label_tier_baseline.txt. A site 
 fails; a baseline entry that no longer matches only warns (shrinking is welcome). The baseline is keyed
 by file, qualified name and decorator form, with no line numbers, so unrelated edits do not churn it.
 
+Known limitations (what the scan cannot see; a site hidden this way is NOT in the baseline):
+  * defs nested under `if` / `try` / function bodies are not walked (only module level and class bodies);
+  * two defs with the same qualified name in one file collapse into one key (e.g. an if/else pair);
+  * class-level constants (`class C: OP = OperationType.ADMIN`) are not resolved, only module-level ones;
+  * wrapper, `functools.partial` and assignment decorators (`deco = high_security_api(...)`, then `@deco`)
+    are invisible: only a direct call decorator is recognised.
+
 Stdlib only. Usage:  python scripts/validation/admin_label_tier_validator.py [--update-baseline]
 """
 import argparse
@@ -139,14 +146,23 @@ def compare(found, baseline):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--update-baseline", action="store_true")
+    ap.add_argument(
+        "--update-baseline",
+        nargs="?",
+        const=str(BASELINE),
+        metavar="PATH",
+        help="regenerate the baseline (default path, or PATH like harness_super_skip_validator)",
+    )
+    ap.add_argument("--root", type=Path, default=ROOT, help="repo root to scan (default: this repo)")
+    ap.add_argument("--baseline", type=Path, default=BASELINE, help="baseline file to compare against")
     args = ap.parse_args(argv)
-    found = scan_tree()
+    found = scan_tree(args.root)
     if args.update_baseline:
-        BASELINE.write_text(HEADER + "\n".join(sorted(found)) + "\n")
-        print(f"wrote {len(found)} entries to {BASELINE}")
+        target = Path(args.update_baseline)
+        target.write_text(HEADER + "\n".join(sorted(found)) + "\n")
+        print(f"wrote {len(found)} entries to {target}")
         return 0
-    new, gone = compare(found, read_baseline())
+    new, gone = compare(found, read_baseline(args.baseline))
     for key in gone:
         print(f"note: baseline entry no longer present (shrunk, regenerate): {key}")
     if new:
