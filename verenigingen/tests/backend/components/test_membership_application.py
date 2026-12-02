@@ -1091,29 +1091,15 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
         negative_data["uses_custom_amount"] = True
         negative_data["email"] = f"negative_{self.test_email}"
 
-        # This should either fail during submission or be corrected. Only the submission itself may
-        # raise a rejection; an assertion (or any later failure) must not be swallowed.
-        try:
-            result = self._post_application_form(negative_data)
-        except frappe.ValidationError as e:
-            print(f"✅ Negative amount rejected during submission: {str(e)}")
-            return
+        # The endpoint refuses a negative amount deterministically: it answers success False (it does
+        # not raise) and stages nothing, so there is no "corrected afterwards" branch to accept.
+        result = self._post_application_form(negative_data)
 
-        # Check if result indicates failure
-        if not result.get("success", False):
-            print(f"✅ Negative amount rejected during submission: {result.get('error', '')}")
-            return
-
-        member_name = self._materialised(negative_data)
-        member = frappe.get_doc("Member", member_name)
-        self.addCleanup(self._cleanup_member_completely, member_name)
-
-        # Should either have no custom amount or positive amount
-        fee_override = getattr(member, "dues_rate", 0)
-        if fee_override:
-            self.assertGreater(fee_override, 0, "Custom amount should not be negative")
-
-        print(f"✅ Negative amount handled gracefully: {fee_override}")
+        self.assertFalse(result.get("success"), f"A negative custom amount was accepted: {result}")
+        self.assertIn("invalid_custom_amount", result["error"]["errors"])
+        self.assertIn("greater than 0", result["error"]["message"])
+        self.assertFalse(frappe.db.exists(SUBMISSION, {"email": negative_data["email"]}))
+        self.assertFalse(frappe.db.exists("Member", {"email": negative_data["email"]}))
 
 
 class TestChapterSelection(ApplicationFlowCase):

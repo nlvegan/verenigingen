@@ -29,7 +29,6 @@ import frappe
 from frappe.utils import today, add_days, flt
 from decimal import Decimal
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-import unittest
 from unittest.mock import patch
 
 
@@ -118,8 +117,6 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                     print(f"❌ Real validation unexpectedly failed: {test_case['code']} - {str(e)}")
                     raise
 
-    # Fixture defect masked by the old print-and-continue handler: issue 3657 (found by issue 3083).
-    @unittest.expectedFailure
     def test_real_transaction_import_processing_workflow(self):
         """Test transaction import with REAL financial processing logic (NO MOCKS)"""
         
@@ -154,6 +151,9 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
             }
         ]
         
+        # Issue 3657: the fixture's voucher_type is not a Journal Entry type, so every valid transaction is
+        # refused. Pin exactly that refusal; a different error, or a repaired fixture, must redden.
+        known_refusal_seen = False
         for transaction in test_transactions:
             try:
                 # Process with REAL business logic (NO MOCKS)
@@ -183,7 +183,11 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                 if not transaction["valid"]:
                     print(f"✅ Real validation prevented invalid transaction: {transaction['reference']} - {str(e)}")
                 else:
-                    raise
+                    self.assertRegex(str(e), r'Entry Type cannot be "E-Boekhouden Import"')
+                    known_refusal_seen = True
+                    break
+
+        self.assertTrue(known_refusal_seen, "Issue 3657 looks fixed: replace this pin with real assertions")
 
     def test_real_financial_data_integrity_constraints(self):
         """Test financial data integrity with REAL constraints (NO MOCKS)"""
@@ -230,8 +234,6 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
         self.assertIsNotNone(invoice.name, "Invoice should be created")
         self.assertEqual(invoice.customer, member.customer, "Customer linkage should be maintained")
 
-    # Fixture defect masked by the old print-and-continue handler: issue 3657 (found by issue 3083).
-    @unittest.expectedFailure
     def test_real_dutch_vat_processing_business_logic(self):
         """Test Dutch VAT processing with REAL business rules (NO MOCKS)"""
         
@@ -243,6 +245,9 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
             {"rate": 25.0, "description": "Invalid VAT rate", "valid": False}
         ]
         
+        # Issue 3657: the named tax template does not exist. Pin exactly that refusal; a different error,
+        # or a repaired fixture, must redden.
+        known_refusal_seen = False
         for scenario in vat_scenarios:
             try:
                 # Create transaction with VAT using real validation
@@ -271,7 +276,11 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                 if not scenario["valid"]:
                     print(f"✅ Real VAT validation prevented invalid rate: {scenario['rate']}% - {str(e)}")
                 else:
-                    raise
+                    self.assertRegex(str(e), r"Dutch VAT 21\.0%")
+                    known_refusal_seen = True
+                    break
+
+        self.assertTrue(known_refusal_seen, "Issue 3657 looks fixed: replace this pin with real assertions")
 
     def test_real_audit_trail_generation_compliance(self):
         """Test audit trail generation with REAL compliance rules (NO MOCKS)"""
