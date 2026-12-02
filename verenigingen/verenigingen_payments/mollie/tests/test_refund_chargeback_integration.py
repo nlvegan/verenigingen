@@ -135,8 +135,12 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         }
 
         # Process the refund webhook
-        result = self.webhook_processor.process_refund_webhook(
-            payment_id=self.test_payment_id, refund_data=refund_data
+        result = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=refund_data["id"],
+            amount=float(refund_data["amount"]["value"]),
+            reversal_type="refund",
+            reversal_date="2025-01-15",
         )
 
         # Validate webhook processing succeeded
@@ -196,8 +200,13 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         }
 
         # Process the chargeback webhook
-        result = self.webhook_processor.process_chargeback_webhook(
-            payment_id=self.test_payment_id, chargeback_data=chargeback_data
+        result = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=chargeback_data["id"],
+            amount=float(chargeback_data["amount"]["value"]),
+            reversal_type="chargeback",
+            reversal_date="2025-01-16",
+            reason=chargeback_data["reason"],
         )
 
         # Validate webhook processing succeeded
@@ -241,14 +250,20 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         }
 
         # Process webhook first time
-        result1 = self.webhook_processor.process_refund_webhook(
-            payment_id=self.test_payment_id, refund_data=refund_data
+        result1 = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=refund_data["id"],
+            amount=float(refund_data["amount"]["value"]),
+            reversal_type="refund",
         )
         self.assertEqual(result1["status"], "success")
 
         # Process same webhook second time
-        result2 = self.webhook_processor.process_refund_webhook(
-            payment_id=self.test_payment_id, refund_data=refund_data
+        result2 = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=refund_data["id"],
+            amount=float(refund_data["amount"]["value"]),
+            reversal_type="refund",
         )
 
         # Should return success with idempotent flag
@@ -282,8 +297,11 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
             "status": "refunded",
         }
 
-        result1 = self.webhook_processor.process_refund_webhook(
-            payment_id=self.test_payment_id, refund_data=refund_data_1
+        result1 = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=refund_data_1["id"],
+            amount=float(refund_data_1["amount"]["value"]),
+            reversal_type="refund",
         )
         self.assertEqual(result1["status"], "success")
 
@@ -304,8 +322,11 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
             "status": "refunded",
         }
 
-        result2 = self.webhook_processor.process_refund_webhook(
-            payment_id=self.test_payment_id, refund_data=refund_data_2
+        result2 = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=refund_data_2["id"],
+            amount=float(refund_data_2["amount"]["value"]),
+            reversal_type="refund",
         )
         self.assertEqual(result2["status"], "success")
 
@@ -330,8 +351,11 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         self.assertEqual(len(refund_entries_2), 1, "Second refund should appear exactly once")
 
         # Process first refund webhook AGAIN (simulate duplicate webhook delivery)
-        result3 = self.webhook_processor.process_refund_webhook(
-            payment_id=self.test_payment_id, refund_data=refund_data_1
+        result3 = self.webhook_processor.process_reversal_webhook(
+            payment_id=self.test_payment_id,
+            reversal_id=refund_data_1["id"],
+            amount=float(refund_data_1["amount"]["value"]),
+            reversal_type="refund",
         )
 
         # Should be idempotent (no new Payment Entry created)
@@ -390,8 +414,11 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         }
 
         # Try to process refund for non-existent payment
-        result = self.webhook_processor.process_refund_webhook(
-            payment_id="tr_nonexistent_payment", refund_data=refund_data
+        result = self.webhook_processor.process_reversal_webhook(
+            payment_id="tr_nonexistent_payment",
+            reversal_id=refund_data["id"],
+            amount=float(refund_data["amount"]["value"]),
+            reversal_type="refund",
         )
 
         # Should return error
