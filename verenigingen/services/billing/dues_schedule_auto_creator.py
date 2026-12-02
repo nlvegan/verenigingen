@@ -802,8 +802,8 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                         "Membership Dues Schedule", membership_type_doc.dues_schedule_template
                     )
                     template_dues_rate = _get_template_dues_rate(template)
-                except Exception:
-                    pass
+                except Exception as template_error:
+                    reraise_if_job_timeout(template_error)
 
             # Validate dues rate - require explicit configuration
             dues_rate = _validate_final_dues_rate(template_dues_rate, membership_type_doc)
@@ -882,8 +882,14 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             result["created_count"] += 1
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["errors"].append(f"Error creating schedule for {member_name}: {str(e)}")
             result["error_count"] += 1
+
+        # Per member: this runs in a web request, and a killed or timed-out request rolls back
+        # everything uncommitted, so earlier members must already be committed and a re-run
+        # resumes (#2446). Not in a `finally`, so on a timeout the in-flight member rolls back.
+        frappe.db.commit()
 
     frappe.db.commit()
 

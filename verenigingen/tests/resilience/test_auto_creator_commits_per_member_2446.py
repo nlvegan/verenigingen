@@ -17,6 +17,7 @@ moment. The timeout is injected at ``secure_document_operation`` (the insert) fo
 of the two fixture members only, after its real insert; the first goes through untouched.
 """
 
+import json
 from unittest.mock import patch
 
 import frappe
@@ -135,3 +136,99 @@ class TestAutoCreatorCommitsPerMember(EnhancedTestCase):
         for member in self.members:
             self.assertEqual(len(self._schedule_names_of(member)), 1)
             self.assertIn(member, [s["member"] for s in result["created_schedules"]])
+
+
+class TestSelectiveCreatorCommitsPerMember(EnhancedTestCase):
+    """#2446: ``create_dues_schedules_for_members`` (the admin page's selective creator).
+
+    It runs in a web request, not an RQ job, but a killed or timed-out request rolls back
+    everything uncommitted too. Same two-part fix; the timeout is injected inside the loop,
+    at ``secure_document_operation``, after the second member's real insert.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.selected = []
+        for first_name in ("Selective2446A", "Selective2446B"):
+            member = self.create_test_member(first_name=first_name, last_name="Probe", birth_date="1975-09-09")
+            self.create_test_membership(member_name=member.name, membership_type_name="Regular Member")
+            for name in frappe.get_all("Membership Dues Schedule", filters={"member": member.name}, pluck="name"):
+                frappe.delete_doc("Membership Dues Schedule", name, force=True, ignore_permissions=True)
+            self.selected.append(member.name)
+
+    def _selective_schedule_names_of(self, member):
+        return set(frappe.get_all("Membership Dues Schedule", filters={"member": member}, pluck="name"))
+
+    def _create_selected(self, timeout_after_second_insert=False, patches=()):
+        """Returns (snapshots, raised, result). Commit is recorded, not performed."""
+        real = creator.secure_document_operation
+        inserted = []
+
+        def secure(*args, **kwargs):
+            doc = kwargs["doc"]
+            inserted.append(doc.member)
+            if timeout_after_second_insert and len(inserted) == 2:
+                real(*args, **kwargs)
+                raise JobTimeoutException("t")
+            return real(*args, **kwargs)
+
+        snapshots = []
+        raised = result = None
+        with patch.object(creator, "secure_document_operation", secure), patch.object(
+            frappe.db,
+            "commit",
+            side_effect=lambda *a, **k: snapshots.append(
+                {m: self._selective_schedule_names_of(m) for m in self.selected}
+            ),
+        ):
+            for extra in patches:
+                extra.start()
+                self.addCleanup(extra.stop)
+            try:
+                result = creator.create_dues_schedules_for_members(json.dumps(self.selected))
+            except JobTimeoutException as e:
+                raised = e
+        return snapshots, raised, result
+
+    def test_a_job_timeout_in_the_selective_loop_propagates(self):
+        _, raised, _ = self._create_selected(timeout_after_second_insert=True)
+        self.assertIsNotNone(raised, "the selective loop's except Exception swallowed the timeout")
+
+    def test_the_first_selected_member_is_committed_before_the_second_times_out(self):
+        snapshots, _, _ = self._create_selected(timeout_after_second_insert=True)
+        first = self.selected[0]
+        self.assertTrue(self._selective_schedule_names_of(first), "fixture: first member got no schedule")
+        self.assertTrue(
+            any(snap[first] for snap in snapshots),
+            "no commit was issued after the first schedule was created; a killed request takes it",
+        )
+
+    def test_the_selected_member_that_timed_out_is_not_committed(self):
+        """Control for 'commit in a handler': the in-flight member's half-built state must roll back."""
+        snapshots, _, _ = self._create_selected(timeout_after_second_insert=True)
+        self.assertFalse(
+            any(snap[self.selected[1]] for snap in snapshots), "the timed-out member's schedule was committed"
+        )
+
+    def test_a_job_timeout_in_the_selective_template_read_propagates(self):
+        template = frappe.get_all("Membership Dues Schedule", filters={"is_template": 1}, pluck="name", limit=1)
+        self.assertTrue(template, "fixture: no template schedule on the site")
+        for member in self.selected:
+            membership_type = frappe.db.get_value(
+                "Membership", {"member": member, "docstatus": 1}, "membership_type"
+            )
+            frappe.db.set_value("Membership Type", membership_type, "dues_schedule_template", template[0])
+
+        def timing_out_rate(_template):
+            raise JobTimeoutException("t")
+
+        _, raised, _ = self._create_selected(patches=[patch.object(creator, "_get_template_dues_rate", timing_out_rate)])
+        self.assertIsNotNone(raised, "the selective template-read handler swallowed the job timeout")
+
+    def test_a_full_selective_run_creates_both_and_reports_them(self):
+        """Control: without a timeout both members get a schedule and the accounting is unchanged."""
+        _, raised, result = self._create_selected()
+        self.assertIsNone(raised)
+        self.assertEqual(result["created_count"], 2)
+        for member in self.selected:
+            self.assertEqual(len(self._selective_schedule_names_of(member)), 1)
