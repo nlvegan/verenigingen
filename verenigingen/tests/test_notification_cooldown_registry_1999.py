@@ -6,7 +6,7 @@ by hand, NOT derived from the registry, so a wrong registry value is caught. Key
 rulings keep 60, except those #2012 moved to their v15 value.
 
 Probe shortcut: the "fresh install" state is built by emptying ``notification_types`` inside
-``singleton_backup`` (as in the #1959 test); a real ``install-app`` was not run. Existing rows are
+``singleton_snapshot`` (as in the #1959 test); a real ``install-app`` was not run. Existing rows are
 never touched by either path (maintainer ruling), and a test below keeps that honest.
 """
 

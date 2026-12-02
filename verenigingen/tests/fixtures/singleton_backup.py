@@ -412,6 +412,14 @@ class CommittingSingletonBackup(_SingletonBackupBase):
 # armed before a rollback is dropped and a later commit (that persists state the test re-created)
 # goes unseen -- measured for `own_notification_keys` in the #2160 census. An instance attribute
 # survives rollbacks. Not seen: DDL implicit commits, `frappe.db.sql("commit")`, other connections.
+#
+# Known limits (#2160 review). (1) If `frappe.local.db` is REPLACED after a window opened (a second
+# `frappe.connect()`), the new connection is not wrapped: a false negative only, never a false alarm.
+# (2) A window whose `backup()` is never followed by `restore()` stays in `_ACTIVE_WINDOWS` and keeps the
+# wrapper installed for the rest of the process. It never raises (nobody calls its `restore()`), and
+# `_open_window` re-checks the connection itself, so later windows still work. Not reset from a shared
+# teardown on purpose: a per-module/per-class reset would hide the leak instead of the helper's callers
+# closing their windows (see `test_ponto_doctype_coverage_extra._mapped_bank_account`).
 _ACTIVE_WINDOWS: List["SingletonSnapshot"] = []
 _PATCHED_DB: List[Any] = []
 
@@ -427,11 +435,13 @@ def _count_commit_in_open_windows() -> None:
 def _open_window(window: "SingletonSnapshot") -> None:
     db = frappe.local.db
     if "commit" not in db.__dict__:
-        original = db.commit  # bound method, resolved before we shadow it
 
         def commit_and_count(*args, **kwargs):
             _count_commit_in_open_windows()
-            return original(*args, **kwargs)
+            # Resolved at CALL time through the class, not captured when the window opened: a
+            # `Database.commit` stub installed after the wrapper must still be honoured (a captured
+            # bound method bypassed it and made a real commit).
+            return type(db).commit(db, *args, **kwargs)
 
         db.commit = commit_and_count
         _PATCHED_DB[:] = [db]
@@ -490,7 +500,17 @@ def _backup_context(backup_class):
         backup.backup()
         try:
             yield backup
-        finally:
+        except BaseException:
+            # Restore, but never let a failing restore (e.g. the commit-in-window AssertionError)
+            # replace the exception the body raised: that one is the real failure.
+            try:
+                backup.restore()
+            except Exception as restore_error:
+                get_harness_logger("singleton-backup").warning(
+                    "restore after a failing block also failed: %s", type(restore_error).__name__
+                )
+            raise
+        else:
             backup.restore()
 
     return context
@@ -542,9 +562,12 @@ class _BackupMixinBase:
 
     def tearDown(self):
         """Restore singletons after each test."""
-        if hasattr(self, "_singleton_backup"):
-            self._singleton_backup.restore()
-        super().tearDown()
+        try:
+            if hasattr(self, "_singleton_backup"):
+                self._singleton_backup.restore()
+        finally:
+            # A raising restore (commit in the window) must not skip the harness drain/rollback.
+            super().tearDown()
 
 
 class SingletonSnapshotMixin(_BackupMixinBase):

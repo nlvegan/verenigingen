@@ -1,4 +1,4 @@
-"""`SingletonBackup.restore()` must put a Single back even when its controller
+"""`CommittingSingletonBackup.restore()` (formerly `SingletonBackup`) must put a Single back even when its controller
 would reject that state on save (#537).
 
 Measured on PR #525 (43/43 green, so this is `develop`, not a regression): across

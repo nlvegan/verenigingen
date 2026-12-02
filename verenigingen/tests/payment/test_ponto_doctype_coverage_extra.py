@@ -16,6 +16,8 @@ transition / helper branches that don't make outbound Ponto API calls:
 HTTP-calling branches live in ``test_ponto_doctype_unit.py``.
 """
 
+import sys
+
 import frappe
 
 from verenigingen.services.supplier_group_resolver import resolve_non_group_supplier_group
@@ -385,20 +387,25 @@ class TestPontoPaymentRequestExtra(EnhancedTestCase):
 
         ctx = singleton_snapshot("Ponto Settings")
         ctx.__enter__()
-        settings = frappe.get_single("Ponto Settings")
-        settings.sandbox_mode = 1
-        settings.sandbox_client_id = "sandbox-test-client-id"
-        settings.bank_account_mappings = []
-        settings.append(
-            "bank_account_mappings",
-            {
-                "ponto_account_id": ponto_account_id,
-                "ponto_iban": "NL91ABNA0417164300",
-                "bank_account": bank_account,
-                "enabled": 1,
-            },
-        )
-        settings.save()
+        try:
+            settings = frappe.get_single("Ponto Settings")
+            settings.sandbox_mode = 1
+            settings.sandbox_client_id = "sandbox-test-client-id"
+            settings.bank_account_mappings = []
+            settings.append(
+                "bank_account_mappings",
+                {
+                    "ponto_account_id": ponto_account_id,
+                    "ponto_iban": "NL91ABNA0417164300",
+                    "bank_account": bank_account,
+                    "enabled": 1,
+                },
+            )
+            settings.save()
+        except BaseException:
+            # The caller only closes the window after a successful return; do not leak it.
+            ctx.__exit__(*sys.exc_info())
+            raise
         return ctx
 
     def test_create_payment_entry_with_supplier_posts_balanced_pe(self):

@@ -585,7 +585,7 @@ class PontoTestDataFactory:
         if not frappe.flags.in_test:
             warnings.warn(
                 "create_ponto_settings() called outside of test mode. "
-                "This will modify production settings! Use SingletonBackup.",
+                "This will modify production settings! Use singleton_snapshot / committing_singleton_backup.",
                 UserWarning,
                 stacklevel=2,
             )

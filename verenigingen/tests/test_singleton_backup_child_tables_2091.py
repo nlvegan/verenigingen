@@ -1,6 +1,6 @@
 """``singleton_backup`` must put a Single's CHILD TABLES back too (#2091).
 
-``SingletonBackup`` skipped every ``Table`` field, so a test that replaced
+``CommittingSingletonBackup`` (then ``SingletonBackup``) skipped every ``Table`` field, so a test that replaced
 ``Verenigingen Email Configuration.notification_types`` inside ``committing_singleton_backup(...)`` left the
 replacement in place, and ``restore()`` ends in ``frappe.db.commit()``, which made it permanent for
 every later module in the CI shard. Measured on test_site_2: running

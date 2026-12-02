@@ -127,7 +127,7 @@ class MollieSettings(Document):
     def clear_configuration_cache(self):
         """Drop MollieConfigurationService's cached settings.
 
-        `on_update` already does this, but `SingletonBackup._restore_singleton`
+        `on_update` already does this, but `_SingletonBackupBase._restore_singleton` (SingletonSnapshot / CommittingSingletonBackup)
         writes straight into `tabSingles` and `__Auth` WITHOUT `doc.save()` -- a
         deliberate choice (#537) -- so no hook fires and the service would keep
         serving the values a test had written. Registering this in

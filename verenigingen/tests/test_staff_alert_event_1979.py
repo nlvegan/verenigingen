@@ -77,8 +77,8 @@ class TestStaffAlertEvent(FrappeTestCase):
         frappe.set_user("Administrator")
         self._notes = []
         self._users = []
-        # Entered here and left LAST in tearDown: its restore commits, which is what makes the deletions
-        # below stick (a bare commit is gated). Without it each test leaks its Note and User.
+        # Entered here and left LAST in tearDown. Non-committing: a commit anywhere in a test fails it via
+        # the restore (#2160). The deletions in tearDown do not depend on a commit (measured: 0 leaked rows).
         self._config_backup = singleton_snapshot(CONFIG)
         self._config_backup.__enter__()
 
@@ -94,8 +94,10 @@ class TestStaffAlertEvent(FrappeTestCase):
             frappe.db.delete("Notification Log", {"for_user": user})
             frappe.delete_doc("User", user, force=True)
         frappe.db.delete("Error Log", {"method": ["like", "Staff Alert Event could not be recorded%"]})
-        self._config_backup.__exit__(None, None, None)
-        super().tearDown()
+        try:
+            self._config_backup.__exit__(None, None, None)
+        finally:
+            super().tearDown()
 
     # ---- fixtures -------------------------------------------------------------------------------
     def _note(self):
