@@ -254,6 +254,9 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 # No cost center available - valid for testing environment
                 self.assertIsNone(cost_center)
                 
+        except AssertionError:
+            # a failing assertion whose text mentions the skip keyword must fail, not skip (#3071)
+            raise
         except Exception as e:
             if "Cost Center" in str(e):
                 self.skipTest("ERPNext Cost Centers not configured")
@@ -295,6 +298,9 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 # Expense submission failed - could be due to missing setup
                 self.assertIn("message", result)
 
+        except AssertionError:
+            # a failing assertion whose text mentions the skip keyword must fail, not skip (#3071)
+            raise
         except Exception as e:
             if any(keyword in str(e) for keyword in ["HRMS", "Expense Claim", "Employee"]):
                 self.skipTest("ERPNext HRMS expense submission not fully configured")
@@ -390,6 +396,9 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 self.assertIsInstance(error_msg, str)
                 self.assertGreater(len(error_msg), 0)
 
+        except AssertionError:
+            # a failing assertion whose text mentions the skip keyword must fail, not skip (#3071)
+            raise
         except Exception as e:
             if "HRMS" in str(e) or "Employee" in str(e):
                 self.skipTest("ERPNext HRMS employee creation not available")
@@ -481,6 +490,9 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
             if organization_cost_center:
                 self.assertTrue(frappe.db.exists("Cost Center", organization_cost_center))
                 
+        except AssertionError:
+            # a failing assertion whose text mentions the skip keyword must fail, not skip (#3071)
+            raise
         except Exception as e:
             if "Cost Center" in str(e):
                 self.skipTest("ERPNext Cost Centers not configured")
@@ -603,6 +615,9 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 error_msg = result.get("message", "")
                 self.assertIsInstance(error_msg, str)
                 
+        except AssertionError:
+            # a failing assertion whose text mentions the skip keyword must fail, not skip (#3071)
+            raise
         except Exception as e:
             if "HRMS" in str(e):
                 self.skipTest("ERPNext HRMS not configured for dual tracking")
