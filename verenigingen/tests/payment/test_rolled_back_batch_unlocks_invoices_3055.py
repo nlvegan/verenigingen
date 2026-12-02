@@ -23,6 +23,18 @@ def _collection_date3055():
     return _next_weekday(add_days(today(), 7))
 
 
+def _free_collection_date3055(start=None):
+    """First weekday on/after `start` (default today+7) with no non-cancelled Direct Debit Batch.
+
+    The create endpoints refuse a date that already holds any batch with docstatus != 2, so a fixed
+    date collided with a batch an earlier module left behind in the same shard (merge-queue drop,
+    2026-11-30). Computed at the point of use, so a batch this test just created is skipped too."""
+    day = _next_weekday(start or add_days(today(), 7))
+    while frappe.db.exists("Direct Debit Batch", {"batch_date": str(day), "docstatus": ["!=", 2]}):
+        day = _next_weekday(add_days(day, 1))
+    return day
+
+
 class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
     OPS_TABLES = (
         "tabSEPA_Compensation_Transaction",
@@ -190,10 +202,10 @@ class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
         self.assertIn(rolled, offered)
         self.assertNotIn(live, offered)
 
-    def _create_params3055(self, batch):
+    def _create_params3055(self, batch, batch_date=None):
         row = batch.invoices[0]
         return {
-            "batch_date": str(_collection_date3055()),
+            "batch_date": str(batch_date or _free_collection_date3055()),
             "batch_type": "CORE",
             "invoice_list": [
                 {
@@ -208,10 +220,12 @@ class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
         }
 
     def _assert_create_path3055(self, create):
-        refused = create(**self._create_params3055(self.live3055))
+        # One free date for both calls: the first is refused so it leaves no batch behind.
+        free_date = _free_collection_date3055()
+        refused = create(**self._create_params3055(self.live3055, free_date))
         self.assertFalse(refused.get("success"), refused)
         self.assertIn("already in batch", str(refused), refused)
-        created = create(**self._create_params3055(self.rolled3055))
+        created = create(**self._create_params3055(self.rolled3055, free_date))
         self.assertTrue(created.get("success"), created)
         self._batches3055.append(created["batch_name"])
 
@@ -300,7 +314,7 @@ class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
         race = SEPABatchRaceConditionManager()._detect_batch_conflicts([invoice], {})
         self.assertEqual(len(race["conflicts"]), 1)
         # A different date, or the duplicate-date check would refuse before the invoice lock is reached.
-        again = dict(self._create_params3055(self.rolled3055), batch_date=str(_next_weekday(add_days(_collection_date3055(), 1))))
+        again = dict(self._create_params3055(self.rolled3055), batch_date=str(_free_collection_date3055()))
         refused = create_sepa_batch_validated(**again)
         self.assertFalse(refused.get("success"), refused)
         self.assertIn("already in batch", str(refused), refused)

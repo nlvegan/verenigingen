@@ -176,7 +176,6 @@ URL_ATTR_BASELINE = {
     ("verenigingen/templates/pages/campaign.html", "campaign.campaign_image|e"): "Donation Campaign (staff)",
     # server-built or already guarded
     ("verenigingen/templates/pages/application_success.html", "payment_url|e"): "same-site check in application_success._same_site_payment_url (#2495)",
-    ("verenigingen/templates/pages/my_dues_schedule.html", "payment.invoice_link|e"): "f-string /app/sales-invoice/<name> built in my_dues_schedule.py",
     ("verenigingen/templates/pages/payment_success.html", "step.action|e"): "literal paths / mailto in payment_success.py",
 }
 
