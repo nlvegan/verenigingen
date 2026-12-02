@@ -90,6 +90,8 @@ def create_unified_payment_entry(
             # Retry the discard, then only a submitted entry counts (#2609): handing the
             # draft back reported "booked" for a refund nobody posted.
             _discard_stranded_reversal_drafts(reference_no, customer)
+            if _report_staff_draft_holding_key(reference_no, customer):
+                return None
             existing_filters["docstatus"] = 1
         existing_pe = frappe.db.get_value("Payment Entry", existing_filters, "name")
         if not existing_pe:
@@ -201,6 +203,8 @@ def create_unified_payment_entry(
                 # Custom fields for reversal tracking
                 "custom_reversal_type": reversal_type_value,
                 "custom_original_payment_id": original_payment_id,
+                # Hidden, read-only, no_copy: how a redelivery tells this draft from a staff one (#3253)
+                "custom_mollie_reversal_booker_draft": 1 if payment_type == "Pay" else 0,
             }
         )
 
@@ -237,11 +241,10 @@ def _discard_stranded_reversal_drafts(reference_no: str, customer: str) -> None:
     by ``_discard_unposted_payment_entry``.
 
     Only drafts this creator wrote are discarded (#3253). The idempotency key cannot tell them
-    from a staff member's own draft: the Payment Entry ``validate`` hook derives it from
-    (reference_no, payment_type, party) for every Mollie-style reference. What the creator
-    always sets on a reversal, and a hand-made draft does not, is ``custom_reversal_type``.
-    A staff draft left in place still claims the unique key, so the rebooking fails and is
-    logged rather than deleting staff's work.
+    from a staff member's own draft (the Payment Entry ``validate`` hook derives it from
+    (reference_no, payment_type, party) for every Mollie-style reference), and
+    ``custom_reversal_type`` is a staff-editable Select. ``custom_mollie_reversal_booker_draft``
+    is hidden, read-only and no_copy, and only this creator sets it.
     """
     for name in frappe.get_all(
         "Payment Entry",
@@ -250,11 +253,40 @@ def _discard_stranded_reversal_drafts(reference_no: str, customer: str) -> None:
             "reference_no": reference_no,
             "party": customer,
             "docstatus": 0,
-            "custom_reversal_type": ["in", ["Refund", "Chargeback"]],
+            "custom_mollie_reversal_booker_draft": 1,
         },
         pluck="name",
     ):
         _discard_unposted_payment_entry(name, "stranded draft found on redelivery")
+
+
+def _report_staff_draft_holding_key(reference_no: str, customer: str) -> bool:
+    """True, after logging it, when a draft this creator did not write holds the reversal's key (#3253).
+
+    The draft keeps the unique idempotency key, so the booking's insert would fail with a bare
+    IntegrityError. Name the draft so staff know to delete or submit it; the next redelivery
+    then books.
+    """
+    staff_drafts = frappe.get_all(
+        "Payment Entry",
+        filters={
+            "payment_type": "Pay",
+            "reference_no": reference_no,
+            "party": customer,
+            "docstatus": 0,
+            "custom_mollie_reversal_booker_draft": 0,
+        },
+        pluck="name",
+    )
+    if not staff_drafts:
+        return False
+    frappe.log_error(
+        title="Mollie Reversal Blocked By Draft Payment Entry",
+        message=f"Reversal {reference_no} was not booked: draft Payment Entry {', '.join(staff_drafts)} "
+        f"already uses this reference for the same customer. Delete it or submit it; the next "
+        f"redelivery or manual booking then proceeds.",
+    )
+    return True
 
 
 def _free_cancelled_reversal_keys(reference_no: str, customer: str) -> None:
