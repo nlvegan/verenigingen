@@ -64,6 +64,20 @@ def _paid_amount_from_payload(order_object: dict):
         return None
 
 
+def _amount_problem_from_payload(order_object: dict):
+    """Why the exchange's amount is unusable when it states one in another currency, else None."""
+    amount = order_object.get("amount") or {}
+    if amount.get("value") is None or amount.get("currency") == "EUR":
+        return None
+    currency = amount.get("currency")
+    if not currency:
+        return "an amount with currency missing"
+    # The code is gateway-supplied text headed for a log row and a mail: echo only a plain code.
+    if not (isinstance(currency, str) and currency.isascii() and currency.isalpha() and len(currency) <= 8):
+        return "an amount with an unrecognised currency, not EUR"
+    return f"an amount with currency {currency}, not EUR"
+
+
 @restores_session_user
 def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
     """If this Pay.nl order references a Payment Plan Payment, finalize the
@@ -112,6 +126,7 @@ def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
         payment_reference=order_id,
         status=gateway_status,
         paid_amount=_paid_amount_from_payload(order_object),
+        amount_problem=_amount_problem_from_payload(order_object),
     )
 
     # Keep the ING Checkout Transaction status in sync for ops clarity (no PE).
