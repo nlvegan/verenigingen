@@ -344,6 +344,64 @@ class TestManagerSeesDonationReversals(_RefundFixtureMixin, EnhancedTestCase):
         frappe.get_doc("Payment Entry", draft[0]).submit()
         self.assertEqual(find_booked_reversal(self.key, 100.0), ("Payment Entry", draft[0]))
 
+    def test_a_redelivery_keeps_a_staff_draft_pay_entry_with_the_same_reference_3253(self):
+        """A staff member's own draft Pay Payment Entry for the same reference_no and party is not
+        the reversal path's stranded draft, so a redelivery must not delete it (#3253).
+
+        Probe shortcut, stated: the staff draft is built from a stranded Mollie draft's own accounts
+        (submit and discard patched to fail), the Mollie draft is then removed and the copy inserted
+        through a real ``insert()`` WITHOUT the reversal tracking fields the Mollie writer sets
+        (``custom_reversal_type`` / ``custom_original_payment_id``). The idempotency key CANNOT
+        tell the two apart: the Payment Entry ``validate`` hook derives it from
+        (reference_no, payment_type, party) for every Mollie-style reference, staff drafts included.
+        Control: ``test_a_redelivery_rebooks_over_a_stranded_draft_payment_entry_2609``.
+        """
+        from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
+
+        from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import FIELDNAME
+
+        self.expectErrorLog("Unified Payment Entry Creation")
+        self.expectErrorLog("Mollie Payment Entry Discard Failed")
+        self.expectErrorLog("Mollie Payment Entry Still Claims Its Key")
+        with patch.object(PaymentEntry, "submit", side_effect=frappe.ValidationError("period closed")):
+            with patch("frappe.delete_doc", side_effect=frappe.ValidationError("blocked")):
+                self.assertIsNone(self._book_refund_pe())
+        mollie_draft = frappe.get_all("Payment Entry", filters={"reference_no": self.key}, pluck="name")
+        self.assertEqual(len(mollie_draft), 1, "fixture problem: no stranded Mollie draft")
+        values = frappe.get_doc("Payment Entry", mollie_draft[0]).as_dict()
+        mollie_key = values[FIELDNAME]
+        self.assertTrue(mollie_key, "fixture problem: the Mollie draft carries no idempotency key")
+        frappe.delete_doc("Payment Entry", mollie_draft[0], force=True)
+
+        staff = frappe.get_doc(
+            {
+                field: values[field]
+                for field in (
+                    "payment_type", "posting_date", "party_type", "party", "paid_amount",
+                    "received_amount", "reference_no", "reference_date", "company", "paid_from",
+                    "paid_to", "mode_of_payment", "cost_center",
+                )
+            }
+            | {"doctype": "Payment Entry"}
+        ).insert()
+        self.assertEqual(staff.docstatus, 0)
+        self.assertFalse(staff.custom_reversal_type, "fixture problem: staff draft carries the reversal type")
+        self.assertEqual(
+            staff.get(FIELDNAME), mollie_key, "premise: the key does not distinguish a staff draft"
+        )
+
+        # The naming series reuses a deleted draft's name, so identify the draft by its row.
+        staff_creation = frappe.db.get_value("Payment Entry", staff.name, "creation")
+        self.expectErrorLog("Unified Payment Entry Creation")
+
+        self.assertIsNone(self._book_refund_pe(), "the colliding key cannot be booked beside a staff draft")
+
+        self.assertEqual(
+            frappe.db.get_value("Payment Entry", staff.name, ["creation", "docstatus"]),
+            (staff_creation, 0),
+            "the redelivery deleted a staff member's own draft Payment Entry",
+        )
+
     def test_a_redelivery_rebooks_over_a_stranded_draft_payment_entry_2609(self):
         """Real redelivery over a stranded draft: the draft is discarded and the refund booked anew.
 
