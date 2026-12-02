@@ -26,13 +26,12 @@ Architecture:
 
 Security:
 - Uses ignore_permissions for Customer/Address unlinking (justified: system operation)
-- Child table whitelist prevents SQL injection
 - Force deletion for cascade cleanup
 - Comprehensive error logging
 
 Dependencies:
 - Frappe ORM for document operations
-- Direct SQL for child table cleanup
+- Frappe's delete_doc removes Member's child tables (#3351)
 """
 
 from typing import TYPE_CHECKING, Dict, List

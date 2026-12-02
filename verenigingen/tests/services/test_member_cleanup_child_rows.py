@@ -59,6 +59,7 @@ class TestMemberDeletionLeavesNoChildRows(EnhancedTestCase):
         frappe.delete_doc("Member", doomed.name, force=True)
 
         for child_doctype in doomed_rows:
+          with self.subTest(child_doctype=child_doctype):
             self.assertEqual(
                 frappe.db.count(child_doctype, {"parent": doomed.name}),
                 0,
@@ -69,3 +70,12 @@ class TestMemberDeletionLeavesNoChildRows(EnhancedTestCase):
                 keeper_rows[child_doctype],
                 f"{child_doctype}: another member's rows were touched",
             )
+
+
+class TestCleanupEngineMemberChildList(EnhancedTestCase):
+    def test_engine_child_list_matches_member_table_fields(self):
+        """The raw-SQL cleanup engine bypasses delete_doc, so its list must equal Member's real child tables."""
+        from scripts.migration.member_import_cleanup import MEMBER_CHILD_DOCTYPES
+
+        real = {d.options for d in frappe.get_meta("Member").get_table_fields()}
+        self.assertEqual(set(MEMBER_CHILD_DOCTYPES), real)
