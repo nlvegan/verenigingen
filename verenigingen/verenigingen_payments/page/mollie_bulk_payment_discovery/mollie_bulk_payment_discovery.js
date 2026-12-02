@@ -112,7 +112,7 @@ function run_discovery(page) {
 			} else {
 				frappe.msgprint({
 					title: __('Discovery Failed'),
-					message: (r.message && r.message.error) || 'Unknown error occurred',
+					message: esc((r.message && r.message.error) || 'Unknown error occurred'),
 					indicator: 'red'
 				});
 			}
@@ -433,7 +433,7 @@ function format_processable(value) {
 }
 
 function process_single_payment(payment_id, page) {
-	frappe.confirm(__('Process payment {0}?', [payment_id]), () => {
+	frappe.confirm(__('Process payment {0}?', [esc(payment_id)]), () => {
 		frappe.dom.freeze(__('Processing payment...'));
 
 		frappe.call({
@@ -455,9 +455,10 @@ function process_single_payment(payment_id, page) {
 				} else {
 					frappe.msgprint({
 						title: __('Processing Failed'),
-						message:
+						message: esc(
 							(r.message && (r.message.error || (r.message.data && r.message.data.error))) ||
-							'Unknown error',
+								'Unknown error'
+						),
 						indicator: 'red'
 					});
 				}
@@ -503,7 +504,7 @@ function process_bulk_payments(page) {
 					} else {
 						frappe.msgprint({
 							title: __('Bulk Processing Failed'),
-							message: (r.message && r.message.error) || 'Unknown error occurred',
+							message: esc((r.message && r.message.error) || 'Unknown error occurred'),
 							indicator: 'red'
 						});
 					}

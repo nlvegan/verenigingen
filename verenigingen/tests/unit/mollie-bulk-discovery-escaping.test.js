@@ -38,7 +38,7 @@ const ESCAPE_MAP = {
 };
 
 function load() {
-	const sinks = { html: {}, msgprint: [] };
+	const sinks = { html: {}, msgprint: [], confirm: [], response: null };
 	// One recorder per selector so the summary and table sinks can be told apart.
 	const recorders = {};
 	const recorder = (sel) => {
@@ -60,20 +60,28 @@ function load() {
 	const $stub = () => ({
 		find: (sel) => (sel === '.mollie-discovery-container' ? container : recorder('btn')),
 		hide: () => {},
-		show: () => {}
+		show: () => {},
+		val: () => '',
+		on: () => {}
 	});
 	const frappeStub = {
 		pages: { 'mollie-bulk-payment-discovery': {} },
 		utils: {
 			escape_html: (t) => (t == null ? '' : String(t).replace(/[&<>"'`=]/g, (c) => ESCAPE_MAP[c] || c))
 		},
-		msgprint: (opts) => sinks.msgprint.push(opts)
+		msgprint: (opts) => sinks.msgprint.push(opts),
+		// The server answers with sinks.response; the page's own callback runs for real.
+		call: (opts) => opts.callback({ message: sinks.response }),
+		dom: { freeze: () => {}, unfreeze: () => {} },
+		confirm: (message, action) => {
+			sinks.confirm.push(message);
+			action();
+		}
 	};
-	const fns = vm.compileFunction(`${SRC}\nreturn { render_results, render_bulk_results };`, ['frappe', '$', '__'])(
-		frappeStub,
-		$stub,
-		(s) => s
-	);
+	const fns = vm.compileFunction(
+		`${SRC}\nreturn { render_results, render_bulk_results, run_discovery, process_single_payment, process_bulk_payments };`,
+		['frappe', '$', '__']
+	)(frappeStub, $stub, (s, args) => (args || []).reduce((out, v, i) => out.replace(`{${i}}`, v), s));
 	return { fns, sinks };
 }
 
@@ -163,6 +171,46 @@ describe('render_results escapes server values (#3587)', () => {
 		expect(box.textContent).toContain(IMG);
 		const btn = box.querySelector('button.process-payment');
 		expect(btn.getAttribute('data-payment-id')).toBe('"><img src=x onerror=alert(4)>');
+	});
+});
+
+describe('msgprint / confirm sinks escape server text (#3587)', () => {
+	test('run_discovery failure (success:false) message is text', () => {
+		const { fns, sinks } = load();
+		sinks.response = { success: false, error: IMG };
+		fns.run_discovery(page());
+		const box = parse(sinks.msgprint[0].message);
+		expectNoInjection(box);
+		expect(box.textContent).toBe(IMG);
+	});
+
+	test('process_single_payment confirm and failure message are text', () => {
+		const { fns, sinks } = load();
+		sinks.response = { success: false, error: SVG };
+		fns.process_single_payment(IMG, page());
+		expectNoInjection(parse(sinks.confirm[0]));
+		expect(parse(sinks.confirm[0]).textContent).toBe(`Process payment ${IMG}?`);
+		const box = parse(sinks.msgprint[0].message);
+		expectNoInjection(box);
+		expect(box.textContent).toBe(SVG);
+	});
+
+	test('process_bulk_payments failure message is text', () => {
+		const { fns, sinks } = load();
+		sinks.response = { success: false, error: IMG };
+		const p = page();
+		p.processable_payment_ids = ['tr_1'];
+		fns.process_bulk_payments(p);
+		const box = parse(sinks.msgprint[0].message);
+		expectNoInjection(box);
+		expect(box.textContent).toBe(IMG);
+	});
+
+	test('plain text with an ampersand is escaped exactly once', () => {
+		const { fns, sinks } = load();
+		sinks.response = { success: false, error: "R&D can't" };
+		fns.run_discovery(page());
+		expect(sinks.msgprint[0].message).toBe('R&amp;D can&#39;t');
 	});
 });
 

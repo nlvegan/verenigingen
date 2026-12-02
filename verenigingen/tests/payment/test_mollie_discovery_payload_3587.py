@@ -34,7 +34,7 @@ ERROR_PAYLOAD = "<svg onload=alert(2)>"
 
 
 class TestDiscoveryErrorDetailsCarryRawText(EnhancedTestCase):
-    def _member_with_customer(self, token):
+    def _member_with_customer_3587(self, token):
         member = self.create_test_member(
             first_name="Xss",
             last_name=f"Plain{token}",
@@ -50,7 +50,7 @@ class TestDiscoveryErrorDetailsCarryRawText(EnhancedTestCase):
         # markup into a name (#3300 validation), so the sink is reachable only via a row
         # that bypassed validation (import, patch, db write, legacy data) - the JS escape
         # is defence in depth for those rows and for Mollie error text.
-        member, _cid = self._member_with_customer(frappe.generate_hash(length=8))
+        member, _cid = self._member_with_customer_3587(frappe.generate_hash(length=8))
         doc = frappe.get_doc("Member", member.name)
         doc.last_name = NAME_PAYLOAD
         with self.assertRaises(frappe.ValidationError):
@@ -58,7 +58,7 @@ class TestDiscoveryErrorDetailsCarryRawText(EnhancedTestCase):
 
     def test_run_discovery_returns_markup_name_and_error_unescaped(self):
         token = frappe.generate_hash(length=8)
-        member, cid = self._member_with_customer(token)
+        member, cid = self._member_with_customer_3587(token)
         # Fault injection: write full_name straight to the table, as a row that never
         # went through Member.validate would carry it.
         frappe.db.set_value("Member", member.name, "full_name", NAME_PAYLOAD, update_modified=False)
