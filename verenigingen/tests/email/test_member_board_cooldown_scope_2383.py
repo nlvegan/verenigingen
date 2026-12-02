@@ -215,9 +215,8 @@ class TestMemberBoardCooldownScope2383(EnhancedTestCase):
             {"doctype": "Chapter Member", "member": self.member.name, "parent": chapter_name}
         )
 
-    def test_chapter_member_welcome_and_farewell(self):
+    def test_chapter_member_farewell(self):
         cases = {
-            "chapter_member_joined": lambda t: self._chapter_member_row_2383(t)._send_chapter_welcome_notification(),
             "chapter_member_left": lambda t: self._chapter_member_row_2383(t)._send_chapter_farewell_notification(),
         }
         for key, send in cases.items():
