@@ -69,7 +69,7 @@ function load(template, exportNames, frappeOverrides = {}) {
 	const src = `${scriptOf(template)}\nreturn { ${exportNames.join(', ')} };`;
 	const fns = vm.compileFunction(src, ['frappe', '__', 'document', 'FileReader'])(
 		frappe,
-		(s) => s,
+		(str, args) => str.replace(/\{(\d+)\}/g, (m, i) => (args ? args[i] : m)),
 		document,
 		FileReader
 	);
@@ -275,6 +275,178 @@ describe('mollie_bulk_payment_creation.html (#3596)', () => {
 		await fns.executePayments([]);
 		expectNoInjection(parse(msgprints[0].message));
 		expect(parse(msgprints[0].message).textContent).toBe(IMG);
+	});
+});
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const rejecting = async () => {
+	throw new Error(IMG);
+};
+const errorReply = async () => ({ message: { status: 'error', error: IMG, ok: false } });
+
+function expectMsgInert(msgprints) {
+	expect(msgprints.length).toBeGreaterThan(0);
+	const box = parse(msgprints[msgprints.length - 1].message);
+	expectNoInjection(box);
+	expect(box.textContent).toContain(IMG);
+}
+
+async function click(id) {
+	document.getElementById(id).dispatchEvent(new Event('click'));
+	await flush();
+	await flush();
+}
+
+describe('remaining sinks (#3596 round 2)', () => {
+	test('dashboard: settlement amount is inert', () => {
+		const { fns } = load(DASHBOARD, ['displayDashboard']);
+		fns.displayDashboard({
+			balances: { available: 1, pending: 2 },
+			recent_settlements: [{ settled_at: 'd', reference: 'r', amount: IMG, status: 'paidout' }]
+		});
+		const table = document.getElementById('settlements-table');
+		expectNoInjection(table);
+		expect(table.textContent).toContain(IMG);
+	});
+
+	test('dues: retrieve catch path msgprint is inert', async () => {
+		const { fns, msgprints } = load(DUES, ['retrieveCustomerPayments'], { call: rejecting });
+		document.getElementById('dues-customer-id').outerHTML = '<input id="dues-customer-id" value="cst_1">';
+		await fns.retrieveCustomerPayments();
+		expectMsgInert(msgprints);
+	});
+
+	function duesWithSelection(call) {
+		const loaded = load(DUES, ['renderPaymentsTable', 'processSelectedPayments'], {
+			call,
+			confirm: (m, yes) => yes()
+		});
+		document.getElementById('dues-customer-id').outerHTML = '<input id="dues-customer-id" value="cst_1">';
+		loaded.fns.renderPaymentsTable([
+			{
+				id: 'tr_1',
+				status: 'paid',
+				amount: '1',
+				payment_type: 'dues',
+				processable: true,
+				already_processed: false
+			}
+		]);
+		document.querySelector('.payment-checkbox').checked = true;
+		return loaded;
+	}
+
+	test('dues: process error reply msgprint is inert', async () => {
+		const { fns, msgprints } = duesWithSelection(async () => ({ message: { error: IMG } }));
+		await fns.processSelectedPayments();
+		expectMsgInert(msgprints);
+	});
+
+	test('dues: process catch path msgprint is inert', async () => {
+		const { fns, msgprints } = duesWithSelection(rejecting);
+		await fns.processSelectedPayments();
+		expectMsgInert(msgprints);
+	});
+
+	test('dues: skipped and errors counters are inert', () => {
+		const { fns } = load(DUES, ['displayProcessingResults']);
+		fns.displayProcessingResults({ total_requested: 1, processed: 1, skipped: IMG, errors: SVG });
+		const box = document.getElementById('dues-processing-results');
+		expectNoInjection(box);
+		expect(box.textContent).toContain(IMG);
+		expect(box.textContent).toContain(SVG);
+	});
+
+	test('recreation: export error reply and catch path msgprints are inert', async () => {
+		for (const call of [errorReply, rejecting]) {
+			const { fns, msgprints } = load(RECREATION, ['setExport(v){exportCsvContent=v}'], { call });
+			fns.setExport('customer_id\ncst_1');
+			await click('export_btn');
+			expectMsgInert(msgprints);
+		}
+	});
+
+	test('recreation: export summary counts are inert', async () => {
+		const { fns } = load(RECREATION, ['setExport(v){exportCsvContent=v}'], {
+			call: async () => ({ message: { subscription_count: IMG, customer_count: SVG, csv_content: 'x' } })
+		});
+		fns.setExport('customer_id\ncst_1');
+		await click('export_btn');
+		const box = document.getElementById('export_summary');
+		expectNoInjection(box);
+		expect(box.textContent).toContain(IMG);
+	});
+
+	test('recreation: validate error reply and catch path msgprints are inert', async () => {
+		for (const call of [errorReply, rejecting]) {
+			const { fns, msgprints } = load(RECREATION, ['setCsv(v){csvContent=v}'], { call });
+			document.getElementById('description_suffix').outerHTML = '<input id="description_suffix" value="">';
+			fns.setCsv('customer_id\ncst_1');
+			await click('validate_btn');
+			expectMsgInert(msgprints);
+		}
+	});
+
+	test('recreation: recreate catch path msgprint is inert', async () => {
+		const { fns, msgprints } = load(RECREATION, ['executeRecreation'], { call: rejecting });
+		await fns.executeRecreation([]);
+		expectMsgInert(msgprints);
+	});
+
+	test('recreation: result summary success counter and error details are inert', () => {
+		const { fns } = load(RECREATION, ['displayRecreationResults']);
+		fns.displayRecreationResults({
+			summary: { total: 1, success: IMG, errors: 0 },
+			results: [{ status: 'error', customer_id: 'c', old_subscription_id: 's', error: IMG, details: SVG }]
+		});
+		expectNoInjection(document.getElementById('recreation_summary'));
+		expect(document.getElementById('recreation_summary').textContent).toContain(IMG);
+		const tbody = document.getElementById('recreation_table_body');
+		expectNoInjection(tbody);
+		expect(tbody.textContent).toContain(IMG);
+		expect(tbody.textContent).toContain(SVG);
+	});
+
+	test('recreation: a status with a space cannot add CSS classes', () => {
+		const { fns } = load(RECREATION, ['displayValidationResults', 'displayRecreationResults']);
+		fns.displayValidationResults({ total_rows: 1, results: [{ status: 'valid evil-class', customer_id: 'c' }] });
+		fns.displayRecreationResults({
+			summary: { total: 1, success: 0, errors: 1 },
+			results: [{ status: 'error evil-class', customer_id: 'c', old_subscription_id: 's' }]
+		});
+		expect(document.querySelector('.evil-class')).toBeNull();
+		const badges = [...document.querySelectorAll('.status-badge')];
+		expect(badges).toHaveLength(2);
+		badges.forEach((b) => expect([...b.classList].sort()).toEqual(['status-badge', 'status-error']));
+	});
+
+	test('recreation: known statuses keep their CSS class', () => {
+		const { fns } = load(RECREATION, ['displayValidationResults']);
+		fns.displayValidationResults({
+			total_rows: 3,
+			results: [
+				{ status: 'valid', customer_id: 'a' },
+				{ status: 'warning', customer_id: 'b' },
+				{ status: 'error', customer_id: 'c' }
+			]
+		});
+		const classes = [...document.querySelectorAll('.status-badge')].map((b) => b.classList[1]);
+		expect(classes).toEqual(['status-valid', 'status-warning', 'status-error']);
+	});
+
+	test('bulk: validate error reply and catch path msgprints are inert', async () => {
+		for (const call of [errorReply, rejecting]) {
+			const { fns, msgprints } = load(BULK, ['setCsv(v){csvContent=v}'], { call });
+			fns.setCsv('customer_id\ncst_1');
+			await click('validate_btn');
+			expectMsgInert(msgprints);
+		}
+	});
+
+	test('bulk: create catch path msgprint is inert', async () => {
+		const { fns, msgprints } = load(BULK, ['executePayments'], { call: rejecting });
+		await fns.executePayments([]);
+		expectMsgInert(msgprints);
 	});
 });
 

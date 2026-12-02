@@ -429,6 +429,14 @@ function esc(value) {
     return frappe.utils.escape_html(value == null ? '' : String(value));
 }
 
+// Map a status onto the fixed CSS classes, so a status containing a space cannot
+// add arbitrary class names (#3596).
+function statusClass(status) {
+    if (status === 'valid' || status === 'success') return 'status-valid';
+    if (status === 'warning') return 'status-warning';
+    return 'status-error';
+}
+
 // Export functionality
 const exportDropzone = document.getElementById('export-dropzone');
 const exportFileInput = document.getElementById('export_csv_file');
@@ -702,7 +710,7 @@ function displayValidationResults(data) {
         row.innerHTML += `
             <td>${esc(result.customer_id)}</td>
             <td>${esc(result.subscription_id)}</td>
-            <td><span class="status-badge status-${esc(result.status)}">${esc(result.status)}</span></td>
+            <td><span class="status-badge ${statusClass(result.status)}">${esc(result.status)}</span></td>
             <td title="Mandate: ${esc(result.current_mandate_id || 'None')}">${mandateIndicator}</td>
             <td>${esc(result.current_interval || 'N/A')}</td>
             <td>€${result.current_amount ? result.current_amount.toFixed(2) : 'N/A'}</td>
@@ -836,7 +844,7 @@ function displayRecreationResults(data) {
             : '';
 
         row.innerHTML = `
-            <td><span class="status-badge status-${esc(result.status)}">${esc(result.status)}</span></td>
+            <td><span class="status-badge ${statusClass(result.status)}">${esc(result.status)}</span></td>
             <td>${esc(result.customer_id)}</td>
             <td>${esc(result.old_subscription_id)}</td>
             <td>${esc(result.new_subscription_id || 'N/A')}</td>
