@@ -50,8 +50,12 @@ class TestMemberDeletionLeavesNoChildRows(EnhancedTestCase):
         return seeded
 
     def test_every_member_child_table_is_emptied_on_delete(self):
-        doomed = self.create_test_member(first_name="Kid", last_name="Doomed", email="kid.doomed3351@example.com")
-        keeper = self.create_test_member(first_name="Kid", last_name="Keeper", email="kid.keeper3351@example.com")
+        doomed = self.create_test_member(
+            first_name="Kid", last_name="Doomed", email="kid.doomed3351@example.com"
+        )
+        keeper = self.create_test_member(
+            first_name="Kid", last_name="Keeper", email="kid.keeper3351@example.com"
+        )
         doomed_rows = self._seed_child_rows(doomed)
         keeper_rows = self._seed_child_rows(keeper)
         self.assertTrue(all(n == 1 for n in doomed_rows.values()), doomed_rows)
@@ -59,17 +63,17 @@ class TestMemberDeletionLeavesNoChildRows(EnhancedTestCase):
         frappe.delete_doc("Member", doomed.name, force=True)
 
         for child_doctype in doomed_rows:
-          with self.subTest(child_doctype=child_doctype):
-            self.assertEqual(
-                frappe.db.count(child_doctype, {"parent": doomed.name}),
-                0,
-                f"{child_doctype} rows orphaned after Member delete",
-            )
-            self.assertEqual(
-                frappe.db.count(child_doctype, {"parent": keeper.name}),
-                keeper_rows[child_doctype],
-                f"{child_doctype}: another member's rows were touched",
-            )
+            with self.subTest(child_doctype=child_doctype):
+                self.assertEqual(
+                    frappe.db.count(child_doctype, {"parent": doomed.name}),
+                    0,
+                    f"{child_doctype} rows orphaned after Member delete",
+                )
+                self.assertEqual(
+                    frappe.db.count(child_doctype, {"parent": keeper.name}),
+                    keeper_rows[child_doctype],
+                    f"{child_doctype}: another member's rows were touched",
+                )
 
 
 class TestCleanupEngineMemberChildList(EnhancedTestCase):

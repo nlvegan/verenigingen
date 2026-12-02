@@ -657,9 +657,6 @@ def _count_shared_parents_with_dead_links(dead_members):
 # branches were redundant and are gone.
 # ---------------------------------------------------------------------------
 
-# Reserved / factory-only email domains, matched as SUFFIXES on the whole
-# address rather than as '%@example.%'. Multi-label test hosts really occur
-# (perf@performance.example.com) and the '@'-anchored form misses them.
 # Every child table of Member (Member's Table fields), for the raw-SQL PHASE 8 delete.
 MEMBER_CHILD_DOCTYPES = frozenset(
     {
@@ -675,6 +672,9 @@ MEMBER_CHILD_DOCTYPES = frozenset(
     }
 )
 
+# Reserved / factory-only email domains, matched as SUFFIXES on the whole
+# address rather than as '%@example.%'. Multi-label test hosts really occur
+# (perf@performance.example.com) and the '@'-anchored form misses them.
 TEST_EMAIL_PATTERNS = (
     "%test%",
     "%@test.%",
