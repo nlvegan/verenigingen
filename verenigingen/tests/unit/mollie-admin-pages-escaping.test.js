@@ -1,0 +1,293 @@
+/**
+ * @fileoverview Mollie admin pages: server / CSV values must be escaped where they
+ * enter innerHTML or a msgprint message (issue #3596).
+ *
+ * The pages keep their JavaScript in an inline <script> block of a .html template, so
+ * the shipped template is read here, its <script> text is extracted, Jinja
+ * expressions are blanked, and the script is evaluated in jsdom with only the
+ * framework edge stubbed (frappe.*). document.getElementById lazily creates real
+ * elements, so the real innerHTML parser runs. The property asserted is on the
+ * PARSED DOM: no element or event-handler attribute came out of the payload, and the
+ * text reads back as the value the server sent.
+ */
+
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '../..');
+const DASHBOARD = 'www/mollie_dashboard.html';
+const DUES = 'templates/pages/includes/mollie_dues_payment_processor.html';
+const RECREATION = 'templates/pages/mollie_subscription_recreation.html';
+const BULK = 'templates/pages/mollie_bulk_payment_creation.html';
+
+const IMG = '<img src=x onerror=alert(1)>';
+const SVG = '<svg onload=alert(2)>';
+const BREAKOUT = '"><img src=x onerror=alert(4)>';
+
+const ESCAPE_MAP = {
+	'&': '&amp;',
+	'<': '&lt;',
+	'>': '&gt;',
+	'"': '&quot;',
+	"'": '&#39;',
+	'`': '&#x60;',
+	'=': '&#x3D;'
+};
+
+function scriptOf(template) {
+	const html = fs.readFileSync(path.join(ROOT, template), 'utf8');
+	const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	expect(blocks).toHaveLength(1);
+	return blocks[0].replace(/\{\{[\s\S]*?\}\}/g, "''");
+}
+
+function load(template, exportNames, frappeOverrides = {}) {
+	document.body.innerHTML = '';
+	const msgprints = [];
+	const frappe = {
+		ready: () => {},
+		utils: { escape_html: (t) => (t == null ? '' : String(t).replace(/[&<>"'`=]/g, (c) => ESCAPE_MAP[c])) },
+		msgprint: (o) => msgprints.push(o),
+		confirm: () => {},
+		show_alert: () => {},
+		show_progress: () => {},
+		hide_progress: () => {},
+		call: async () => ({ message: {} }),
+		...frappeOverrides
+	};
+	document.getElementById = (id) => {
+		let el = document.body.querySelector(`[id="${id}"]`);
+		if (!el) {
+			el = document.createElement(/table/.test(id) ? 'tbody' : 'div');
+			el.scrollIntoView = () => {};
+			el.id = id;
+			document.body.appendChild(el);
+		}
+		return el;
+	};
+	const src = `${scriptOf(template)}\nreturn { ${exportNames.join(', ')} };`;
+	const fns = vm.compileFunction(src, ['frappe', '__', 'document', 'FileReader'])(
+		frappe,
+		(s) => s,
+		document,
+		FileReader
+	);
+	return { fns, msgprints };
+}
+
+function expectNoInjection(root) {
+	expect(root.querySelector('img, svg, script, [onerror], [onload]')).toBeNull();
+}
+
+function parse(html) {
+	const box = document.createElement('div');
+	box.innerHTML = html;
+	return box;
+}
+
+describe('mollie_dashboard.html (#3596)', () => {
+	test('settlement reference, status and date are text, not markup', () => {
+		const { fns } = load(DASHBOARD, ['displayDashboard']);
+		fns.displayDashboard({
+			balances: { available: 1, pending: 2 },
+			recent_settlements: [
+				{ settled_at: '<b>when</b>', reference: IMG, amount: '5', status: SVG },
+				{ date: '<i>d</i>', reference: 'r', amount: '1', status: 'paidout' }
+			]
+		});
+		const table = document.getElementById('settlements-table');
+		expectNoInjection(table);
+		expect(table.querySelector('b, i')).toBeNull();
+		const cells = [...table.querySelectorAll('td')].map((td) => td.textContent);
+		expect(cells.slice(0, 2)).toEqual(['<b>when</b>', IMG]);
+		expect(cells[3]).toBe(SVG);
+	});
+
+	test('next settlement status is text, not markup', () => {
+		const { fns } = load(DASHBOARD, ['displayDashboard']);
+		fns.displayDashboard({
+			balances: { available: 1, pending: 2 },
+			settlement_metrics: { next_settlement: { status: IMG } }
+		});
+		const el = document.getElementById('next-payout-status');
+		expectNoInjection(el);
+		expect(el.textContent).toBe(`Settlement ${IMG}`);
+	});
+});
+
+describe('mollie_dues_payment_processor.html (#3596)', () => {
+	test('payments table: id attribute and processed-record name are inert', () => {
+		const { fns } = load(DUES, ['renderPaymentsTable']);
+		fns.renderPaymentsTable([
+			{
+				id: BREAKOUT,
+				status: 'paid',
+				amount: '1',
+				payment_type: 'dues',
+				processable: true,
+				already_processed: false
+			},
+			{
+				id: 'tr_2',
+				status: 'paid',
+				amount: '1',
+				payment_type: 'dues',
+				already_processed: true,
+				payment_entry: IMG
+			}
+		]);
+		const tbody = document.getElementById('dues-payments-table-body');
+		expectNoInjection(tbody);
+		expect(tbody.querySelector('.payment-checkbox').dataset.paymentId).toBe(BREAKOUT);
+		expect(tbody.textContent).toContain(`${IMG} (PE)`);
+	});
+
+	test('processing results: every row field and the counters are inert', () => {
+		const { fns } = load(DUES, ['displayProcessingResults']);
+		fns.displayProcessingResults({
+			total_requested: IMG,
+			processed: SVG,
+			skipped: 0,
+			errors: 0,
+			results: [
+				{
+					payment_id: IMG,
+					status: SVG,
+					member: '<u>m</u>',
+					bank_transaction: '<b>bt</b>',
+					error: '<s>err</s>'
+				},
+				{ payment_id: 'tr', status: 'success', payment_entry: IMG, skipped_reason: IMG }
+			]
+		});
+		const box = document.getElementById('dues-processing-results');
+		expectNoInjection(box);
+		expect(box.querySelector('u, b, s')).toBeNull();
+		const cells = [...box.querySelectorAll('tbody td')].map((td) => td.textContent);
+		expect(cells.slice(0, 5)).toEqual([IMG, SVG, '<u>m</u>', '<b>bt</b> (BT)', '<s>err</s>']);
+	});
+
+	test('a server error reaches msgprint escaped', async () => {
+		const { fns, msgprints } = load(DUES, ['retrieveCustomerPayments'], {
+			call: async () => ({ message: { error: IMG } })
+		});
+		document.getElementById('dues-customer-id').value = 'x';
+		document.getElementById('dues-customer-id').outerHTML = '<input id="dues-customer-id" value="cst_1">';
+		await fns.retrieveCustomerPayments();
+		expectNoInjection(parse(msgprints[0].message));
+		expect(parse(msgprints[0].message).textContent).toBe(IMG);
+	});
+});
+
+describe('mollie_subscription_recreation.html (#3596)', () => {
+	test('validation table: ids, status, mandate and dates are inert', () => {
+		const { fns } = load(RECREATION, ['displayValidationResults']);
+		fns.displayValidationResults({
+			total_rows: IMG,
+			results: [
+				{
+					customer_id: IMG,
+					subscription_id: SVG,
+					status: BREAKOUT,
+					mandate_valid: false,
+					mandate_status: BREAKOUT,
+					current_mandate_id: BREAKOUT,
+					current_interval: '<b>1 month</b>',
+					current_next_invoice_date: '<i>d</i>',
+					planned_next_invoice_date: IMG,
+					warnings: ['<u>w</u>']
+				}
+			]
+		});
+		const card = document.getElementById('validation_table_body');
+		expectNoInjection(card);
+		expectNoInjection(document.getElementById('validation_summary'));
+		expect(card.querySelector('b, i, u')).toBeNull();
+		const cells = [...card.querySelectorAll('td')].map((td) => td.textContent);
+		expect(cells[1]).toBe(IMG);
+		expect(cells[2]).toBe(SVG);
+	});
+
+	test('recreation results: ids, status, interval and summary are inert', () => {
+		const { fns } = load(RECREATION, ['displayRecreationResults']);
+		fns.displayRecreationResults({
+			summary: { total: IMG, success: 0, errors: SVG },
+			results: [
+				{
+					status: BREAKOUT,
+					customer_id: IMG,
+					old_subscription_id: SVG,
+					new_subscription_id: '<b>n</b>',
+					interval: '<i>i</i>',
+					next_invoice_date: '<u>d</u>',
+					error: '<s>e</s>'
+				}
+			]
+		});
+		const tbody = document.getElementById('recreation_table_body');
+		expectNoInjection(tbody);
+		expectNoInjection(document.getElementById('recreation_summary'));
+		expect(tbody.querySelector('b, i, u, s')).toBeNull();
+		const cells = [...tbody.querySelectorAll('td')].map((td) => td.textContent);
+		expect(cells.slice(1, 5)).toEqual([IMG, SVG, '<b>n</b>', '<i>i</i>']);
+	});
+
+	test('a recreation error reaches msgprint escaped', async () => {
+		const { fns, msgprints } = load(RECREATION, ['executeRecreation'], {
+			call: async () => ({ message: { status: 'error', error: IMG } })
+		});
+		await fns.executeRecreation([]);
+		expectNoInjection(parse(msgprints[0].message));
+		expect(parse(msgprints[0].message).textContent).toBe(IMG);
+	});
+});
+
+describe('mollie_bulk_payment_creation.html (#3596)', () => {
+	test('payment results: member name, ids, status and counters are inert', () => {
+		const { fns } = load(BULK, ['displayPaymentResults']);
+		fns.displayPaymentResults({
+			summary: { total: IMG, success: SVG, errors: IMG, skipped: SVG, total_amount: 1 },
+			results: [
+				{
+					status: BREAKOUT,
+					customer_id: IMG,
+					member_name: SVG,
+					payment_id: '<b>tr</b>',
+					amount: '1',
+					charge_date: '<i>d</i>',
+					error: '<u>e</u>'
+				}
+			]
+		});
+		const tbody = document.getElementById('payment_table_body');
+		expectNoInjection(tbody);
+		expectNoInjection(document.getElementById('payment_summary'));
+		expect(tbody.querySelector('b, i, u')).toBeNull();
+		const cells = [...tbody.querySelectorAll('td')].map((td) => td.textContent);
+		expect(cells.slice(0, 4)).toEqual([BREAKOUT, IMG, SVG, '<b>tr</b>']);
+	});
+
+	test('a creation error reaches msgprint escaped', async () => {
+		const { fns, msgprints } = load(BULK, ['executePayments'], {
+			call: async () => ({ message: { status: 'error', error: IMG } })
+		});
+		await fns.executePayments([]);
+		expectNoInjection(parse(msgprints[0].message));
+		expect(parse(msgprints[0].message).textContent).toBe(IMG);
+	});
+});
+
+describe('control: the extractor really sees the shipped scripts', () => {
+	test('a benign value renders as itself', () => {
+		const { fns } = load(BULK, ['displayPaymentResults']);
+		fns.displayPaymentResults({
+			summary: { total: 1, success: 1, errors: 0, skipped: 0, total_amount: 1 },
+			results: [{ status: 'success', customer_id: 'cst_1', member_name: 'Jan', payment_id: 'tr_1', amount: '1' }]
+		});
+		const cells = [...document.getElementById('payment_table_body').querySelectorAll('td')].map(
+			(td) => td.textContent
+		);
+		expect(cells.slice(0, 4)).toEqual(['success', 'cst_1', 'Jan', 'tr_1']);
+	});
+});

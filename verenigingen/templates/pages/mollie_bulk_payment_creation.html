@@ -447,6 +447,12 @@
 let csvContent = null;
 let validationResults = [];
 
+// Escape a server/CSV-derived value before it is written into innerHTML or a
+// msgprint message (#3596). null/undefined -> ''.
+function esc(value) {
+    return frappe.utils.escape_html(value == null ? '' : String(value));
+}
+
 // File upload handling
 const dropzone = document.getElementById('dropzone');
 const fileInput = document.getElementById('csv_file');
@@ -534,7 +540,7 @@ validateBtn.addEventListener('click', async () => {
         if (response.message.status === 'error') {
             frappe.msgprint({
                 title: 'Validation Error',
-                message: response.message.error,
+                message: esc(response.message.error),
                 indicator: 'red'
             });
             return;
@@ -546,7 +552,7 @@ validateBtn.addEventListener('click', async () => {
     } catch (error) {
         frappe.msgprint({
             title: 'Error',
-            message: error.message || 'Failed to validate CSV',
+            message: esc(error.message || 'Failed to validate CSV'),
             indicator: 'red'
         });
     } finally {
@@ -696,7 +702,7 @@ async function executePayments(payments) {
         if (response.message.status === 'error') {
             frappe.msgprint({
                 title: 'Payment Error',
-                message: response.message.error,
+                message: esc(response.message.error),
                 indicator: 'red'
             });
             return;
@@ -707,7 +713,7 @@ async function executePayments(payments) {
     } catch (error) {
         frappe.msgprint({
             title: 'Error',
-            message: error.message || 'Failed to create payments',
+            message: esc(error.message || 'Failed to create payments'),
             indicator: 'red'
         });
     } finally {
@@ -725,19 +731,19 @@ function displayPaymentResults(data) {
         <h4>Payment Creation Complete</h4>
         <div class="summary-stats">
             <div class="stat-item">
-                <span class="stat-value">${data.summary.total}</span>
+                <span class="stat-value">${esc(data.summary.total)}</span>
                 <span class="stat-label">Total</span>
             </div>
             <div class="stat-item">
-                <span class="stat-value" style="color: #059669;">${data.summary.success}</span>
+                <span class="stat-value" style="color: #059669;">${esc(data.summary.success)}</span>
                 <span class="stat-label">Success</span>
             </div>
             <div class="stat-item">
-                <span class="stat-value" style="color: #dc2626;">${data.summary.errors}</span>
+                <span class="stat-value" style="color: #dc2626;">${esc(data.summary.errors)}</span>
                 <span class="stat-label">Errors</span>
             </div>
             <div class="stat-item">
-                <span class="stat-value" style="color: #d97706;">${data.summary.skipped || 0}</span>
+                <span class="stat-value" style="color: #d97706;">${esc(data.summary.skipped || 0)}</span>
                 <span class="stat-label">Skipped (duplicates)</span>
             </div>
             <div class="stat-item">
@@ -755,13 +761,13 @@ function displayPaymentResults(data) {
         else if (result.status === 'skipped') statusClass = 'status-warning';
 
         row.innerHTML = `
-            <td><span class="status-badge ${statusClass}">${result.status}</span></td>
-            <td><code style="font-size: 0.75rem;">${result.customer_id}</code></td>
-            <td>${result.member_name || 'N/A'}</td>
-            <td><code style="font-size: 0.75rem;">${result.payment_id || 'N/A'}</code></td>
+            <td><span class="status-badge ${statusClass}">${esc(result.status)}</span></td>
+            <td><code style="font-size: 0.75rem;">${esc(result.customer_id)}</code></td>
+            <td>${esc(result.member_name || 'N/A')}</td>
+            <td><code style="font-size: 0.75rem;">${esc(result.payment_id || 'N/A')}</code></td>
             <td class="amount-cell">${result.amount ? '€' + parseFloat(result.amount).toFixed(2) : 'N/A'}</td>
-            <td class="date-cell">${result.charge_date || 'N/A'}</td>
-            <td style="color: #dc2626; font-size: 0.75rem;">${frappe.utils.escape_html(result.error || '')}</td>
+            <td class="date-cell">${esc(result.charge_date || 'N/A')}</td>
+            <td style="color: #dc2626; font-size: 0.75rem;">${esc(result.error || '')}</td>
         `;
         tbody.appendChild(row);
     });

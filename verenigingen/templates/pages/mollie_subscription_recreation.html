@@ -423,6 +423,12 @@ let csvContent = null;
 let validationResults = [];
 let descriptionSuffix = '';
 
+// Escape a server/CSV-derived value before it is written into innerHTML or a
+// msgprint message (#3596). null/undefined -> ''.
+function esc(value) {
+    return frappe.utils.escape_html(value == null ? '' : String(value));
+}
+
 // Export functionality
 const exportDropzone = document.getElementById('export-dropzone');
 const exportFileInput = document.getElementById('export_csv_file');
@@ -501,7 +507,7 @@ exportBtn.addEventListener('click', async () => {
         if (response.message.status === 'error') {
             frappe.msgprint({
                 title: 'Export Error',
-                message: response.message.error,
+                message: esc(response.message.error),
                 indicator: 'red'
             });
             return;
@@ -511,14 +517,14 @@ exportBtn.addEventListener('click', async () => {
         exportResults.classList.remove('hidden');
         exportSummary.innerHTML = `
             <strong>✓ Export Complete</strong><br>
-            Found ${response.message.subscription_count} active subscriptions from ${response.message.customer_count} customers
+            Found ${esc(response.message.subscription_count)} active subscriptions from ${esc(response.message.customer_count)} customers
         `;
         exportCsvOutput.value = response.message.csv_content;
 
     } catch (error) {
         frappe.msgprint({
             title: 'Export Failed',
-            message: error.message || 'An error occurred',
+            message: esc(error.message || 'An error occurred'),
             indicator: 'red'
         });
     } finally {
@@ -624,7 +630,7 @@ validateBtn.addEventListener('click', async () => {
         if (response.message.status === 'error') {
             frappe.msgprint({
                 title: 'Validation Error',
-                message: response.message.error,
+                message: esc(response.message.error),
                 indicator: 'red'
             });
             return;
@@ -637,7 +643,7 @@ validateBtn.addEventListener('click', async () => {
     } catch (error) {
         frappe.msgprint({
             title: 'Error',
-            message: error.message || 'Failed to validate CSV',
+            message: esc(error.message || 'Failed to validate CSV'),
             indicator: 'red'
         });
     } finally {
@@ -659,7 +665,7 @@ function displayValidationResults(data) {
     summary.innerHTML = `
         <h4>Validation Summary</h4>
         <p style="margin: 0;">
-            Total: ${data.total_rows} |
+            Total: ${esc(data.total_rows)} |
             <span style="color: #059669;">✓ Valid: ${validCount}</span> |
             <span style="color: #d97706;">⚠ Warnings: ${warningCount}</span> |
             <span style="color: #dc2626;">✗ Errors: ${errorCount}</span>
@@ -689,28 +695,28 @@ function displayValidationResults(data) {
         const mandateIndicator = result.mandate_valid
             ? '<span style="color: #059669;">✓</span>'
             : (result.mandate_status
-                ? `<span style="color: #dc2626;" title="Status: ${result.mandate_status}">✗</span>`
+                ? `<span style="color: #dc2626;" title="Status: ${esc(result.mandate_status)}">✗</span>`
                 : '<span style="color: #94a3b8;">-</span>');
 
         // Create other cells
         row.innerHTML += `
-            <td>${result.customer_id}</td>
-            <td>${result.subscription_id}</td>
-            <td><span class="status-badge status-${result.status}">${result.status}</span></td>
-            <td title="Mandate: ${result.current_mandate_id || 'None'}">${mandateIndicator}</td>
-            <td>${result.current_interval || 'N/A'}</td>
+            <td>${esc(result.customer_id)}</td>
+            <td>${esc(result.subscription_id)}</td>
+            <td><span class="status-badge status-${esc(result.status)}">${esc(result.status)}</span></td>
+            <td title="Mandate: ${esc(result.current_mandate_id || 'None')}">${mandateIndicator}</td>
+            <td>${esc(result.current_interval || 'N/A')}</td>
             <td>€${result.current_amount ? result.current_amount.toFixed(2) : 'N/A'}</td>
             <td class="${result.amount_match ? 'amount-match' : 'amount-mismatch'}">
                 €${result.planned_amount ? result.planned_amount.toFixed(2) : 'N/A'}
                 ${result.amount_changed ? ' 🔄' : ''}
             </td>
             <td class="${isDateInPast ? 'date-past' : 'date-future'}">
-                ${result.current_next_invoice_date || 'N/A'}
+                ${esc(result.current_next_invoice_date || 'N/A')}
                 ${!isDateInPast && result.current_next_invoice_date ? ' ⚠️' : ''}
             </td>
-            <td>${result.planned_next_invoice_date}</td>
+            <td>${esc(result.planned_next_invoice_date)}</td>
             <td style="color: #dc2626; font-size: 0.75rem;">
-                ${frappe.utils.escape_html(result.error || (result.warnings && result.warnings.length > 0 ? result.warnings.join('; ') : ''))}
+                ${esc(result.error || (result.warnings && result.warnings.length > 0 ? result.warnings.join('; ') : ''))}
             </td>
         `;
 
@@ -786,7 +792,7 @@ async function executeRecreation(subscriptions) {
         if (response.message.status === 'error') {
             frappe.msgprint({
                 title: 'Recreation Error',
-                message: response.message.error,
+                message: esc(response.message.error),
                 indicator: 'red'
             });
             return;
@@ -797,7 +803,7 @@ async function executeRecreation(subscriptions) {
     } catch (error) {
         frappe.msgprint({
             title: 'Error',
-            message: error.message || 'Failed to recreate subscriptions',
+            message: esc(error.message || 'Failed to recreate subscriptions'),
             indicator: 'red'
         });
     } finally {
@@ -814,9 +820,9 @@ function displayRecreationResults(data) {
     summary.innerHTML = `
         <h4>Recreation Complete</h4>
         <p style="margin: 0;">
-            Total: ${data.summary.total} |
-            <span style="color: #059669;">✓ Success: ${data.summary.success}</span> |
-            <span style="color: #dc2626;">✗ Errors: ${data.summary.errors}</span>
+            Total: ${esc(data.summary.total)} |
+            <span style="color: #059669;">✓ Success: ${esc(data.summary.success)}</span> |
+            <span style="color: #dc2626;">✗ Errors: ${esc(data.summary.errors)}</span>
         </p>
     `;
 
@@ -825,18 +831,18 @@ function displayRecreationResults(data) {
         const row = document.createElement('tr');
         const errorDisplay = result.error
             ? (result.details
-                ? `<strong>${frappe.utils.escape_html(result.error)}</strong><br><small style="color: #64748b;">${frappe.utils.escape_html(result.details)}</small>`
-                : frappe.utils.escape_html(result.error))
+                ? `<strong>${esc(result.error)}</strong><br><small style="color: #64748b;">${esc(result.details)}</small>`
+                : esc(result.error))
             : '';
 
         row.innerHTML = `
-            <td><span class="status-badge status-${result.status}">${result.status}</span></td>
-            <td>${result.customer_id}</td>
-            <td>${result.old_subscription_id}</td>
-            <td>${result.new_subscription_id || 'N/A'}</td>
-            <td>${result.interval || 'N/A'}</td>
+            <td><span class="status-badge status-${esc(result.status)}">${esc(result.status)}</span></td>
+            <td>${esc(result.customer_id)}</td>
+            <td>${esc(result.old_subscription_id)}</td>
+            <td>${esc(result.new_subscription_id || 'N/A')}</td>
+            <td>${esc(result.interval || 'N/A')}</td>
             <td>${result.amount ? '€' + result.amount.toFixed(2) : 'N/A'}</td>
-            <td>${result.next_invoice_date || 'N/A'}</td>
+            <td>${esc(result.next_invoice_date || 'N/A')}</td>
             <td style="color: #dc2626;">${errorDisplay}</td>
         `;
         tbody.appendChild(row);
