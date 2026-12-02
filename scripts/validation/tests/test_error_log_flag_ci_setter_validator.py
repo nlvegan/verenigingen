@@ -358,6 +358,61 @@ class TestErrorLogFlagCiSetterValidator(unittest.TestCase):
         self.assertEqual(result.findings, [])
         self.assertEqual(result.unscannable, [])
 
+    def test_setters_via_the_harness_constant_are_settings(self):
+        for body in (
+            'os.environ[FAIL_ON_ERROR_LOG_ENV] = "1"',
+            'os.environ.update({FAIL_ON_ERROR_LOG_ENV: "1"})',
+            'os.environ.setdefault(FAIL_ON_ERROR_LOG_ENV, "1")',
+            'monkeypatch.setenv(FAIL_ON_ERROR_LOG_ENV, "1")',
+            'os.putenv(FAIL_ON_ERROR_LOG_ENV, "1")',
+            'os.environ[error_log_guard.FAIL_ON_ERROR_LOG_ENV] = "1"',
+            'subprocess.run(c, env={FAIL_ON_ERROR_LOG_ENV: "1"})',
+        ):
+            with self.subTest(body=body):
+                path = self._write("c.py", "import os\n" + body + "\n")
+                self.assertEqual(len(self._findings(path)), 1)
+
+    def test_setter_via_a_module_level_alias_is_a_setting(self):
+        path = self._write(
+            "alias.py",
+            """\
+            import os
+
+            MY_FLAG = "VERENIGINGEN_FAIL_ON_ERROR_LOG"
+            os.environ[MY_FLAG] = "1"
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_constant_readers_and_patch_dict_are_not_settings(self):
+        path = self._write(
+            "cr.py",
+            """\
+            import os
+            from unittest.mock import patch
+
+            a = os.environ.get(FAIL_ON_ERROR_LOG_ENV, "")
+            with patch.dict(os.environ, {FAIL_ON_ERROR_LOG_ENV: "1"}, clear=False):
+                pass
+            """,
+        )
+        self.assertEqual(self._findings(path), [])
+
+    def test_environ_update_kwarg_form_is_a_setting(self):
+        path = self._write(
+            "kw.py",
+            """\
+            import os
+
+            os.environ.update(VERENIGINGEN_FAIL_ON_ERROR_LOG="1")
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_environ_update_of_another_kwarg_is_not_a_setting(self):
+        path = self._write("kw2.py", 'import os\nos.environ.update(OTHER="1")\n')
+        self.assertEqual(self._findings(path), [])
+
     # -- non-Python, non-text extensions are skipped ---------------------------
 
     def test_unrecognised_extension_is_not_scanned(self):

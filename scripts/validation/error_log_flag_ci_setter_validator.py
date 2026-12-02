@@ -60,6 +60,10 @@ NOT DETECTED, stated rather than silently missed:
   an example) -- the ``#``-strip only removes what a real ``#`` comment would.
   Use the pragma below if this ever produces a false positive; weakening the
   pattern to avoid it would reopen the gap this gate exists to close;
+* ``dict(os.environ, VERENIGINGEN_FAIL_ON_ERROR_LOG="1")`` and
+  ``{**os.environ, "VERENIGINGEN_FAIL_ON_ERROR_LOG": "1"}`` (they build a
+  copy; the copy only matters once passed as ``env=``, whose literal form is
+  caught), and ``from os import environ`` (``_is_os_environ`` wants ``os.environ``);
 * ``env=dict(VERENIGINGEN_FAIL_ON_ERROR_LOG="1")`` -- ``_dict_has_target_key``
   only inspects an ``ast.Dict`` literal (``{...}``), not a call to the
   ``dict(...)`` builtin with the key as a keyword argument;
@@ -277,6 +281,31 @@ def _str_const(node: ast.AST) -> str | None:
     return None
 
 
+# Names that stand for TARGET_VAR: the harness's own constant
+# (error_log_guard.FAIL_ON_ERROR_LOG_ENV) plus any module-level alias found in
+# the file being scanned (see _collect_alias_names).
+_HARNESS_CONSTANT = "FAIL_ON_ERROR_LOG_ENV"
+_alias_names: set[str] = {_HARNESS_CONSTANT}
+
+
+def _is_target_key(node: ast.AST) -> bool:
+    if _str_const(node) == TARGET_VAR:
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in _alias_names
+    if isinstance(node, ast.Attribute):
+        return node.attr in _alias_names
+    return False
+
+
+def _collect_alias_names(tree: ast.AST) -> set[str]:
+    names = {_HARNESS_CONSTANT}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _str_const(node.value) == TARGET_VAR:
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return names
+
+
 def _is_os_environ(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.Attribute)
@@ -290,7 +319,7 @@ def _dict_has_target_key(node: ast.AST) -> bool:
     if not isinstance(node, ast.Dict):
         return False
     for key in node.keys:
-        if key is not None and _str_const(key) == TARGET_VAR:
+        if key is not None and _is_target_key(key):
             return True
     return False
 
@@ -300,7 +329,7 @@ def _assign_targets_environ(assign: ast.Assign) -> bool:
         if (
             isinstance(target, ast.Subscript)
             and _is_os_environ(target.value)
-            and _str_const_from_subscript(target) == TARGET_VAR
+            and _is_target_key(target.slice)
         ):
             return True
     return False
@@ -316,8 +345,10 @@ def _call_sets_target(call: ast.Call) -> bool:
     func = call.func
     # os.environ.setdefault("KEY", ...) / os.environ.update({"KEY": ...})
     if isinstance(func, ast.Attribute) and func.attr in _ENVIRON_SETTER_ATTRS and _is_os_environ(func.value):
+        if any(kw.arg == TARGET_VAR for kw in call.keywords):
+            return True  # os.environ.update(VERENIGINGEN_FAIL_ON_ERROR_LOG="1")
         if func.attr == "setdefault":
-            return bool(call.args) and _str_const(call.args[0]) == TARGET_VAR
+            return bool(call.args) and _is_target_key(call.args[0])
         if func.attr == "update":
             for arg in call.args:
                 if _dict_has_target_key(arg):
@@ -329,7 +360,7 @@ def _call_sets_target(call: ast.Call) -> bool:
     # monkeypatch.setenv("KEY", ...) -- any receiver, as pytest's fixture name
     # is conventional but not fixed.
     if isinstance(func, ast.Attribute) and func.attr == "setenv":
-        return bool(call.args) and _str_const(call.args[0]) == TARGET_VAR
+        return bool(call.args) and _is_target_key(call.args[0])
     # os.putenv("KEY", ...)
     if (
         isinstance(func, ast.Attribute)
@@ -337,7 +368,7 @@ def _call_sets_target(call: ast.Call) -> bool:
         and isinstance(func.value, ast.Name)
         and func.value.id == "os"
     ):
-        return bool(call.args) and _str_const(call.args[0]) == TARGET_VAR
+        return bool(call.args) and _is_target_key(call.args[0])
     # anything(..., env={...}) -- e.g. subprocess.run(cmd, env={...}) -- where
     # the dict literal carries the key. Deliberately not restricted to
     # subprocess so a local wrapper with the same env= convention is caught.
@@ -357,6 +388,8 @@ def _scan_python_file(path: Path, unscannable: list | None = None) -> tuple[list
             unscannable.append(path)
         return [], []
 
+    global _alias_names
+    _alias_names = _collect_alias_names(tree)
     lines = source.splitlines()
     findings: list[Finding] = []
     suppressed: list[Suppressed] = []
