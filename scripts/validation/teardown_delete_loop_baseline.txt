@@ -1,0 +1,60 @@
+# Uncommitted delete loops in harness test teardowns (#1276). Shape A = tearDown deletes
+# before super().tearDown() (undone by its rollback; harmless no-op). Shape B = tearDownClass
+# deletes with no commit (class-level rollback can RESTORE durable fixtures; harmful, #1717).
+# Downward-only: a NEW entry must be fixed, not added. Regenerate with:
+#   python scripts/validation/teardown_delete_loop_validator.py --update-baseline <this file>
+e_boekhouden/services/tests/test_relation_migration_service.py::TestRelationMigrationService::tearDown::A::delete_doc#1  # teardown-delete-loop
+e_boekhouden/services/tests/test_relation_migration_service.py::TestRelationMigrationService::tearDown::A::delete_doc#2  # teardown-delete-loop
+e_boekhouden/services/tests/test_relation_migration_service.py::TestRelationMigrationService::tearDown::A::delete_doc#3  # teardown-delete-loop
+tests/backend/components/test_chapter_dashboard.py::TestChapterDashboard::tearDownClass::B::delete_doc#1  # teardown-delete-loop
+tests/backend/components/test_chapter_dashboard.py::TestChapterDashboard::tearDownClass::B::delete_doc#2  # teardown-delete-loop
+tests/backend/components/test_chapter_dashboard.py::TestChapterDashboard::tearDownClass::B::delete_doc#3  # teardown-delete-loop
+tests/backend/components/test_membership_analytics_functionality.py::TestAnalyticsAlertSystem::tearDown::A::db.delete#1  # teardown-delete-loop
+tests/backend/components/test_payment_processing_api_real.py::TestPaymentProcessingAPIReal::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/backend/components/test_payment_processing_real_template_handling.py::TestPaymentProcessingRealTemplateHandling::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/backend/integration/test_erpnext_integration_complete.py::TestERPNextIntegrationComplete::tearDownClass::B::delete_doc#1  # teardown-delete-loop
+tests/backend/integration/test_erpnext_integration_complete.py::TestERPNextIntegrationComplete::tearDownClass::B::delete_doc#2  # teardown-delete-loop
+tests/backend/integration/test_erpnext_integration_complete.py::TestERPNextIntegrationComplete::tearDownClass::B::delete_doc#3  # teardown-delete-loop
+tests/backend/integration/test_erpnext_integration_complete.py::TestERPNextIntegrationComplete::tearDownClass::B::delete_doc#4  # teardown-delete-loop
+tests/backend/integration/test_volunteer_portal_integration.py::TestVolunteerPortalIntegration::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/backend/workflows/test_chapter_membership_workflow.py::TestChapterMembershipWorkflow::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/backend/workflows/test_chapter_membership_workflow.py::TestChapterMembershipWorkflow::tearDown::A::delete_doc#2  # teardown-delete-loop
+tests/backend/workflows/test_contribution_amendment_conflicts.py::TestContributionAmendmentConflicts::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/chapter/test_role_profile_sync_standard_users.py::TestRoleProfileSyncStandardUsers::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/donor/test_donor_security_comprehensive.py::TestDonorSecurityComprehensive::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/donor/test_donor_security_comprehensive.py::TestDonorSecurityComprehensive::tearDown::A::delete_doc#2  # teardown-delete-loop
+tests/donor/test_donor_security_comprehensive.py::TestDonorSecurityComprehensive::tearDown::A::delete_doc#3  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestDonorSecurityEnhancedFixed::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestDonorSecurityEnhancedFixed::tearDown::A::delete_doc#2  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestDonorSecurityEnhancedFixed::tearDown::A::delete_doc#3  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestDonorSecurityEnhancedFixed::tearDown::A::delete_doc#4  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestRealWorldUserScenarios::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestRealWorldUserScenarios::tearDown::A::delete_doc#2  # teardown-delete-loop
+tests/donor/test_donor_security_enhanced_fixed.py::TestRealWorldUserScenarios::tearDown::A::delete_doc#3  # teardown-delete-loop
+tests/e2e/test_workflow_validation.py::TestE2EWorkflowValidation::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/payment/test_billing_transitions.py::TestBillingTransitions::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/payment/test_party_bank_account_creation_2923.py::TestPartyBankAccountCreation2923::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/payment/test_payments_utils_mt940_recon_coverage.py::TestEnsureBankAccountLink::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/services/test_polling_service.py::TestComputeChangedFields::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/services/test_polling_service.py::TestFindLinkedMember::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/services/test_polling_service.py::TestPollTable::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/services/test_polling_service.py::TestPollTable::tearDown::A::delete_doc#2  # teardown-delete-loop
+tests/services/test_polling_service.py::TestResolveDivisionName::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/services/test_polling_service.py::TestUpsertSyncStateAndCreateEvent::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/services/test_polling_service.py::TestUpsertSyncStateAndCreateEvent::tearDown::A::delete_doc#2  # teardown-delete-loop
+tests/services/test_termination_approval_service.py::TestTerminationApprovalService::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/utils/test_file_storage.py::_FileStorageIntegrationBase::tearDown::A::delete_doc#1  # teardown-delete-loop
+tests/utils/test_file_storage.py::_FileStorageIntegrationBase::tearDown::A::delete_doc#2  # teardown-delete-loop
+verenigingen/doctype/chapter/test_chapter_volunteer_integration.py::TestChapterVolunteerIntegration::tearDown::A::delete_doc#1  # teardown-delete-loop
+verenigingen/doctype/chapter/test_chapter_volunteer_integration.py::TestChapterVolunteerIntegration::tearDown::A::delete_doc#2  # teardown-delete-loop
+verenigingen/doctype/chapter/test_chapter_volunteer_integration.py::TestChapterVolunteerIntegration::tearDown::A::delete_doc#3  # teardown-delete-loop
+verenigingen/doctype/chapter/test_chapter_volunteer_integration.py::TestChapterVolunteerIntegration::tearDown::A::delete_doc#4  # teardown-delete-loop
+verenigingen/doctype/chapter/test_chapter_volunteer_integration.py::TestChapterVolunteerIntegration::tearDown::A::delete_doc#5  # teardown-delete-loop
+verenigingen/doctype/chapter/test_chapter_volunteer_integration.py::TestChapterVolunteerIntegration::tearDown::A::delete_doc#6  # teardown-delete-loop
+verenigingen/doctype/mijnrood_csv_import/test_mijnrood_csv_import.py::TestMijnroodCSVImportRealIntegration::tearDown::A::delete_doc#1  # teardown-delete-loop
+verenigingen/doctype/mijnrood_csv_import/test_mijnrood_csv_import.py::TestMijnroodCSVImportRealIntegration::tearDown::A::delete_doc#2  # teardown-delete-loop
+verenigingen/doctype/mijnrood_csv_import/test_mijnrood_csv_import.py::TestMijnroodCSVImportRealIntegration::tearDown::A::delete_doc#3  # teardown-delete-loop
+verenigingen/doctype/volunteer/test_volunteer_aggregated.py::TestVolunteerAggregatedAssignments::tearDown::A::delete_doc#1  # teardown-delete-loop
+verenigingen_payments/doctype/sepa_mandate/test_sepa_mandate.py::TestSEPAMandate::tearDown::A::delete_doc#1  # teardown-delete-loop
+verenigingen_payments/doctype/sepa_mandate/test_sepa_mandate.py::TestSEPAMandate::tearDown::A::delete_doc#2  # teardown-delete-loop
+verenigingen_payments/mollie/tests/test_webhook_integration_comprehensive.py::TestWebhookIntegrationComprehensive::tearDown::A::delete_doc#1  # teardown-delete-loop
