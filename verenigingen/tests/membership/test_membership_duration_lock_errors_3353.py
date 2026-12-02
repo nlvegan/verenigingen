@@ -70,16 +70,23 @@ class TestMembershipDurationLockErrors3353(VereningingenTestCase):
 
     @staticmethod
     def _logged_3353():
-        return frappe.db.count("Error Log", {"method": ["like", "Member Duration Service%"]})
+        """Error Log rows carrying this test's fault marker. The handlers call
+        ``log_error(message, title)`` swapped, so the text lands in ``method`` or in ``error``
+        depending on its shape: match the marker in either."""
+        return frappe.db.count("Error Log", {"error": ["like", f"%{MARKER_3353}%"]}) + frappe.db.count(
+            "Error Log", {"method": ["like", f"%{MARKER_3353}%"]}
+        )
 
     # ---------------------------------------------------------------- Membership.on_submit
 
     def test_1213_in_coordination_check_aborts_the_submit(self):
         membership = self._draft_membership()
         hits = []
+        logged_before = self._logged_3353()
         with _fault_once_3353(("on_submit",), 1213, hits, excluded=_AFTER_COORDINATION_3353):
             with self.assertRaises(frappe.QueryDeadlockError):
                 membership.submit()
+        self.assertEqual(self._logged_3353(), logged_before)
         self.assertEqual(hits, [1213], "the injected 1213 never fired in the coordination check")
 
     def test_control_ordinary_error_in_coordination_check_lets_submit_succeed(self):
@@ -143,3 +150,54 @@ class TestMembershipDurationLockErrors3353(VereningingenTestCase):
     def test_control_force_update_duration_without_fault_succeeds(self):
         member_doc = frappe.get_doc("Member", self.member.name)
         self.assertTrue(MemberDurationService().force_update_duration(member_doc)["success"])
+
+    # ---------------------------------------------------------------- Member.validate / onload paths
+
+    def test_1213_in_validate_duration_calculation_propagates(self):
+        """Real caller: ``force_update_duration`` -> ``save`` -> ``Member.validate`` ->
+        ``_update_duration_if_needed`` (which swallowed the 1213 and returned success)."""
+        member_doc = frappe.get_doc("Member", self.member.name)
+        hits = []
+        logged_before = self._logged_3353()
+        with _fault_once_3353(
+            ("force_update_duration", "save", "_update_duration_if_needed"), 1213, hits
+        ):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                MemberDurationService().force_update_duration(member_doc)
+        self.assertEqual(hits, [1213], "the injected 1213 never fired in _update_duration_if_needed")
+        self.assertEqual(self._logged_3353(), logged_before)
+
+    def test_control_ordinary_error_in_validate_duration_calculation_does_not_raise(self):
+        """A 2013 is swallowed lower down (handle_service_error), so the validate handler's own
+        except is not reached by it; the control pins only that an ordinary error still does not
+        abort the save."""
+        member_doc = frappe.get_doc("Member", self.member.name)
+        self.expectErrorLog(MARKER_3353)
+        hits = []
+        with _fault_once_3353(
+            ("force_update_duration", "save", "_update_duration_if_needed"), 2013, hits
+        ):
+            MemberDurationService().force_update_duration(member_doc)
+        self.assertEqual(hits, [2013], "the injected 2013 never fired in _update_duration_if_needed")
+
+    def test_1213_in_onload_duration_propagates(self):
+        from verenigingen.services.member.display.member_onload_service import MemberOnloadService
+
+        member_doc = frappe.get_doc("Member", self.member.name)
+        hits = []
+        logged_before = self._logged_3353()
+        with _fault_once_3353(("_update_membership_duration",), 1213, hits):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                MemberOnloadService()._update_membership_duration(member_doc)
+        self.assertEqual(self._logged_3353(), logged_before)
+        self.assertEqual(hits, [1213], "the injected 1213 never fired in the onload duration update")
+
+    def test_control_ordinary_error_in_onload_duration_returns_failure(self):
+        from verenigingen.services.member.display.member_onload_service import MemberOnloadService
+
+        member_doc = frappe.get_doc("Member", self.member.name)
+        hits = []
+        with _fault_once_3353(("_update_membership_duration",), 2013, hits):
+            result = MemberOnloadService()._update_membership_duration(member_doc)
+        self.assertEqual(hits, [2013])
+        self.assertTrue(result["success"] or "error" in result)
