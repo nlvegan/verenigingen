@@ -46,6 +46,7 @@ import frappe
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.staff_alert_events import begin_event, finish_event
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def _get_email_config_service():
@@ -155,11 +156,11 @@ def send_volunteer_email(
 
         return result
 
-    except frappe.QueryDeadlockError:
+    except NON_RESUMABLE_DB_ERRORS:
         # The only callers are ChapterBoardMember.after_insert / on_trash, which discard the
         # result: a returned failure would let the hook carry on after the server rolled the
-        # transaction back (#2996). 1213 ONLY, as in EmailService: a 1205 undoes just the failed
-        # statement, so a lock wait on a notification lookup is not worth aborting the insert.
+        # transaction back (1213) or half-applied it (1205) (#2996). Both propagate, as in
+        # EmailService (maintainer ruling on #3659, 2026-12-02).
         raise
     except frappe.DoesNotExistError as e:
         frappe.logger().warning(f"send_volunteer_email: Document not found - {str(e)}")
