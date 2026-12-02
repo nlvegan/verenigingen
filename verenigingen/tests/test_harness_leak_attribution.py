@@ -343,6 +343,7 @@ class SharedFixturesAreNotCapturedTest(unittest.TestCase):
             "_ensure_company_chart_of_accounts",
             "_ensure_company_cost_center",
             "_ensure_company_defaults",
+            "_ensure_board_approver_role",
         ):
             method = getattr(EnhancedTestCase, name)
             self.assertTrue(
@@ -2957,6 +2958,85 @@ class EnsureChapterRoleTrackingTest(EnhancedTestCase):
             "happened to create it first and deletes it out from under every "
             "later caller sharing the same role_name",
         )
+
+
+class BoardApproverRoleSurvivesTheDrainTest(unittest.TestCase):
+    """#1297: `create_test_board_member()` default role ("Test Board Approver Admin")
+    is a literal, so it is shared across tests and runs -- but it was tracked at
+    priority=3, so the tracked drain deleted it at the end of whichever test built
+    it, and the captured-insert drain claimed it too.
+
+    Two instances of a real EnhancedTestCase, as in ItemGroupSurvivesTheTrackedDrainTest:
+    the first builds the seat and tears down, the second (a later class in the
+    shard) must still find the role.
+    """
+
+    ROLE = "Test Board Approver Admin"
+
+    def _seat(self, case):
+        chapter = case.ensure_test_chapter("TEST 1297 Board Role")
+        return case.create_test_board_member(chapter.name)
+
+    def _create_committed_seat(self, case):
+        """A test whose body commits, as the real callers' paths do. An
+        uncommitted role is undone by the drain's own rollback whether or not the
+        tracked drain deletes it, so only a committed one can show the defect."""
+        seat = self._seat(case)
+        frappe.db.commit()
+        return seat
+
+    def _cleanup_role(self):
+        if frappe.db.exists("Chapter Role", self.ROLE):
+            frappe.db.delete("Chapter Role", {"name": self.ROLE})
+            frappe.db.commit()
+
+    def test_the_default_role_survives_the_first_tests_teardown(self):
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        # Start from a state where THIS call builds the role, the only path that
+        # tracks it.
+        self.addCleanup(self._cleanup_role)
+        self._cleanup_role()
+
+        first = _Case()
+        first.setUp()
+        try:
+            seat = self._create_committed_seat(first)
+            self.assertEqual(self.ROLE, seat.chapter_role)
+            self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE), "nothing to prove")
+        finally:
+            first.tearDown()
+
+        self.assertTrue(
+            frappe.db.exists("Chapter Role", self.ROLE),
+            "the shared default board-approver role was deleted by the first "
+            "test's drain; a later class's setUpClass/seat now finds it gone (#1297)",
+        )
+
+        second = _Case()
+        second.setUp()
+        try:
+            self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE))
+            self.assertEqual(self.ROLE, self._create_committed_seat(second).chapter_role)
+        finally:
+            second.tearDown()
+
+    def test_the_role_is_not_claimed_by_the_captured_insert_drain(self):
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        self.addCleanup(self._cleanup_role)
+        self._cleanup_role()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat(case)
+            self.assertNotIn(self.ROLE, [n for _d, n in case._captured_inserts])
+        finally:
+            case.tearDown()
 
 
 class ClassFixturesSurviveTheDrainRollbackTest(unittest.TestCase):

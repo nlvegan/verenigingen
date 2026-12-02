@@ -4966,31 +4966,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         volunteer = self.create_test_volunteer(member_name=member.name)
 
         role_name = role_name or f"Test Board Approver {permissions_level}"
-        existing = frappe.db.get_value(
-            "Chapter Role", role_name, ["permissions_level", "is_active"], as_dict=True
-        )
-        if not existing:
-            role = frappe.get_doc({
-                "doctype": "Chapter Role",
-                "role_name": role_name,
-                "permissions_level": permissions_level,
-                "is_active": 1,
-            })
-            role.insert(ignore_permissions=True)
-            self.factory.track_document("Chapter Role", role.name, priority=3)
-        elif existing.permissions_level != permissions_level or not existing.is_active:
-            # The default role_name is NOT tokenized, so this row is shared across
-            # tests and across runs. A prior run that left it inactive, or that asked
-            # for a different permissions_level, would otherwise be silently reused --
-            # and get_user_manageable_chapters only accepts permissions_level "Admin",
-            # so the seat would grant nothing in a fixture whose entire purpose is that
-            # the seat is visible. Repair rather than skip.
-            frappe.db.set_value(
-                "Chapter Role",
-                role_name,
-                {"permissions_level": permissions_level, "is_active": 1},
-                update_modified=False,
-            )
+        self._ensure_board_approver_role(role_name, permissions_level)
 
         chapter_doc = frappe.get_doc("Chapter", chapter_name)
         chapter_doc.append(
@@ -5021,6 +4997,39 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             chapter=chapter_name,
             chapter_role=role_name,
         )
+
+    @shared_fixture
+    def _ensure_board_approver_role(self, role_name, permissions_level):
+        """Get-or-create the Chapter Role a test board seat holds (#1297).
+
+        The default `role_name` is NOT tokenized, so this row is shared across tests
+        and across runs: `@shared_fixture` keeps the captured-insert drain off it and,
+        deliberately, nothing is tracked -- a `track_document(..., priority=3)` here
+        made the tracked drain delete it at the end of whichever test built it, and
+        `@shared_fixture` is a no-op if the helper also tracks the row.
+        """
+        existing = frappe.db.get_value(
+            "Chapter Role", role_name, ["permissions_level", "is_active"], as_dict=True
+        )
+        if not existing:
+            frappe.get_doc({
+                "doctype": "Chapter Role",
+                "role_name": role_name,
+                "permissions_level": permissions_level,
+                "is_active": 1,
+            }).insert(ignore_permissions=True)
+        elif existing.permissions_level != permissions_level or not existing.is_active:
+            # A prior run that left it inactive, or that asked for a different
+            # permissions_level, would otherwise be silently reused -- and
+            # get_user_manageable_chapters only accepts permissions_level "Admin",
+            # so the seat would grant nothing in a fixture whose entire purpose is that
+            # the seat is visible. Repair rather than skip.
+            frappe.db.set_value(
+                "Chapter Role",
+                role_name,
+                {"permissions_level": permissions_level, "is_active": 1},
+                update_modified=False,
+            )
 
     def add_member_to_test_chapter(self, member_name, chapter_name):
         """Give `member_name` an ACTIVE Chapter Member row on `chapter_name`.
