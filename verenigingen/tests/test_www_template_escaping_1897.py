@@ -14,7 +14,6 @@ Run:
     bench --site test_site_8 run-tests --app verenigingen --module verenigingen.tests.test_www_template_escaping_1897
 """
 
-import json
 import re
 
 import frappe

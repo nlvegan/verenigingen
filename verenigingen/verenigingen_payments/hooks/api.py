@@ -17,14 +17,11 @@ from verenigingen.verenigingen_payments.hooks.payment_hook import PaymentHook
 def _resolve_reference_amount(reference_doctype: str, doc) -> float:
     """Server-derived payment amount for a reference document.
 
-    A guest caller's own `amount` argument is never trusted for the actual
-    gateway call (#1048): it would let an unauthenticated caller name an
-    arbitrary sum, independent of what is actually owed on the resolved
-    document -- e.g. paying EUR 0.01 against a reference the webhook
-    completion logic later treats as fully settled just because a
-    successful payment_id was logged against it. Returns 0 for anything
-    unresolved, so callers fail closed (PaymentHook.initiate_payment's own
-    amount validation rejects <= 0 with a generic message).
+    A caller's own amount is never what gets charged (#1048): it would let an unauthenticated
+    caller name an arbitrary sum, independent of what is actually owed on the resolved
+    document. Live caller: ING Checkout (``_ing_amount_to_charge``, for a Payment Plan
+    Payment); the guest ``initiate_payment`` endpoint that first needed this was deleted in
+    #2237. Returns 0 for anything unresolved, so callers fail closed.
     """
     if reference_doctype == "Donation":
         return flt(getattr(doc, "amount", 0))
