@@ -264,7 +264,7 @@ class MollieGateway(PaymentGateway):
                 # Note this method is NOT the public donation form's path: donate.html
                 # reaches Mollie through CompletePaymentService, which validates the same
                 # value at its own metadata write. This branch serves the mollie_checkout
-                # guest endpoint and PaymentService.create_recurring_first_payment.
+                # guest endpoint.
                 subscription_interval = validate_mollie_interval(
                     form_data.get("subscription_interval", "1 month"),
                     context=f"donation {donation.name}",
