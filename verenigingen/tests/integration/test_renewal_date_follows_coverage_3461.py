@@ -17,8 +17,7 @@ import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.integration.test_fixed_date_billing_3450 import FixedDateCase
-from verenigingen.verenigingen.doctype.membership import membership as membership_module
-from verenigingen.verenigingen.doctype.membership import scheduler
+from verenigingen.verenigingen.doctype.membership import membership as membership_module, scheduler
 
 SCHEDULER_TODAY = "verenigingen.verenigingen.doctype.membership.scheduler.today"
 
@@ -121,6 +120,20 @@ class TestRenewalDateFollowsCoverage(FixedDateCase):
         self.assertEqual(self._membership_status_of(membership.name), "Active")
         self.assertEqual(self._renewal_of(membership.name), add_days(paid_until, 1))
 
+    def test_a_pending_end_of_period_cancellation_still_ends_at_the_old_renewal_date(self):
+        """Cancel FIRST, then the schedule invoices year 2 anyway (#3598 is that, separately): the invoice
+        must not push out the date the cancellation ends at, or the membership never ends."""
+        member, _anchor, membership = self._member_paid_for_year_one()
+        old_renewal = self._renewal_of(membership.name)
+        membership_module.cancel_membership(membership.name, today(), "moving", "End of Period")
+
+        invoice = self._year_two_invoice(member)
+
+        self.assertGreater(add_days(getdate(invoice.custom_coverage_end_date), 1), old_renewal)
+        self.assertEqual(self._renewal_of(membership.name), old_renewal)
+        self._expire_as_of(add_days(old_renewal, 1))
+        self.assertEqual(self._membership_status_of(membership.name), "Expired")
+
     # -- which membership ----------------------------------------------------------------------------
 
     def test_an_invoice_without_a_membership_link_extends_the_members_single_active_membership(self):
@@ -147,3 +160,87 @@ class TestRenewalDateFollowsCoverage(FixedDateCase):
         extend_membership_renewal_on_submit(invoice)
 
         self.assertEqual(self._renewal_of(membership.name), old_renewal)
+
+    # -- skip paths: guards, ambiguity, a non-live link ----------------------------------------------
+
+    def _extend_with(self, invoice, **overrides):
+        """Run the hook on the year-2 invoice (in memory altered) with renewal_date back at its old value;
+        return (old renewal, renewal afterwards)."""
+        from verenigingen.services.billing.sales_invoice_hooks import extend_membership_renewal_on_submit
+
+        membership = invoice.membership
+        old = self._reset_renewal(membership)
+        for key, value in overrides.items():
+            invoice.set(key, value)
+        extend_membership_renewal_on_submit(invoice)
+        return old, self._renewal_of(membership)
+
+    def _reset_renewal(self, membership_name):
+        member = frappe.db.get_value("Membership", membership_name, "member")
+        start = frappe.db.get_value("Membership", membership_name, "start_date")
+        old = getdate(frappe.utils.add_months(start, 12))
+        frappe.db.set_value("Membership", membership_name, "renewal_date", old, update_modified=False)
+        self.assertTrue(member)
+        return old
+
+    def _second_membership(self, membership, status="Active"):
+        """A second submitted Membership of the same member (inserted directly: the controller refuses a second live one)."""
+        copy = frappe.copy_doc(membership)
+        copy.name = f"{membership.name}-2-{frappe.generate_hash(length=4)}"
+        copy.docstatus = 1
+        copy.status = status
+        copy.db_insert()
+        self.track_doc("Membership", copy.name)
+        return copy.name
+
+    def _logged_for(self, invoice):
+        return frappe.get_all(
+            "Error Log", {"method": ["like", f"Membership renewal not extended for {invoice.name}%"]}, pluck="name"
+        )
+
+    def test_a_non_membership_invoice_extends_nothing(self):
+        member, _a, membership = self._member_paid_for_year_one()
+        invoice = self._year_two_invoice(member)
+        old, after = self._extend_with(invoice, is_membership_invoice=0)
+        self.assertEqual(after, old)
+
+    def test_a_credit_note_extends_nothing(self):
+        member, _a, membership = self._member_paid_for_year_one()
+        invoice = self._year_two_invoice(member)
+        old, after = self._extend_with(invoice, is_return=1)
+        self.assertEqual(after, old)
+
+    def test_an_invoice_without_coverage_extends_nothing(self):
+        member, _a, membership = self._member_paid_for_year_one()
+        invoice = self._year_two_invoice(member)
+        old, after = self._extend_with(invoice, custom_coverage_end_date=None)
+        self.assertEqual(after, old)
+
+    def test_several_active_memberships_and_no_link_extend_none_of_them_and_say_so(self):
+        self.expectErrorLog("Membership renewal not extended")
+        member, _a, membership = self._member_paid_for_year_one()
+        invoice = self._year_two_invoice(member)
+        other = self._second_membership(membership)
+        invoice.membership = membership.name  # _extend_with reads it, then the link is dropped
+        old, after = self._extend_with(invoice, membership=None)
+        # the second row is a copy, so it carries the same renewal date as the reset one
+        self.assertEqual(after, old)
+        self.assertEqual(self._renewal_of(other), getdate(frappe.db.get_value("Membership", other, "renewal_date")))
+        self.assertLess(self._renewal_of(other), add_days(getdate(invoice.custom_coverage_end_date), 1))
+        self.assertTrue(self._logged_for(invoice))
+
+    def test_an_invoice_linked_to_an_expired_membership_leaves_the_members_live_one_alone_and_says_so(self):
+        self.expectErrorLog("Membership renewal not extended")
+        member, _a, membership = self._member_paid_for_year_one()
+        invoice = self._year_two_invoice(member)
+        expired = self._second_membership(membership, status="Expired")
+        old = self._reset_renewal(membership.name)
+        frappe.db.set_value("Membership", expired, "renewal_date", old, update_modified=False)
+        invoice.membership = expired
+        from verenigingen.services.billing.sales_invoice_hooks import extend_membership_renewal_on_submit
+
+        extend_membership_renewal_on_submit(invoice)
+
+        self.assertEqual(self._renewal_of(membership.name), old, "the live membership is not the one invoiced")
+        self.assertEqual(self._renewal_of(expired), old)
+        self.assertTrue(self._logged_for(invoice))
