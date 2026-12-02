@@ -2465,33 +2465,42 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Gated on the row being GONE: a delete that failed before removing it
             # leaves orphans with a live parent, which are not orphans.
             #
-            # Deliberately silent, unlike the success path below. That log line exists
-            # so a WIDENING of the sweep's filter leaves evidence -- and both paths
-            # call the same function with the same filter, so the success path (which
-            # fires orders of magnitude more often) already carries that evidence. What
-            # this path needs recording is the FAILURE, and the callers above already
-            # do that: they re-raise into `_record_leak`, which stores the original
-            # exception.
+            # The ledger sweep below has the same shape and the same hole (#1158):
+            # the cancel above wrote reversal rows, and a raise after the parent was
+            # removed stranded them. Each sweep is isolated, so one failing does not
+            # skip the other.
+            #
+            # Deliberately silent on success, unlike the success path below: both
+            # paths call the same functions with the same filters, so the success
+            # path (which fires orders of magnitude more often) already carries the
+            # evidence. What this path needs recording is the FAILURE, and the callers
+            # above already do that: they re-raise into `_record_leak`, which stores
+            # the original exception.
+            sweeps = []
+            if is_submittable:
+                sweeps.append(("ledger", purge_ledger_rows, (doctype, name)))
             if doctype == "Company":
+                sweeps.append(("Company orphan", purge_company_orphans, (name,)))
+            for label, sweep, sweep_args in sweeps:
                 try:
                     if not frappe.db.exists(doctype, name):
-                        purge_company_orphans(name)
+                        sweep(*sweep_args)
                 except Exception as sweep_error:  # noqa: BLE001 - logged, never masks the original
                     # `_record_leak` stores the ORIGINAL exception, and that string is
                     # the only thing that makes a leak triageable. Letting a failure of
                     # the cleanup replace it is the same mistake as the vanished
                     # savepoint one layer up, and just as untriageable (#328).
                     #
-                    # ERROR, not WARNING, and not for symmetry with the success path
-                    # below. Reaching here means the Company row is already gone AND
-                    # the sweep did not run, so the orphans are certainly stranded and
-                    # the next Company insert in the shard will die validating them --
-                    # in a class that never touched this module. That is the precise
-                    # condition the `>= ERROR` stderr mirror exists to carry out of a
-                    # teardown, and a WARNING here would be dropped and never reach a
-                    # CI log (see harness_logger.py's residual limit).
+                    # ERROR, not WARNING: reaching here means the parent row is already
+                    # gone AND the sweep did not run, so the orphans are certainly
+                    # stranded and a later insert in the shard will trip over them, in
+                    # a class that never touched this module. That is the condition the
+                    # `>= ERROR` stderr mirror exists to carry out of a teardown; a
+                    # WARNING would be dropped and never reach a CI log.
                     logger.error(
-                        "orphan sweep after a failed Company delete (%s) itself failed: %s",
+                        "%s sweep after a failed %s delete (%s) itself failed: %s",
+                        label,
+                        doctype,
                         name,
                         sweep_error,
                     )

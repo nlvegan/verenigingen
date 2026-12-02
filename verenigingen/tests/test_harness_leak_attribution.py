@@ -2872,6 +2872,134 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
         )
 
 
+class DrainLedgerSweepRunsWhenDeleteRaisesTest(unittest.TestCase):
+    """#1158: the ledger half of #1154. `_remove_drained_record` swept the cancel's
+    reversal rows only after `frappe.delete_doc` RETURNED, but frappe removes the
+    parent row in `delete_from_table` and keeps going (`after_delete`, attachments,
+    `add_to_deleted_document`, ...). A raise from any of those left the voucher gone
+    and its GL / Payment Ledger rows stranded, while `_record_leak` named a row that
+    no longer exists.
+
+    Real flow: a committed, submitted Sales Invoice through the real drain method.
+    The ONE injected fault is `add_to_deleted_document` raising, a genuine step of
+    `delete_doc` that runs after the row is removed.
+    """
+
+    def setUp(self):
+        self.created = []
+        self.vouchers = []
+
+    def tearDown(self):
+        self._cleanup_1158_rows()
+
+    def _cleanup_1158_rows(self):
+        for doctype, name in reversed(self.created):
+            try:
+                if frappe.db.get_value(doctype, name, "docstatus") == 1:
+                    frappe.db.set_value(doctype, name, "docstatus", 2, update_modified=False)
+                    frappe.clear_document_cache(doctype, name)
+                frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
+            except Exception as e:
+                get_harness_logger("drain-ledger-raise").warning(
+                    "could not clean up %s %s: %s", doctype, name, e
+                )
+        for voucher in self.vouchers:
+            for ledger in ("GL Entry", "Payment Ledger Entry"):
+                try:
+                    frappe.db.delete(ledger, {"voucher_no": voucher})
+                except Exception as e:
+                    get_harness_logger("drain-ledger-raise").warning(
+                        "could not sweep %s for %s: %s", ledger, voucher, e
+                    )
+        frappe.db.commit()
+
+    def _create_posted_invoice_1158(self):
+        probe = _base_probe()
+        probe._test_docs = []
+        suffix = frappe.generate_hash(length=8)
+        member = frappe.get_doc(
+            {
+                "doctype": "Member",
+                "first_name": "Zzdrainraise",
+                "last_name": suffix,
+                "email": f"zzdrainraise.{suffix}@example.com",
+                "contact_number": "+31612345678",
+                "payment_method": "Bank Transfer",
+                "status": "Active",
+            }
+        ).insert()
+        self.created.append(("Member", member.name))
+        invoice = probe.create_test_sales_invoice(member=member.name)
+        invoice.submit()
+        frappe.db.commit()
+        self.created.append(("Sales Invoice", invoice.name))
+        self.vouchers.append(invoice.name)
+        return invoice
+
+    def _ledger_count(self, voucher):
+        return sum(
+            frappe.db.count(ledger, {"voucher_type": "Sales Invoice", "voucher_no": voucher})
+            for ledger in ("GL Entry", "Payment Ledger Entry")
+        )
+
+    def test_ledger_rows_are_swept_when_the_delete_raises_after_removing_the_row(self):
+        invoice = self._create_posted_invoice_1158()
+        self.assertGreater(self._ledger_count(invoice.name), 0, "fixture did not post")
+
+        with mock.patch(
+            "frappe.model.delete_doc.add_to_deleted_document",
+            side_effect=RuntimeError("post-removal step failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "post-removal step failed"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+        self.assertFalse(
+            frappe.db.exists("Sales Invoice", invoice.name),
+            "control: the raise has to land AFTER the row was removed",
+        )
+        self.assertEqual(
+            self._ledger_count(invoice.name),
+            0,
+            "the voucher is gone and ledger rows still name it; the sweep must run "
+            "even when the delete raised (#1158)",
+        )
+
+    def test_a_delete_that_raises_before_removing_the_row_sweeps_nothing(self):
+        invoice = self._create_posted_invoice_1158()
+
+        with mock.patch(
+            "frappe.model.delete_doc.check_permission_and_not_submitted",
+            side_effect=RuntimeError("pre-removal step failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "pre-removal step failed"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+        self.assertTrue(
+            frappe.db.exists("Sales Invoice", invoice.name),
+            "control: the raise has to land BEFORE the row was removed",
+        )
+        # The drain's own cancel ran first, so real ledger rows (originals plus
+        # reversals) exist for a live parent; none may be touched.
+        self.assertGreater(
+            self._ledger_count(invoice.name),
+            0,
+            "a live voucher's ledger rows are not orphans and must survive",
+        )
+
+    def test_a_failing_sweep_does_not_mask_the_original_exception(self):
+        invoice = self._create_posted_invoice_1158()
+
+        with mock.patch(
+            "frappe.model.delete_doc.add_to_deleted_document",
+            side_effect=RuntimeError("original delete failure"),
+        ), mock.patch(
+            "verenigingen.tests.fixtures.enhanced_test_factory.purge_ledger_rows",
+            side_effect=ValueError("sweep failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "original delete failure"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+
 class EnsureChapterRoleTrackingTest(EnhancedTestCase):
     """#1273: `EnhancedTestDataFactory.ensure_chapter_role()` tracked its row as
     `"Team Role"`, not `"Chapter Role"` -- `_drain_tracked_documents` matches
