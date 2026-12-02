@@ -21,6 +21,7 @@ from verenigingen.utils.security.authorization import (
     require_sepa_permission,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import (
     DEFAULT_CONFIG,
     _describe_what_was_lost,
@@ -491,8 +492,8 @@ def send_batch_creation_notification(result):
                 cooldown_scope=",".join(sorted(b["name"] for b in batch_details)) or None,
             )
 
-    except frappe.QueryDeadlockError:
-        # #2996: 1213 rolled the transaction back; do not report success / carry on.
+    except NON_RESUMABLE_DB_ERRORS:
+        # #2996/#3002: 1213/1205 are not resumable; do not report success / carry on.
         raise
     except Exception as e:
         frappe.log_error(f"Error sending batch notification: {str(e)}", "Batch Notification Error")
@@ -662,8 +663,8 @@ def run_batch_creation_now():
         else:
             return {"success": False, "message": result.get("error", "Unknown error"), "result": result}
 
-    except frappe.QueryDeadlockError:
-        # #2996: 1213 rolled the transaction back; do not report success / carry on.
+    except NON_RESUMABLE_DB_ERRORS:
+        # #2996/#3002: 1213/1205 are not resumable; do not report success / carry on.
         raise
     except Exception as e:
         frappe.log_error(f"Error in manual batch creation: {str(e)}", "Manual Batch Creation Error")
