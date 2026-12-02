@@ -627,6 +627,186 @@ class TestMemberRowLockOrderWithinOneChapterSave(VereningingenTestCase):
         )
 
 
+class TestVolunteerRowLockOrderWithinOneChapterSave(VereningingenTestCase):
+    """Volunteer rows locked by `board_members` handlers, in one canonical order (#841).
+
+    Sibling of #469 (Member rows). `AssignmentHistoryManager` takes a FOR UPDATE lock on
+    the Volunteer row it rewrites; `BoardManager` walks `board_members` in child-table
+    `idx` order, which differs from chapter to chapter. Proof of order: `ParentLockRecorder`
+    wraps `frappe.db.sql` in the saving connection and lists the Volunteer rows in the
+    order the FOR UPDATE statements were issued. It is the same instrument #469 used, NOT a
+    second DB connection: it proves the acquisition SEQUENCE one save produces, and two
+    saves that produce the same sequence over the same rows cannot form an AB-BA cycle.
+    """
+
+    def _two_volunteers(self):
+        """Two committed Volunteers (each with its own Member) and their (lo, hi) name order."""
+        volunteers = [self.create_test_volunteer(member=self.create_test_member().name) for _ in range(2)]
+        lo, hi = sorted(v.name for v in volunteers)
+        return lo, hi
+
+    def _seat_volunteer_on_board841(self, doc, volunteer, role):
+        doc.append(
+            "board_members",
+            {"volunteer": volunteer, "chapter_role": role, "from_date": today(), "is_active": 1},
+        )
+
+    def _volunteer_lock_sequence(self, recorder):
+        seen = []
+        for doctype, row, _query in recorder.locks:
+            if doctype == "Volunteer" and row not in seen:
+                seen.append(row)
+        return seen
+
+    def _chapter_seating(self, *volunteers):
+        """A committed chapter whose board_members hold `volunteers` as active rows, in
+        the given (idx) order. Returns (chapter name, role name)."""
+        chapter = self.create_test_chapter()
+        role = self.create_test_chapter_role()
+        doc = frappe.get_doc("Chapter", chapter.name)
+        for volunteer in volunteers:
+            self._seat_volunteer_on_board841(doc, volunteer, role.name)
+        doc.save()
+        self.addCleanup(frappe.db.commit)
+        return chapter.name, role.name
+
+    def test_deactivating_two_board_members_locks_volunteers_in_name_order(self):
+        """`handle_board_member_changes`, deactivation branch."""
+        lo, hi = self._two_volunteers()
+        chapter, _role = self._chapter_seating(hi, lo)  # idx order is the reverse of name order
+
+        doc = frappe.get_doc("Chapter", chapter)
+        for row in doc.board_members:
+            row.is_active = 0
+
+        with ParentLockRecorder() as recorder:
+            doc.save()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"board_members deactivation locked Volunteers in idx order: {recorder.locks} (#841)",
+        )
+
+    def test_deleting_two_board_members_locks_volunteers_in_name_order(self):
+        """`handle_board_member_deletions`."""
+        lo, hi = self._two_volunteers()
+        chapter, _role = self._chapter_seating(hi, lo)
+
+        doc = frappe.get_doc("Chapter", chapter)
+        doc.board_members = []
+
+        with ParentLockRecorder() as recorder:
+            doc.save()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"board_members deletion locked Volunteers in idx order: {recorder.locks} (#841)",
+        )
+
+    def test_seating_two_board_members_locks_volunteers_in_name_order(self):
+        """`handle_board_member_additions`, `_newly_seated_board_members` branch."""
+        lo, hi = self._two_volunteers()
+        chapter, role = self._chapter_seating()
+
+        doc = frappe.get_doc("Chapter", chapter)
+        self._seat_volunteer_on_board841(doc, hi, role)
+        self._seat_volunteer_on_board841(doc, lo, role)
+
+        with ParentLockRecorder() as recorder:
+            doc.save()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"board_members seating locked Volunteers in idx order: {recorder.locks} (#841)",
+        )
+
+    def test_two_chapters_deactivating_and_seating_the_same_pair_with_roles_swapped_agree(self):
+        """The gap a per-pass sort cannot close (#469's review, and #841's thread).
+
+        Chapter A deactivates `hi` (changes pass) and seats `lo` (additions pass); chapter B
+        deactivates `lo` and seats `hi`. Each pass touches ONE volunteer, so a per-loop sort
+        has nothing to reorder; only a pre-lock spanning the passes makes both saves lock
+        the same two rows in the same order.
+        """
+        lo, hi = self._two_volunteers()
+        chapter_a, role_a = self._chapter_seating(hi)
+        chapter_b, role_b = self._chapter_seating(lo)
+
+        doc_a = frappe.get_doc("Chapter", chapter_a)
+        doc_a.board_members[0].is_active = 0
+        self._seat_volunteer_on_board841(doc_a, lo, role_a)
+        with ParentLockRecorder() as recorder_a:
+            doc_a.save()
+
+        doc_b = frappe.get_doc("Chapter", chapter_b)
+        doc_b.board_members[0].is_active = 0
+        self._seat_volunteer_on_board841(doc_b, hi, role_b)
+        with ParentLockRecorder() as recorder_b:
+            doc_b.save()
+
+        order_a = self._volunteer_lock_sequence(recorder_a)
+        order_b = self._volunteer_lock_sequence(recorder_b)
+        self.assertEqual(
+            order_a,
+            order_b,
+            f"A (deactivate hi, seat lo) and B (deactivate lo, seat hi) lock the same two "
+            f"Volunteer rows in different orders: A={order_a} B={order_b} (#841)",
+        )
+        self.assertEqual(order_a, [lo, hi])
+
+    def test_an_untouched_board_member_is_not_locked(self):
+        """The pre-lock covers the rows a save touches, not the whole board."""
+        lo, hi = self._two_volunteers()
+        chapter, _role = self._chapter_seating(lo, hi)
+
+        doc = frappe.get_doc("Chapter", chapter)
+        for row in doc.board_members:
+            if row.volunteer == lo:
+                row.is_active = 0
+
+        with ParentLockRecorder() as recorder:
+            doc.save()
+
+        locked = self._volunteer_lock_sequence(recorder)
+        self.assertIn(lo, locked, f"the touched volunteer was not locked: {recorder.locks}")
+        self.assertNotIn(hi, locked, f"an untouched volunteer was locked: {recorder.locks}")
+
+    def test_sync_with_volunteer_system_locks_volunteers_in_name_order(self):
+        """`VolunteerIntegrationManager.sync_board_members_with_volunteer_system`."""
+        lo, hi = self._two_volunteers()
+        chapter, _role = self._chapter_seating(hi, lo)
+        doc = frappe.get_doc("Chapter", chapter)
+
+        with ParentLockRecorder() as recorder:
+            doc.volunteer_integration_manager.sync_board_members_with_volunteer_system()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"sync_board_members_with_volunteer_system walked idx order: {recorder.locks} (#841)",
+        )
+
+    def test_migrate_volunteer_assignments_locks_volunteers_in_name_order(self):
+        """`VolunteerIntegrationManager.migrate_volunteer_assignments`. Both rows are
+        given no Active assignment first, so the loop reaches the locking call for each."""
+        lo, hi = self._two_volunteers()
+        chapter, _role = self._chapter_seating(hi, lo)
+        frappe.db.delete("Volunteer Assignment", {"parent": ("in", [lo, hi])})
+        doc = frappe.get_doc("Chapter", chapter)
+
+        with ParentLockRecorder() as recorder:
+            doc.volunteer_integration_manager.migrate_volunteer_assignments()
+
+        self.assertEqual(
+            self._volunteer_lock_sequence(recorder),
+            [lo, hi],
+            f"migrate_volunteer_assignments walked idx order: {recorder.locks} (#841)",
+        )
+
+
 class TestTheRecorderItself(VereningingenTestCase):
     """A control for the instrument, on the one judgement it makes that is not mechanical.
 
