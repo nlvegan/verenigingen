@@ -1932,6 +1932,27 @@ class PaymentReconciliationManager:
                     )
                     continue
 
+                # #2870 (maintainer ruling 2026-12-02, #2406 extended to settlements): staff
+                # cancelled this payment's forward Payment Entry on purpose, so the settlement
+                # does not book it again. The status is "unaccounted" BY DESIGN: it blocks the
+                # whole settlement's payout leg and fee entry and leaves the Bank Transaction
+                # Partly reconciled until staff book the payment by hand. The helper writes the
+                # Error Log row and the staff alert (once per payment).
+                if refuse_staff_cancelled_forward_payment(
+                    mollie_payment_id,
+                    self._safe_decimal(payment.get("amount", {}).get("value", 0)),
+                    "the Mollie settlement",
+                ):
+                    processed_payments.append(
+                        {
+                            "mollie_payment_id": mollie_payment_id,
+                            "status": "refused_staff_cancelled",
+                            "error": f"Forward Payment Entry for {mollie_payment_id} was cancelled by "
+                            "staff; not booked again. Book it by hand if it should be booked.",
+                        }
+                    )
+                    continue
+
                 try:
                     # Extract invoice reference from payment metadata or description
                     invoice_ref = self._extract_invoice_reference(payment)
