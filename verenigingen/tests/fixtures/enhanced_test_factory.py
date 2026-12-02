@@ -2391,9 +2391,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # The row being gone does NOT mean its orphans are: a Company deleted by
             # somebody else's cleanup strands exactly the same rows, and this drain is
             # now the primary defence against them. Cheap -- one query, and only for
-            # Company. (A delete that RAISES below still skips the sweep; that path
-            # propagates so the caller can record a leak, and re-ordering it is a
-            # behaviour change to the leak ratchet that needs its own measurement.)
+            # Company. (A delete that RAISES below is swept in its `except` handler,
+            # once the row is gone: #1154 Company, #1158 ledger.)
             if doctype == "Company":
                 purge_company_orphans(name)
             return

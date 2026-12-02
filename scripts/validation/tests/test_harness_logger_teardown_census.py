@@ -154,10 +154,7 @@ MRO_CALLS, MRO_ERRORS, MRO_TEARDOWNS = 25, 6, 14
 # WARNING via get_harness_logger (it used to `except Exception: pass`); name-mode only, so
 # NAME_ERRORS and every MRO figure stay put.
 # 45, 14 -> 46, 15 (#2209): the same single route as the MRO note above, at ERROR.
-# 46, 15 -> 48, 15 (#1158): DrainLedgerSweepRunsWhenDeleteRaisesTest's cleanup helper logs its two
-# failed deletes at WARNING via get_harness_logger (same shape as #3055); name-mode only, so
-# NAME_ERRORS and every MRO figure stay put.
-NAME_CALLS, NAME_ERRORS = 48, 15
+NAME_CALLS, NAME_ERRORS = 46, 15
 RESIDUAL_BELOW_ERROR = 19  # 17 -> 18 (#1154's WARNING success-path sweep, dropped by the
 # mirror knowingly); UNCHANGED at 18 when its ERROR failure-path sibling landed, because
 # that one entered at ERROR and moved MRO_ERRORS with it. 18 -> 19 (#1306 round 5):

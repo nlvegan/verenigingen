@@ -2817,11 +2817,11 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
                     )
         frappe.db.commit()
 
-    def test_the_drain_does_not_leave_ledger_rows_naming_a_deleted_voucher(self):
-        probe = _base_probe()  # only to reach create_test_sales_invoice
-        probe._test_docs = []
-        drain = _probe()
-
+    def _create_posted_invoice(self, probe=None):
+        """One committed, submitted Sales Invoice, registered for tearDown."""
+        if probe is None:
+            probe = _base_probe()
+            probe._test_docs = []
         suffix = frappe.generate_hash(length=8)
         member = frappe.get_doc(
             {
@@ -2835,12 +2835,19 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
             }
         ).insert()
         self.created.append(("Member", member.name))
-
         invoice = probe.create_test_sales_invoice(member=member.name)
         invoice.submit()
         frappe.db.commit()
         self.created.append(("Sales Invoice", invoice.name))
         self.vouchers.append(invoice.name)
+        return invoice
+
+    def test_the_drain_does_not_leave_ledger_rows_naming_a_deleted_voucher(self):
+        probe = _base_probe()  # only to reach create_test_sales_invoice
+        probe._test_docs = []
+        drain = _probe()
+
+        invoice = self._create_posted_invoice(probe)
 
         def ledger_counts():
             return {
@@ -2871,71 +2878,6 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
             "then born owning rows it never posted (#482, #328)",
         )
 
-
-class DrainLedgerSweepRunsWhenDeleteRaisesTest(unittest.TestCase):
-    """#1158: the ledger half of #1154. `_remove_drained_record` swept the cancel's
-    reversal rows only after `frappe.delete_doc` RETURNED, but frappe removes the
-    parent row in `delete_from_table` and keeps going (`after_delete`, attachments,
-    `add_to_deleted_document`, ...). A raise from any of those left the voucher gone
-    and its GL / Payment Ledger rows stranded, while `_record_leak` named a row that
-    no longer exists.
-
-    Real flow: a committed, submitted Sales Invoice through the real drain method.
-    The ONE injected fault is `add_to_deleted_document` raising, a genuine step of
-    `delete_doc` that runs after the row is removed.
-    """
-
-    def setUp(self):
-        self.created = []
-        self.vouchers = []
-
-    def tearDown(self):
-        self._cleanup_1158_rows()
-
-    def _cleanup_1158_rows(self):
-        for doctype, name in reversed(self.created):
-            try:
-                if frappe.db.get_value(doctype, name, "docstatus") == 1:
-                    frappe.db.set_value(doctype, name, "docstatus", 2, update_modified=False)
-                    frappe.clear_document_cache(doctype, name)
-                frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
-            except Exception as e:
-                get_harness_logger("drain-ledger-raise").warning(
-                    "could not clean up %s %s: %s", doctype, name, e
-                )
-        for voucher in self.vouchers:
-            for ledger in ("GL Entry", "Payment Ledger Entry"):
-                try:
-                    frappe.db.delete(ledger, {"voucher_no": voucher})
-                except Exception as e:
-                    get_harness_logger("drain-ledger-raise").warning(
-                        "could not sweep %s for %s: %s", ledger, voucher, e
-                    )
-        frappe.db.commit()
-
-    def _create_posted_invoice_1158(self):
-        probe = _base_probe()
-        probe._test_docs = []
-        suffix = frappe.generate_hash(length=8)
-        member = frappe.get_doc(
-            {
-                "doctype": "Member",
-                "first_name": "Zzdrainraise",
-                "last_name": suffix,
-                "email": f"zzdrainraise.{suffix}@example.com",
-                "contact_number": "+31612345678",
-                "payment_method": "Bank Transfer",
-                "status": "Active",
-            }
-        ).insert()
-        self.created.append(("Member", member.name))
-        invoice = probe.create_test_sales_invoice(member=member.name)
-        invoice.submit()
-        frappe.db.commit()
-        self.created.append(("Sales Invoice", invoice.name))
-        self.vouchers.append(invoice.name)
-        return invoice
-
     def _ledger_count(self, voucher):
         return sum(
             frappe.db.count(ledger, {"voucher_type": "Sales Invoice", "voucher_no": voucher})
@@ -2943,7 +2885,7 @@ class DrainLedgerSweepRunsWhenDeleteRaisesTest(unittest.TestCase):
         )
 
     def test_ledger_rows_are_swept_when_the_delete_raises_after_removing_the_row(self):
-        invoice = self._create_posted_invoice_1158()
+        invoice = self._create_posted_invoice()
         self.assertGreater(self._ledger_count(invoice.name), 0, "fixture did not post")
 
         with mock.patch(
@@ -2965,7 +2907,7 @@ class DrainLedgerSweepRunsWhenDeleteRaisesTest(unittest.TestCase):
         )
 
     def test_a_delete_that_raises_before_removing_the_row_sweeps_nothing(self):
-        invoice = self._create_posted_invoice_1158()
+        invoice = self._create_posted_invoice()
 
         with mock.patch(
             "frappe.model.delete_doc.check_permission_and_not_submitted",
@@ -2987,7 +2929,7 @@ class DrainLedgerSweepRunsWhenDeleteRaisesTest(unittest.TestCase):
         )
 
     def test_a_failing_sweep_does_not_mask_the_original_exception(self):
-        invoice = self._create_posted_invoice_1158()
+        invoice = self._create_posted_invoice()
 
         with mock.patch(
             "frappe.model.delete_doc.add_to_deleted_document",
