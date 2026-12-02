@@ -62,6 +62,26 @@ from verenigingen.verenigingen_payments.ponto.exceptions import (
 )
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import get_ponto_config
 
+# Letters with no NFKD decomposition: without an explicit map the ASCII strip
+# drops them ("Søren" -> "Sren"). Standard transliterations.
+_SEPA_TRANSLITERATIONS = {
+    "ø": "o",
+    "Ø": "O",
+    "ß": "ss",
+    "æ": "ae",
+    "Æ": "AE",
+    "œ": "oe",
+    "Œ": "OE",
+    "ł": "l",
+    "Ł": "L",
+    "đ": "d",
+    "Đ": "D",
+    "ð": "d",
+    "Ð": "D",
+    "þ": "th",
+    "Þ": "TH",
+}
+
 
 def sanitize_sepa_text(text: str, field_name: str = "text") -> str:
     """
@@ -84,18 +104,19 @@ def sanitize_sepa_text(text: str, field_name: str = "text") -> str:
 
     original = text
 
-    # First, normalize unicode to ASCII equivalents where possible
-    # This handles accented characters like é -> e, ñ -> n, ü -> u
-    text = unicodedata.normalize("NFKD", text)
-    text = text.encode("ascii", "ignore").decode("ascii")
+    # The non-ASCII entries of both tables below must run BEFORE the ASCII
+    # strip: that strip would otherwise drop them (#3534).
+    for old, new in _SEPA_TRANSLITERATIONS.items():
+        text = text.replace(old, new)
 
     # Replace common problematic characters with SEPA-safe equivalents
     replacements = {
         "—": "-",  # em-dash to hyphen
         "–": "-",  # en-dash to hyphen
-        """: "'",  # smart double quote to apostrophe
-        """: "'",  # smart double quote to apostrophe
-        "'": "'",  # smart single quote to apostrophe
+        "\u201c": "'",  # left curly double quote to apostrophe
+        "\u201d": "'",  # right curly double quote to apostrophe
+        "\u2018": "'",  # left curly single quote to apostrophe
+        "\u2019": "'",  # right curly single quote to apostrophe
         "€": "EUR",  # euro symbol to text
         "&": "+",  # ampersand to plus
         ";": ",",  # semicolon to comma
@@ -122,6 +143,10 @@ def sanitize_sepa_text(text: str, field_name: str = "text") -> str:
 
     for old, new in replacements.items():
         text = text.replace(old, new)
+
+    # Fold accented characters to ASCII (é -> e, ñ -> n, ü -> u)
+    text = unicodedata.normalize("NFKD", text)
+    text = text.encode("ascii", "ignore").decode("ascii")
 
     # Keep only SEPA-allowed characters: a-zA-Z0-9 and / - ? : ( ) . , ' + space
     text = re.sub(r"[^a-zA-Z0-9/\-?:().,'+\s]", "", text)
