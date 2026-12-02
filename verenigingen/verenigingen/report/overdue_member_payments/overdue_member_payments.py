@@ -8,8 +8,8 @@ from verenigingen.utils.member_utils import (
     get_member_chapters,
     get_member_for_customer,
 )
-from verenigingen.utils.payment_utils import get_last_payment_date
 from verenigingen.utils.validation_utilities import QueryBuilder
+from verenigingen.verenigingen_payments.utils.payment_utils import get_last_payment_date
 
 
 def validate_doctype_fields(doctype, required_fields):

@@ -223,7 +223,7 @@ def test_customer_eligibility(customer_name: str, amount) -> OperationResult[Dic
     Returns:
         OperationResult: Eligibility test results
     """
-    from verenigingen.utils.donor_auto_creation import test_auto_creation_conditions
+    from verenigingen.services.member.donor.donor_auto_creation import test_auto_creation_conditions
 
     try:
         result = test_auto_creation_conditions(customer_name, flt(amount))
@@ -331,7 +331,10 @@ def simulate_auto_creation(
     Returns:
         OperationResult: Simulation results
     """
-    from verenigingen.utils.donor_auto_creation import has_existing_donor, is_customer_group_eligible
+    from verenigingen.services.member.donor.donor_auto_creation import (
+        has_existing_donor,
+        is_customer_group_eligible,
+    )
 
     try:
         settings = frappe.get_single("Verenigingen Settings")
@@ -579,7 +582,7 @@ def bulk_process_pending_payments(
                 # Simple check - if paid_to matches donations account
                 if payment_doc.paid_to == account:
                     # Check if customer is eligible for donor creation
-                    from verenigingen.utils.donor_auto_creation import (
+                    from verenigingen.services.member.donor.donor_auto_creation import (
                         create_donor_from_customer,
                         has_existing_donor,
                         is_customer_group_eligible,

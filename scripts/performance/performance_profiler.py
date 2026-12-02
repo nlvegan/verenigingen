@@ -198,7 +198,7 @@ def process_payment_batch_simulation(batch_size: int):
     # guard other callers rely on and test directly, so it stays as-is (#1539).
     # Find customers who actually have unreconciled payments and query per
     # customer instead, matching the function's own documented per-customer usage.
-    from verenigingen.utils.payment_utils import get_unreconciled_payments
+    from verenigingen.verenigingen_payments.utils.payment_utils import get_unreconciled_payments
 
     customers_with_unreconciled_payments = frappe.get_all(
         "Payment Entry",
