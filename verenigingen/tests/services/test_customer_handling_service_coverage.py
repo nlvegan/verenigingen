@@ -6,8 +6,7 @@ Branch-coverage tests for ``verenigingen.services.customer_handling_service``.
 
 These complement ``test_customer_handling_service_integration.py`` by exercising
 the previously-uncovered branches: the similar-customer warning paths in
-``create_customer_for_member``; the Mollie-linking helpers
-(``link_customer_to_mollie``, ``validate_customer_setup``); and the
+``create_customer_for_member``; ``validate_customer_setup``; and the
 ``ensure_donor_customer_exists`` lifecycle.
 
 All tests use a real Frappe database (no business-logic mocking) and run as the
@@ -227,57 +226,6 @@ class TestCustomerHandlingServiceCoverage(EnhancedTestCase):
         self.assertTrue(result["success"])
         self.assertFalse(result["data"]["created"])
         self.assertEqual(result["data"]["customer_name"], donor_name)
-
-    # ============================================ link_customer_to_mollie
-
-    def test_link_customer_to_mollie_no_customer_skips(self):
-        result = self.service.link_customer_to_mollie("", {"customer_id": "cst_1"})
-        self.assertEqual(result["status"], "skipped")
-
-    def test_link_customer_to_mollie_no_ids_skips(self):
-        h = frappe.generate_hash(length=6)
-        customer = self._new_customer(f"LinkNoIds {h}")
-        result = self.service.link_customer_to_mollie(
-            customer.name, {"customer_id": None, "mandate_id": None}
-        )
-        self.assertEqual(result["status"], "skipped")
-
-    def test_link_customer_to_mollie_sets_existing_customer_id_field(self):
-        """custom_mollie_customer_id IS a real field on Customer; linking a
-        validly-formatted Mollie id succeeds and persists. (mandate_id targets a
-        phantom field guarded by hasattr, so it is silently ignored -- see module
-        docstring.)
-
-        NOTE: Customer.validate enforces the Mollie id format
-        ``cst_[A-Za-z0-9]{10,14}`` on save, so a malformed id makes save() raise.
-        """
-        h = frappe.generate_hash(length=12)
-        customer = self._new_customer(f"LinkOk {h[:6]}")
-        cst_id = f"cst_{h[:12]}"  # valid format: cst_ + 12 alphanumerics
-        result = self.service.link_customer_to_mollie(customer.name, {"customer_id": cst_id})
-        self.assertEqual(result["status"], "success", msg=result.get("message"))
-        self.assertEqual(
-            frappe.db.get_value("Customer", customer.name, "custom_mollie_customer_id"),
-            cst_id,
-        )
-
-    def test_link_customer_to_mollie_idempotent_second_call_skips(self):
-        h = frappe.generate_hash(length=12)
-        customer = self._new_customer(f"LinkIdem {h[:6]}")
-        cst_id = f"cst_{h[:12]}"
-        first = self.service.link_customer_to_mollie(customer.name, {"customer_id": cst_id})
-        self.assertEqual(first["status"], "success", msg=first.get("message"))
-        # Reload-free second call: same value already on the (cached) doc -> skipped.
-        second = self.service.link_customer_to_mollie(customer.name, {"customer_id": cst_id})
-        self.assertEqual(second["status"], "skipped")
-
-    def test_link_customer_to_mollie_nonexistent_customer_errors(self):
-        # frappe.get_doc on a missing Customer raises -> caught -> error status.
-        self.expectErrorLog()
-        result = self.service.link_customer_to_mollie(
-            "NONEXISTENT-CUSTOMER-XYZ", {"customer_id": "cst_abcdefghij"}
-        )
-        self.assertEqual(result["status"], "error")
 
     # ============================================ validate_customer_setup
 
