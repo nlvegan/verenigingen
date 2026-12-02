@@ -323,7 +323,10 @@ class TestDonorCustomerIntegration(VereningingenTestCase):
         self.track_doc("Customer", customer_name)
         
         # Manually trigger sync hooks to ensure no infinite loops
-        from verenigingen.utils.donor_customer_sync import sync_donor_to_customer, sync_customer_to_donor
+        from verenigingen.services.member.donor.donor_customer_sync import (
+            sync_customer_to_donor,
+            sync_donor_to_customer,
+        )
         
         # These should not cause infinite recursion
         sync_donor_to_customer(donor)

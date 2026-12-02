@@ -256,7 +256,7 @@ class TestDonorAutoCreationComprehensive(VereningingenTestCase):
     
     def test_api_get_auto_creation_settings(self):
         """Test the get_auto_creation_settings API endpoint"""
-        from verenigingen.utils.donor_auto_creation import get_auto_creation_settings
+        from verenigingen.services.member.donor.donor_auto_creation import get_auto_creation_settings
         
         settings = get_auto_creation_settings()
         
@@ -273,7 +273,7 @@ class TestDonorAutoCreationComprehensive(VereningingenTestCase):
     
     def test_api_get_auto_creation_stats(self):
         """Test the get_auto_creation_stats API endpoint"""
-        from verenigingen.utils.donor_auto_creation import get_auto_creation_stats
+        from verenigingen.services.member.donor.donor_auto_creation import get_auto_creation_stats
         
         # Create a donor via auto-creation first
         customer = self.test_persona.create_eligible_customer(self)
@@ -301,7 +301,7 @@ class TestDonorAutoCreationComprehensive(VereningingenTestCase):
     
     def test_api_test_auto_creation_conditions(self):
         """Test the test_auto_creation_conditions API endpoint"""
-        from verenigingen.utils.donor_auto_creation import test_auto_creation_conditions
+        from verenigingen.services.member.donor.donor_auto_creation import test_auto_creation_conditions
         
         customer = self.test_persona.create_eligible_customer(self)
         

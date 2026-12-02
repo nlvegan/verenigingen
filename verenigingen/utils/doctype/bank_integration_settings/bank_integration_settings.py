@@ -35,7 +35,7 @@ class BankIntegrationSettings(Document):
     def test_connection(self):
         """Test bank API connection"""
         try:
-            from verenigingen.utils.bank_integration import BankAPIClient
+            from verenigingen.verenigingen_payments.utils.bank_integration import BankAPIClient
 
             client = BankAPIClient()
             result = client.fetch_statements(frappe.utils.today())

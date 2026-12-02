@@ -114,7 +114,7 @@ class TestQueryOptimizationSuite(EnhancedTestCase):
     
     def test_payment_utils_batch_loading(self):
         """Test payment utilities use batch loading instead of N+1 queries"""
-        from verenigingen.utils.payment_utils import (
+        from verenigingen.verenigingen_payments.utils.payment_utils import (
             get_customer_payments_summary,
             get_payment_history_for_customer,
         )
@@ -172,7 +172,7 @@ class TestQueryOptimizationSuite(EnhancedTestCase):
     
     def test_payment_cache_invalidation(self):
         """Test payment cache is properly invalidated on changes"""
-        from verenigingen.utils.payment_utils import get_customer_payments_summary
+        from verenigingen.verenigingen_payments.utils.payment_utils import get_customer_payments_summary
         from verenigingen.utils.cache_invalidation_hooks import invalidate_payment_cache
         
         # Create member which will have associated customer
@@ -245,7 +245,7 @@ class TestQueryOptimizationSuite(EnhancedTestCase):
     
     def test_chapter_utils_batch_loading(self):
         """Test chapter utilities use batch loading for board positions"""
-        from verenigingen.utils.chapter_utils import (
+        from verenigingen.services.chapter.chapter_utils import (
             get_user_accessible_chapters,
             get_user_board_positions
         )
@@ -278,7 +278,7 @@ class TestQueryOptimizationSuite(EnhancedTestCase):
     
     def test_chapter_cache_invalidation(self):
         """Test chapter access cache is invalidated on board changes"""
-        from verenigingen.utils.chapter_utils import get_user_accessible_chapters
+        from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
         from verenigingen.utils.cache_invalidation_hooks import invalidate_chapter_access_cache
         
         # Create test member
@@ -423,8 +423,8 @@ class TestQueryOptimizationSuite(EnhancedTestCase):
     
     def test_graceful_error_handling(self):
         """Test all utilities handle errors gracefully with proper logging"""
-        from verenigingen.utils.payment_utils import get_customer_payments_summary
-        from verenigingen.utils.chapter_utils import get_user_accessible_chapters
+        from verenigingen.verenigingen_payments.utils.payment_utils import get_customer_payments_summary
+        from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
         
         # Test with non-existent customer (should return empty dict gracefully)
         result = get_customer_payments_summary("nonexistent-customer-12345")
@@ -479,8 +479,8 @@ class TestQueryOptimizationSuite(EnhancedTestCase):
             get_cache_statistics,
             invalidate_all_caches
         )
-        from verenigingen.utils.payment_utils import get_customer_payments_summary
-        from verenigingen.utils.chapter_utils import get_user_accessible_chapters
+        from verenigingen.verenigingen_payments.utils.payment_utils import get_customer_payments_summary
+        from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
         
         # Create test data
         member = self.create_test_member(
@@ -535,7 +535,7 @@ class TestPerformanceRegression(EnhancedTestCase):
         
     def test_no_n_plus_1_in_batch_operations(self):
         """Ensure batch operations don't regress to N+1 patterns"""
-        from verenigingen.utils.payment_utils import get_customer_payments_summary
+        from verenigingen.verenigingen_payments.utils.payment_utils import get_customer_payments_summary
         
         # Create multiple customers for testing
         customers = []

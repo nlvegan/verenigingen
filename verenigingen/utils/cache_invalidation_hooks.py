@@ -158,7 +158,7 @@ def invalidate_payment_cache(doc, method=None):
 
         # Import cache invalidation function from payment_utils
         try:
-            from verenigingen.utils.payment_utils import invalidate_payment_cache
+            from verenigingen.verenigingen_payments.utils.payment_utils import invalidate_payment_cache
 
             invalidate_payment_cache(party)
         except ImportError:
