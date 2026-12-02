@@ -441,7 +441,20 @@ function check_sepa_mandate_status(frm) {
 
 				// Handle OperationResult format
 				const mandateData = unwrapOperationResult(r.message);
-				if (mandateData) {
+				if (mandateData && mandateData.mandate_ambiguous) {
+					// Several Active mandates: collection refuses to debit any of them,
+					// so neither pick one nor offer to create another (#2405).
+					frm.dashboard.add_indicator(__('Multiple active SEPA mandates'), 'orange');
+					(mandateData.mandates || []).forEach((mandate_name) => {
+						frm.add_custom_button(
+							__('View SEPA Mandate {0}', [mandate_name]),
+							() => {
+								frappe.set_route('Form', 'SEPA Mandate', mandate_name);
+							},
+							__('SEPA')
+						);
+					});
+				} else if (mandateData) {
 					currentMandate = mandateData;
 
 					// Add mandate indicator

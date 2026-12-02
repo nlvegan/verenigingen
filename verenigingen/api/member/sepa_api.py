@@ -79,7 +79,14 @@ def get_active_sepa_mandate(member: str, iban: str = None):
     manager = get_sepa_mandate_manager()
     mandates = manager.get_active_mandates(member, iban=iban, purpose="used_for_memberships")
 
-    # Return first mandate or None (legacy API returned single mandate)
+    # Several Active same-purpose mandates are NOT "the newest one" and NOT "none":
+    # collection refuses to debit either, and a falsy answer makes `sepa-utils.js` offer
+    # "Create SEPA Mandate" (#607). Say so explicitly, with the same key as #2289's
+    # `check_sepa_mandate_status` (#2405).
+    if len(mandates) > 1:
+        return {"mandate_ambiguous": True, "mandates": [m.name for m in mandates]}
+
+    # Return the single mandate or None (legacy API returned single mandate)
     if mandates:
         m = mandates[0]  # SEPA Mandate document, not Member
         return {
