@@ -248,12 +248,33 @@ class Volunteer(Document):
 
         on_volunteer_member_relinked(self)
 
+        self.sync_member_back_link()
+
         # Auto-queue activation if transitioning from New to Active with assignments
         # but without an employee record yet. Done in on_update to ensure
         # the save is committed before background job processes.
         old_status = getattr(self, "_old_status", None)
         if old_status is not None:
             self._check_auto_activation(old_status)
+
+    def sync_member_back_link(self) -> None:
+        """Keep Member.volunteer_record equal to the reverse of Volunteer.member (#868).
+
+        Volunteer.member is unique and authoritative; Member.volunteer_record is its stored
+        mirror, read by field_sync_service, member merge and the VIP import. Written with
+        set_value (no Member hooks), as the other writers of the pair do.
+        """
+        previous = self.get_doc_before_save()
+        old_member = previous.get("member") if previous else None
+        if old_member and old_member != self.member:
+            self._clear_member_back_link(old_member)
+        if self.member:
+            frappe.db.set_value("Member", self.member, "volunteer_record", self.name, update_modified=False)
+
+    def _clear_member_back_link(self, member_name: str) -> None:
+        # Only clear a pointer that still names THIS volunteer.
+        if frappe.db.get_value("Member", member_name, "volunteer_record") == self.name:
+            frappe.db.set_value("Member", member_name, "volunteer_record", None, update_modified=False)
 
     def after_delete(self):
         """Drop the request's member->volunteer lookup memo (#1902)"""
@@ -427,6 +448,11 @@ class Volunteer(Document):
 
     def on_trash(self):
         """Clean up child table records before deletion to prevent orphaned data"""
+        # Runs before Frappe's link check, so a stale Member.volunteer_record no longer
+        # blocks the delete (#868).
+        if self.member:
+            self._clear_member_back_link(self.member)
+
         # Clean up volunteer assignment history child table
         # SECURITY: Whitelist of valid child tables to prevent SQL injection
         VALID_CHILD_TABLES = {
