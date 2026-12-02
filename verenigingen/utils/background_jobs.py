@@ -588,9 +588,17 @@ def enqueue_payment_history_drain_for_customers(customers):
     Deferred via enqueue_after_commit so the batch processor's commit/rollback
     never runs inside the submitting document's transaction. Deduplicated per
     member, so several rows naming the same member cost one job.
+
+    Skipped during an eBoekhouden migration or bulk invoice generation, like the Sales Invoice
+    route (#648): a commit there flushes hundreds of closures at once, and the daily
+    `refresh_all_member_financial_histories` scheduler backfills every member with a customer.
     """
+    if frappe.flags.get("in_migration") or frappe.flags.get("bulk_invoice_generation"):
+        return
     for customer in customers:
         for member_doc in frappe.get_all("Member", filters={"customer": customer}, fields=["name"]):
+            if not _claim_payment_history_drain(f"fin_history_payment_{member_doc.name}"):
+                continue
             # enqueue_deduplicated: a dedupe race on one member must not abort the loop and
             # silently skip every later member (#3186); it retries once and logs. If the retry
             # also races, this member's drain is lost: nothing else re-queues it, so say so.
@@ -604,6 +612,29 @@ def enqueue_payment_history_drain_for_customers(customers):
                 customer=customer,
                 on_not_queued=partial(_log_payment_history_drain_not_queued, member_doc.name, customer),
             )
+
+
+def _claim_payment_history_drain(job_id):
+    """True the first time `job_id` is claimed in this transaction, False after.
+
+    `deduplicate=True` is checked eagerly, but `enqueue_after_commit=True` defers the push with
+    no second check, so N enqueues of one job_id in one transaction pushed N jobs (#648). The
+    claim set is dropped on commit AND on rollback, so a rolled-back transaction cannot suppress
+    the next one's enqueue.
+    """
+    claimed = frappe.local.flags.get("payment_history_drain_claims")
+    if claimed is None:
+        claimed = frappe.local.flags.payment_history_drain_claims = set()
+
+        def release():
+            frappe.local.flags.payment_history_drain_claims = None
+
+        frappe.db.after_commit.add(release)
+        frappe.db.after_rollback.add(release)
+    if job_id in claimed:
+        return False
+    claimed.add(job_id)
+    return True
 
 
 def _log_payment_history_drain_not_queued(member_name, customer):
