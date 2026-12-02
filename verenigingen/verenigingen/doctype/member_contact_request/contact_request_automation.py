@@ -31,6 +31,9 @@ def process_contact_request_automation():
 
         frappe.logger().info("Contact request automation completed successfully")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error in contact request automation: {str(e)}", "Contact Request Automation")
 

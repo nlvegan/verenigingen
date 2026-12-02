@@ -530,6 +530,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         try:
             _send_summary_email(result)
             result["email_sent"] = True
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             result["errors"].append(f"Error sending email: {str(e)}")
 
@@ -886,6 +889,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
         try:
             _send_summary_email(result)
             result["email_sent"] = True
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             result["errors"].append(f"Error sending email: {str(e)}")
 

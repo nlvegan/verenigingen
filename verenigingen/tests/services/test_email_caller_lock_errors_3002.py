@@ -191,6 +191,59 @@ class TestEmailCallerLockErrors3002(VereningingenTestCase):
     def test_follow_up_loop_still_swallows_an_ordinary_error(self):
         self._assert_ordinary_swallowed(self._follow_up_call(), QUEUE_INSERT)
 
+    # --- OUTER entry points: the guard in the helper is dead unless these re-raise too ---------
+
+    def test_contact_request_scheduler_entry_propagates_deadlock_and_lock_timeout(self):
+        from verenigingen.verenigingen.doctype.member_contact_request import (
+            contact_request_automation as mod,
+        )
+
+        self._follow_up_call()  # builds the due request; the entry point is the scheduler job
+        self._assert_deadlock_propagates(mod.process_contact_request_automation, QUEUE_INSERT)
+        self._assert_lock_timeout_propagates(mod.process_contact_request_automation, "send_simple_email")
+
+    def test_contact_request_scheduler_entry_still_swallows_an_ordinary_error(self):
+        from verenigingen.verenigingen.doctype.member_contact_request import (
+            contact_request_automation as mod,
+        )
+
+        self._follow_up_call()
+        self._assert_ordinary_swallowed(mod.process_contact_request_automation, QUEUE_INSERT)
+
+    def _initiate_rollback_call(self):
+        """Drives ``initiate_batch_rollback`` with its DB bookkeeping collaborators stubbed (stated:
+        the ops tables and a real batch are not needed); notification sending is the real path."""
+        from verenigingen.verenigingen_payments.utils import sepa_rollback_manager as mod
+
+        manager = mod.SEPARollbackManager.__new__(mod.SEPARollbackManager)
+        manager.operation_cache, manager.audit_entries = {}, []
+        for name, value in (
+            ("_get_batch_info", {"invoices": []}),
+            ("_save_rollback_operation", None),
+            ("_create_audit_entry", None),
+            ("_execute_rollback_steps", {"success": True}),
+            ("_generate_compensation_transactions", {}),
+            ("_update_operation_status", None),
+            ("_get_notification_recipients", ["r3002@test.invalid"]),
+        ):
+            patcher = mock.patch.object(manager, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return lambda: manager.initiate_batch_rollback(
+            "BATCH-3002", list(mod.RollbackReason)[0], list(mod.RollbackScope)[0]
+        )
+
+    def test_initiate_batch_rollback_propagates_deadlock_and_lock_timeout(self):
+        call = self._initiate_rollback_call()
+        self._assert_deadlock_propagates(call, QUEUE_INSERT)
+        self._assert_lock_timeout_propagates(call, "send_simple_email")
+
+    def test_initiate_batch_rollback_still_swallows_an_ordinary_error(self):
+        result = {}
+        call = self._initiate_rollback_call()
+        self._assert_ordinary_swallowed(lambda: result.update(call()), QUEUE_INSERT)
+        self.assertTrue(result["success"], "an ordinary notification failure must not fail the rollback")
+
 
 # ---------------------------------------------------------------------------------------------
 # Static pin for the batch-1 sites. ``(path, function)`` -> every broad handler that encloses an
@@ -252,7 +305,31 @@ def _enclosing_function_3002(parents, node):
     return None
 
 
+def _functions_with_send_call_3002(source):
+    """Names of functions whose body contains an EmailService send call."""
+    names = set()
+    for fn in ast.walk(ast.parse(source)):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for call in ast.walk(fn):
+                func = getattr(call, "func", None)
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+                if isinstance(call, ast.Call) and name in EMAIL_SEND_NAMES:
+                    names.add(fn.name)
+    return names
+
+
 class TestBatchOneSitesAreGuarded3002(VereningingenTestCase):
+    def test_every_listed_site_still_exists_and_still_sends(self):
+        """A renamed or moved function would otherwise leave the pin vacuously green."""
+        for path, function in BATCH_1_SITES_3002:
+            with self.subTest(path=path, function=function):
+                self.assertIn(function, _functions_with_send_call_3002((APP / path).read_text()))
+
+    def test_the_existence_check_notices_a_rename(self):
+        source = "def _send_summary_email_renamed(s):\n    s.send_templated_email()\n"
+        self.assertNotIn("_send_summary_email", _functions_with_send_call_3002(source))
+        self.assertIn("_send_summary_email_renamed", _functions_with_send_call_3002(source))
+
     def test_every_batch_1_handler_reraises_non_resumable_errors(self):
         by_file = {}
         for path, function in BATCH_1_SITES_3002:

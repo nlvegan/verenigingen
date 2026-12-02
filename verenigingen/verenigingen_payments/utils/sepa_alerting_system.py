@@ -514,6 +514,9 @@ class SEPAAlertingSystem:
 
             frappe.logger().info(f"Notification sent for alert {alert.alert_id}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             log_error(e, context={"alert_id": alert.alert_id}, module="sepa_alerting_system")
 
@@ -1145,6 +1148,9 @@ def process_alert_escalations():
     """Process scheduled alert escalations (called by Frappe scheduler)"""
     try:
         _alerting_system.process_escalations()
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         log_error(e, context={"operation": "process_alert_escalations"}, module="sepa_alerting_system")
 

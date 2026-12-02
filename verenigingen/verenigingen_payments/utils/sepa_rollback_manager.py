@@ -245,6 +245,9 @@ class SEPARollbackManager:
                 "message": f"Rollback {'completed' if rollback_result['success'] else 'failed'} for batch {batch_name}",
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             error_msg = f"Rollback initiation failed: {str(e)}"
             log_error(
