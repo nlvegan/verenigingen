@@ -185,8 +185,8 @@ def _create_pending_row_for_reviewer_chapter(member, reviewer_chapter):
     a new row's enabled/status. So the row is written the way the application flow writes its own
     (create_pending_chapter_membership) and activated by _activate_pending_rows_before_invoice. Any existing
     row, whatever its status (a rejoin's disabled row, #2210), is left for add_member: one row per member and
-    chapter. Returns whether this call wrote the row; a failed write is logged by the writer and leaves the
-    row for assign_member_to_chapter after the core, as before.
+    chapter. Returns whether this call wrote the row; a write that fails FAILS the approval (#3204, as #2975
+    does for the activation): the writer raises and the caller's savepoint rolls the approval back.
     """
     from verenigingen.utils.application_helpers import create_pending_chapter_membership
 
