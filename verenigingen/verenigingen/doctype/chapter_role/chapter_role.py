@@ -32,7 +32,7 @@ class ChapterRole(Document):
                 )
 
     def on_trash(self):
-        """Refuse while a Chapter Board Member row still names this role (#3480).
+        """Refuse while any row still names this role: board rows, role mappings (#3480).
 
         ``on_trash`` also runs under ``force=1``, which skips Frappe's own link checks and
         leaves a dangling ``chapter_role`` on the board row; Frappe's link validation then

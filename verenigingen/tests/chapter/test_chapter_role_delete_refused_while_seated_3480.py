@@ -4,6 +4,9 @@
 Frappe's link validation then refused EVERY later save of the Chapter. Maintainer ruling
 2026-12-01: refuse (like #2745 for a Chapter). The Volunteer half is in #3250.
 
+The guard is Frappe's own link check run unconditionally, so it covers every doctype that links
+the role (board rows, Chapter Role Profile Mapping, MijnRood Role Mapping), ended seats included.
+
 Real flows: the seat is added through a Chapter save and the delete is a real ``frappe.delete_doc``.
 """
 
@@ -40,6 +43,23 @@ class TestChapterRoleDeleteRefusedWhileSeated3480(VereningingenTestCase):
         chapter_doc = frappe.get_doc("Chapter", chapter.name)
         chapter_doc.introduction = "edited"
         chapter_doc.save()  # the symptom: this raised LinkValidationError on a dangling row
+
+    def test_an_ended_seat_still_refuses_the_role_delete(self):
+        """Control: an ended (is_active=0) board row is still a reference, so the delete is refused.
+
+        The seat is ended with a direct ``set_value`` on the child row (a probe shortcut: the real
+        ending flow is the seat-ending service, which is not what is under test here).
+        """
+        chapter, role = self._seat_3480()
+        row = frappe.db.get_value(
+            "Chapter Board Member", {"parent": chapter.name, "chapter_role": role.name}, "name"
+        )
+        frappe.db.set_value("Chapter Board Member", row, "is_active", 0)
+        self.assertEqual(frappe.db.get_value("Chapter Board Member", row, "is_active"), 0, "control: ended")
+
+        with self.assertRaises(frappe.LinkExistsError):
+            frappe.delete_doc("Chapter Role", role.name, force=1)
+        self.assertTrue(frappe.db.exists("Chapter Role", role.name))
 
     def test_unforced_delete_of_a_seated_role_is_still_refused(self):
         _chapter, role = self._seat_3480()
