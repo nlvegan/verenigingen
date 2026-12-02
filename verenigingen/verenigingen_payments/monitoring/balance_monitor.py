@@ -16,6 +16,7 @@ from frappe.utils import add_days, get_datetime, now_datetime
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from ..clients.balances_client import BalancesClient
 from ..clients.settlements_client import SettlementsClient
@@ -481,6 +482,9 @@ class BalanceMonitor:
                 },
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception:
             pass
 
