@@ -65,8 +65,10 @@ def total_reversed(payment_id: str) -> float:
 
     Drafts count, cancelled do not. This is deliberately wider than
     :func:`find_booked_reversal` (which counts a draft Payment Entry as not booked,
-    #2609): over-counting here is fail-safe, because it can only block a further
-    reversal, never allow one above the payment. Unlike ``find_booked_reversal`` this is a pure read: a
+    #2609). What over-counting costs depends on the caller: the dues guard refuses a
+    further reversal (fail-safe, never one above the payment); the donation guard books
+    it and flags an over-reversal in the Error Log (#3419), so a stranded draft that is
+    then discarded and rebooked raises a false alarm (#3647). Unlike ``find_booked_reversal`` this is a pure read: a
     prefix scan holds no per-reversal amount to check a draft against, so it
     never submits one (#2535).
 
