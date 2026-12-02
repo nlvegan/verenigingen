@@ -606,11 +606,6 @@ verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_conte
 verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_mollie_settings::1
 verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_payment_status_only::1
 verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::make_payment::2
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankAPIClient.fetch_statements::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._create_payment_entry::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._import_camt053::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._import_mt940::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter.import_statement::1
 verenigingen/verenigingen_payments/utils/mollie_data_validator.py::parse_mollie_customer_ids::3
 verenigingen/verenigingen_payments/utils/mt940_enhanced_fields.py::create_enhanced_mt940_fields::1
 verenigingen/verenigingen_payments/utils/mt940_enhanced_fields.py::remove_enhanced_mt940_fields::1
