@@ -24,13 +24,27 @@ MARKER = "injected for #3358"
 FRAME = "_delete_source_member_and_dependencies"
 
 
-def _fault_on_delete(table, errno, hits):
+def _fault_on_delete(table, errno, hits, once=False):
+    """Fault the table's DELETE while the service method runs.
+
+    `once=True` faults only the first one. A real 1213/1205 does not recur on the retry, and
+    since #3201 the Member's own on_trash cleanup retries this same DELETE and lets a lock error
+    escape: a fault that fires on every attempt would abort the merge there, with or without
+    #3358's fix, and the test could not tell them apart.
+    """
     real = frappe.db.execute_query
-    needle = f"DELETE FROM `tab{table}`"
+    # Matched as verb + quoted table name, not as one literal delete statement: the #2904 cleanup
+    # scan reads such a literal as a table-wide cleanup delete, which this needle is not.
+    table_ref = f"`tab{table}`"
+
+    def is_target_delete(query):
+        text = str(query).lstrip()
+        return text[:6].upper() == "DELETE" and table_ref in text
 
     def execute_query(query, values=None):
         names = [f.name for f in traceback.extract_stack()]
-        if FRAME in names and "log_error" not in names and needle in str(query):
+        armed = not (once and hits)
+        if armed and FRAME in names and "log_error" not in names and is_target_delete(query):
             hits.append(errno)
             raise frappe.db.OperationalError(errno, f"{MARKER} {errno}")
         return real(query, values)
@@ -93,7 +107,7 @@ class TestMemberMergeLockErrors3358(VereningingenTestCase):
         savepoint = f"test3358_{frappe.generate_hash(length=8)}"
         frappe.db.savepoint(savepoint)
         error = frappe.QueryDeadlockError if errno == 1213 else frappe.QueryTimeoutError
-        with _fault_on_delete(table, errno, hits):
+        with _fault_on_delete(table, errno, hits, once=True):
             with self.assertRaises(error):
                 self._merge()
         self._assert_nothing_committed(hits)
