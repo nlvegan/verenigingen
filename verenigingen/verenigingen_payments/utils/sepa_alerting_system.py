@@ -457,6 +457,9 @@ class SEPAAlertingSystem:
             if alert.severity in [AlertSeverity.CRITICAL, AlertSeverity.EMERGENCY]:
                 self._schedule_escalation(alert)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+            raise
         except Exception as e:
             log_error(
                 e,
@@ -643,6 +646,9 @@ Please investigate and acknowledge this alert when resolved.
 
             return security_alerts
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+            raise
         except Exception as e:
             frappe.logger().error(f"Error checking security incidents: {str(e)}")
             return []
@@ -1040,6 +1046,9 @@ def check_security_integration() -> Dict[str, Any]:
             "message": f"Security integration check completed. Generated {len(security_alerts)} security alerts.",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+        raise
     except Exception as e:
         log_error(e, context={"operation": "check_security_integration"}, module="sepa_alerting_system")
         return {"success": False, "error": str(e), "message": "Security integration check failed"}
@@ -1114,6 +1123,9 @@ def test_alert_system() -> Dict[str, Any]:
             "message": f"Alert system test completed. Generated {len(test_alerts)} test alerts.",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+        raise
     except Exception as e:
         log_error(e, context={"operation": "test_alert_system"}, module="sepa_alerting_system")
         return {"success": False, "error": str(e), "message": "Alert system test failed"}
@@ -1138,6 +1150,9 @@ def trigger_sepa_metric_check(metric_name: str, value: float, context: Dict[str,
     """
     try:
         _alerting_system.check_metric(metric_name, value, context)
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: a deadlock is not an alerting failure; the transaction is already gone
+        raise
     except Exception as e:
         # Don't let alerting failures break SEPA operations
         frappe.logger().error(f"Alert metric check failed: {str(e)}")
@@ -1163,5 +1178,8 @@ def process_security_monitoring():
             security_alerts = _alerting_system.check_security_incidents()
             if security_alerts:
                 frappe.logger().info(f"Security monitoring: Generated {len(security_alerts)} security alerts")
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         log_error(e, context={"operation": "process_security_monitoring"}, module="sepa_alerting_system")

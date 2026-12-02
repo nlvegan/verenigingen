@@ -191,6 +191,78 @@ class TestEmailCallerLockErrors3002(VereningingenTestCase):
     def test_follow_up_loop_still_swallows_an_ordinary_error(self):
         self._assert_ordinary_swallowed(self._follow_up_call(), QUEUE_INSERT)
 
+    # --- SEPA alerting chain: trigger_sepa_metric_check -> check_metric -> _schedule_notification ->
+    # _send_notification -> _send_email_notification -> EmailService (round 2) ---------------------
+
+    def _alert_trigger_call_3002(self, send_side_effect):
+        """A fresh alerting system with one real single-occurrence '>' threshold. Stated stubs: the
+        recipient list, and the fault injected at the EmailService boundary (the SEPA Alert reference
+        doctype does not exist, #3656, so the real send fails before queueing). Returns
+        (call, send_mock); the module's global system is swapped for the fresh one."""
+        from verenigingen.services.communication.email_service import EmailService
+        from verenigingen.verenigingen_payments.utils import sepa_alerting_system as mod
+
+        system = mod.SEPAAlertingSystem()
+        threshold = next(t for t in system.thresholds if t.enabled and t.operator == ">" and t.min_occurrences == 1)
+        recipients = mock.patch.object(system, "_get_notification_recipients", return_value=["a3002@test.invalid"])
+        swap = mock.patch.object(mod, "_alerting_system", system)
+        send = mock.patch.object(EmailService, "send_simple_email", side_effect=send_side_effect)
+        for patcher in (recipients, swap):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        send_mock = send.start()
+        self.addCleanup(send.stop)
+        value = threshold.threshold_value + 1
+        return (lambda: mod.trigger_sepa_metric_check(threshold.metric_name, value)), send_mock, system
+
+    def test_metric_trigger_propagates_deadlock_and_lock_timeout_from_the_alert_mail(self):
+        for error in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+            call, send_mock, _system = self._alert_trigger_call_3002(error)
+            with self.subTest(error=type(error).__name__):
+                with self.assertRaises(type(error)):
+                    call()
+                self.assertGreaterEqual(send_mock.call_count, 1, "the alert mail was never attempted")
+
+    def test_metric_trigger_still_swallows_an_ordinary_alert_mail_error(self):
+        call, send_mock, system = self._alert_trigger_call_3002(ValueError("ordinary"))
+        call()  # must not raise
+        self.assertGreaterEqual(send_mock.call_count, 1, "the alert mail was never attempted")
+        self.assertTrue(system.active_alerts, "control: the alert was really raised")
+
+    # --- payment dashboard retry: _retry_failed_payment -> PaymentRetryManager._schedule_retry ---
+
+    def _retry_call_3002(self, side_effect):
+        from verenigingen.api.payment_dashboard import _retry_failed_payment
+        from verenigingen.utils.payment_retry import PaymentRetryManager
+
+        member = self.create_test_member(
+            first_name="Retry",
+            last_name=f"Three{frappe.generate_hash(length=6)}",
+            email=f"retry-3002-{frappe.generate_hash(length=6)}@example.org",
+        )
+        invoice = self.create_test_sales_invoice(member=member.name)
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", member.name)
+        patcher = mock.patch.object(PaymentRetryManager, "_schedule_retry", side_effect=side_effect)
+        send_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+        return (lambda: _retry_failed_payment(invoice.name)), send_mock
+
+    def test_retry_failed_payment_propagates_deadlock_and_lock_timeout(self):
+        """Stub, stated: the fault is raised at ``_schedule_retry`` (the exhaustion mail lives below it);
+        as Administrator the has-write branch is taken, so the real lookups and gates run."""
+        for error in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+            call, send_mock = self._retry_call_3002(error)
+            with self.subTest(error=type(error).__name__):
+                with self.assertRaises(type(error)):
+                    call()
+                self.assertEqual(send_mock.call_count, 1)
+
+    def test_retry_failed_payment_still_reports_an_ordinary_error(self):
+        call, send_mock = self._retry_call_3002(ValueError("ordinary"))
+        result = call()
+        self.assertEqual(send_mock.call_count, 1)
+        self.assertFalse(result.success, result)
+
     # --- OUTER entry points: the guard in the helper is dead unless these re-raise too ---------
 
     def test_contact_request_scheduler_entry_propagates_deadlock_and_lock_timeout(self):
@@ -270,15 +342,40 @@ BATCH_1_SITES_3002 = (
 )
 
 
-def _unguarded_email_handlers_3002(source):
-    """Line numbers of broad handlers around an email send that lack a preceding re-raise guard."""
+SEPA_ALERTING = "verenigingen_payments/utils/sepa_alerting_system.py"
+DUES_CREATOR = "services/billing/dues_schedule_auto_creator.py"
+# (path, function, callee): the broad handler in ``function`` that encloses a call to ``callee`` is an
+# OUTER swallower. If it lacks the guard, the guard on the inner handler is dead (round 2 of review).
+OUTER_GUARDED_SITES_3002 = (
+    (SEPA_ALERTING, "_send_notification", "_send_email_notification"),
+    (SEPA_ALERTING, "_schedule_notification", "_send_notification"),
+    (SEPA_ALERTING, "check_security_incidents", "_schedule_notification"),
+    (SEPA_ALERTING, "check_security_integration", "check_security_incidents"),
+    (SEPA_ALERTING, "process_security_monitoring", "check_security_incidents"),
+    (SEPA_ALERTING, "test_alert_system", "check_metric"),
+    (SEPA_ALERTING, "trigger_sepa_metric_check", "check_metric"),
+    (SEPA_ALERTING, "process_alert_escalations", "process_escalations"),  # no caller anywhere; harmless
+    ("verenigingen_payments/utils/sepa_rollback_manager.py", "initiate_batch_rollback", "_send_rollback_notifications"),
+    (
+        "verenigingen/doctype/member_contact_request/contact_request_automation.py",
+        "process_contact_request_automation",
+        "send_follow_up_reminders",
+    ),
+    (DUES_CREATOR, "auto_create_missing_dues_schedules_enhanced", "_send_summary_email"),
+    (DUES_CREATOR, "create_dues_schedules_for_members", "_send_summary_email"),
+    ("api/payment_dashboard.py", "_retry_failed_payment", "_schedule_retry"),
+)
+
+
+def _unguarded_email_handlers_3002(source, send_names=EMAIL_SEND_NAMES):
+    """Line numbers of broad handlers around a call to ``send_names`` that lack a preceding re-raise guard."""
     tree = ast.parse(source)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     found = set()
     for call in ast.walk(tree):
         func = getattr(call, "func", None)
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-        if not isinstance(call, ast.Call) or name not in EMAIL_SEND_NAMES:
+        if not isinstance(call, ast.Call) or name not in send_names:
             continue
         node = call
         while node in parents:
@@ -305,15 +402,15 @@ def _enclosing_function_3002(parents, node):
     return None
 
 
-def _functions_with_send_call_3002(source):
-    """Names of functions whose body contains an EmailService send call."""
+def _functions_with_send_call_3002(source, send_names=EMAIL_SEND_NAMES):
+    """Names of functions whose body contains a call to ``send_names``."""
     names = set()
     for fn in ast.walk(ast.parse(source)):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for call in ast.walk(fn):
                 func = getattr(call, "func", None)
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-                if isinstance(call, ast.Call) and name in EMAIL_SEND_NAMES:
+                if isinstance(call, ast.Call) and name in send_names:
                     names.add(fn.name)
     return names
 
@@ -324,6 +421,24 @@ class TestBatchOneSitesAreGuarded3002(VereningingenTestCase):
         for path, function in BATCH_1_SITES_3002:
             with self.subTest(path=path, function=function):
                 self.assertIn(function, _functions_with_send_call_3002((APP / path).read_text()))
+
+    def test_every_outer_swallower_exists_and_reraises_non_resumable_errors(self):
+        """Fail closed: a renamed function or callee fails the existence assertion, not the guard one."""
+        for path, function, callee in OUTER_GUARDED_SITES_3002:
+            source = (APP / path).read_text()
+            with self.subTest(path=path, function=function, callee=callee):
+                self.assertIn(function, _functions_with_send_call_3002(source, {callee}))
+                unguarded = _unguarded_email_handlers_3002(source, {callee})
+                self.assertEqual([line for name, line in unguarded if name == function], [])
+
+    def test_the_outer_scan_reddens_when_an_outer_guard_is_removed(self):
+        """Mutant MA as a planted shape: the outer handler without its guard must be reported."""
+        source = (APP / SEPA_ALERTING).read_text()
+        marker = "        except NON_RESUMABLE_DB_ERRORS:\n            # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure\n            raise\n"
+        self.assertIn(marker, source)  # control: the real guard is there to be removed
+        mutant = source.replace(marker, "")
+        flagged = {name for name, _ in _unguarded_email_handlers_3002(mutant, {"_send_notification"})}
+        self.assertIn("_schedule_notification", flagged)
 
     def test_the_existence_check_notices_a_rename(self):
         source = "def _send_summary_email_renamed(s):\n    s.send_templated_email()\n"
