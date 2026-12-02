@@ -7,11 +7,15 @@ from frappe.utils import today
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
-def _payment(payment_id, intent_name, status="paid"):
-    """A minimal Mollie-payment-like dict as the router.fetch_payment would return."""
+def _payment(payment_id, intent_name, status="paid", amount="40.00", currency="EUR"):
+    """A minimal Mollie-payment-like dict as the router.fetch_payment would return.
+
+    Mollie reports ``amount`` as {"value": "40.00", "currency": "EUR"} (a decimal STRING in
+    major units, unlike Pay.nl's cents); pass ``amount=None`` for a payload without one."""
     return {
         "id": payment_id,
         "status": status,
+        **({} if amount is None else {"amount": {"value": amount, "currency": currency}}),
         "metadata": {"reference_doctype": "Payment Plan Payment", "reference_docname": intent_name},
     }
 
@@ -168,3 +172,86 @@ class TestPaymentPlanPaymentWebhook(VereningingenTestCase):
         frappe.get_doc("Payment Plan Payment", intent.name).reload()
         plan = frappe.get_doc("Payment Plan", self.plan.name)
         self.assertEqual(plan.installments[0].status, "Paid")
+
+    # --- #3355: the Mollie caller passes what Mollie reports (refused as ING is, #3076). Driven
+    # through the unified webhook dispatch with a stubbed Mollie client (router.fetch_payment).
+
+    def _dispatch(self, payment):
+        from unittest.mock import Mock, patch
+
+        from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
+            get_unified_webhook_service,
+        )
+
+        with patch(
+            "verenigingen.verenigingen_payments.mollie.services.payment_type_router.get_payment_router"
+        ) as get_router:
+            router = Mock()
+            router.fetch_payment.return_value = payment
+            get_router.return_value = router
+            return get_unified_webhook_service().process_payment_webhook(payment["id"], {})
+
+    def _assert_not_booked(self, intent):
+        intent.reload()
+        self.assertNotEqual(intent.status, "Paid")
+        plan = frappe.get_doc("Payment Plan", self.plan.name)
+        self.assertEqual(plan.installments[0].status, "Pending")
+
+    def _mismatch_log_count(self):
+        from verenigingen.verenigingen_payments.services.payment_plan_finalization import (
+            MISMATCH_LOG_TITLE,
+        )
+
+        return frappe.db.count("Error Log", {"method": MISMATCH_LOG_TITLE})
+
+    def test_paid_webhook_for_a_different_amount_is_refused_not_booked(self):
+        intent = self._create_intent(payment_id="tr_mismatch")
+        before = self._mismatch_log_count()
+        reported = f"{intent.amount - 15:.2f}"
+        self.assertNotEqual(float(reported), intent.amount)
+
+        result = self._dispatch(_payment("tr_mismatch", intent.name, amount=reported))
+
+        self.assertEqual(result["status"], "refused")
+        self._assert_not_booked(intent)
+        self.assertEqual(self._mismatch_log_count(), before + 1)
+
+    def test_paid_webhook_for_a_higher_amount_is_refused_too(self):
+        intent = self._create_intent(payment_id="tr_higher")
+        result = self._dispatch(_payment("tr_higher", intent.name, amount=f"{intent.amount + 15:.2f}"))
+        self.assertEqual(result["status"], "refused")
+        self._assert_not_booked(intent)
+
+    def test_paid_webhook_for_the_same_amount_still_books(self):
+        intent = self._create_intent(payment_id="tr_equal")
+        before = self._mismatch_log_count()
+
+        result = self._dispatch(_payment("tr_equal", intent.name, amount=f"{intent.amount:.2f}"))
+
+        self.assertEqual(result["status"], "success")
+        intent.reload()
+        self.assertEqual(intent.status, "Paid")
+        self.assertEqual(self._mismatch_log_count(), before)
+
+    def test_paid_webhook_without_an_amount_is_refused(self):
+        """Same as the ING side: no usable amount is not a match."""
+        intent = self._create_intent(payment_id="tr_noamount")
+        result = self._dispatch(_payment("tr_noamount", intent.name, amount=None))
+        self.assertEqual(result["status"], "refused")
+        self._assert_not_booked(intent)
+
+    def test_paid_webhook_in_another_currency_is_refused(self):
+        """Same figure, other currency: 40.00 USD is not 40.00 EUR. (#3076's ING payload carries a
+        currency but the ING side never reads it; the Mollie adapter does.)"""
+        intent = self._create_intent(payment_id="tr_usd")
+        result = self._dispatch(_payment("tr_usd", intent.name, amount=f"{intent.amount:.2f}", currency="USD"))
+        self.assertEqual(result["status"], "refused")
+        self._assert_not_booked(intent)
+
+    def test_failed_webhook_needs_no_amount(self):
+        """A non-paid status is recorded regardless of the amount; the check is for paid only."""
+        intent = self._create_intent(payment_id="tr_failed_noamt")
+        result = self._dispatch(_payment("tr_failed_noamt", intent.name, status="failed", amount=None))
+        self.assertEqual(result["status"], "skipped")
+        intent.reload()
+        self.assertEqual(intent.status, "Failed")
