@@ -22,9 +22,11 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, now_datetime
+from freezegun import freeze_time
 
 from verenigingen.mijnrood_sync.services import document_reclassify_service as recl_mod
 from verenigingen.mijnrood_sync.services.document_import_service import DocumentImportService
+from verenigingen.mijnrood_sync.services.error_log_once import log_error_once_per_day
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 # A minimal but structurally valid PDF (Frappe runs bytes through pypdf on save).
@@ -656,6 +658,70 @@ class TestImportAllSkipCategories3431(EnhancedTestCase):
         self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [], dry_run=True)
         self.assertEqual(self._status(), "Import job enqueued")
         self.assertEqual(self._stamp(), self._stamp_at_enqueue)
+
+
+class TestLogErrorOncePerDayHelper3431(EnhancedTestCase):
+    """The shared once-per-day Error Log helper: title shape and the site-timezone day boundary."""
+
+    MARK = "ZZ3431H"
+
+    def setUp(self):
+        super().setUp()
+        self.expectErrorLog(self.MARK)
+        self._purge_helper_logs_3431()
+        self.addCleanup(self._purge_helper_logs_3431)
+
+    def _purge_helper_logs_3431(self):
+        frappe.db.delete("Error Log", {"method": ["like", f"%{self.MARK}%"]})
+        frappe.db.delete("Error Log", {"error": ["like", f"%{self.MARK}%"]})
+
+    def _helper_rows_3431(self):
+        return frappe.get_all(
+            "Error Log",
+            filters={"error": ["like", f"%{self.MARK}%"]},
+            fields=["name", "method", "error"],
+        )
+
+    def test_a_title_over_140_characters_still_dedupes(self):
+        title = f"{self.MARK} " + "x" * 200
+        log_error_once_per_day(title, f"{self.MARK} body")
+        log_error_once_per_day(title, f"{self.MARK} body")
+        self.assertEqual(len(self._helper_rows_3431()), 1)
+
+    def test_a_newline_in_the_title_does_not_swap_title_and_message(self):
+        title = f"{self.MARK} folder\nwith newline"
+        log_error_once_per_day(title, f"{self.MARK} the cause")
+        log_error_once_per_day(title, f"{self.MARK} the cause")
+        rows = self._helper_rows_3431()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].method, f"{self.MARK} folder with newline")
+        self.assertIn("the cause", rows[0].error)
+
+    def test_a_new_site_day_logs_again_even_while_it_is_still_yesterday_in_utc(self):
+        """01:00 IST on 12-03 (still 12-02 in UTC) with a 12-02 22:00 IST row already written."""
+        title = f"{self.MARK} boundary"
+        with self.assertErrorLog(self.MARK):
+            log_error_once_per_day(title, f"{self.MARK} earlier row")
+        (earlier,) = self._helper_rows_3431()
+        frappe.db.set_value("Error Log", earlier.name, "creation", "2026-12-02 22:00:00")
+        with freeze_time("2026-12-02 19:30:00"):
+            self.assertEqual(str(now_datetime().date()), "2026-12-03", "site timezone is not IST")
+            with self.assertErrorLog(self.MARK):
+                log_error_once_per_day(title, f"{self.MARK} next site day")
+        self.assertEqual(len(self._helper_rows_3431()), 2)
+
+    def test_the_same_site_day_does_not_log_again(self):
+        """Control with a real row: 23:00 IST the same day must dedupe against the 22:00 IST row."""
+        title = f"{self.MARK} same day"
+        with self.assertErrorLog(self.MARK):
+            log_error_once_per_day(title, f"{self.MARK} earlier row")
+        (earlier,) = self._helper_rows_3431()
+        frappe.db.set_value("Error Log", earlier.name, "creation", "2026-12-02 22:00:00")
+        with freeze_time("2026-12-02 17:30:00"):
+            self.assertEqual(str(now_datetime()), "2026-12-02 23:00:00")
+            with self.assertNoErrorLog():
+                log_error_once_per_day(title, f"{self.MARK} later same day")
+        self.assertEqual(len(self._helper_rows_3431()), 1)
 
 
 # ──────────────────────────────────────────────────────────────────────────
