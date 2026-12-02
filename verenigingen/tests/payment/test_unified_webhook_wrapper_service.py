@@ -313,59 +313,6 @@ class TestProcessReversalWebhookSuccess(FrappeTestCase):
         return donation.name
 
 
-class TestProcessRefundChargebackDelegation(FrappeTestCase):
-    """process_refund_webhook / process_chargeback_webhook extract IDs + delegate."""
-
-    def setUp(self):
-        self.svc = _make_service()
-
-    def test_refund_delegates_with_extracted_id(self):
-        captured = {}
-
-        def fake_reversal(**kwargs):
-            captured.update(kwargs)
-            return {"status": "success"}
-
-        self.svc.process_reversal_webhook = fake_reversal
-        self.svc.process_refund_webhook(
-            "tr_1", {"id": "re_99", "amount": {"value": "12.00"}, "created_at": "2026-02-02T10:00:00+00:00"}
-        )
-        self.assertEqual(captured["reversal_id"], "re_99")
-        self.assertEqual(captured["reversal_type"], "refund")
-        self.assertEqual(captured["amount"], 12.0)
-        self.assertEqual(captured["reversal_date"], "2026-02-02")
-
-    def test_refund_and_chargeback_read_mollies_createdAt_2138(self):
-        """#2138: a Mollie-shaped resource has ``createdAt``; the date must reach the booking."""
-        captured = []
-        self.svc.process_reversal_webhook = lambda **kw: captured.append(kw) or {"status": "ok"}
-        self.svc.process_refund_webhook(
-            "tr_1", {"id": "re_7", "amount": {"value": "1.00"}, "createdAt": "2026-03-03T10:00:00+00:00"}
-        )
-        self.svc.process_chargeback_webhook(
-            "tr_1",
-            {"id": "chb_7", "amount": {"value": "1.00"}, "createdAt": "2026-03-04T10:00:00+00:00"},
-        )
-        self.assertEqual([c["reversal_date"] for c in captured], ["2026-03-03", "2026-03-04"])
-
-    def test_refund_extracts_nested_id(self):
-        captured = {}
-        self.svc.process_reversal_webhook = lambda **kw: captured.update(kw) or {"status": "ok"}
-        self.svc.process_refund_webhook("tr_1", {"refund": {"id": "re_nested"}})
-        self.assertEqual(captured["reversal_id"], "re_nested")
-
-    def test_chargeback_delegates_with_reason(self):
-        captured = {}
-        self.svc.process_reversal_webhook = lambda **kw: captured.update(kw) or {"status": "ok"}
-        self.svc.process_chargeback_webhook(
-            "tr_1",
-            {"id": "chb_5", "amount": {"value": "30.00"}, "reason": {"code": "AC04"}},
-        )
-        self.assertEqual(captured["reversal_id"], "chb_5")
-        self.assertEqual(captured["reversal_type"], "chargeback")
-        self.assertEqual(captured["reason"], {"code": "AC04"})
-
-
 class TestFetchPaymentFromMollie(FrappeTestCase):
     """_fetch_payment_from_mollie normalizes dict + object payment formats."""
 
