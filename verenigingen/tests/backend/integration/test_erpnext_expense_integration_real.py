@@ -438,6 +438,10 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 # Unexpected success - verify what was created
                 self.assertIsNotNone(result.get("expense_claim_name"))
                 
+        except AssertionError:
+            # an assertion failing inside the try must fail the test, not be
+            # swallowed by the HRMS-skip / generic handler below (#3071)
+            raise
         except Exception as e:
             if "HRMS" in str(e):
                 self.skipTest("ERPNext HRMS not configured for validation testing")
@@ -513,6 +517,10 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 expense_category_doc = frappe.get_doc("Expense Category", result)
                 self.assertEqual(expense_category_doc.category_name, result)
 
+        except AssertionError:
+            # an assertion failing inside the try must fail the test, not be
+            # swallowed by the HRMS-skip / generic handler below (#3071)
+            raise
         except Exception as e:
             if "HRMS" in str(e):
                 self.skipTest("ERPNext HRMS not available for edge case testing")
@@ -632,6 +640,10 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 self.assertIsInstance(error_msg, str)
                 self.assertGreater(len(error_msg), 0)
                 
+        except AssertionError:
+            # an assertion failing inside the try must fail the test, not be
+            # swallowed by the HRMS-skip / generic handler below (#3071)
+            raise
         except Exception as e:
             if "HRMS" in str(e):
                 self.skipTest("ERPNext HRMS not available for amount validation")
@@ -671,6 +683,10 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
                 error_msg = result.get("message", "")
                 self.assertIsInstance(error_msg, str)
                 
+        except AssertionError:
+            # an assertion failing inside the try must fail the test, not be
+            # swallowed by the HRMS-skip / generic handler below (#3071)
+            raise
         except Exception as e:
             if "HRMS" in str(e):
                 self.skipTest("ERPNext HRMS not available for Unicode testing")
