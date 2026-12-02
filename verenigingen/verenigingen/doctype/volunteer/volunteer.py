@@ -66,6 +66,11 @@ from frappe.model.document import Document
 from frappe.utils import cint, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.volunteer.member_back_link_service import (
+    clear_member_back_link,
+    release_member_back_link_on_trash,
+    sync_member_back_link,
+)
 from verenigingen.services.volunteer.status_derivation_service import (
     get_volunteer_status_derivation_service,
 )
@@ -248,7 +253,7 @@ class Volunteer(Document):
 
         on_volunteer_member_relinked(self)
 
-        self.sync_member_back_link()
+        sync_member_back_link(self)  # #868
 
         # Auto-queue activation if transitioning from New to Active with assignments
         # but without an employee record yet. Done in on_update to ensure
@@ -257,30 +262,12 @@ class Volunteer(Document):
         if old_status is not None:
             self._check_auto_activation(old_status)
 
-    def sync_member_back_link(self) -> None:
-        """Keep Member.volunteer_record equal to the reverse of Volunteer.member (#868).
-
-        Volunteer.member is unique and authoritative; Member.volunteer_record is its stored
-        mirror, read by field_sync_service, member merge and the VIP import. Written with
-        set_value (no Member hooks), as the other writers of the pair do.
-        """
-        previous = self.get_doc_before_save()
-        old_member = previous.get("member") if previous else None
-        if old_member and old_member != self.member:
-            self._clear_member_back_link(old_member)
-        if self.member:
-            frappe.db.set_value("Member", self.member, "volunteer_record", self.name, update_modified=False)
-
-    def _clear_member_back_link(self, member_name: str) -> None:
-        # Only clear a pointer that still names THIS volunteer.
-        if frappe.db.get_value("Member", member_name, "volunteer_record") == self.name:
-            frappe.db.set_value("Member", member_name, "volunteer_record", None, update_modified=False)
-
     def after_delete(self):
         """Drop the request's member->volunteer lookup memo (#1902)"""
         from verenigingen.utils.project_permissions import invalidate_volunteer_lookup_memo
 
         invalidate_volunteer_lookup_memo()  # #1902
+        clear_member_back_link(self)  # #868: a forced delete skips the link check
 
     def after_insert(self):
         """Actions after inserting new volunteer record"""
@@ -448,10 +435,7 @@ class Volunteer(Document):
 
     def on_trash(self):
         """Clean up child table records before deletion to prevent orphaned data"""
-        # Runs before Frappe's link check, so a stale Member.volunteer_record no longer
-        # blocks the delete (#868).
-        if self.member:
-            self._clear_member_back_link(self.member)
+        release_member_back_link_on_trash(self)  # #868
 
         # Clean up volunteer assignment history child table
         # SECURITY: Whitelist of valid child tables to prevent SQL injection
@@ -659,20 +643,6 @@ class Volunteer(Document):
 
         service = VolunteerExpenseApproverService(self.name)
         return service.get_board_financial_approver(chapter_name, exclude_volunteer)
-
-    def _ensure_user_has_expense_approver_role(self, user_email):
-        """Ensure user has expense approver role
-
-        Delegates to VolunteerExpenseApproverService for business logic.
-
-        WARNING (#2683): grants as system_operation; derive user_email from a Financial seat.
-        Args:
-            user_email: User to assign role to
-        """
-        from verenigingen.services.volunteer.expense_approver_service import VolunteerExpenseApproverService
-
-        service = VolunteerExpenseApproverService(self.name)
-        service.ensure_user_has_expense_approver_role(user_email)
 
     # Removed assign_employee_role method - now handled by secure AccountCreationManager
 

@@ -58,11 +58,36 @@ class TestMemberVolunteerRecordSync868(EnhancedTestCase):
         self.assertFalse(frappe.db.exists("Volunteer", volunteer.name))
         self.assertIsNone(self._record_868(self.member_a))
 
-    def test_deleting_leaves_another_members_pointer_alone(self):
-        """Control: a member whose volunteer_record names a DIFFERENT volunteer is not cleared."""
-        first = self.create_test_volunteer(member_name=self.member_a.name)
-        second = self.create_test_volunteer(member_name=self.member_b.name)
-        self._seed_pointer_868(self.member_a, first)
-        self._seed_pointer_868(self.member_b, second)
-        frappe.delete_doc("Volunteer", first.name)
-        self.assertEqual(self._record_868(self.member_b), second.name)
+    def test_a_delete_refused_by_another_link_leaves_the_back_link_intact(self):
+        """on_trash runs before Frappe's link check; a refused delete must not strip the pointer."""
+        volunteer = self.create_test_volunteer(member_name=self.member_a.name)
+        activity = frappe.get_doc(
+            {
+                "doctype": "Volunteer Activity",
+                "volunteer": volunteer.name,
+                "activity_type": "Other",
+                "role": "Helper868",
+                "status": "Active",
+                "start_date": frappe.utils.today(),
+            }
+        ).insert()
+        self.factory.track_document("Volunteer Activity", activity.name, priority=0)
+        with self.assertRaises(frappe.LinkExistsError):
+            frappe.delete_doc("Volunteer", volunteer.name)
+        self.assertTrue(frappe.db.exists("Volunteer", volunteer.name))
+        self.assertEqual(self._record_868(self.member_a), volunteer.name)
+
+    def test_a_pointer_naming_a_different_volunteer_is_not_cleared(self):
+        """Control: a member whose pointer names ANOTHER volunteer keeps it when this one moves/dies.
+
+        Probe shortcut, stated: the stale pointer is planted with db.set_value (it is the state
+        a pre-fix site holds); it cannot be reached through the flows while member is unique.
+        """
+        other = self.create_test_volunteer(member_name=self.member_b.name)
+        victim = self.create_test_volunteer(member_name=self.member_a.name)
+        frappe.db.set_value("Member", self.member_a.name, "volunteer_record", other.name, update_modified=False)
+        victim.member = None
+        victim.save()
+        self.assertEqual(self._record_868(self.member_a), other.name, "re-link must not clear another's pointer")
+        frappe.delete_doc("Volunteer", victim.name)
+        self.assertEqual(self._record_868(self.member_a), other.name, "delete must not clear another's pointer")
