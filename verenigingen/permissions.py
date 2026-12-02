@@ -2517,6 +2517,14 @@ def has_expense_claim_permission(doc, user=None, ptype=None):
     # Expense approvers can see expense claims for their chapters
     if Roles.EXPENSE_APPROVER in user_roles:
         from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+        from verenigingen.services.volunteer.expense_approval_limits import (
+            has_national_financial_seat,
+            is_view_only_seat,
+        )
+
+        # A Financial seat on the national board acts on every chapter's claims (#1715)
+        if has_national_financial_seat(user):
+            return True
 
         # National expense claims are intentionally not attributed to a chapter
         # (custom_chapter is empty). Their approvers are the board of the configured
@@ -2539,7 +2547,38 @@ def has_expense_claim_permission(doc, user=None, ptype=None):
             if accessible_chapters and effective_chapter in accessible_chapters:
                 return True
 
+            # Basic seats are view-only (#1716): read, never change or decide
+            if is_view_only_seat(user, effective_chapter):
+                return _view_only_seat_allows(doc, ptype, user, effective_chapter)
+
     return False
+
+
+# What a view-only (Basic) seat may do to a claim; ptype None is the form's overall permission probe
+_VIEW_ONLY_PTYPES = (None, "read", "select", "print", "email", "report", "export")
+
+
+def _view_only_seat_allows(doc, ptype, user, chapter):
+    """Read-family rights only. A refused change of a loaded claim says WHY: the refusal is for a
+    claim the user can read (they hold a seat on its chapter), so it tells nothing about one they
+    cannot; a claim they hold no seat on is refused silently, as an unknown one is."""
+    from frappe import _
+
+    if ptype in _VIEW_ONLY_PTYPES:
+        return True
+    if not isinstance(doc, str):
+        frappe.msgprint(view_only_seat_message(chapter), title=_("View-only board seat"), indicator="red")
+    return False
+
+
+def view_only_seat_message(chapter):
+    from frappe import _
+
+    return _(
+        "You hold a Basic board seat on chapter {0}. A Basic seat can view the chapter's expense claims "
+        "but cannot change, approve or reject them. Ask an Admin or Financial board member of the "
+        "chapter."
+    ).format(chapter)
 
 
 def get_expense_claim_permission_query(user):
@@ -2569,9 +2608,17 @@ def get_expense_claim_permission_query(user):
     # Expense Approvers can see expense claims for their chapters
     if Roles.EXPENSE_APPROVER in user_roles:
         from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+        from verenigingen.services.volunteer.expense_approval_limits import has_national_financial_seat
 
+        # A Financial seat on the national board sees every chapter's claims (#1715)
+        if has_national_financial_seat(user):
+            return ""
+
+        # Basic seats read their chapter's claims too (#1716), though they cannot change them
         accessible_chapters = get_user_accessible_chapters(
-            user, admin_roles=Roles.EXPENSE_CLAIM_FULL_ACCESS_ROLES
+            user,
+            required_permission_levels=["Admin", "Financial", "Basic"],
+            admin_roles=Roles.EXPENSE_CLAIM_FULL_ACCESS_ROLES,
         )
 
         # None means admin access (already handled above)

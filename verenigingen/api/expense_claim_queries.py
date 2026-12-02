@@ -53,6 +53,7 @@ def get_user_accessible_chapters_for_expenses(
         List of tuples: [(chapter_name,), ...]
     """
     from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+    from verenigingen.services.volunteer.expense_approval_limits import has_national_financial_seat
 
     if filters is None:
         filters = {}
@@ -62,8 +63,8 @@ def get_user_accessible_chapters_for_expenses(
     # Get accessible chapters using existing utility
     accessible_chapters = get_user_accessible_chapters(user)
 
-    # None means admin access - return all active chapters
-    if accessible_chapters is None:
+    # None means admin access - return all active chapters; so does a national Financial seat (#1715)
+    if accessible_chapters is None or has_national_financial_seat(user):
         query = """
             SELECT name
             FROM `tabChapter`
