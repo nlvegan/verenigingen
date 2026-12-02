@@ -20,7 +20,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
 class TestCustomerHandlingServiceCoverage(EnhancedTestCase):
-    """Cover the Mollie-linking + warning branches of CustomerHandlingService."""
+    """Cover the warning / validation / donor branches of CustomerHandlingService."""
 
     def setUp(self):
         super().setUp()
