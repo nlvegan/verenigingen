@@ -13,9 +13,10 @@ defects: a Mock grows any attribute). Only the email-send boundary is stubbed.
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import getdate, today
+from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.verenigingen_payments.services.sepa_mandate_lifecycle_service import (
     SEPAMandateLifecycleService,
 )
@@ -47,7 +48,7 @@ class TestSEPAMandateCancellationFieldNames2989(EnhancedTestCase):
 
         self.assertTrue(result["success"], result["errors"])
         self.assertEqual(result["errors"], [])
-        self.assertEqual(str(self.mandate.cancelled_date), today())
+        assert_written_today(self, self.mandate.cancelled_date)
         after = self._link_row_2989()
         self.assertEqual(after.status, "Cancelled")
         self.assertEqual(after.is_current, 0)
@@ -74,7 +75,7 @@ class TestSEPAMandateCancellationFieldNames2989(EnhancedTestCase):
         self.assertEqual(kwargs["template"], "sepa_mandate_cancelled")
         self.assertEqual(kwargs["recipients"], [self.member.email])
         self.assertEqual(kwargs["context"]["cancellation_reason"], "Member request")
-        self.assertEqual(str(self.mandate.cancelled_date), today())
+        assert_written_today(self, self.mandate.cancelled_date)
         self.assertEqual(self._link_row_2989().status, "Cancelled")
 
     def test_real_save_to_cancelled_sends_once_and_updates_link_2989(self):

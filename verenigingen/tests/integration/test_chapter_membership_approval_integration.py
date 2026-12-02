@@ -9,6 +9,7 @@ Tests the actual code paths without mocking to verify:
 
 import frappe
 from frappe.utils import today, now_datetime
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 import unittest
@@ -791,9 +792,8 @@ class TestChapterMembershipApprovalIntegration(EnhancedTestCase):
             final_history[0].end_date,
             "History end_date should be set after termination"
         )
-        self.assertEqual(
-            str(final_history[0].end_date), str(today()),
-            "History end_date should match termination date"
+        assert_written_today(
+            self, final_history[0].end_date, "History end_date should match termination date"
         )
 
     def test_termination_handles_pending_history_status(self):

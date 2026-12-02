@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.utils import nowdate
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 
 class TestWebhookUserConfiguration(unittest.TestCase):
@@ -326,10 +327,8 @@ class TestDonorHistorySelfHealing(unittest.TestCase):
         DonationHistoryManager._fix_broken_entries(mock_donor)
 
         # Should fall back to today's date
-        self.assertEqual(
-            mock_entry.donation_date,
-            nowdate(),
-            "Should fall back to today's date when no linked donation",
+        assert_written_today(
+            self, mock_entry.donation_date, "Should fall back to today's date when no linked donation"
         )
 
 
