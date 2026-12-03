@@ -13,7 +13,8 @@ Three layers:
   at a time and the Chapter Role names are compared before/after;
 * the helper pair: the throwaway variant is drained after a commit, the shared one is not
   (the second is the control that the shared contract survived);
-* a static guard over the tree: no `ensure_chapter_role` call with a per-call-unique name.
+* a static guard over all of verenigingen/: every `ensure_chapter_role` name is a string literal
+  (or allowlisted with a reason).
 """
 
 import ast
@@ -94,69 +95,115 @@ class TestThrowawayChapterRoleIsDrained1070(unittest.TestCase):
         self.assertTrue(frappe.db.exists("Chapter Role", role_name))
 
 
-def _is_per_call_unique(node, assigned):
-    """f-string name, `x or f-string`, or a Name assigned from one in the same function."""
-    if isinstance(node, ast.JoinedStr):
-        return True
-    if isinstance(node, ast.BoolOp):
-        return any(_is_per_call_unique(v, assigned) for v in node.values)
-    if isinstance(node, ast.Name):
-        return node.id in assigned
-    return False
+def _non_literal_callers_1070(root, allow):
+    """Every `ensure_chapter_role(...)` call under `root` whose name is not a string literal.
 
-
-def _unique_name_callers_1070(tests_root, skip):
+    A literal is a shared name (same row for every caller). Anything else -- an f-string,
+    concatenation, `.format`, `%`, a variable, an attribute, a keyword argument, a helper
+    parameter -- may be unique per call, which is throwaway and belongs on
+    `ensure_throwaway_chapter_role`. Flagging on "not a constant" rather than on a list of
+    unique-name shapes means a new shape cannot slip past. Deliberate non-literal shared
+    names are listed in `allow` as `{(relative path, unparsed argument): reason}`.
+    """
     found = []
-    for dirpath, _dirs, files in os.walk(tests_root):
+    for dirpath, _dirs, files in os.walk(root):
         for fname in files:
             path = os.path.join(dirpath, fname)
-            if not fname.endswith(".py") or fname in skip:
+            if not fname.endswith(".py"):
                 continue
-            tree = ast.parse(open(path, encoding="utf-8").read())
-            for fn in ast.walk(tree):
-                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            src = open(path, encoding="utf-8").read()
+            if "ensure_chapter_role" not in src:
+                continue
+            rel = os.path.relpath(path, root)
+            for call in ast.walk(ast.parse(src)):
+                if not isinstance(call, ast.Call):
                     continue
-                assigned = {
-                    t.id
-                    for n in ast.walk(fn)
-                    if isinstance(n, ast.Assign) and isinstance(n.value, (ast.JoinedStr, ast.BoolOp))
-                    and _is_per_call_unique(n.value, set())
-                    for t in n.targets
-                    if isinstance(t, ast.Name)
-                }
-                for call in ast.walk(fn):
-                    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
-                        continue
-                    if call.func.attr != "ensure_chapter_role" or not call.args:
-                        continue
-                    if _is_per_call_unique(call.args[0], assigned):
-                        found.append(f"{os.path.relpath(path, tests_root)}:{call.lineno}")
-    return sorted(set(found))
+                fn = call.func
+                name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+                if name != "ensure_chapter_role":
+                    continue
+                arg = call.args[0] if call.args else None
+                if arg is None:
+                    arg = next((k.value for k in call.keywords if k.arg == "role_name"), None)
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    continue
+                shown = ast.unparse(arg) if arg is not None else "<no name>"
+                if (rel, shown) in allow:
+                    continue
+                found.append(f"{rel}:{call.lineno} ({shown})")
+    return sorted(found)
 
 
 class TestNoSharedChapterRoleCallerUsesAPerCallName1070(unittest.TestCase):
-    TESTS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    # test_harness_leak_attribution probes the shared helper deliberately and deletes its rows.
-    SKIP = {"test_harness_leak_attribution.py", "test_throwaway_chapter_role_leak_1070.py"}
+    ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    # Deliberate non-literal callers of the SHARED helper, each with the reason it is shared.
+    ALLOW = {
+        ("tests/test_harness_leak_attribution.py", "role_name"): (
+            "probes the shared helper itself and deletes its own rows in addCleanup"
+        ),
+        ("tests/services/test_volunteer_assignment_service.py", "chapter_role_name"): (
+            "loops over the literal tuple ('Secretary', 'Chair', 'Treasurer'): shared names"
+        ),
+    }
 
     def test_the_real_tree_has_none(self):
         self.assertEqual(
-            _unique_name_callers_1070(self.TESTS_ROOT, self.SKIP),
+            _non_literal_callers_1070(self.ROOT, self.ALLOW),
             [],
-            "ensure_chapter_role is @shared_fixture (never drained); a per-call-unique name "
-            "is throwaway -- use ensure_throwaway_chapter_role (#1070)",
+            "ensure_chapter_role is @shared_fixture (never drained); a non-literal name may be "
+            "per-call-unique, i.e. throwaway -- use ensure_throwaway_chapter_role, or allowlist "
+            "it here with the reason it is shared (#1070)",
         )
 
-    def test_the_scan_sees_the_shape_it_guards(self):
-        """Control: the scanner must flag each shape, or the test above is vacuous."""
+    def test_the_allowlist_entries_are_still_needed(self):
+        """Control: a stale allowlist entry would silently widen the guard."""
+        unfiltered = _non_literal_callers_1070(self.ROOT, {})
+        for rel, shown in self.ALLOW:
+            self.assertTrue(
+                any(h.startswith(rel + ":") and h.endswith(f"({shown})") for h in unfiltered),
+                f"allowlist entry {(rel, shown)} matches no call any more",
+            )
+
+    SHAPES = {
+        "fstring": "self.factory.ensure_chapter_role(f'X {h}')",
+        "or_fstring": "self.factory.ensure_chapter_role(n or f'X {h}')",
+        "concat": "self.factory.ensure_chapter_role('X' + h)",
+        "format": "self.factory.ensure_chapter_role('X{}'.format(h))",
+        "assigned_concat": "n = 'X' + frappe.generate_hash()\nself.factory.ensure_chapter_role(n)",
+        "percent": "n = 'X%s' % h\nself.factory.ensure_chapter_role(n)",
+        "self_attribute": "self.factory.ensure_chapter_role(self.n)",
+        "keyword": "self.factory.ensure_chapter_role(role_name=f'X {h}')",
+        "module_level": None,
+        "helper_param": "self.factory.ensure_chapter_role(role_name)",
+    }
+
+    def _scan(self, body, module_level=False):
         import tempfile
 
-        src = (
-            "def a(self):\n    self.factory.ensure_chapter_role(f'X {h}')\n"
-            "def b(self, n=None):\n    self.factory.ensure_chapter_role(n or f'X {h}')\n"
-            "def c(self):\n    name = f'X{h}'\n    self.factory.ensure_chapter_role(name)\n"
-            "def d(self):\n    self.factory.ensure_chapter_role('Chair')\n"
+        src = body if module_level else "def t(self):\n" + "".join(
+            "    " + line + "\n" for line in body.split("\n")
         )
         with tempfile.TemporaryDirectory() as d:
-            open(os.path.join(d, "t.py"), "w").write(src)
-            self.assertEqual(_unique_name_callers_1070(d, set()), ["t.py:2", "t.py:4", "t.py:7"])
+            with open(os.path.join(d, "t.py"), "w") as fh:
+                fh.write(src)
+            return _non_literal_callers_1070(d, {})
+
+    def test_the_scan_flags_each_shape_it_guards(self):
+        """Controls: each unique-name shape (and the plain-literal negatives) really is judged."""
+        for label, body in self.SHAPES.items():
+            module_level = body is None
+            body = body or "factory.ensure_chapter_role(f'X {h}')"
+            self.assertEqual(len(self._scan(body, module_level)), 1, label)
+        self.assertEqual(self._scan("self.factory.ensure_chapter_role('Chair')"), [])
+        self.assertEqual(self._scan("self.factory.ensure_chapter_role(role_name='Chair')"), [])
+        self.assertEqual(self._scan("self.factory.ensure_throwaway_chapter_role(f'X {h}')"), [])
+
+    def test_the_allowlist_is_keyed_to_the_file_and_the_argument(self):
+        import tempfile
+
+        src = "def t(self):\n    self.factory.ensure_chapter_role(role_name)\n"
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "t.py"), "w") as fh:
+                fh.write(src)
+            self.assertEqual(_non_literal_callers_1070(d, {("t.py", "role_name"): "r"}), [])
+            self.assertEqual(len(_non_literal_callers_1070(d, {("other.py", "role_name"): "r"})), 1)
