@@ -512,7 +512,6 @@ REUSE tests/member/test_donor_auto_creation_management.py::1  # order-dependence
 REUSE tests/member/test_dutch_business_logic_integration.py::2  # order-dependence
 REUSE tests/member/test_secure_member_list_performance.py::1  # order-dependence
 REUSE tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dependence
-REUSE tests/payment/test_bank_integration.py::1  # order-dependence
 REUSE tests/payment/test_mt940_import_coverage.py::4  # order-dependence
 REUSE tests/payment/test_mt940_import_integration.py::2  # order-dependence
 REUSE tests/payment/test_payment_api_mutations.py::1  # order-dependence

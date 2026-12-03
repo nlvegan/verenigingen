@@ -2841,10 +2841,8 @@ INVOICE_REFERENCE_PATTERNS = (
 def resolve_invoice_from_reference(reference):
     """Resolve a Sales Invoice name from a free-text bank reference string.
 
-    Shared invoice-matching helper used by both this module and
-    ``bank_integration.BankStatementImporter._find_matching_invoice`` so the
-    ``SINV-``/``ACC-SINV-``/``INV-`` reference-to-invoice logic lives in one
-    place.
+    Its only production caller was ``bank_integration.BankStatementImporter``,
+    deleted in #2881; only tests call it now (#3700).
 
     Resolution order:
     1. A direct match where the whole reference is itself a Sales Invoice name.
