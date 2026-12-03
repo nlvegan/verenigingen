@@ -33895,5 +33895,37 @@
   "rate_limit_scope": "per_ip",
   "audit_level": "minimal",
   "alert_on_execution": 0
+ },
+ {
+  "doctype": "Critical Operation Rule",
+  "name": "debug_payment",
+  "operation_name": "debug_payment",
+  "operation_type": "financial",
+  "description": "Mollie debug page: comprehensive read-only lookup of one payment",
+  "enabled": 1,
+  "security_level": "high",
+  "business_context": "Mollie debug page lookup of a single payment by id (#1058). Each call is a live Mollie API request, so the limit sits just above get_balance_info's 50/h, the debug page's other read-only Mollie view. The page itself checks has_mollie_debug_access; required_roles here is informational.",
+  "required_roles": "System Manager\nVerenigingen Administrator\nVerenigingen Staff\nTreasurer",
+  "rate_limit_calls": 60,
+  "rate_limit_period_seconds": 3600,
+  "rate_limit_scope": "per_user",
+  "audit_level": "standard",
+  "alert_on_execution": 0
+ },
+ {
+  "doctype": "Critical Operation Rule",
+  "name": "export_all_financial_data",
+  "operation_name": "export_all_financial_data",
+  "operation_type": "reporting",
+  "description": "Member self-service export of own payment and SEPA mandate history as one CSV",
+  "enabled": 1,
+  "security_level": "medium",
+  "business_context": "Payment dashboard export of the current member's own full payment and mandate history (#1058). Same medium level as its sibling export_payment_history_csv, but a rare, heavier all-years export, so 20/h per user instead of that row's 5000/h. Self-service, so no staff role is required.",
+  "required_roles": "",
+  "rate_limit_calls": 20,
+  "rate_limit_period_seconds": 3600,
+  "rate_limit_scope": "per_user",
+  "audit_level": "detailed",
+  "alert_on_execution": 0
  }
 ]
