@@ -7,7 +7,13 @@ uses `doc.insert()` and raises LinkValidationError on a site missing the row.
 
 Probe shortcut, stated: the first test deletes the stock row inside the test
 transaction to stand in for "a site that does not hold the row yet", then runs the
-real `_load_fixture_file`. EnhancedTestCase rolls the deletion back afterwards.
+real `_load_fixture_file`. EnhancedTestCase rolls the deletion back afterwards. (The factory's setUp already loads
+these fixtures through the same `_load_fixture_file`; the test calls it again explicitly
+because setUp skips rows that exist and this test removes one first.)
+
+The ratchet scans the Link-typed values: `reference_doctype`, `ref_doctype`, `document_type`,
+`doc_type`, `dt`, `parent_document_type`, `report_ref_doctype`, `options` where
+`fieldtype == "Link"`, and `link_to` where `link_type == "DocType"`, at any nesting depth.
 """
 
 import glob
@@ -19,7 +25,15 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 ROW = "membership_application_confirmation"
-LINK_KEYS = ("reference_doctype", "ref_doctype", "document_type", "doc_type")
+LINK_KEYS = (
+    "reference_doctype",
+    "ref_doctype",
+    "document_type",
+    "doc_type",
+    "dt",
+    "parent_document_type",
+    "report_ref_doctype",
+)
 FIXTURES = os.path.join(frappe.get_app_path("verenigingen"), "fixtures")
 
 # Known-bad rows, tracked in #703. Exact set: the ratchet test fails if one is fixed
@@ -30,6 +44,23 @@ KNOWN_DANGLING = {
 }
 
 
+def _doctype_refs_3754(node):
+    """Yield (key, value) for every DocType name a fixture dict (or nested child row) holds."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _doctype_refs_3754(item)
+    elif isinstance(node, dict):
+        for key in LINK_KEYS:
+            yield key, node.get(key)
+        if node.get("fieldtype") == "Link":
+            yield "options", node.get("options")
+        if node.get("link_type") == "DocType":
+            yield "link_to", node.get("link_to")
+        for value in node.values():
+            if isinstance(value, (list, dict)):
+                yield from _doctype_refs_3754(value)
+
+
 def _dangling_fixture_links_3754():
     found = set()
     for path in sorted(glob.glob(os.path.join(FIXTURES, "*.json"))):
@@ -38,9 +69,8 @@ def _dangling_fixture_links_3754():
         for row in data if isinstance(data, list) else [data]:
             if not isinstance(row, dict):
                 continue
-            for key in LINK_KEYS:
-                value = row.get(key)
-                if value and not frappe.db.exists("DocType", value):
+            for key, value in _doctype_refs_3754(row):
+                if value and isinstance(value, str) and not frappe.db.exists("DocType", value):
                     found.add((os.path.basename(path), row.get("name"), key, value))
     return found
 
