@@ -74,57 +74,52 @@ class TestSalesInvoiceCoreIntegration(TransactionBoundaryTestCase):
         
         def create_invoice_with_custom_fields_and_submit():
             """Create invoice with custom fields, then use core submit workflow"""
-            try:
-                with self.assert_atomic_operation("custom_fields_core_workflow"):
-                    # Create dues schedule (custom logic)
-                    dues_schedule = self.data_generator.factory.create_membership_dues_schedule(
-                        member=member.name,
-                        dues_rate=35.0,
-                        billing_frequency="Monthly"
-                    )
+            # Create dues schedule (custom logic)
+            dues_schedule = self.data_generator.factory.create_membership_dues_schedule(
+                member=member.name,
+                dues_rate=35.0,
+                billing_frequency="Monthly"
+            )
                     
-                    # Create Sales Invoice with custom fields
-                    invoice = frappe.get_doc({
-                        'doctype': 'Sales Invoice',
-                        'customer': member.customer_id,
-                        'posting_date': today(),
-                        'due_date': add_days(today(), 30),
-                        # Custom field integration
-                        'custom_dues_schedule': dues_schedule.name,
-                        'custom_member_reference': member.name,
-                        'items': [{
-                            'item_code': 'Membership Fee',
-                            'item_name': 'Monthly Membership Fee',
-                            'qty': 1,
-                            'rate': 35.0,
-                            'amount': 35.0
-                        }]
-                    })
+            # Create Sales Invoice with custom fields
+            invoice = frappe.get_doc({
+                'doctype': 'Sales Invoice',
+                'customer': member.customer_id,
+                'posting_date': today(),
+                'due_date': add_days(today(), 30),
+                # Custom field integration
+                'custom_dues_schedule': dues_schedule.name,
+                'custom_member_reference': member.name,
+                'items': [{
+                    'item_code': 'Membership Fee',
+                    'item_name': 'Monthly Membership Fee',
+                    'qty': 1,
+                    'rate': 35.0,
+                    'amount': 35.0
+                }]
+            })
                     
-                    # Save with custom field validation
-                    invoice.save()
+            # Save with custom field validation
+            invoice.save()
                     
-                    # Use core ERPNext submit workflow (integration boundary test)
-                    invoice.submit()
+            # Use core ERPNext submit workflow (integration boundary test)
+            invoice.submit()
                     
-                    # Validate custom fields survived core workflow
-                    self.assertEqual(invoice.custom_dues_schedule, dues_schedule.name)
-                    self.assertEqual(invoice.custom_member_reference, member.name)
-                    self.assertEqual(invoice.docstatus, 1)
+            # Validate custom fields survived core workflow
+            self.assertEqual(invoice.custom_dues_schedule, dues_schedule.name)
+            self.assertEqual(invoice.custom_member_reference, member.name)
+            self.assertEqual(invoice.docstatus, 1)
                     
-                    # Validate core ERPNext fields are correct
-                    self.assertEqual(invoice.status, "Unpaid")
-                    self.assertEqual(flt(invoice.outstanding_amount), 35.0)
+            # Validate core ERPNext fields are correct
+            self.assertEqual(invoice.status, "Unpaid")
+            self.assertEqual(flt(invoice.outstanding_amount), 35.0)
                     
-                    return {
-                        'success': True,
-                        'invoice': invoice.name,
-                        'dues_schedule': dues_schedule.name
-                    }
+            return {
+                'success': True,
+                'invoice': invoice.name,
+                'dues_schedule': dues_schedule.name
+            }
                     
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
         result = create_invoice_with_custom_fields_and_submit()
         self.assertTrue(result['success'], f"Custom field integration failed: {result.get('error')}")
         
@@ -251,48 +246,43 @@ class TestPaymentEntryCoreIntegration(TransactionBoundaryTestCase):
         
         def process_mollie_webhook_with_core_payment_creation(payment_id, amount):
             """Process webhook using core Payment Entry creation logic"""
-            try:
-                with self.assert_atomic_operation("webhook_core_payment_integration"):
-                    # Step 1: Validate payment with Mollie (simulated)
-                    payment_validated = True  # Mock Mollie API validation
+            # Step 1: Validate payment with Mollie (simulated)
+            payment_validated = True  # Mock Mollie API validation
                     
-                    if not payment_validated:
-                        raise ValueError("Payment validation failed")
+            if not payment_validated:
+                raise ValueError("Payment validation failed")
                     
-                    # Step 2: Create Payment Entry using core ERPNext logic
-                    # This is the integration boundary - using get_payment_entry()
-                    payment_entry = get_payment_entry(invoice.doctype, invoice.name)
+            # Step 2: Create Payment Entry using core ERPNext logic
+            # This is the integration boundary - using get_payment_entry()
+            payment_entry = get_payment_entry(invoice.doctype, invoice.name)
                     
-                    # Customize with Mollie-specific data
-                    payment_entry.paid_amount = amount
-                    payment_entry.received_amount = amount  
-                    payment_entry.reference_no = payment_id
-                    payment_entry.reference_date = today()
-                    payment_entry.remarks = f"Mollie payment {payment_id}"
+            # Customize with Mollie-specific data
+            payment_entry.paid_amount = amount
+            payment_entry.received_amount = amount  
+            payment_entry.reference_no = payment_id
+            payment_entry.reference_date = today()
+            payment_entry.remarks = f"Mollie payment {payment_id}"
                     
-                    # Save and submit using core logic (critical integration test)
-                    payment_entry.save()
-                    payment_entry.submit()
+            # Save and submit using core logic (critical integration test)
+            payment_entry.save()
+            payment_entry.submit()
                     
-                    # Validate core ERPNext automatically updated invoice
-                    invoice.reload()
-                    expected_outstanding = 25.0 - amount
-                    self.assertAlmostEqual(
-                        flt(invoice.outstanding_amount), expected_outstanding,
-                        places=2,
-                        msg="Core ERPNext should auto-update invoice outstanding amount"
-                    )
+            # Validate core ERPNext automatically updated invoice
+            invoice.reload()
+            expected_outstanding = 25.0 - amount
+            self.assertAlmostEqual(
+                flt(invoice.outstanding_amount), expected_outstanding,
+                places=2,
+                msg="Core ERPNext should auto-update invoice outstanding amount"
+            )
                     
-                    return {
-                        'success': True,
-                        'payment_entry': payment_entry.name,
-                        'invoice': invoice.name,
-                        'outstanding_after': float(invoice.outstanding_amount)
-                    }
+            return {
+                'success': True,
+                'payment_entry': payment_entry.name,
+                'invoice': invoice.name,
+                'outstanding_after': float(invoice.outstanding_amount)
+            }
                     
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
         result = process_mollie_webhook_with_core_payment_creation('tr_test_12345', 25.0)
         
         self.assertTrue(result['success'], f"Webhook-core integration failed: {result.get('error')}")
@@ -404,53 +394,48 @@ class TestCustomerCoreIntegration(TransactionBoundaryTestCase):
         
         def create_member_with_core_customer_workflow(member_data, create_transactions=False):
             """Create member using core Customer creation and validation logic"""
-            try:
-                with self.assert_atomic_operation("member_customer_core_integration"):
-                    # Step 1: Create Member (triggers Customer creation via hooks)
-                    member = self.data_generator.factory.create_member(**member_data)
+            # Step 1: Create Member (triggers Customer creation via hooks)
+            member = self.data_generator.factory.create_member(**member_data)
                     
-                    # Step 2: Validate Customer was created with core ERPNext logic
-                    customer = frappe.get_doc('Customer', member.customer_id)
+            # Step 2: Validate Customer was created with core ERPNext logic
+            customer = frappe.get_doc('Customer', member.customer_id)
                     
-                    # Validate core Customer fields are properly set
-                    self.assertEqual(customer.customer_name, member.full_name)
-                    self.assertEqual(customer.customer_type, "Individual")
+            # Validate core Customer fields are properly set
+            self.assertEqual(customer.customer_name, member.full_name)
+            self.assertEqual(customer.customer_type, "Individual")
                     
-                    # Step 3: Test core Customer functionality works
-                    if create_transactions:
-                        # Create transaction using core logic to validate integration
-                        invoice = frappe.get_doc({
-                            'doctype': 'Sales Invoice',
-                            'customer': customer.name,
-                            'posting_date': today(),
-                            'items': [{
-                                'item_code': 'Membership Fee',
-                                'qty': 1,
-                                'rate': 30.0,
-                                'amount': 30.0
-                            }]
-                        })
-                        invoice.save()
+            # Step 3: Test core Customer functionality works
+            if create_transactions:
+                # Create transaction using core logic to validate integration
+                invoice = frappe.get_doc({
+                    'doctype': 'Sales Invoice',
+                    'customer': customer.name,
+                    'posting_date': today(),
+                    'items': [{
+                        'item_code': 'Membership Fee',
+                        'qty': 1,
+                        'rate': 30.0,
+                        'amount': 30.0
+                    }]
+                })
+                invoice.save()
                         
-                        # Validate core Customer-Invoice relationship
-                        self.assertEqual(invoice.customer, customer.name)
+                # Validate core Customer-Invoice relationship
+                self.assertEqual(invoice.customer, customer.name)
                         
-                        return {
-                            'success': True,
-                            'member': member.name,
-                            'customer': customer.name,
-                            'invoice': invoice.name
-                        }
+                return {
+                    'success': True,
+                    'member': member.name,
+                    'customer': customer.name,
+                    'invoice': invoice.name
+                }
                     
-                    return {
-                        'success': True,
-                        'member': member.name,
-                        'customer': customer.name
-                    }
+            return {
+                'success': True,
+                'member': member.name,
+                'customer': customer.name
+            }
                     
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
         # Test concurrent member creation with core Customer integration
         member_data_list = [
             {
@@ -626,70 +611,65 @@ class TestERPNextAccountsIntegration(TransactionBoundaryTestCase):
         
         def create_transaction_and_validate_gl_entries():
             """Create financial transaction and validate GL entries are created"""
-            try:
-                with self.assert_atomic_operation("gl_entry_custom_integration"):
-                    # Create and submit invoice (should create GL entries via core)
-                    invoice = frappe.get_doc({
-                        'doctype': 'Sales Invoice',
-                        'customer': member.customer_id,
-                        'posting_date': today(),
-                        'custom_member_reference': member.name,
-                        'items': [{
-                            'item_code': 'Membership Fee',
-                            'qty': 1,
-                            'rate': 40.0,
-                            'amount': 40.0
-                        }]
-                    })
-                    invoice.save()
-                    invoice.submit()
+            # Create and submit invoice (should create GL entries via core)
+            invoice = frappe.get_doc({
+                'doctype': 'Sales Invoice',
+                'customer': member.customer_id,
+                'posting_date': today(),
+                'custom_member_reference': member.name,
+                'items': [{
+                    'item_code': 'Membership Fee',
+                    'qty': 1,
+                    'rate': 40.0,
+                    'amount': 40.0
+                }]
+            })
+            invoice.save()
+            invoice.submit()
                     
-                    # Create payment (should create additional GL entries)
-                    payment_entry = get_payment_entry(invoice.doctype, invoice.name)
-                    payment_entry.paid_amount = 40.0
-                    payment_entry.received_amount = 40.0
-                    payment_entry.reference_no = "GL_TEST_001"
-                    payment_entry.save()
-                    payment_entry.submit()
+            # Create payment (should create additional GL entries)
+            payment_entry = get_payment_entry(invoice.doctype, invoice.name)
+            payment_entry.paid_amount = 40.0
+            payment_entry.received_amount = 40.0
+            payment_entry.reference_no = "GL_TEST_001"
+            payment_entry.save()
+            payment_entry.submit()
                     
-                    # Validate GL entries were created by core logic
-                    invoice_gl_entries = frappe.get_all(
-                        'GL Entry',
-                        filters={'voucher_no': invoice.name},
-                        fields=['account', 'debit', 'credit']
-                    )
+            # Validate GL entries were created by core logic
+            invoice_gl_entries = frappe.get_all(
+                'GL Entry',
+                filters={'voucher_no': invoice.name},
+                fields=['account', 'debit', 'credit']
+            )
                     
-                    payment_gl_entries = frappe.get_all(
-                        'GL Entry', 
-                        filters={'voucher_no': payment_entry.name},
-                        fields=['account', 'debit', 'credit']
-                    )
+            payment_gl_entries = frappe.get_all(
+                'GL Entry', 
+                filters={'voucher_no': payment_entry.name},
+                fields=['account', 'debit', 'credit']
+            )
                     
-                    # Basic validation that GL entries exist
-                    self.assertGreater(len(invoice_gl_entries), 0, "Invoice should create GL entries")
-                    self.assertGreater(len(payment_gl_entries), 0, "Payment should create GL entries")
+            # Basic validation that GL entries exist
+            self.assertGreater(len(invoice_gl_entries), 0, "Invoice should create GL entries")
+            self.assertGreater(len(payment_gl_entries), 0, "Payment should create GL entries")
                     
-                    # Validate debit/credit balance
-                    invoice_total_debit = sum(flt(entry.debit) for entry in invoice_gl_entries)
-                    invoice_total_credit = sum(flt(entry.credit) for entry in invoice_gl_entries)
+            # Validate debit/credit balance
+            invoice_total_debit = sum(flt(entry.debit) for entry in invoice_gl_entries)
+            invoice_total_credit = sum(flt(entry.credit) for entry in invoice_gl_entries)
                     
-                    self.assertAlmostEqual(
-                        invoice_total_debit, invoice_total_credit,
-                        places=2,
-                        msg="Invoice GL entries should be balanced"
-                    )
+            self.assertAlmostEqual(
+                invoice_total_debit, invoice_total_credit,
+                places=2,
+                msg="Invoice GL entries should be balanced"
+            )
                     
-                    return {
-                        'success': True,
-                        'invoice': invoice.name,
-                        'payment': payment_entry.name,
-                        'invoice_gl_count': len(invoice_gl_entries),
-                        'payment_gl_count': len(payment_gl_entries)
-                    }
+            return {
+                'success': True,
+                'invoice': invoice.name,
+                'payment': payment_entry.name,
+                'invoice_gl_count': len(invoice_gl_entries),
+                'payment_gl_count': len(payment_gl_entries)
+            }
                     
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
         result = create_transaction_and_validate_gl_entries()
         self.assertTrue(result['success'], f"GL entry integration failed: {result.get('error')}")
         self.assertGreater(result['invoice_gl_count'], 0, "Should create invoice GL entries")
