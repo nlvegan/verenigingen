@@ -46,7 +46,7 @@ class TestPaymentHistoryDrainEnqueue648(MemberPaymentHistoryFixture):
         background_jobs.queue_journal_entry_payment_history_update_handler(doc)
 
     def _clear_flags(self):
-        for flag in ("in_migration", "bulk_invoice_generation"):
+        for flag in ("in_migration", "in_migrate", "in_import", "bulk_invoice_generation"):
             frappe.flags.pop(flag, None)
 
     def setUp(self):
@@ -88,13 +88,33 @@ class TestPaymentHistoryDrainEnqueue648(MemberPaymentHistoryFixture):
         self.assertEqual(self._jobs_after_commit(lambda: self._handle(doc)).count(self._job_id()), 1)
         self.assertEqual(self._jobs_after_commit(lambda: self._handle(doc)).count(self._job_id()), 1)
 
-    def test_bulk_flags_push_nothing(self):
+    def test_bulk_flags_still_push_the_drain(self):
+        """Skipping under a bulk flag would strand a stale row: the daily refresh only adds missing ones."""
         doc = self._journal_entry_naming(self.member.customer)
-        for flag in ("in_migration", "bulk_invoice_generation"):
+        for flag in ("in_migration", "in_migrate", "in_import", "bulk_invoice_generation"):
             with self.subTest(flag=flag):
+                self.forget_drain_claims()
+                frappe.db.after_commit.reset()
                 frappe.flags[flag] = True
                 try:
                     pushed = self._jobs_after_commit(lambda: self._handle(doc))
                 finally:
                     frappe.flags.pop(flag, None)
-                self.assertEqual(pushed, [])
+                self.assertEqual(pushed.count(self._job_id()), 1)
+
+    def test_a_raising_enqueue_does_not_suppress_the_next_voucher(self):
+        doc = self._journal_entry_naming(self.member.customer)
+        real = background_jobs.enqueue_deduplicated
+        calls = []
+
+        def raise_once(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise frappe.ValidationError("boom")
+            return real(*args, **kwargs)
+
+        # Fault injected at the enqueue boundary: a real enqueue failure cannot be produced on demand.
+        with patch.object(background_jobs, "enqueue_deduplicated", raise_once):
+            self.expectErrorLog("Failed to enqueue payment history update for journal entry")
+            pushed = self._jobs_after_commit(lambda: [self._handle(doc), self._handle(doc)])
+        self.assertEqual(pushed.count(self._job_id()), 1)

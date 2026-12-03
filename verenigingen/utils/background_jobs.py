@@ -589,15 +589,14 @@ def enqueue_payment_history_drain_for_customers(customers):
     never runs inside the submitting document's transaction. Deduplicated per
     member, so several rows naming the same member cost one job.
 
-    Skipped during an eBoekhouden migration or bulk invoice generation, like the Sales Invoice
-    route (#648): a commit there flushes hundreds of closures at once, and the daily
-    `refresh_all_member_financial_histories` scheduler backfills every member with a customer.
+    Deliberately NOT skipped under bulk/migration flags (#648): the daily refresh only adds
+    missing rows and never rewrites a present-but-stale one, so skipping would reintroduce #645.
     """
-    if frappe.flags.get("in_migration") or frappe.flags.get("bulk_invoice_generation"):
-        return
+    claims = _payment_history_drain_claims()
     for customer in customers:
         for member_doc in frappe.get_all("Member", filters={"customer": customer}, fields=["name"]):
-            if not _claim_payment_history_drain(f"fin_history_payment_{member_doc.name}"):
+            job_id = f"fin_history_payment_{member_doc.name}"
+            if job_id in claims:
                 continue
             # enqueue_deduplicated: a dedupe race on one member must not abort the loop and
             # silently skip every later member (#3186); it retries once and logs. If the retry
@@ -605,36 +604,36 @@ def enqueue_payment_history_drain_for_customers(customers):
             enqueue_deduplicated(
                 "verenigingen.utils.background_jobs.drain_member_payment_history",
                 queue="short",
-                job_id=f"fin_history_payment_{member_doc.name}",
+                job_id=job_id,
                 enqueue_after_commit=True,
                 timeout=300,
                 member=member_doc.name,
                 customer=customer,
                 on_not_queued=partial(_log_payment_history_drain_not_queued, member_doc.name, customer),
             )
+            # Claimed only AFTER the enqueue returned: a raising enqueue must not make a later
+            # voucher for the same member in this transaction skip its drain.
+            claims.add(job_id)
 
 
-def _claim_payment_history_drain(job_id):
-    """True the first time `job_id` is claimed in this transaction, False after.
+def _payment_history_drain_claims():
+    """The job_ids already enqueued in this transaction (a set the caller adds to).
 
     `deduplicate=True` is checked eagerly, but `enqueue_after_commit=True` defers the push with
     no second check, so N enqueues of one job_id in one transaction pushed N jobs (#648). The
-    claim set is dropped on commit AND on rollback, so a rolled-back transaction cannot suppress
+    set is dropped on commit AND on rollback, so a rolled-back transaction cannot suppress
     the next one's enqueue.
     """
-    claimed = frappe.local.flags.get("payment_history_drain_claims")
-    if claimed is None:
-        claimed = frappe.local.flags.payment_history_drain_claims = set()
+    claims = frappe.local.flags.get("payment_history_drain_claims")
+    if claims is None:
+        claims = frappe.local.flags.payment_history_drain_claims = set()
 
         def release():
             frappe.local.flags.payment_history_drain_claims = None
 
         frappe.db.after_commit.add(release)
         frappe.db.after_rollback.add(release)
-    if job_id in claimed:
-        return False
-    claimed.add(job_id)
-    return True
+    return claims
 
 
 def _log_payment_history_drain_not_queued(member_name, customer):
