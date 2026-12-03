@@ -187,6 +187,16 @@ describe('payment_plans.html readers (get_member_payment_plans, request_payment_
 		expect(alertText()).not.toContain('Failed to load payment plans');
 	});
 
+	test('server error text is HTML-escaped in the member-facing alert (raw innerHTML sink)', () => {
+		const hostile = env('get_member_payment_plans.fail');
+		hostile.error.message = '<img src=x onerror=alert(1)>';
+		const { page } = load(hostile);
+		page.loadPaymentPlans();
+		const html = doc.getElementById('alert-container').innerHTML;
+		expect(html).toContain('&lt;img');
+		expect(html).not.toContain('<img');
+	});
+
 	test('loadPaymentPlans success does not raise an alert (control)', () => {
 		const { page } = load(env('get_member_payment_plans.ok'));
 		page.loadPaymentPlans();
@@ -247,6 +257,16 @@ describe('payment_dashboard.html downloadReceipt', () => {
 		expect(shownText()).toContain('Payment entry not found');
 		expect(shownText()).not.toContain('downloaded successfully');
 		expect(shownClass()).toContain('danger');
+	});
+
+	test('server error text is HTML-escaped in the message banner (raw innerHTML sink)', () => {
+		const hostile = env('download_payment_receipt.fail');
+		hostile.error.message = '<img src=x onerror=alert(1)>';
+		const { page } = load(hostile);
+		page.downloadReceipt('NOSUCH');
+		const html = doc.getElementById('message-container').innerHTML;
+		expect(html).toContain('&lt;img');
+		expect(html).not.toContain('<img');
 	});
 
 	test('a success envelope still reports success (control)', () => {
