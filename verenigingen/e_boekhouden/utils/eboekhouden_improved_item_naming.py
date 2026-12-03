@@ -5,6 +5,8 @@ Improved item naming for E-boekhouden imports
 import frappe
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 def _ensure_item_group_exists(item_group_name):
     """
@@ -35,6 +37,10 @@ def _ensure_item_group_exists(item_group_name):
         item_group.insert(ignore_permissions=True)
         frappe.logger().info(f"Created missing Item Group: {item_group_name}")
         return item_group_name
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         frappe.logger().warning(
             f"Could not create Item Group '{item_group_name}': {str(e)}. Using 'Services' instead."
@@ -379,6 +385,10 @@ def get_or_create_item_improved(
                         mapping_debug_info,
                         allow_fallback=False,
                     )
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+                    # log it and carry on against a transaction the server has discarded or half-applied.
+                    raise
                 except Exception as e:
                     frappe.logger().debug(f"No account mapping found for {account_code}: {str(e)}")
                     mapped_account = None
@@ -412,6 +422,10 @@ def get_or_create_item_improved(
                     f"E-Boekhouden Item Creation: No account mapping found for account {account_code}, item '{item_code}' created without default accounts"
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to create Item Default for {item_code}: {str(e)}")
             # Don't fail the item creation if Item Default creation fails
@@ -421,6 +435,10 @@ def get_or_create_item_improved(
         )
         return item_code
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         frappe.log_error(
             title="E-Boekhouden Item Creation: Item Creation Failed",
@@ -574,6 +592,10 @@ def get_or_create_generic_item(company):
             frappe.logger().info(
                 f"E-Boekhouden Item Creation: Created generic fallback item '{generic_name}'"
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e:
             frappe.log_error(
                 title="E-Boekhouden Item Creation: Generic Item Creation Failed",

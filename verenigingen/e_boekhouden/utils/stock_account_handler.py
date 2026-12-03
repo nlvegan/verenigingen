@@ -180,6 +180,10 @@ class StockAccountHandler:
             self.debug_info.append(f"Created temporary asset account: {account.name}")
             return account.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e:
             self.debug_info.append(f"Failed to create temporary asset account: {str(e)}")
             # Retry without pinning account_type. "Asset" is not a valid
@@ -198,6 +202,10 @@ class StockAccountHandler:
                 self.debug_info.append(f"Created asset account (fallback): {account.name}")
                 return account.name
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+                # log it and carry on against a transaction the server has discarded or half-applied.
+                raise
             except Exception as e2:
                 self.debug_info.append(f"Failed to create fallback asset account: {str(e2)}")
                 frappe.log_error(

@@ -2,6 +2,8 @@
 import frappe
 from frappe.utils import add_days, flt, getdate, now
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 # Re-exports from canonical locations for backward compatibility
 # New code should import directly from the consolidated modules
 from .consolidated.date_utils import ensure_fiscal_year_exists  # noqa: F401
@@ -67,6 +69,10 @@ def get_or_create_payment_terms(days):
 
         return template.name
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         # If creation fails, return a default
         frappe.log_error(f"Failed to create payment terms for {days} days: {str(e)}")
@@ -625,6 +631,10 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
 
                 debug_info.append(f"Created ERPNext Account: {account_name} (type: {account_type})")
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+                # log it and carry on against a transaction the server has discarded or half-applied.
+                raise
             except Exception as e:
                 error_str = str(e)
                 debug_info.append(f"Error creating ERPNext Account: {error_str}")
@@ -726,6 +736,10 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
             debug_info.append(f"Created ledger mapping: {ledger_id} ({ledger_code}) -> {account_name}")
             return account_name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e:
             error_msg = f"Error creating ledger mapping: {str(e)}"
             debug_info.append(error_msg)
@@ -735,6 +749,10 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
             )
             return None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         debug_info.append(f"Unexpected error in auto_create_ledger_mapping: {str(e)}")
         return None
@@ -925,6 +943,10 @@ def map_grootboek_to_erpnext_account(
         debug_info.append(f"Auto-creation failed for ledger {grootboek_nummer}")
         return None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         debug_info.append(f"Ledger mapping lookup error: {str(e)}")
         return None

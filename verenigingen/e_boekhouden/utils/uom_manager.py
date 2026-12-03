@@ -6,6 +6,8 @@ Handles Dutch UOM conversions and creates missing UOMs automatically
 import frappe
 from frappe.utils import cstr
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 class UOMManager:
     """Manages Unit of Measure conversions and creation"""
@@ -180,6 +182,10 @@ class UOMManager:
                 # reads in the same transaction.
                 uom.insert(ignore_permissions=True)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+                # log it and carry on against a transaction the server has discarded or half-applied.
+                raise
             except Exception as e:
                 # UOM might already exist or other error
                 frappe.log_error(f"Could not create UOM {uom_name}: {str(e)}")
@@ -234,6 +240,10 @@ class UOMManager:
             uom.insert(ignore_permissions=True)
             return clean_name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e:
             frappe.log_error(f"Could not create custom UOM {uom_name}: {str(e)}")
             return None
