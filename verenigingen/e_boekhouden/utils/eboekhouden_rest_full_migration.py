@@ -163,6 +163,10 @@ def ensure_account_type_is_correct(account_name, expected_type, debug_info=None,
 
         return True
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         debug_info.append(f"ERROR: Failed to ensure account type for {account_name}: {str(e)}")
         frappe.logger().error(f"Failed to ensure account type for {account_name}: {str(e)}")
@@ -1720,6 +1724,9 @@ def _setup_invoice_common(doc, mutation_detail, company, debug_info):
             if payment_terms:
                 doc.payment_terms_template = payment_terms
             doc.due_date = add_days(doc.posting_date, payment_days)
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
+            raise
         except Exception as e:
             debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
             doc.due_date = add_days(doc.posting_date, payment_days)
@@ -2443,6 +2450,10 @@ Row Details:"""
         # Return the Error Log document directly so it has .doctype and .name attributes
         return error_log
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         debug_info.append(f"Failed to create log entry: {str(e)}")
         # Fallback to simple comment
@@ -2456,6 +2467,10 @@ Row Details:"""
 
             debug_info.append(f"Created fallback comment {comment.name} for mutation {mutation_id}")
             return comment
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e2:
             debug_info.append(f"Both log entry and comment creation failed: {str(e2)}")
             # Return None to indicate failure
