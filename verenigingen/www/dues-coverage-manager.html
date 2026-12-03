@@ -270,7 +270,7 @@ function loadCoverageData() {
             } else {
                 frappe.msgprint({
                     title: 'Error',
-                    message: r.message?.error_message || r.message?.message || 'Failed to load coverage data',
+                    message: getErrorMessage(r.message, 'Failed to load coverage data'),
                     indicator: 'red'
                 });
             }
