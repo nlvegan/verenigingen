@@ -112,18 +112,24 @@ def _resolve_draft(reference: str, expected_amount: Optional[float]) -> Optional
 
 
 def _finish_draft_and_ensure_bank_line(reversal_key: str, expected_amount: Optional[float]) -> Optional[str]:
-    """:func:`_resolve_draft`, then make sure a live entry has its bank line (#2608).
+    """:func:`_resolve_draft`, then rebuild the bank line if THIS call posted a stranded draft (#2608).
 
     The caller sees "booked" and never reaches a creator, so a reversal finished here
-    would otherwise keep a withdrawn (cancelled) or missing Bank Transaction. Checked on
-    every discovery, not only the one that posted the draft, so a failed attempt retries.
+    would otherwise keep a withdrawn (cancelled) Bank Transaction. Event-based on purpose:
+    only the draft -> posted transition made by this call acts. A live entry that was
+    already posted is never touched, because a missing or unlinked bank line there may be
+    staff's decision (unreconcile, cancel, a hand-booked line) or a #2754 half-posted
+    entry whose ledger completeness is unknown.
     """
-    existing = _resolve_draft(reversal_key, expected_amount)
-    if existing and frappe.db.get_value("Journal Entry", existing, "docstatus") == 1:
-        from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
-            ensure_reversal_bank_transaction,
-        )
+    from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
+        ensure_reversal_bank_transaction,
+        find_journal_entry_by_reference,
+    )
 
+    stranded = find_journal_entry_by_reference(reversal_key)
+    was_draft = bool(stranded) and frappe.db.get_value("Journal Entry", stranded, "docstatus") == 0
+    existing = _resolve_draft(reversal_key, expected_amount)
+    if was_draft and existing and frappe.db.get_value("Journal Entry", existing, "docstatus") == 1:
         ensure_reversal_bank_transaction(existing, reversal_key)
     return existing
 

@@ -212,35 +212,44 @@ def _bank_transaction_docstatuses_linked_to(journal_entry_name: str) -> list:
     )
 
 
+def _ledger_is_balanced(journal_entry_name: str) -> bool:
+    debit, credit, rows = frappe.db.sql(
+        """
+        SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0), COUNT(*)
+        FROM `tabGL Entry`
+        WHERE voucher_type = 'Journal Entry' AND voucher_no = %s AND is_cancelled = 0
+        """,
+        journal_entry_name,
+    )[0]
+    return bool(rows) and flt(debit, 2) == flt(credit, 2)
+
+
 def ensure_reversal_bank_transaction(journal_entry_name: str, reference_number: str) -> None:
-    """Give a LIVE reversal Journal Entry the reconciled bank line the normal path books (#2608).
+    """Give a reversal Journal Entry that discovery just POSTED the reconciled bank line (#2608).
 
     The creators write the withdrawal first and the entry second, and withdraw (cancel)
     the bank line when the entry's submit fails (#2626 frees its key). A stranded draft
     finished later, in ``find_booked_reversal``, is reported "booked" so no creator runs
     again: ledger and bank lines stayed out of step.
 
-    **State-based, so a failed attempt is retried by the next delivery.** Acts when no
-    Bank Transaction is linked to the entry. A linked live one means done; a linked
-    CANCELLED one means staff cancelled a reconciled line on purpose, so it is left
-    alone. The withdrawn line of a failed first delivery was never linked (the link is
-    written only after the entry posts), which is what tells the two apart. Both cases
-    show a cancelled row sharing the reference; only the link differs.
+    **Event-based: the caller invokes this only when its own call moved the draft to
+    docstatus 1.** It must never be called for an already-posted entry: a missing or
+    unlinked bank line there may be staff's decision, or a #2754 half-posted entry.
+    Before reconciling, the entry's ledger must be non-empty and balanced; otherwise no
+    bank line is built and staff get a ToDo. A failed rebuild is NOT retried: it raises
+    the same ToDo plus an Error Log row, so a person decides.
 
-    Idempotent: ``create_from_dict`` returns a live bank line for this reference
-    instead of writing a second, and an already-linked entry is not linked twice.
-    The counter-entry of a reversed chargeback (#638) books no bank line, so it is
-    skipped. A deadlock/lock timeout propagates (the delivery must fail so Mollie
-    redelivers, #3002); anything else is reported, not raised: the money is posted.
-    The reconcile helper swallows its own errors, so success is read back from the
-    database, not from the absence of an exception.
+    A deadlock/lock timeout propagates (the delivery must fail so Mollie redelivers,
+    #3002). The reconcile helper swallows its own errors, so success is read back from
+    the database. The counter-entry of a reversed chargeback (#638) books no bank line,
+    so it is skipped.
     """
     key = _REVERSAL_KEY.match(reference_number or "")
     if not key or key["id"].endswith("_reversed"):
         return
-    if _bank_transaction_docstatuses_linked_to(journal_entry_name):
-        return
     try:
+        if not _ledger_is_balanced(journal_entry_name):
+            raise ValueError("its ledger is empty or not balanced")
         from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
             UnifiedWebhookWrapperService,
         )
@@ -292,6 +301,11 @@ def ensure_reversal_bank_transaction(journal_entry_name: str, reference_number: 
             message=f"Journal Entry {journal_entry_name} ({reference_number}) was finished but its Bank "
             f"Transaction could not be rebuilt: {e}",
         )
+        from verenigingen.verenigingen_payments.mollie.utils.held_reversals import (
+            alert_reversal_bank_line_needs_staff,
+        )
+
+        alert_reversal_bank_line_needs_staff(reference_number, journal_entry_name, str(e))
 
 
 def reconcile_bank_transaction_with_journal_entry(

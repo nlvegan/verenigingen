@@ -45,14 +45,15 @@ def treasurer_users() -> list:
     )
 
 
-def _existing_alert(key: str):
+def _existing_alert(key: str, label: str = None):
     # LIKE only narrows to candidates; the boundary is confirmed in Python. A desk edit of the
     # Text Editor field wraps the description in HTML and may append text on the key's own line
     # (`Reference: key done</p>`, `key </p>`, `key &nbsp;</p>`), so no fixed suffix is a safe
     # anchor (#3248). A key must not be followed by an id character: holding re_12 must not
     # suppress re_1.
-    pattern = f"%{_LABEL}{escape_sql_like_wildcards(key)}%"
-    boundary = re.compile(re.escape(f"{_LABEL}{key}") + r"(?![A-Za-z0-9_])")
+    label = label or _LABEL
+    pattern = f"%{label}{escape_sql_like_wildcards(key)}%"
+    boundary = re.compile(re.escape(f"{label}{key}") + r"(?![A-Za-z0-9_])")
     for row in frappe.get_all(
         "ToDo", filters={"description": ["like", pattern]}, fields=["name", "description"]
     ):
@@ -111,3 +112,48 @@ def hold_unmatched_reversal(
         todo.insert(ignore_permissions=True)
         names.append(todo.name)
     return names[0]
+
+
+_BANK_LINE_LABEL = "Reversal key: "
+
+
+def alert_reversal_bank_line_needs_staff(key: str, journal_entry: str, reason: str) -> list:
+    """ToDo per Treasurer: a reversal Journal Entry was posted but its Bank Transaction is not (#2608).
+
+    Same recipients and dedupe as :func:`hold_unmatched_reversal`, keyed on its own label so a
+    held-reversal alert for the same key cannot suppress it. With no Treasurer the alert is
+    logged to the Error Log instead, so it never passes silently.
+    """
+    if _existing_alert(key, _BANK_LINE_LABEL):
+        return []
+    description = (
+        _(
+            "Mollie reversal {0}: Journal Entry {1} is posted, but its Bank Transaction was not rebuilt "
+            "and reconciled automatically ({2}). Check the ledger of {1}, then book or reconcile the bank "
+            "line by hand."
+        ).format(key, journal_entry, reason)
+        + f"\n{_BANK_LINE_LABEL}{key}"
+    )
+    recipients = treasurer_users()
+    if not recipients:
+        frappe.log_error(
+            title="Mollie reversal bank line has no Treasurer to alert",
+            message=f"{description}\nNo enabled user holds the {Roles.TREASURER} role.",
+        )
+        return []
+    names = []
+    for user in recipients:
+        todo = frappe.get_doc(
+            {
+                "doctype": "ToDo",
+                "description": description,
+                "priority": "High",
+                "status": "Open",
+                "allocated_to": user,
+                "reference_type": "Journal Entry",
+                "reference_name": journal_entry,
+            }
+        )
+        todo.insert(ignore_permissions=True)
+        names.append(todo.name)
+    return names
