@@ -7,13 +7,30 @@ during migration, including fuzzy matching and intelligent merging.
 
 import hashlib
 import json
+import random
+import string
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
 import frappe
+from frappe import _
 from frappe.utils import flt, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+
+# The doctypes this feature is designed for: the ones DuplicateDetector knows key fields for
+# (detect_migration_duplicates and merge_duplicate_group are a pair). merge_duplicate_group runs raw
+# UPDATEs and delete_doc(force=True), so it must not accept a caller-chosen arbitrary doctype (#3618).
+MERGEABLE_DOCTYPES = (
+    "Sales Invoice",
+    "Purchase Invoice",
+    "Payment Entry",
+    "Journal Entry",
+    "Customer",
+    "Supplier",
+    "Account",
+)
 
 
 class DuplicateDetector:
@@ -338,49 +355,65 @@ class DuplicateMerger:
         Returns:
             Merge result with details
         """
+        # Refuse before any DB access, with a message that does not echo the doctype, so an unknown
+        # and a known-but-not-mergeable doctype are indistinguishable (#3618).
+        if doctype not in MERGEABLE_DOCTYPES:
+            frappe.throw(_("This document type cannot be merged here."), frappe.PermissionError)
+
         result = {"success": False, "merged_count": 0, "errors": [], "merge_log": []}
 
+        # One savepoint around the whole group: the raw repoint UPDATEs, cancels and deletes of every
+        # duplicate commit together or not at all (#3618).
+        save_point = "".join(random.sample(string.ascii_lowercase, 10))
+        frappe.db.savepoint(save_point)
         try:
-            # Get primary document
-            primary_doc = frappe.get_doc(doctype, primary_record)
-
-            for duplicate_name in duplicate_records:
-                try:
-                    duplicate_doc = frappe.get_doc(doctype, duplicate_name)
-
-                    # Merge based on doctype
-                    if doctype in ["Customer", "Supplier"]:
-                        self._merge_party(primary_doc, duplicate_doc)
-                    elif doctype in ["Sales Invoice", "Purchase Invoice"]:
-                        self._merge_invoice(primary_doc, duplicate_doc)
-                    else:
-                        # Generic merge - update references
-                        self._update_references(doctype, duplicate_name, primary_record)
-
-                    # Cancel and delete duplicate
-                    if duplicate_doc.docstatus == 1:
-                        duplicate_doc.cancel()
-
-                    # Delete if allowed
-                    if not frappe.db.exists("GL Entry", {"voucher_no": duplicate_name}):
-                        frappe.delete_doc(doctype, duplicate_name, force=True)
-                        result["merge_log"].append(f"Deleted duplicate: {duplicate_name}")
-                    else:
-                        result["merge_log"].append(f"Cancelled duplicate: {duplicate_name} (has GL entries)")
-
-                    result["merged_count"] += 1
-
-                except Exception as e:
-                    result["errors"].append({"duplicate": duplicate_name, "error": str(e)})
-
-            # Save primary document with merged data
-            primary_doc.save()
+            self._merge_group(doctype, primary_record, duplicate_records, result)
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 destroys the savepoint and 1205 leaves the transaction half-applied: a rollback
+            # to it would itself fail. The caller must see the lock error.
+            raise
+        except Exception as e:
+            if not rollback_to_savepoint(save_point):
+                # a nested commit took the savepoint: nothing was rolled back, so do not report that it was
+                raise
+            result.update(success=False, merged_count=0, merge_log=[])
+            result["errors"].append({"error": str(e)})
+        else:
+            frappe.db.release_savepoint(save_point)
             result["success"] = True
 
-        except Exception as e:
-            result["errors"].append({"primary": primary_record, "error": str(e)})
-
         return result
+
+    def _merge_group(self, doctype, primary_record, duplicate_records, result):
+        primary_doc = frappe.get_doc(doctype, primary_record)
+
+        for duplicate_name in duplicate_records:
+            duplicate_doc = frappe.get_doc(doctype, duplicate_name)
+
+            # Merge based on doctype
+            if doctype in ["Customer", "Supplier"]:
+                self._merge_party(primary_doc, duplicate_doc)
+            elif doctype in ["Sales Invoice", "Purchase Invoice"]:
+                self._merge_invoice(primary_doc, duplicate_doc)
+            else:
+                # Generic merge - update references
+                self._update_references(doctype, duplicate_name, primary_record)
+
+            # Cancel and delete duplicate
+            if duplicate_doc.docstatus == 1:
+                duplicate_doc.cancel()
+
+            # Delete if allowed
+            if not frappe.db.exists("GL Entry", {"voucher_no": duplicate_name}):
+                frappe.delete_doc(doctype, duplicate_name, force=True)
+                result["merge_log"].append(f"Deleted duplicate: {duplicate_name}")
+            else:
+                result["merge_log"].append(f"Cancelled duplicate: {duplicate_name} (has GL entries)")
+
+            result["merged_count"] += 1
+
+        # Save primary document with merged data
+        primary_doc.save()
 
     def _merge_party(self, primary, duplicate):
         """Merge customer/supplier records"""
