@@ -198,7 +198,7 @@ def get_member_activity(member_name):
         # Get member's chapters
         member_chapters = frappe.get_all(
             "Chapter Member",
-            filters={"member": member_name, "enabled": 1, "status": "Active"},
+            filters={"member": member_name, "enabled": 1, "status": ["!=", "Pending"]},
             fields=["parent"],
             limit=2,
         )

@@ -185,7 +185,7 @@ def sync_email_groups_manually():
                     INNER JOIN `tabMember` m ON cm.member = m.name
                     WHERE cm.parent = %s
                         AND cm.enabled = 1
-                        AND cm.status = 'Active'
+                        AND cm.status != 'Pending'
                         AND m.status = 'Active'
                         AND m.email IS NOT NULL
                         AND m.email != ''
@@ -376,8 +376,8 @@ def sync_member_on_change(doc, method=None):
                 remove_from_email_group(member.email, active_group)
 
         # Sync chapter memberships
-        # Every enabled row is visited so a Pending or suspended one is REMOVED from the chapter
-        # group; only an enabled Active row may add (#2528).
+        # Every enabled row is visited so a Pending one is REMOVED from the chapter group; a
+        # suspended (Inactive) row still counts until terminated (#1536).
         chapter_memberships = frappe.get_all(
             "Chapter Member", filters={"member": member.name, "enabled": 1}, fields=["parent", "status"]
         )
@@ -391,7 +391,7 @@ def sync_member_on_change(doc, method=None):
 
                 if (
                     member.status == "Active"
-                    and membership.status == "Active"
+                    and membership.status != "Pending"
                     and member.get("accepts_optional_communications")
                 ):
                     add_to_email_group(member.email, chapter_group)

@@ -611,9 +611,10 @@ def get_member_chapters(member_name: str, active_only: bool = True) -> List[str]
         # Build filters
         filters = {"member": member_name}
         if active_only:
-            # enabled AND Active (#2528): remove_member(permanent=False) leaves enabled=0/status='Active'
+            # enabled and not Pending (#1536: a suspended, Inactive row still counts). Status-only
+            # counted the enabled=0/Active row remove_member(permanent=False) leaves.
             filters["enabled"] = 1
-            filters["status"] = "Active"
+            filters["status"] = ["!=", "Pending"]
 
         # Get chapter names (stored in parent field)
         chapter_names = frappe.db.get_all(

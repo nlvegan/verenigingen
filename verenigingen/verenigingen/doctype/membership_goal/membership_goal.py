@@ -272,7 +272,7 @@ class MembershipGoal(Document):
             query = """
                 SELECT COUNT(DISTINCT cm.parent) as chapter_count
                 FROM `tabMember` m
-                JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1 AND cm.status = 'Active'
+                JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1 AND cm.status != 'Pending'
                 WHERE m.member_since BETWEEN %s AND %s
             """
             result = frappe.db.sql(query, (self.start_date, self.end_date), as_dict=True)
