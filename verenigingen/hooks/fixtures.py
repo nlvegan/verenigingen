@@ -242,49 +242,13 @@ fixtures = [
     # =========================================================================
     # WORKSPACES AND DASHBOARDS
     # =========================================================================
-    # NOTE: Desktop Icons and Workspace Sidebars are NOT included here.
+    # Workspaces, Dashboards and Dashboard Charts are NOT fixtures (#3601). Each is a standard doc-file
+    # (<module>/workspace, <module>/dashboard_chart, <module>/<module>_dashboard) and the doc-file is the only
+    # source: a fixture copy was force-imported by every migrate over the doc-file's rows, with is_standard=0.
+    # Desktop Icons and Workspace Sidebars are NOT included here either.
     # Frappe 16 syncs these from app-level folders during migration:
     # - verenigingen/desktop_icon/*.json (auto-synced by frappe.model.sync)
     # - verenigingen/workspace_sidebar/*.json (auto-synced by frappe.model.sync)
-    {
-        "doctype": "Workspace",
-        "filters": [["name", "in", ["E-Boekhouden", "Verenigingen", "Verenigingen Payments"]]],
-    },
-    {
-        "doctype": "Dashboard Chart",
-        "filters": [
-            [
-                "name",
-                "in",
-                [
-                    "Member Count by Chapter",
-                    "Member Count Trends",
-                    "Member Applications & Exits",
-                    "Member Age Distribution",
-                    "Member Pronoun Distribution",
-                    "Members with Outstanding Invoices",
-                    "SEPA Payment Status",
-                    "Monthly Dues Revenue",
-                    "Outstanding Dues Invoices by Month",
-                    "Dues Revenue by Payment Status",
-                    "Dues Revenue by Quarter",
-                ],
-            ]
-        ],
-    },
-    {
-        "doctype": "Dashboard",
-        "filters": [
-            [
-                "name",
-                "in",
-                [
-                    "Member Analytics",
-                    "Member payment development",
-                ],
-            ]
-        ],
-    },
     {
         "doctype": "Custom HTML Block",
         "filters": [["name", "=", "Page Links"]],

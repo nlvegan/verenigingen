@@ -88,9 +88,9 @@ class EnhancedWorkspaceValidator:
         workspaces = {}
 
         # Load from main fixtures file
-        if not os.path.exists(self.fixtures_path):
-            self.errors.append("Fixtures file not found: " + self.fixtures_path)
-        else:
+        # The workspaces are standard doc-files, discovered below; fixtures/workspace.json was removed
+        # in #3601, so its absence is the expected state and is read only if an app ships one again.
+        if os.path.exists(self.fixtures_path):
             try:
                 with open(self.fixtures_path, "r") as f:
                     workspace_list = json.load(f)
