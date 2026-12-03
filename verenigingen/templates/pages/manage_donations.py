@@ -349,11 +349,9 @@ def cancel_recurring_donation():
         # decide it BEFORE any response could reveal whether donation_id
         # exists at all (#1314): an unauthorized caller then gets the
         # identical refusal whether donation_id is unknown or belongs to
-        # someone else. Guard against empty values on BOTH sides: a member
-        # with a blank email must never match an anonymous / email-less
-        # donation ("" == "").
-        donor_email = frappe.db.get_value("Donation", donation_id, "donor_email")
-        if not donor_email or not member.email or donor_email != member.email:
+        # someone else. The owner is the donor's LIVE email, not the Donation
+        # snapshot (#3258, the #2183 rule); see _member_owns_donation.
+        if not _member_owns_donation(member, donation_id):
             frappe.throw(_("You can only cancel your own donations"))
 
         # Get and validate the donation -- only reached once ownership (and
@@ -472,11 +470,9 @@ def update_recurring_donation():
         # decide it BEFORE any response could reveal whether donation_id
         # exists at all (#1314): an unauthorized caller then gets the
         # identical refusal whether donation_id is unknown or belongs to
-        # someone else. Guard against empty values on BOTH sides: a member
-        # with a blank email must never match an anonymous / email-less
-        # donation ("" == "").
-        donor_email = frappe.db.get_value("Donation", donation_id, "donor_email")
-        if not donor_email or not member.email or donor_email != member.email:
+        # someone else. The owner is the donor's LIVE email, not the Donation
+        # snapshot (#3258, the #2183 rule); see _member_owns_donation.
+        if not _member_owns_donation(member, donation_id):
             frappe.throw(_("You can only update your own donations"))
 
         # Get and validate the donation -- only reached once ownership (and
@@ -604,3 +600,18 @@ def get_donation_stats():
     except Exception as e:
         frappe.log_error(f"Error getting donation stats: {str(e)}", "Manage Donations")
         return {"error": str(e)}
+
+
+def _member_owns_donation(member, donation_id) -> bool:
+    """True when the member's email is the donor's LIVE ``Donor.donor_email`` (#3258, #2183).
+
+    The same owner rule the guest paths use, so a donor who changed address after donating keeps
+    control and a member who inherits the abandoned address gains none. It reads the Donor for an
+    unknown donation id too, so unknown and not-owned cost the same queries (#1314). A blank email
+    on either side never matches: "" == "" would hand an email-less donation to an email-less member.
+    """
+    from verenigingen.verenigingen_payments.utils.reference_ownership import _donation_owner_email
+
+    owner_email = _donation_owner_email(donation_id) if isinstance(donation_id, str) else ""
+    member_email = (member.email or "").strip().lower()
+    return bool(owner_email and member_email and owner_email == member_email)
