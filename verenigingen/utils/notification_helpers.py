@@ -662,6 +662,16 @@ def resolve_admin_recipients(
             return None
         return key_tier()
 
+    def own_row_disabled():
+        # Maintainer ruling on #3717: a disabled row means NOBODY for this audience, not a fall-through
+        # to the admin emails or default roles. An enabled row with no recipients still falls through.
+        config = (
+            config_service.get_notification_config(notification_key)
+            if config_service and notification_key
+            else None
+        )
+        return bool(config) and not config.get("enabled")
+
     def configured_admin_tier():
         config = config_service._get_config() if config_service else None
         emails = getattr(config, "admin_notification_emails", None) if config else None
@@ -677,6 +687,8 @@ def resolve_admin_recipients(
         )
 
     if key_first:
+        if own_row_disabled():
+            return []
         tiers = (own_key_tier, configured_admin_tier, extra_tier, legacy_tier)
     else:
         # The service's fallback for an unknown key is the category fallback under another name, so
