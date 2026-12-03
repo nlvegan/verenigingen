@@ -132,13 +132,35 @@ class TestChapterDeleteWithdrawsBoardAccess2147(VereningingenTestCase):
         self.assertFalse(frappe.db.exists("Chapter", self.chapter.name))
         self._assert_withdrawn_2147(person.user)
 
-    def test_a_chapter_whose_seat_holder_volunteer_was_deleted_first_still_deletes(self):
-        """The order test_chapter.test_board_manager_functionality uses: the Volunteer goes first,
-        then the Chapter. The withdrawal must not crash the delete on the missing Volunteer."""
+    def test_a_seated_volunteer_cannot_be_deleted_first_but_the_chapter_still_deletes(self):
+        """Maintainer ruling 2 of 2026-12-01 (#3480) refuses deleting a seated Volunteer, force
+        included, so "the Volunteer goes first, then the Chapter" is no longer a reachable order.
+        What #2147 protects survives: the refused delete leaves the seat intact, and deleting the
+        Chapter afterwards still withdraws the holder's board role and profile."""
         person = self._person_2147("Gone")
         self._seat_2147(person)
 
-        frappe.delete_doc("Volunteer", person.volunteer, force=1)
+        with self.assertRaises(frappe.LinkExistsError):
+            frappe.delete_doc("Volunteer", person.volunteer, force=1)
+
+        self.assertTrue(frappe.db.exists("Volunteer", person.volunteer), "control: refused, not deleted")
+        self._assert_seated_2147(person.user)  # control: the refusal did not end the seat
+        self._delete_chapter_2147()
+
+        self.assertFalse(frappe.db.exists("Chapter", self.chapter.name))
+        self._assert_withdrawn_2147(person.user)
+
+    def test_a_chapter_with_a_dangling_seat_row_still_deletes(self):
+        """Probe shortcut: a legacy row whose Volunteer is already gone (raw delete, since the
+        Volunteer delete is now refused). The withdrawal must not crash the Chapter delete."""
+        person = self._person_2147("Dangling")
+        self._seat_2147(person)
+        frappe.db.delete("Volunteer", {"name": person.volunteer})
+        self.assertTrue(
+            frappe.db.exists("Chapter Board Member", {"parent": self.chapter.name, "volunteer": person.volunteer}),
+            "control: the seat row dangles",
+        )
+
         self._delete_chapter_2147()
 
         self.assertFalse(frappe.db.exists("Chapter", self.chapter.name))

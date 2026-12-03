@@ -652,7 +652,7 @@ def _record_board_position_failure(failures, title, message, user_message):
     _record_termination_failure(failures, title, message, user_message)
 
 
-def end_board_positions_safe(member_name, end_date, reason, failures=None):
+def end_board_positions_safe(member_name, end_date, reason, failures=None, ignore_permissions=False):
     """
     End board positions safely by updating through parent Chapter document
     Child table records must be saved through their parent, not directly
@@ -667,6 +667,10 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None):
     NOT be ended appends one operator-readable line to it (and an Error Log row is
     written), so the caller can record the shortfall instead of reading a bare count.
     A non-resumable DB error still propagates and never reaches `failures`.
+
+    `ignore_permissions` (#2471): save the Chapter with permissions ignored. A delete-triggered
+    seat-end must not depend on the deleting user's Chapter write right (a System Manager can
+    delete a Member but may not write Chapter). Termination keeps the default (False).
     """
     try:
         # Get volunteer records for this member
@@ -734,6 +738,12 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None):
             savepoint_name = "end_board_positions_chapter"
             frappe.db.savepoint(savepoint_name)
             try:
+                if ignore_permissions:
+                    # Security: only the #2471 delete/disable triggers pass this; termination keeps False
+                    chapter_doc.flags.ignore_permissions = True
+                    # Ended rows stay, and the delete is forced, so an earlier leaver's row can point
+                    # at a Volunteer/Role that is gone. Ending THIS seat must not be refused over it.
+                    chapter_doc.flags.ignore_links = True
                 chapter_doc.save()
                 frappe.db.release_savepoint(savepoint_name)
                 frappe.logger().info(f"Saved Chapter {chapter_name} with ended board positions")

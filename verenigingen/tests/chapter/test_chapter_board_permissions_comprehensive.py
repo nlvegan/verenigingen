@@ -607,8 +607,10 @@ class TestChapterBoardPermissionsComprehensive(VereningingenTestCase):
             chapter_role_name=orphan_role.name,
         )
 
-        # Delete the volunteer (simulating data corruption)
-        frappe.delete_doc("Volunteer", temp_volunteer.name, force=True)
+        # Delete the volunteer (simulating data corruption). Raw delete: since #3250/#3480 a
+        # Volunteer with a board row cannot be deleted through delete_doc, forced or not, so
+        # the orphan this test needs can only be built underneath the guard.
+        frappe.db.delete("Volunteer", {"name": temp_volunteer.name})
 
         # Test that permission queries handle orphaned records gracefully
         try:
