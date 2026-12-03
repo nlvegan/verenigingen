@@ -336,7 +336,7 @@ class PaymentReconciliationManager:
         from money already booked elsewhere and never linked to this line (the #2083
         mirror), so the pool must not guess. Like #2520 the whole line is held rather than
         just the 0.9 description match, and it stays Pending (retryable). A fully unpaid
-        invoice still auto-books. Compared at the field's own precision, and against
+        invoice still auto-books. Mollie payment lines are exempt (see `_is_flagged_mollie_line`). Compared at the field's own precision, and against
         grand_total (not paid_amount, which a credit note or write-off would not move).
         """
         match = re.search(self.DESCRIPTION_INVOICE_PATTERN, (transaction.get("description") or "").upper())
@@ -351,6 +351,8 @@ class PaymentReconciliationManager:
         )
         if not row:
             return False
+        if self._is_flagged_mollie_line(transaction):
+            return False
         precision = frappe.get_precision("Sales Invoice", "outstanding_amount") or 2
         outstanding = flt(row.outstanding_amount, precision)
         # A fully paid invoice (outstanding 0) is left to the existing `deposit > outstanding`
@@ -359,6 +361,23 @@ class PaymentReconciliationManager:
             return False
         self._comment_partly_paid_invoice(transaction, invoice, row)
         return True
+
+    def _is_flagged_mollie_line(self, transaction):
+        """The ruling (#2086) covers NON-Mollie deposits only. A Mollie payment draft is
+        exempt because its distinct payment id gives a distinct idempotency key, so a second
+        instalment books and a mirror is refused by the key. Uses `_is_mollie_payment_line`
+        (writer's system-issued flag AND Mollie id shape), never a bare `tr_` prefix: a payer
+        can type one (#1349)."""
+        name = transaction.get("name")
+        if not name:
+            return False
+        row = frappe.db.get_value(
+            "Bank Transaction",
+            name,
+            ["reference_number", bank_transaction_reference_key.SYSTEM_ISSUED_FIELDNAME],
+            as_dict=True,
+        )
+        return bool(row) and self._is_mollie_payment_line(row)
 
     def _comment_partly_paid_invoice(self, transaction, invoice, row):
         """Comment once per distinct content: the daily pool revisits every Pending line."""
