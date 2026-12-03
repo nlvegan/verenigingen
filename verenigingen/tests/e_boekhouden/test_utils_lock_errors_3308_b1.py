@@ -414,6 +414,18 @@ class TestRestFullMigrationLockErrors3308(_LockErrorCase3308):
         )
         self.assertFalse(result)
 
+    def test_setup_invoice_common_payment_terms_lock_error_reaches_caller(self):
+        """The only caller of get_or_create_payment_terms swallowed whatever it raised."""
+        self.expectErrorLog()
+
+        def call(n):
+            mutation = {"id": n, "date": frappe.utils.today(), "Betalingstermijn": 1000 + n % 9000}
+            return lambda: rest_mig._setup_invoice_common(
+                frappe.new_doc("Sales Invoice"), mutation, self.company, []
+            )
+
+        self._reaches_caller_3308("`tabPayment Terms Template`", ("INSERT",), call)
+
     def _zero_amount_mutation_3308(self, n):
         return {"id": n, "type": 1, "date": frappe.utils.today(), "description": "probe 3308", "rows": []}
 
@@ -461,6 +473,7 @@ FIXED_IN_3308_B1 = {
     ("uom_manager.py", "UOMManager._create_custom_uom"): 1,
     ("eboekhouden_rest_full_migration.py", "ensure_account_type_is_correct"): 1,
     ("eboekhouden_rest_full_migration.py", "_create_import_log_entry"): 2,
+    ("eboekhouden_rest_full_migration.py", "_setup_invoice_common"): 1,
 }
 UTILS_DIR_3308 = pathlib.Path(__file__).resolve().parents[2] / "e_boekhouden" / "utils"
 

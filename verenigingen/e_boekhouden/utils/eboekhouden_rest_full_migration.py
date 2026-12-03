@@ -1724,6 +1724,9 @@ def _setup_invoice_common(doc, mutation_detail, company, debug_info):
             if payment_terms:
                 doc.payment_terms_template = payment_terms
             doc.due_date = add_days(doc.posting_date, payment_days)
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
+            raise
         except Exception as e:
             debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
             doc.due_date = add_days(doc.posting_date, payment_days)
