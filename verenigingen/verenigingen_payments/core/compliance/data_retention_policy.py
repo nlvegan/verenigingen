@@ -72,13 +72,13 @@ class DataRetentionPolicy:
     - Legal hold support
     - Compliance reporting
 
-    NOTE (orphan scaffolding): as of 2026-07, this class has NO callers — it is
-    not registered in any ``scheduler_events`` hook, exposed by any whitelisted
-    API, nor instantiated by production code. It is compliance scaffolding kept
-    correct-by-construction. Before relying on it, wire it into a scheduler job
-    and finalize the PROVISIONAL retention periods/actions (notably the SEPA
-    Mandate ones added below). Tracked in
-    ``docs/testing/test-remediation/backlog-missing-coverage.md``.
+    NOTE: ``run_scheduled_retention_policies`` is registered weekly in
+    hooks/scheduler.py (gated by Data Retention Settings; dry-run by default).
+    Only LIVE_CAPABLE_CATEGORIES can run live. The ARCHIVE action has no
+    storage behind it yet, so it refuses (RuntimeError) rather than report
+    records as archived (#2893). Finalize the PROVISIONAL retention
+    periods/actions (notably the SEPA Mandate ones) before enabling more
+    categories.
     """
 
     # Default retention periods in days
@@ -438,23 +438,21 @@ class DataRetentionPolicy:
             self._anonymize_personal_data(record)
 
     def _archive_record(self, doctype: str, record: Dict[str, Any]):
-        """Archive record to long-term storage"""
+        """Archive record to long-term storage.
 
-        # Create archive entry (would be stored in custom DocType)
-        archive_data = {  # noqa: F841
-            "doctype": doctype,
-            "record_id": record.get("name"),
-            "archived_date": now_datetime(),
-            # default=str so datetime/Decimal values from a `SELECT *` row don't
-            # raise "Object of type datetime is not JSON serializable" (the archive
-            # path is only reached on a LIVE run, so dry-run never surfaced it).
-            "data": json.dumps(record, default=str),
-            "checksum": self._calculate_checksum(record),
-        }
-
-        # Store in archive table (would be custom DocType)
-        # For now, just log the archival
-        frappe.logger("retention").info(f"Archived {doctype} {record.get('name')}")
+        There is no archive storage (no Archive DocType) yet, so nothing can be
+        archived. Fail closed: raise instead of logging "Archived", so no caller
+        marks a record as archived (or treats it as safe to purge) when its
+        content was stored nowhere. apply_retention_policies records the raise
+        in results["errors"] for the category.
+        """
+        name = record.get("name") or record.get("original_id")
+        message = (
+            f"Cannot archive {doctype} {name}: no archive storage is implemented. "
+            "Record left untouched and not marked archived."
+        )
+        frappe.log_error(title="Data retention archive refused", message=message)
+        raise RuntimeError(message)
 
     def _archive_audit_log(self, log: Dict[str, Any]):
         """Archive audit log entry"""
@@ -469,7 +467,8 @@ class DataRetentionPolicy:
             "integrity_hash": log.get("integrity_hash"),
         }
 
-        # Store in archive
+        # Raises while no archive storage exists, so `archived` is never set
+        # for a row whose content was not actually stored.
         self._archive_record("Mollie Audit Log", archive_entry)
 
         # Do not delete audit logs - mark as archived instead
