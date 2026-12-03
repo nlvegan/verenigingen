@@ -33905,7 +33905,7 @@
   "enabled": 1,
   "security_level": "high",
   "business_context": "Mollie debug page lookup of a single payment by id (#1058). Each call is a live Mollie API request, so the limit sits just above get_balance_info's 50/h, the debug page's other read-only Mollie view. The page itself checks has_mollie_debug_access; required_roles here is informational.",
-  "required_roles": "System Manager\nVerenigingen Administrator\nVerenigingen Staff",
+  "required_roles": "System Manager\nVerenigingen Administrator\nVerenigingen Staff\nTreasurer",
   "rate_limit_calls": 60,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",

@@ -10,7 +10,7 @@ import frappe
 
 from verenigingen.patches.v2_2.add_debug_payment_export_financial_data_rules_1058 import execute
 from verenigingen.setup.patch_fragments import install as install_patch_fragments
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
 from verenigingen.utils.security.rate_limit_engine import RateLimitEngine
 
 # endpoint path -> (security_level, calls, period)
@@ -59,12 +59,21 @@ class TestDebugPaymentExportRules1058(EnhancedTestCase):
             frappe.db.delete("Critical Operation Rule", {"name": frappe.get_attr(path).__name__})
         for path in ENDPOINTS_1058:
             self.assertEqual(self._resolved(path).security_level, "low", "control: row gone -> fallback")
-        execute()
-        execute()
+        # These are the real, shared rows: rebuild them inside suspend_insert_capture so the drain does not
+        # delete the recreated rows at teardown and take them from every later class in the shard.
+        with suspend_insert_capture():
+            execute()
+            execute()
         for path, (level, calls, _period) in ENDPOINTS_1058.items():
             name = frappe.get_attr(path).__name__
             self.assertEqual(frappe.db.count("Critical Operation Rule", {"operation_name": name}), 1)
             self.assertEqual(self._resolved(path).rate_limit_calls, calls)
+
+    def test_zz_the_shared_rows_survive_this_module(self):
+        # Control: a teardown drain that claimed the rebuilt rows would leave a later class without them.
+        for path in ENDPOINTS_1058:
+            name = frappe.get_attr(path).__name__
+            self.assertTrue(frappe.db.exists("Critical Operation Rule", {"operation_name": name}))
 
     def test_the_patch_is_registered_as_a_fragment(self):
         install_patch_fragments()
