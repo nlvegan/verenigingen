@@ -36,6 +36,7 @@ def get_termination_trends(period="12_months"):
             status,
             request_date,
             execution_date,
+            termination_date,
             requested_by,
             sepa_mandates_cancelled,
             positions_ended
@@ -138,6 +139,27 @@ def analyze_type_trends(terminations):
     return type_trends
 
 
+def get_chapters_at_termination(termination):
+    """Chapters the terminated member belonged to on the day the termination ran.
+
+    That day is the execution date: the chapter hook closes the member's history entry on the day it
+    disables the row (not on the request's termination_date). A request not yet executed falls back to
+    its termination_date, else today, and is judged by the entries still open then.
+
+    When the hook missed, the termination backup closes the entry with the request's termination_date,
+    which can precede the execution day (even the entry's own start_date), so an entry closed as Quit ON
+    the termination_date also counts. An entry that ended on any other earlier day is a member who had
+    already left, and is not attributed.
+    """
+    from verenigingen.utils.chapter_membership_history_manager import ChapterMembershipHistoryManager
+
+    execution_date = termination.get("execution_date")
+    ran_on = (execution_date and getdate(execution_date)) or termination.get("termination_date") or today()
+    return ChapterMembershipHistoryManager.get_chapters_at_date(
+        termination.member, ran_on, closed_on=termination.get("termination_date")
+    )
+
+
 def analyze_chapter_patterns(terminations):
     """Analyze patterns by chapter and initiator"""
 
@@ -149,24 +171,17 @@ def analyze_chapter_patterns(terminations):
     disciplinary_types = ["Policy Violation", "Disciplinary Action", "Expulsion"]
 
     for termination in terminations:
-        # Get member's primary chapter through Chapter Member relationship
         try:
-            # Get the member's current active chapter membership
-            member_chapter = frappe.db.get_value(
-                "Chapter Member", {"member": termination.member, "enabled": 1}, "parent"
-            )
-            if member_chapter:
-                chapter_key = member_chapter
-            else:
-                chapter_key = "No Chapter"
+            # #2768 ruling 2026-12-03: a termination counts under every chapter the member belonged
+            # to when it ran, not the (by then disabled) Chapter Member row.
+            for chapter_key in get_chapters_at_termination(termination) or ["No Chapter"]:
+                chapter_analysis[chapter_key]["total"] += 1
+                chapter_analysis[chapter_key]["by_requester"][termination.requested_by] += 1
 
-            chapter_analysis[chapter_key]["total"] += 1
-            chapter_analysis[chapter_key]["by_requester"][termination.requested_by] += 1
-
-            if termination.termination_type in disciplinary_types:
-                chapter_analysis[chapter_key]["disciplinary"] += 1
-            elif termination.termination_type == "Voluntary":
-                chapter_analysis[chapter_key]["voluntary"] += 1
+                if termination.termination_type in disciplinary_types:
+                    chapter_analysis[chapter_key]["disciplinary"] += 1
+                elif termination.termination_type == "Voluntary":
+                    chapter_analysis[chapter_key]["voluntary"] += 1
 
         except Exception:
             # Handle cases where member might not exist

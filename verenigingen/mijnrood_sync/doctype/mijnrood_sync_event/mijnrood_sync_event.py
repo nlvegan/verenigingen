@@ -170,10 +170,12 @@ def _get_member_comparison_data(event_name: str) -> dict:
         except frappe.DoesNotExistError:
             pass
 
-    # Division: look up the member's current active chapter via Chapter Member child table
+    # Division: look up the member's current chapter via Chapter Member child table. A current membership
+    # is enabled and not Pending (#1536): a suspended member (Inactive row) keeps their division, a removed
+    # (enabled=0, status left Active) row and a Pending applicant are not it.
     active_chapter = frappe.db.get_value(
         "Chapter Member",
-        {"member": event.linked_member, "status": "Active"},
+        {"member": event.linked_member, "enabled": 1, "status": ["!=", "Pending"]},
         "parent",
     )
     if active_chapter:
