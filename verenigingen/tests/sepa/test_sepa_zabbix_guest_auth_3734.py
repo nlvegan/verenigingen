@@ -53,8 +53,8 @@ class TestSepaZabbixGuestAuth3734(EnhancedTestCase):
         super().setUp()
         self.addCleanup(frappe.set_user, "Administrator")
 
-    def _dispatch_3734(self, cmd, token=None):
-        """Dispatch ``cmd`` as Guest; returns every channel the caller can see."""
+    def _dispatch_3734(self, cmd, token=None, user="Guest"):
+        """Dispatch ``cmd`` as ``user`` (default Guest); returns every channel the caller can see."""
         headers = {"X-Zabbix-Token": token} if token else {}
         env = EnvironBuilder(
             path=f"/api/method/{cmd}",
@@ -63,7 +63,7 @@ class TestSepaZabbixGuestAuth3734(EnhancedTestCase):
             environ_overrides={"REMOTE_ADDR": f"10.34.{next(_ip) % 250}.{(next(_ip) % 250) + 1}"},
         ).get_environ()
         original_user = frappe.session.user
-        frappe.set_user("Guest")
+        frappe.set_user(user)
         frappe.local.request = Request(env)
         frappe.local.form_dict = frappe._dict()
         frappe.local.response = frappe._dict()
@@ -120,3 +120,35 @@ class TestSepaZabbixGuestAuth3734(EnhancedTestCase):
         self.assertEqual(enhanced["result"]["status"], "success")
         self.assertTrue(enhanced["result"].get("enhanced"))
         self.assertIn("sepa.batch.count.total", enhanced["result"]["metrics"])
+
+    # ---- #3743: a logged-in session needs a staff role, not just a login ----------
+
+    def _user_3734(self, email, roles):
+        user = self.create_test_user(email, roles=roles)
+        return user.name if hasattr(user, "name") else email
+
+    def test_member_session_is_refused_identically_to_guest(self):
+        member = self._user_3734("zabbix-member-3734@example.com", ["Verenigingen Member"])
+        self.assertNotIn("System Manager", frappe.get_roles(member))
+        for cmd in (SIBLING_CMD,) + SEPA_CMDS:
+            with self.subTest(cmd=cmd):
+                guest = self._dispatch_3734(cmd)
+                as_member = self._dispatch_3734(cmd, user=member)
+                self.assertEqual(guest["exc_type"], "PermissionError")
+                self.assertEqual(as_member, guest)
+
+    def test_member_session_with_an_unrelated_role_is_refused(self):
+        """Plausible wrong fix: 'has any role' instead of 'has a staff role'."""
+        other = self._user_3734("zabbix-other-3734@example.com", ["Verenigingen Member", "Website Manager"])
+        for cmd in SEPA_CMDS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._dispatch_3734(cmd, user=other)["exc_type"], "PermissionError")
+
+    def test_staff_session_still_gets_metrics(self):
+        """Control. Probe shortcut: the staff role is assigned directly, not via a staff Team."""
+        staff = self._user_3734("zabbix-staff-3734@example.com", ["Verenigingen Staff"])
+        for cmd in SEPA_CMDS:
+            with self.subTest(cmd=cmd):
+                self.expectErrorLog("SQL functions are not allowed as strings")
+                seen = self._dispatch_3734(cmd, user=staff)
+                self.assertIsNone(seen["exc_type"], seen)

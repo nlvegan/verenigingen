@@ -1122,8 +1122,7 @@ def get_sepa_zabbix_metrics() -> Dict[str, Any]:
     Returns:
         Zabbix-formatted metrics
     """
-    # #3734: same token / IP / session gate as the sibling endpoints, raised BEFORE the
-    # swallowing try/except so a refused caller gets a 403, not a 200 error envelope.
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
     _require_zabbix_auth()
     try:
         return _zabbix_integration.get_zabbix_metrics()
@@ -1147,8 +1146,7 @@ def get_sepa_zabbix_discovery() -> Dict[str, Any]:
     Returns:
         Discovery data
     """
-    # #3734: same token / IP / session gate as the sibling endpoints, raised BEFORE the
-    # swallowing try/except so a refused caller gets a 403, not a 200 error envelope.
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
     _require_zabbix_auth()
     try:
         return _zabbix_integration.get_zabbix_discovery_data()
@@ -1209,8 +1207,7 @@ def get_enhanced_metrics_for_zabbix() -> Dict[str, Any]:
     Returns:
         Combined metrics from original and SEPA-enhanced monitoring
     """
-    # #3734: same token / IP / session gate as the sibling endpoints, raised BEFORE the
-    # swallowing try/except so a refused caller gets a 403, not a 200 error envelope.
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
     _require_zabbix_auth()
     try:
         # Get SEPA-specific metrics
