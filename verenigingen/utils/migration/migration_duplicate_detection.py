@@ -19,17 +19,14 @@ from frappe.utils import flt, getdate
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
-# The doctypes this feature is designed for: the ones DuplicateDetector knows key fields for
-# (detect_migration_duplicates and merge_duplicate_group are a pair). merge_duplicate_group runs raw
+# The doctypes this feature is designed for (maintainer ruling 2026-12-03, #3618). Payment Entry,
+# Journal Entry and Account are refused although DuplicateDetector can detect them. merge_duplicate_group runs raw
 # UPDATEs and delete_doc(force=True), so it must not accept a caller-chosen arbitrary doctype (#3618).
 MERGEABLE_DOCTYPES = (
     "Sales Invoice",
     "Purchase Invoice",
-    "Payment Entry",
-    "Journal Entry",
     "Customer",
     "Supplier",
-    "Account",
 )
 
 
@@ -377,7 +374,9 @@ class DuplicateMerger:
                 # a nested commit took the savepoint: nothing was rolled back, so do not report that it was
                 raise
             result.update(success=False, merged_count=0, merge_log=[])
-            result["errors"].append({"error": str(e)})
+            # Detail stays server-side; the caller gets a generic message (no raw str(e)).
+            frappe.log_error(title="Duplicate merge failed", message=frappe.get_traceback())
+            result["errors"].append({"error": _("The merge failed and was rolled back.")})
         else:
             frappe.db.release_savepoint(save_point)
             result["success"] = True

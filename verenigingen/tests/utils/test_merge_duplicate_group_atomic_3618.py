@@ -133,6 +133,37 @@ class TestMergeDuplicateGroupAtomic3618(VereningingenTestCase):
         for name in item:
             self.assertTrue(frappe.db.exists("Item", name), "a refused merge must not touch the rows")
 
+    def test_ledger_doctypes_are_refused_identically_to_an_unknown_doctype(self):
+        """Maintainer ruling 2026-12-03: Payment Entry, Journal Entry and Account are not mergeable.
+        Real rows of each exist where the site has them, so the refusal cannot hinge on existence."""
+        user = self._merge3618_treasurer()
+        control = self._merge3618_customer("ctrl-ledger").name
+        unknown = self._merge3618_refusal(user, "No Such Doctype 3618", control, ["x"])
+        for doctype in ("Payment Entry", "Journal Entry", "Account"):
+            with self.subTest(doctype=doctype):
+                names = frappe.get_all(doctype, pluck="name", limit=2)
+                primary, duplicates = (names[0], names[1:]) if names else (control, ["x"])
+                self.assertEqual(self._merge3618_refusal(user, doctype, primary, duplicates), unknown)
+                for name in names:
+                    self.assertTrue(frappe.db.exists(doctype, name))
+
+    def test_a_failure_returns_a_generic_error_and_logs_the_detail(self):
+        """The caller must not receive raw str(e); the detail goes to the Error Log."""
+        self.expectErrorLog("Duplicate merge failed")
+        primary, dup1, _dup2 = self._merge3618_trio()
+        marker = f"secret-detail-{frappe.generate_hash(length=8)}"
+
+        with self._merge3618_fail_on_second_delete(frappe.ValidationError(marker)):
+            result = merge_duplicate_group("Customer", primary, [dup1, _dup2])
+
+        self.assertFalse(result["success"])
+        self.assertTrue(result["errors"])
+        self.assertNotIn(marker, str(result))
+        logged = frappe.get_all(
+            "Error Log", filters={"method": "Duplicate merge failed"}, fields=["error"], limit=20
+        )
+        self.assertTrue(any(marker in (row.error or "") for row in logged), "detail was not logged")
+
     def test_a_designed_doctype_is_not_refused_by_the_allowlist(self):
         """Control: the same Treasurer on Customer gets a result dict, not the allowlist refusal.
         (Whether the Treasurer may delete a Customer is delete_doc's permission check, not this gate;
