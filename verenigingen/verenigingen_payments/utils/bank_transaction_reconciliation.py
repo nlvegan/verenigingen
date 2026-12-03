@@ -1092,8 +1092,11 @@ class PaymentReconciliationManager:
 
                     # #521: the booked entries are on the ledger whether or not the deposit
                     # is fully covered, so link them now; the shortfall path below reloads
-                    # the document, hence the save before it.
-                    self._allocate_submitted_payment_entries(bank_trans, created_entries)
+                    # the document, hence the save before it. NOT when they total MORE than
+                    # the deposit: unallocated would go negative, and ERPNext reads anything
+                    # not > 0 as Reconciled once staff submit the draft.
+                    if allocated_total <= deposit_total:
+                        self._allocate_submitted_payment_entries(bank_trans, created_entries)
 
                     if created_entries and allocated_total == deposit_total:
                         bank_trans.add_comment(

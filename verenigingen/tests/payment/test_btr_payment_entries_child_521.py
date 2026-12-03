@@ -1,10 +1,12 @@
 """#521: reconcile flows must populate Bank Transaction.payment_entries (ERPNext's own
 allocation ledger), additively beside the app's ``custom_bank_transaction`` Link.
 
-Every test drives the REAL ``create_reconciliation`` flow (no fault injection, no
-``db.set_value`` shortcut); expected amounts are read back from the booked Payment Entries,
+Every test drives the REAL ``create_reconciliation`` flow (no ``db.set_value`` shortcut; the
+one injected fault, a Payment Entry that stays draft, is named in its own docstring); expected amounts are read back from the booked Payment Entries,
 never hardcoded.
 """
+
+from unittest import mock
 
 import frappe
 from frappe.utils import flt, today
@@ -99,3 +101,43 @@ class TestBankTransactionPaymentEntriesChild521(BTRBase):
         pe_name = self._submitted_pes_521(bt)[0].name
         self.mgr._ensure_deposit_allocated(bt, pe_name, 40.0, payment_document="Payment Entry")
         self.assertEqual(len([r for r in bt.payment_entries if r.payment_entry == pe_name]), 1)
+
+    def test_overbooked_batch_appends_no_rows_and_submits_unreconciled(self):
+        """Booked 50 against a deposit of 40: the entries are on the ledger but allocating them
+        would give unallocated -10, which ERPNext reads as Reconciled when staff submit the
+        draft. No rows, so the submitted transaction stays Unreconciled with the full 40."""
+        first = self._make_member_with_invoice(first_name="T521O1", grand_total=30.0)
+        second = self._make_member_with_invoice(first_name="T521O2", grand_total=20.0)
+        batch = self._make_batch([first, second])
+        bt = self._make_bank_transaction(deposit=40.0, date=today())
+        self.assertFalse(self._reconcile_521(bt, "batch", batch.name))
+        self.assertEqual(len(self._submitted_pes_521(bt)), 2, "control: both entries were booked")
+        bt.reload()
+        self.assertEqual(self._child_rows_521(bt), [])
+        self.assertEqual(flt(bt.unallocated_amount), 40.0)
+        bt.submit()
+        bt.reload()
+        self.assertEqual(bt.status, "Unreconciled")
+        self.assertEqual(flt(bt.unallocated_amount), 40.0)
+
+    def test_a_draft_payment_entry_is_not_allocated(self):
+        """INJECTED FAULT: the service result is forced back to docstatus 0 in memory, standing
+        in for the submit-permission fallback (allow_draft_on_permission_failure). The guard
+        under test is that a draft is on no ledger and so gets no child row."""
+        from verenigingen.verenigingen_payments.services.payment import payment_entry_service
+
+        it = self._make_member_with_invoice(first_name="T521Drf", grand_total=30.0)
+        batch = self._make_batch([it])
+        bt = self._make_bank_transaction(deposit=30.0, date=today())
+        real = payment_entry_service.create_payment_entry_from_invoice
+
+        def as_draft(*args, **kwargs):
+            payment_entry = real(*args, **kwargs)
+            payment_entry.docstatus = 0
+            return payment_entry
+
+        with mock.patch.object(payment_entry_service, "create_payment_entry_from_invoice", as_draft):
+            self._reconcile_521(bt, "batch", batch.name)
+        self.assertEqual(len(self._submitted_pes_521(bt)), 1, "control: a real entry was booked")
+        bt.reload()
+        self.assertEqual(self._child_rows_521(bt), [])
