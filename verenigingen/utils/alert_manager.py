@@ -281,7 +281,8 @@ class AlertManager:
 
             # Check background job queue
             try:
-                queued_jobs = frappe.db.count("RQ Job", {"status": "queued"})
+                # RQ Job is a virtual DocType (Redis, no table): a raw frappe.db.count raises 1146 (#3755)
+                queued_jobs = len(frappe.get_all("RQ Job", filters={"status": "queued"}, fields=["name"]))
                 if queued_jobs > 20:
                     self.send_alert(
                         alert_type="HIGH_JOB_QUEUE",
@@ -429,6 +430,9 @@ def run_hourly_checks() -> OperationResult[Dict[str, Any]]:
             message="Hourly alert checks completed successfully",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Abandon the cycle; a logged-and-swallowed deadlock would resume on a dead transaction (#3002)
+        raise
     except Exception as e:
         frappe.log_error(
             f"Hourly alert check failed: {str(e)}\n{traceback.format_exc()}", "Hourly Alert Check Error"

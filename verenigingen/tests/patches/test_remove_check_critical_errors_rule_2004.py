@@ -20,7 +20,7 @@ from verenigingen.tests.patches.test_remove_dead_chapter_board_permission_critic
     _insert_rule,
 )
 
-# The live payment webhook keeps its fixture rule: the control.
+# `validate_email` is an unrelated live rule that keeps its fixture row: the control.
 CONTROL_RULE = "validate_email"
 
 
