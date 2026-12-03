@@ -113,6 +113,10 @@ class TestSeatScopeOnExpenseClaims(SeatScopeBase):
         self.assertNotIn(BASIC_MESSAGE, self.refusal_text(self.fin_user, self.foreign))  # ... and only that
         nat_adm, _vol = self.seat_holder("nadm1715", self.national, "Admin")
         self.refusal_text(nat_adm, self.claim)  # only a FINANCIAL national seat is unlimited
+        # the list query is scoped too: a foreign chapter's claim is listed for none of these
+        for who in (nat_adm, self.fin_user, self.basic_user, self.noseat):
+            self.assertNotIn(self.foreign.name, self.visible_to(who), who.name)
+        self.assertIn(self.claim.name, self.visible_to(self.fin_user))
         # no seat at all: refused, cannot read, and told nothing about the claim's chapter
         text = self.refusal_text(self.noseat, self.claim)
         self.assertNotIn(BASIC_MESSAGE, text)
