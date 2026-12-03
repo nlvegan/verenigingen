@@ -704,3 +704,137 @@ class TestExpenseApproverRefreshOnSeatChange(EnhancedTestCase):
         self._seat_volunteer_on_chapter(self.treasurer.name)
         frappe.set_user(caller)
         self.assertIn("Expense Approver", self._treasurer_roles(self.treasurer_user))
+
+
+    # ---- #2663: when ``Verenigingen Settings.company`` no longer holds the chapter's
+    # departments (changed after department setup), the seat-change refresh must say it skipped
+    # them. Real flow (Chapter saves); the only direct write is the Settings.company change that
+    # creates the scenario, restored in cleanup.
+    def _ensure_chapter_department(self):
+        """The chapter's plain department, the second one the sync targets (setUp builds Board)."""
+        name = f"Chapter {self.chapter.name}"
+        company = frappe.db.get_single_value("Verenigingen Settings", "company")
+        dept = frappe.get_doc(
+            {
+                "doctype": "Department",
+                "department_name": name,
+                "company": company,
+                "parent_department": "All Departments",
+            }
+        ).insert()
+        self._track_test_document("Department", dept.name, priority=2)
+
+    @contextmanager
+    def _captured_skip_alerts(self):
+        """Capture the staff alert instead of delivering it (recipient config is not under test).
+
+        Patched where the manager looks it up; returns a delivered result so the claim is kept.
+        Claims are removed on exit so a rerun on the same site starts clean."""
+        calls = []
+
+        def capture(**kwargs):
+            calls.append(kwargs)
+            return {"success": True, "notifications_created": 1}
+
+        self.addCleanup(self._drop_skip_claims)
+        with patch("verenigingen.utils.department_hierarchy.notify_administrators", side_effect=capture):
+            yield calls
+
+    def _drop_skip_claims(self):
+        for claim in frappe.cache.get_keys("*department_approver_sync_skipped*"):
+            frappe.cache.delete(claim.decode() if isinstance(claim, bytes) else claim)
+
+    def _alerts_for_chapter(self, calls):
+        return [c for c in calls if self.chapter.name in c["message"]]
+
+    def _move_settings_company_away(self):
+        current = frappe.db.get_single_value("Verenigingen Settings", "company")
+        other = frappe.db.get_value("Company", {"name": ["!=", current]}, "name", order_by="name")
+        self.assertIsNotNone(other, "Need a second Company")
+        frappe.db.set_single_value("Verenigingen Settings", "company", other)
+        self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "company", current)
+        return current, other
+
+    def _end_treasurer_seat_in_chapter_save(self):
+        chapter = frappe.get_doc("Chapter", self.chapter.name)
+        for row in chapter.board_members:
+            if row.volunteer == self.treasurer.name:
+                row.is_active = 0
+        chapter.save()
+
+    def test_ending_a_seat_with_no_department_for_the_company_alerts_staff(self):
+        self._ensure_chapter_department()
+        self._seated_treasurer()
+        self.assertEqual(self._dept_approvers(), [self.treasurer_user.email])
+        original_company, other = self._move_settings_company_away()
+
+        with self._captured_skip_alerts() as calls:
+            self._end_treasurer_seat_in_chapter_save()
+
+        alerts = self._alerts_for_chapter(calls)
+        self.assertEqual(len(alerts), 1, "one staff alert for the skipped removal")
+        self.assertEqual(alerts[0]["notification_key"], "department_approver_sync_skipped")
+        self.assertTrue(alerts[0]["staff_alert"])
+        self.assertIn(other, alerts[0]["message"])
+        self.assertIn(f"Chapter {self.chapter.name} Board", alerts[0]["message"])
+        # The stale approver is still there (the alert is the signal, not a repair).
+        dept = frappe.db.get_value(
+            "Department",
+            {"department_name": f"Chapter {self.chapter.name} Board", "company": original_company},
+            "name",
+        )
+        self.assertEqual(
+            frappe.get_all("Department Approver", filters={"parent": dept}, pluck="approver"),
+            [self.treasurer_user.email],
+        )
+
+    def test_seating_a_holder_with_no_department_for_the_company_alerts_staff(self):
+        self._ensure_chapter_department()
+        _, other = self._move_settings_company_away()
+
+        with self._captured_skip_alerts() as calls:
+            self._seat_volunteer_on_chapter(self.treasurer.name)
+
+        alerts = self._alerts_for_chapter(calls)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn(other, alerts[0]["message"])
+        self.assertIn(f"Chapter {self.chapter.name} Board", alerts[0]["message"])
+
+    def test_a_second_seat_change_inside_the_cooldown_does_not_alert_again(self):
+        self._ensure_chapter_department()
+        self._move_settings_company_away()
+        second, _user = self._user_backed_volunteer("cd2")
+
+        with self._captured_skip_alerts() as calls:
+            self._seat_volunteer_on_chapter(self.treasurer.name)
+            self._seat_volunteer_on_chapter(second.name)
+
+        self.assertEqual(len(self._alerts_for_chapter(calls)), 1, "deduplicated by the claim")
+
+    def test_sync_chapter_department_approvers_alerts_staff(self):
+        """``sync_chapter_department_approvers`` is called directly (stated shortcut): its only
+        caller, ``on_board_member_change``, is not registered in doc_events, so no real flow
+        reaches it today. The seat is real; only the entry point is driven by hand."""
+        from verenigingen.services.volunteer.department_approver_sync import (
+            sync_chapter_department_approvers,
+        )
+
+        self._ensure_chapter_department()
+        self._seat_volunteer_on_chapter(self.treasurer.name)
+        _, other = self._move_settings_company_away()
+
+        with self._captured_skip_alerts() as calls:
+            sync_chapter_department_approvers(self.chapter.name)
+
+        alerts = self._alerts_for_chapter(calls)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn(other, alerts[0]["message"])
+        self.assertIn("Department approver sync for chapter", alerts[0]["message"])
+
+    def test_no_alert_when_the_departments_exist_for_the_company(self):
+        """Control: same flow, Settings.company untouched and both departments present."""
+        self._ensure_chapter_department()
+        self._seated_treasurer()
+        with self._captured_skip_alerts() as calls:
+            self._end_treasurer_seat_in_chapter_save()
+        self.assertEqual(self._alerts_for_chapter(calls), [])

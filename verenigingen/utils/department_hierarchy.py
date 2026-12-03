@@ -1,9 +1,15 @@
+import hashlib
+
 import frappe
 from frappe import _
+from frappe.utils import escape_html
 
+from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
+
+SKIP_REALERT_SECONDS = 7 * 24 * 3600
 
 
 class DepartmentHierarchyManager:
@@ -363,8 +369,13 @@ class DepartmentHierarchyManager:
 
     def _remove_department_approvers(self, dept_name, approver_emails, system_operation=False):
         """Take the given users off a department's expense approvers (others stay)."""
+        if not approver_emails:
+            return
         resolved = self._resolve_department_name(dept_name)
-        if not resolved or not approver_emails:
+        if not resolved:
+            # A departed approver may be left on a department we cannot find for this
+            # company: record it like the update path does (#2663).
+            self._record_skipped_department(dept_name)
             return
 
         dept = frappe.get_doc("Department", resolved)
@@ -388,14 +399,61 @@ class DepartmentHierarchyManager:
                 message=f"Failed to remove approvers from {dept_name}: {'; '.join(result.errors)}",
             )
 
+    def _record_skipped_department(self, dept_name):
+        skipped = {"department": dept_name, "company": self.company}
+        if skipped not in self.skipped_departments:
+            self.skipped_departments.append(skipped)
+
+    def alert_skipped_departments(self, context):
+        """Alert staff about departments skipped for this company (#2663).
+
+        For the seat-change paths, where no result dict reaches anyone. A config fault (the
+        company changed after setup, or a chapter with no department yet), so it follows the
+        config-fault alerts: a Redis SETNX claim per (company, department) for a week, and
+        the claim is released when nobody was notified.
+        """
+        fresh = [(d, key) for d in self.skipped_departments if (key := self._claim_skip_alert(d))]
+        if not fresh:
+            return
+        names = ", ".join(d["department"] for d, _key in fresh)
+        try:
+            result = notify_administrators(
+                subject=f"Department approver sync skipped {len(fresh)} department(s) for {self.company}",
+                message=(
+                    f"<p>{escape_html(context)}: department(s) <b>{escape_html(names)}</b> not found for "
+                    f"company <b>{escape_html(self.company)}</b>. Approvers there were not updated or cleared, "
+                    "so a departed approver may remain.</p><p>Action required: re-run department setup "
+                    "for this company (Verenigingen Settings.company may have been changed after setup, "
+                    "or the chapter has no department yet). This alert repeats at most once a week per "
+                    "company and department.</p>"
+                ),
+                notification_key="department_approver_sync_skipped",  # literal: key discovery greps for it
+                event_reference="department_approver_sync_skipped",
+                exclude_users=["Administrator"],
+                staff_alert=True,
+            )
+        except Exception:
+            result = None
+            frappe.log_error(title="Department approver skip alert failed", message=frappe.get_traceback())
+        if not was_delivered(result):
+            for _d, key in fresh:
+                frappe.cache.delete(key)  # nobody was told: do not hold the alert back for a week
+
+    def _claim_skip_alert(self, skipped):
+        """The Redis key if this is the first alert for (company, department) in the window, else None."""
+        digest = hashlib.sha256(f"{skipped['company']}:{skipped['department']}".encode()).hexdigest()[:16]
+        key = frappe.cache.make_key(f"department_approver_sync_skipped:{digest}")
+        try:
+            return key if frappe.cache.set(key, "1", ex=SKIP_REALERT_SECONDS, nx=True) else None
+        except Exception:
+            return key  # cache down: a repeat alert beats a missed one
+
     def _update_department_approvers(self, dept_name, approver_emails, system_operation=False):
         """Update department's expense approvers"""
         resolved = self._resolve_department_name(dept_name)
         if not resolved:
             # Visible skip (#2551): the caller reports it in the sync result.
-            skipped = {"department": dept_name, "company": self.company}
-            if skipped not in self.skipped_departments:
-                self.skipped_departments.append(skipped)
+            self._record_skipped_department(dept_name)
             return
 
         dept = frappe.get_doc("Department", resolved)

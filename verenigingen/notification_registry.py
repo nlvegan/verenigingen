@@ -704,6 +704,18 @@ NOTIFICATION_KEYS = {
         "recipient_policy": POLICY_ROLE_BASED,
         "cooldown_minutes": 0,
     },
+    "department_approver_sync_skipped": {
+        "label": "Department Missing For Approver Sync (Admin)",
+        "category": CATEGORY_ADMIN,
+        "description": "Sent when a Financial seat change cannot update or clear the expense approvers of a "
+        "Chapter department because no such department exists for the company in Verenigingen Settings "
+        "(the company was changed after department setup, or the chapter has no department yet). "
+        "A stale approver may remain until department setup is re-run. At most once a week per "
+        "company and department while the problem lasts.",
+        "priority": PRIORITY_HIGH,
+        "recipient_policy": POLICY_ROLE_BASED,
+        "cooldown_minutes": 0,
+    },
     # =========================================================================
     # VOLUNTEER NOTIFICATIONS
     # =========================================================================
@@ -1005,6 +1017,7 @@ REQUIRES_ACTION_KEYS = frozenset(
         "door_unavailable",
         "chapter_role_holder_withdrawal_failed",
         "board_seat_expiry_failed",
+        "department_approver_sync_skipped",
         "sepa_batch_error",
         "sepa_batch_scheduler_alert",
         "sepa_monitoring_alert",
