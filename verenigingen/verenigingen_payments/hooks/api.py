@@ -8,28 +8,20 @@ Provides whitelisted methods for frontend payment integration.
 """
 
 import frappe
-from frappe import _
 from frappe.utils import flt
 
 from verenigingen.utils.security.api_security_framework import OperationType, public_api
 from verenigingen.verenigingen_payments.hooks.payment_hook import PaymentHook
-from verenigingen.verenigingen_payments.utils.reference_ownership import (
-    load_owned_reference,
-    trim_message_log,
-)
 
 
 def _resolve_reference_amount(reference_doctype: str, doc) -> float:
     """Server-derived payment amount for a reference document.
 
-    A guest caller's own `amount` argument is never trusted for the actual
-    gateway call (#1048): it would let an unauthenticated caller name an
-    arbitrary sum, independent of what is actually owed on the resolved
-    document -- e.g. paying EUR 0.01 against a reference the webhook
-    completion logic later treats as fully settled just because a
-    successful payment_id was logged against it. Returns 0 for anything
-    unresolved, so callers fail closed (PaymentHook.initiate_payment's own
-    amount validation rejects <= 0 with a generic message).
+    A caller's own amount is never what gets charged (#1048): it would let an unauthenticated
+    caller name an arbitrary sum, independent of what is actually owed on the resolved
+    document. Live caller: ING Checkout (``_ing_amount_to_charge``, for a Payment Plan
+    Payment); the guest ``initiate_payment`` endpoint that first needed this was deleted in
+    #2237. Returns 0 for anything unresolved, so callers fail closed.
     """
     if reference_doctype == "Donation":
         return flt(getattr(doc, "amount", 0))
@@ -84,98 +76,6 @@ def get_payment_methods(context: str | None = None) -> dict:
     methods = PaymentHook.get_available_methods(ctx)
 
     return {"success": True, "methods": methods}
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.FINANCIAL)
-def initiate_payment(
-    method: str,
-    amount: float,
-    reference_doctype: str,
-    reference_name: str,
-    payer_email: str,
-    payer_name: str,
-    payer_iban: str | None = None,
-    account_holder: str | None = None,
-    recurring: bool = False,
-    interval: str | None = None,
-) -> dict:
-    """
-    Initiate a payment.
-
-    Guest-reachable by design (#1048): reference_doctype is restricted to
-    ALLOWED_REFERENCE_DOCTYPES, and the resolved document's on-file email
-    must match payer_email before anything else runs. An unknown name and
-    one the caller does not own are refused identically (#2045) -- see
-    load_owned_reference.
-    The amount actually forwarded to the gateway is derived from that
-    document via _resolve_reference_amount, NOT from the caller-supplied
-    `amount` argument below (kept in the signature for API stability; its
-    value is ignored). `recurring`/`interval` are force-disabled here: every
-    real caller found for this endpoint (grepped app-wide) -- the public
-    donation form, payment-plan installments -- calls
-    PaymentHook.initiate_payment directly, under its own session/ownership
-    checks, and neither goes through this wrapper. No known legitimate use
-    of a guest-initiated recurring mandate through THIS endpoint exists, so
-    the ability is removed rather than merely guarded.
-
-    Args:
-        method: Payment method ID (mollie, sepa, bank_transfer, cash)
-        amount: Ignored -- see docstring above.
-        reference_doctype: DocType being paid for, must be in
-            ALLOWED_REFERENCE_DOCTYPES
-        reference_name: Document name
-        payer_email: Payer's email address, must match the resolved
-            document's on-file email
-        payer_name: Payer's name
-        payer_iban: IBAN (required for SEPA)
-        account_holder: Account holder name (for SEPA, defaults to payer_name)
-        recurring: Ignored -- forced to False. See docstring above.
-        interval: Ignored -- forced to None. See docstring above.
-
-    Returns:
-        {
-            "success": True/False,
-            "action": "redirect" | "mandate_form" | "show_instructions",
-            "data": {...},
-            "payment_id": "...",
-            "message": "..."
-        }
-    """
-    message_log_length = len(frappe.local.message_log)
-    try:
-        ref_doc = load_owned_reference(reference_doctype, reference_name, payer_email)
-        resolved_amount = _resolve_reference_amount(reference_doctype, ref_doc)
-    except Exception as e:
-        # Anything queued on the way would reach the Guest as _server_messages (#2045).
-        trim_message_log(message_log_length)
-        frappe.log_error(
-            title="Initiate Payment Ownership Check Failed",
-            message=(f"initiate_payment refused for {reference_doctype}/{reference_name}: {e}"),
-        )
-        return {
-            "success": False,
-            "action": None,
-            "data": {},
-            "message": _("Payment reference not found"),
-        }
-
-    payer_info = {
-        "email": payer_email,
-        "name": payer_name,
-        "iban": payer_iban,
-        "account_holder": account_holder or payer_name,
-    }
-
-    return PaymentHook.initiate_payment(
-        method=method,
-        amount=resolved_amount,
-        reference_doctype=reference_doctype,
-        reference_name=reference_name,
-        payer_info=payer_info,
-        recurring=False,
-        interval=None,
-    )
 
 
 @frappe.whitelist(allow_guest=True)

@@ -124,5 +124,4 @@ verenigingen/verenigingen_payments/ponto/services/oauth2_service.py::PontoOAuth2
 verenigingen/verenigingen_payments/ponto/services/oauth2_service.py::PontoOAuth2Service.revoke_tokens::1
 verenigingen/verenigingen_payments/ponto/utils/token_manager.py::PontoTokenManager._fetch_new_token::1
 verenigingen/verenigingen_payments/services/settlement_bank_transaction_processor.py::SettlementBankTransactionProcessor._link_payment_entries::2
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::make_payment::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::_activate_direct_subscription_after_first_payment::1

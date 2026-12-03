@@ -156,63 +156,6 @@ const API_SCHEMAS = {
 		}
 	},
 
-	// Mollie Payment APIs
-	'verenigingen.verenigingen_payments.templates.pages.mollie_checkout.make_payment': {
-		args: {
-			type: 'object',
-			properties: {
-				data: {
-					type: 'object',
-					properties: {
-						amount: {
-							type: 'object',
-							properties: {
-								value: { type: 'string', pattern: '^[0-9]+\\.[0-9]{2}$' },
-								currency: {
-									type: 'string',
-									pattern: '^[A-Z]{3}$',
-									default: 'EUR'
-								}
-							},
-							required: ['value', 'currency']
-						},
-						description: { type: 'string', minLength: 1, maxLength: 255 },
-						metadata: {
-							type: 'object',
-							properties: {
-								member_id: { type: 'string' },
-								membership_type: { type: 'string' }
-							}
-						}
-					},
-					required: ['amount', 'description']
-				},
-				reference_doctype: {
-					type: 'string',
-					enum: ['Sales Invoice', 'Donation', 'Event Registration']
-				},
-				reference_docname: { type: 'string', pattern: '^[A-Z\\-0-9]+$' },
-				gateway_name: { type: 'string', default: 'Default' }
-			},
-			required: ['data', 'reference_doctype', 'reference_docname'],
-			additionalProperties: false
-		},
-		response: {
-			type: 'object',
-			properties: {
-				success: { type: 'boolean' },
-				payment_id: { type: 'string', pattern: '^tr_[A-Za-z0-9]+$' },
-				checkout_url: { type: 'string', format: 'uri' },
-				status: {
-					type: 'string',
-					enum: ['open', 'canceled', 'pending', 'paid', 'expired', 'failed']
-				},
-				expires_at: { type: 'string', format: 'date-time' }
-			},
-			required: ['success', 'payment_id', 'checkout_url']
-		}
-	},
-
 	// Member Lifecycle APIs
 	'verenigingen.verenigingen.doctype.member.member.process_payment': {
 		args: {

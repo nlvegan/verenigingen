@@ -6,15 +6,14 @@ Frappe renders these with Jinja autoescape OFF (measured in #1890), so a bare ``
 asserts the value comes out escaped and the raw tag is gone.
 
 Declared shortcuts: the context is built by hand instead of by each page's ``get_context``
-(``mollie_checkout.get_context`` needs a Mollie Settings row; the SEPA contexts are built by
-``SEPAMandateNotifications._prepare_*_context``, which does not escape), so these prove the TEMPLATE
+(the SEPA contexts are built by ``SEPAMandateNotifications._prepare_*_context``, which does not
+escape), so these prove the TEMPLATE
 escapes, not that a given caller passes a hostile value.
 
 Run:
     bench --site test_site_8 run-tests --app verenigingen --module verenigingen.tests.test_www_template_escaping_1897
 """
 
-import json
 import re
 
 import frappe
@@ -44,47 +43,6 @@ class TestWwwTemplateEscaping1897(IntegrationTestCase):
     def assert_escaped_once(self, html, field):
         self.assertNotIn("<i>x</i>", html, f"{field}: raw markup reached the page")
         self.assertIn(ESCAPED, html, f"{field}: value is not HTML-escaped (or is escaped twice)")
-
-    def test_mollie_checkout_escapes_reflected_form_values(self):
-        """description, payer_email, order_id, title and amount come straight from frappe.form_dict."""
-        for field in ("description", "payer_email", "order_id", "title"):
-            context = {
-                "title": "T",
-                "description": "D",
-                "payer_email": "a@example.org",
-                "order_id": "O1",
-                "amount_formatted": "1.00",
-                "reference_doctype": "Sales Invoice",
-                "reference_docname": "SINV-1",
-                "gateway_name": "Default",
-                "test_mode": 0,
-                "frappe": FRAPPE_STUB,
-                field: RAW,
-            }
-            with self.subTest(field=field):
-                html = render_www_template(f"{PAYMENTS}/pages/mollie_checkout.html", context)
-                self.assert_escaped_once(html, field)
-
-    def test_mollie_checkout_page_config_is_json_not_string_interpolation(self):
-        """reference_docname sits in a JSON <script>: a quote or </script> must not break out of it."""
-        hostile = 'x"</script><i>y</i>'
-        html = render_www_template(
-            f"{PAYMENTS}/pages/mollie_checkout.html",
-            {
-                "reference_doctype": "Sales Invoice",
-                "reference_docname": hostile,
-                "gateway_name": "Default",
-                "test_mode": 1,
-                "amount_formatted": "1.00",
-                "frappe": FRAPPE_STUB,
-            },
-        )
-        config = re.search(r'<script type="application/json" id="page-config">(.*?)</script>', html, re.S)
-        self.assertIsNotNone(config, "page-config script block was cut short by the value")
-        parsed = json.loads(config.group(1))
-        self.assertEqual(parsed["reference_docname"], hostile)
-        self.assertIs(parsed["test_mode"], True)
-        self.assertNotIn("<i>y</i>", html)
 
     def test_sepa_mandate_emails_escape_member_supplied_values(self):
         base = {

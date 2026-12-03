@@ -600,12 +600,6 @@ verenigingen/verenigingen_payments/page/mollie_bulk_payment_discovery/mollie_bul
 verenigingen/verenigingen_payments/page/mollie_bulk_payment_discovery/mollie_bulk_payment_discovery.py::process_payment::1
 verenigingen/verenigingen_payments/page/mollie_bulk_payment_discovery/mollie_bulk_payment_discovery.py::run_discovery::1
 verenigingen/verenigingen_payments/page/sepa_mandate_diagnostics/sepa_mandate_diagnostics.py::fix_member_mandate_issues::1
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::check_existing_payment::1
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::create_new_payment::1
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_context::1
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_mollie_settings::1
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_payment_status_only::1
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::make_payment::2
 verenigingen/verenigingen_payments/utils/bank_integration.py::BankAPIClient.fetch_statements::1
 verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._create_payment_entry::1
 verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._import_camt053::1

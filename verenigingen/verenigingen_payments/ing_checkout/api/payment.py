@@ -367,7 +367,7 @@ def _ing_amount_to_charge(ref_doc, caller_amount):
     Paid" and one above it booked an unallocated credit (#3023). A draft is refused because its
     outstanding mirrors grand_total (#209/#856); a settled or over-credited invoice has nothing
     left. A Payment Plan Payment charges its own ``amount`` through the same
-    ``_resolve_reference_amount`` the guest PaymentHook route uses (#3076); the paid webhook
+    ``hooks.api._resolve_reference_amount`` (#3076); the paid webhook
     books that row amount, so a lower caller figure was booked as paid in full. A row with no
     positive amount is refused. Other reference doctypes (Member) have no server-side amount
     source and keep the caller's: a product decision, not settled here.
