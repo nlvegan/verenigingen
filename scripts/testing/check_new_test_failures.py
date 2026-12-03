@@ -102,10 +102,30 @@ def load_baseline(path: Path) -> set:
     }
 
 
+_ID_LINE = re.compile(r"^(?:test_[A-Za-z0-9_]+) \([A-Za-z0-9_.]+\)$")
+
+
+def load_forgiven(path: Path) -> set:
+    """Ids a retry proved green. A missing file means none; a malformed one fails closed."""
+    if not path.exists():
+        return set()
+    ids = {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
+    bad = sorted(i for i in ids if not _ID_LINE.match(i))
+    if bad:
+        print(f"::error::invalid --forgiven file {path}: {bad}", file=sys.stderr)
+        sys.exit(2)
+    return ids
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--results", required=True, help="bench run-parallel-tests output file")
     ap.add_argument("--baseline", default=str(DEFAULT_BASELINE))
+    ap.add_argument(
+        "--forgiven",
+        help="file of failing-test ids retried green by retry_known_flaky_failures.py; "
+        "absent file = none forgiven, an invalid line = exit 2",
+    )
     ap.add_argument(
         "--emit-baseline",
         action="store_true",
@@ -152,7 +172,8 @@ def main(argv=None) -> int:
         )
 
     baseline = load_baseline(Path(args.baseline))
-    new_failures = sorted(failures - baseline)
+    forgiven = load_forgiven(Path(args.forgiven)) if args.forgiven else set()
+    new_failures = sorted(failures - baseline - forgiven)
     # "newly passing" = baseline tests that ran in THIS shard and did not fail.
     # We cannot tell which baseline tests ran in this shard, so we only report
     # the count of baseline failures that recurred (informational).
@@ -161,6 +182,8 @@ def main(argv=None) -> int:
     print(f"Run completed (suite reported failing={reported_failing}, errors={reported_errors})")
     print(f"Parsed failing test ids:      {len(failures)}")
     print(f"  matched baseline (allowed): {len(recurred)}")
+    if forgiven:
+        print(f"  retried green (forgiven):   {len(forgiven & failures)}")
     print(f"  NEW (regressions):          {len(new_failures)}")
 
     if new_failures:
