@@ -24520,22 +24520,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "deactivate_old_sepa_mandates",
-  "operation_name": "deactivate_old_sepa_mandates",
-  "operation_type": "reporting",
-  "description": "Execute deactivate old sepa mandates operation",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "SEPA payment processing and European banking compliance operations",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 100,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "debug_address_detection",
   "operation_name": "debug_address_detection",
   "operation_type": "reporting",
