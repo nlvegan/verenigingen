@@ -27,7 +27,7 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         self.foreign.db_set("status", "Active")
         self.add_member_to_test_chapter(self.foreign.name, self.other_chapter.name)
 
-    def _seat(self, level, chapter=None):
+    def _board_seat_1596(self, level, chapter=None):
         return self.create_test_board_member(
             (chapter or self.chapter).name,
             permissions_level=level,
@@ -44,7 +44,7 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
             doc.save()
 
     def test_basic_seat_reads_but_cannot_write(self):
-        seat = self._seat("Basic")
+        seat = self._board_seat_1596("Basic")
         self.assertTrue(self._can(seat.user, "read"))
         self.assertFalse(self._can(seat.user, "write"))
         with self.as_user(seat.user):
@@ -56,12 +56,12 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
             self._save_as(seat.user)
 
     def test_financial_seat_is_read_only_too(self):
-        seat = self._seat("Financial")
+        seat = self._board_seat_1596("Financial")
         self.assertTrue(self._can(seat.user, "read"))
         self.assertFalse(self._can(seat.user, "write"))
 
     def test_admin_seat_writes(self):
-        seat = self._seat("Admin")
+        seat = self._board_seat_1596("Admin")
         self.assertTrue(self._can(seat.user, "read"))
         self.assertTrue(self._can(seat.user, "write"))
         self._save_as(seat.user)
@@ -71,15 +71,16 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         # "Membership" is not a Chapter Role option today (the Select has no such value), so the
         # level is written straight onto the role row; the ruling and the approval gate both
         # name it, and it must keep working if the option is ever added.
-        seat = self._seat("Admin")
+        seat = self._board_seat_1596("Admin")
         frappe.db.set_value(
             "Chapter Role", seat.chapter_role, "permissions_level", "Membership", update_modified=False
         )
         frappe.local.cache.pop("verenigingen_board_seat_lookups", None)
         self.assertTrue(self._can(seat.user, "write"))
 
-    def test_basic_seat_in_one_chapter_admin_in_another_is_per_chapter(self):
-        seat = self._seat("Basic")
+    def _basic_here_admin_elsewhere_1596(self):
+        """One user: Basic seat on self.chapter (the target's), Admin seat on self.other_chapter."""
+        seat = self._board_seat_1596("Basic")
         admin_role = f"Test 1596 Admin {self.uid[:6]}"
         if not frappe.db.exists("Chapter Role", admin_role):
             role = frappe.get_doc(
@@ -99,11 +100,47 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         )
         other.save()
         frappe.local.cache.pop("verenigingen_board_seat_lookups", None)
+        return seat, admin_role
+
+    def test_basic_seat_in_one_chapter_admin_in_another_is_per_chapter(self):
+        seat, _ = self._basic_here_admin_elsewhere_1596()
         self.assertFalse(self._can(seat.user, "write", self.target), "Basic in the target's chapter")
         self.assertTrue(self._can(seat.user, "write", self.foreign), "Admin in the foreign member's chapter")
 
+    def test_termination_request_does_not_turn_basic_seat_into_write(self):
+        """The MTR fallback passes for ANY active seat; it must stay read-only. The seat holder
+        keeps an Admin seat elsewhere so the write-chapter list is non-empty (the fallback sits
+        inside that branch). The control: write is refused BEFORE the request exists as well, and
+        read is still granted AFTER it does."""
+        seat, _ = self._basic_here_admin_elsewhere_1596()
+        self.assertFalse(self._can(seat.user, "write", self.target), "before the request")
+        request = frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": self.target.name,
+                "termination_type": "Voluntary",
+                "termination_reason": "Test reason",
+                "requested_by": frappe.session.user,
+                "request_date": frappe.utils.today(),
+            }
+        )
+        request.insert()
+        self.factory.track_document("Membership Termination Request", request.name, priority=1)
+        self.assertFalse(self._can(seat.user, "write", self.target), "after the request")
+        self.assertTrue(self._can(seat.user, "read", self.target))
+        with self.assertRaises(frappe.PermissionError):
+            self._save_as(seat.user)
+
+    def test_inactive_admin_role_grants_no_write(self):
+        seat = self._board_seat_1596("Admin")
+        self.assertTrue(self._can(seat.user, "write"), "control: active Admin role writes")
+        frappe.db.set_value("Chapter Role", seat.chapter_role, "is_active", 0, update_modified=False)
+        frappe.local.cache.pop("verenigingen_board_seat_lookups", None)
+        self.assertFalse(self._can(seat.user, "write"))
+        self.assertTrue(self._can(seat.user, "read"))
+
     def test_no_seat_and_other_chapter_are_refused_alike(self):
-        seat = self._seat("Admin", chapter=self.other_chapter)
+        seat = self._board_seat_1596("Admin", chapter=self.other_chapter)
         # Admin seat on ANOTHER chapter: no read, no write on this chapter's member.
         for ptype in ("read", "write"):
             self.assertFalse(self._can(seat.user, ptype), ptype)
@@ -115,7 +152,7 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         must be refused on the same channels (verdict, message_log growth, exception on save) as
         a user with no seat at all. An unknown name never reaches has_member_permission (Frappe
         raises DoesNotExistError while loading the doc), so that channel is unchanged here."""
-        seat = self._seat("Admin", chapter=self.other_chapter)
+        seat = self._board_seat_1596("Admin", chapter=self.other_chapter)
         nobody = self.create_test_user(f"noseat1596-{self.uid[:6]}@example.com", roles=["Verenigingen Member"])
         nobody_email = getattr(nobody, "name", None) or getattr(nobody, "email", nobody)
         outcomes = []
