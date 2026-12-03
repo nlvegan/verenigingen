@@ -233,4 +233,47 @@ describe('Direct Debit Batch: Load Unpaid Invoices failure vs empty (#1220)', ()
 			expect(global.frappe.msgprint).not.toHaveBeenCalled();
 		});
 	});
+
+	describe('invoice field change fills the row (#1262)', () => {
+		beforeEach(() => {
+			global.frappe.model = global.frappe.model || {};
+			global.frappe.model.set_value = jest.fn();
+			global.locals['Direct Debit Batch Invoice'] = { ROW1: { invoice: 'SINV-2', member: 'M-1' } };
+		});
+
+		function pickInvoiceWith(response) {
+			global.frappe.call = jest.fn(({ callback }) => callback(response));
+			childHandlers.invoice(frm, 'Direct Debit Batch Invoice', 'ROW1');
+		}
+
+		it('is registered on the child doctype and asks for the PICKED invoice', () => {
+			pickInvoiceWith({
+				message: { iban: 'NL02', bic: 'B', mandate_reference: 'MR2', mandate_date: '', valid: true }
+			});
+
+			expect(global.frappe.call.mock.calls[0][0].args).toEqual({ invoice: 'SINV-2' });
+			expect(global.frappe.model.set_value).toHaveBeenCalledWith(
+				'Direct Debit Batch Invoice',
+				'ROW1',
+				'mandate_reference',
+				'MR2'
+			);
+		});
+
+		it("clears the previous invoice's mandate when the new pick is refused", () => {
+			pickInvoiceWith({ message: { valid: false, error: 'No active SEPA mandate found' } });
+
+			const setValue = global.frappe.model.set_value;
+			for (const field of ['iban', 'bic', 'mandate_reference', 'mandate_sign_date']) {
+				expect(setValue).toHaveBeenCalledWith('Direct Debit Batch Invoice', 'ROW1', field, '');
+			}
+		});
+
+		it('does not call the server for a cleared invoice field', () => {
+			global.locals['Direct Debit Batch Invoice'].ROW1.invoice = '';
+			pickInvoiceWith({ message: {} });
+
+			expect(global.frappe.call).not.toHaveBeenCalled();
+		});
+	});
 });

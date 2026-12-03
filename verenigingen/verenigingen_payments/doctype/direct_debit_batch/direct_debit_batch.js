@@ -300,37 +300,15 @@ frappe.ui.form.on('Direct Debit Batch', {
 frappe.ui.form.on('Direct Debit Batch Invoice', {
 	invoices_add(frm, cdt, cdn) {
 		// Auto-populate mandate info when invoice is selected
-		const row = locals[cdt][cdn];
-		if (row.invoice) {
-			frappe.call({
-				method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
-				args: { invoice: row.invoice, batch_name: frm.is_new() ? undefined : frm.doc.name },
-				callback(r) {
-					// Unwrap OperationResult format
-					const data = unwrapOperationResult(r.message);
-					// A refusal (e.g. ambiguous or missing mandate) arrives as a normal 200
-					// {valid: false, error}. Without this check every field below was set to
-					// undefined, blanking the row with no explanation (#1220).
-					if (data && data.valid === false) {
-						frappe.msgprint({
-							title: __('Could not load mandate details'),
-							indicator: 'red',
-							message: frappe.utils.escape_html(data.error || __('Could not load mandate details'))
-						});
-						return;
-					}
-					if (data) {
-						frappe.model.set_value(cdt, cdn, 'iban', data.iban);
-						frappe.model.set_value(cdt, cdn, 'bic', data.bic);
-						frappe.model.set_value(cdt, cdn, 'mandate_reference', data.mandate_reference);
-						// Child doctype field is `mandate_sign_date`, not `mandate_date`
-						// (direct_debit_batch_invoice.json) -- setting the wrong name is a
-						// silent no-op that left this field permanently blank.
-						frappe.model.set_value(cdt, cdn, 'mandate_sign_date', data.mandate_date);
-					}
-				}
-			});
-		}
+		fill_row_mandate_from_invoice(frm, cdt, cdn, false);
+	},
+
+	invoice(frm, cdt, cdn) {
+		// A user picking an invoice in a blank row (#1262): `invoices_add` fires before the
+		// pick, so this field-change handler is what fills the row. A row re-pointed at another
+		// invoice must not keep the previous invoice's mandate, so refusals clear it. The server
+		// (DirectDebitBatch.before_validate) does the same for rows saved without this form.
+		fill_row_mandate_from_invoice(frm, cdt, cdn, true);
 	},
 
 	invoices_remove(frm) {
@@ -343,6 +321,54 @@ frappe.ui.form.on('Direct Debit Batch Invoice', {
 		update_batch_totals(frm);
 	}
 });
+
+// Fill one batch row's iban/bic/mandate fields from its invoice's member.
+// clear_on_refusal: blank the mandate fields when no usable mandate comes back.
+function fill_row_mandate_from_invoice(frm, cdt, cdn, clear_on_refusal) {
+	const row = locals[cdt][cdn];
+	if (!row.invoice) {
+		return;
+	}
+	const clear_row = () => {
+		if (!clear_on_refusal) {
+			return;
+		}
+		['iban', 'bic', 'mandate_reference', 'mandate_sign_date'].forEach((field) =>
+			frappe.model.set_value(cdt, cdn, field, '')
+		);
+	};
+	frappe.call({
+		method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
+		args: { invoice: row.invoice },
+		callback(r) {
+			// Unwrap OperationResult format
+			const data = unwrapOperationResult(r.message);
+			// A refusal (e.g. ambiguous or missing mandate) arrives as a normal 200
+			// {valid: false, error}. Without this check every field below was set to
+			// undefined, blanking the row with no explanation (#1220).
+			if (data && data.valid === false) {
+				frappe.msgprint({
+					title: __('Could not load mandate details'),
+					indicator: 'red',
+					message: frappe.utils.escape_html(data.error || __('Could not load mandate details'))
+				});
+				clear_row();
+				return;
+			}
+			if (!data) {
+				clear_row();
+				return;
+			}
+			frappe.model.set_value(cdt, cdn, 'iban', data.iban);
+			frappe.model.set_value(cdt, cdn, 'bic', data.bic);
+			frappe.model.set_value(cdt, cdn, 'mandate_reference', data.mandate_reference);
+			// Child doctype field is `mandate_sign_date`, not `mandate_date`
+			// (direct_debit_batch_invoice.json) -- setting the wrong name is a
+			// silent no-op that left this field permanently blank.
+			frappe.model.set_value(cdt, cdn, 'mandate_sign_date', data.mandate_date);
+		}
+	});
+}
 
 // Helper function to update batch totals
 function update_batch_totals(frm) {

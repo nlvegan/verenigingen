@@ -451,16 +451,25 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def get_invoice_mandate_info(invoice: str, batch_name: str | None = None):
+    """Get mandate information for an invoice (whitelisted wrapper).
+
+    Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090);
+    `batch_name` is the saved batch the form is editing, omitted for an unsaved one.
+    """
+    require_invoice_mandate_access(invoice, batch_name)
+    return resolve_invoice_mandate_info(invoice)
+
+
+def resolve_invoice_mandate_info(invoice: str):
     """Get mandate information for an invoice.
 
     The invoice/member half is one query; the mandate is resolved separately so an
     ambiguous pick can be REFUSED rather than ordered by recency (#584).
 
-    Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090);
-    `batch_name` is the saved batch the form is editing, omitted for an unsaved one.
+    Undecorated so `DirectDebitBatch.before_validate` can fill a row added without the
+    form JS (#1262) through the SAME resolution the picker uses. The access gate lives
+    in the whitelisted wrapper above; a save is gated by the document's own permissions.
     """
-
-    require_invoice_mandate_access(invoice, batch_name)
 
     # Single query to get invoice, membership dues schedule, member, and mandate data.
     #
