@@ -8,11 +8,11 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class ChapterMember(Document):
-    def after_insert(self):
-        """Handle new chapter member creation"""
-        self._send_chapter_welcome_notification()
-        # The board's "member joined" mail is sent by Chapter.on_update (#1843); this hook
-        # never runs for a row saved through its parent and ignored enabled/status.
+    # #3434: no after_insert here. Frappe never runs a child row's after_insert when its parent
+    # is saved, and every production join path (raw INSERT in member_manager / the membership
+    # manager, or chapter.save()) bypasses it. The member's welcome mail is sent by
+    # CommunicationManager.notify_member_added and the chapter_membership_changed "joined"
+    # subscriber; the board's mail by Chapter.on_update (#1843).
 
     def on_trash(self):
         """Handle chapter member removal.
@@ -71,42 +71,6 @@ class ChapterMember(Document):
         # via application_helpers.py and other modules. No automatic hook-based
         # history creation to avoid duplicates.
         pass
-
-    def _send_chapter_welcome_notification(self):
-        """Send welcome notification when a member joins a chapter."""
-        if not self.member:
-            return
-
-        member_doc = frappe.get_doc("Member", self.member)
-        if not member_doc.email:
-            return
-
-        # Get chapter name from parent
-        chapter_name = frappe.db.get_value("Chapter", self.parent, "name") or self.parent
-
-        from verenigingen.services.communication.email_service import get_email_service
-        from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
-
-        email_service = get_email_service()
-        context = {
-            "member_name": member_doc.full_name or f"{member_doc.first_name} {member_doc.last_name}",
-            "chapter_name": chapter_name,
-            "change_type": "Chapter Welcome",
-            "effective_date": frappe.utils.formatdate(self.chapter_join_date or frappe.utils.today()),
-            "additional_message": f"Welcome to {chapter_name}! We're excited to have you as part of our chapter.",
-            "company": get_mollie_config().get_default_company(),
-        }
-
-        email_service.send_templated_email(
-            template_name="chapter_board_notification",
-            recipients=[member_doc.email],
-            context=context,
-            subject_override=f"Welcome to {chapter_name}",
-            reference_doctype="Chapter",
-            reference_name=self.parent,
-            notification_key="chapter_member_joined",
-            cooldown_scope=self.parent,
-        )
 
     def _send_chapter_farewell_notification(self):
         """Send farewell notification when a member leaves a chapter."""
