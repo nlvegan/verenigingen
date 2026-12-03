@@ -14,12 +14,10 @@ verenigingen/verenigingen/doctype/donation/donation.py:
     generate_anbi_agreement_number sequence edge cases, get_donor_by_email
     deprecation, send_donation_confirmation_email / send_payment_confirmation_email.
 
-All real-DB integration tests. No business logic is mocked. External email
-delivery (frappe.sendmail) is the only thing patched, matching the existing
-test_donation.py convention.
+All real-DB integration tests. No business logic is mocked. Donation inserts
+only enqueue their email job (#1003), so nothing email-related is patched.
 """
 
-from unittest.mock import patch
 
 import frappe
 
@@ -72,8 +70,7 @@ class TestDonationCoverage(EnhancedTestCase):
 
     def _insert_donation(self, **overrides):
         donation = self._make_donation(**overrides)
-        with patch("frappe.sendmail"):
-            donation.insert()
+        donation.insert()
         return donation
 
     # ------------------------------------------------------------------
@@ -136,8 +133,7 @@ class TestDonationCoverage(EnhancedTestCase):
             periodic_donation_agreement=agreement.name,
         )
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     # ------------------------------------------------------------------
     # validate_donation_purpose() — guest Specific-Goal fallback
