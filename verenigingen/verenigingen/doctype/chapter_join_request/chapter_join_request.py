@@ -8,6 +8,7 @@ from frappe.utils import cstr, getdate, today
 
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -336,25 +337,18 @@ class ChapterJoinRequest(Document):
             self.flags.review_in_progress = False
 
     @staticmethod
-    def _chapter_profile_holder_emails():
-        """Emails of enabled users holding any '%Chapter%' role profile.
+    def _national_recipient_emails():
+        """The configurable national audience for a join request (e.g. the membership admin).
 
-        Profiles live in the ``role_profiles`` child table; the deprecated
-        ``User.role_profile_name`` mirrors only the FIRST one, so a staffer whose board
-        profile is their second would be missed by filtering on it alone (#2286).
+        Resolved key-first from the ``chapter_join_request_national`` row of Verenigingen Email
+        Configuration, never the Administrator user (#2255). Replaces the site-wide
+        ``role_profile_name LIKE '%Chapter%'`` fan-out, which mailed every board member of every chapter.
         """
-        holders = frappe.get_all(
-            "User Role Profile",
-            filters={"role_profile": ["like", "%Chapter%"], "parenttype": "User"},
-            pluck="parent",
-        )
-        if not holders:
-            return []
-        return frappe.get_all(
-            "User",
-            filters={"name": ["in", sorted(set(holders))], "enabled": 1, "email": ["is", "set"]},
-            pluck="email",
-            order_by="email asc",
+        return resolve_admin_recipients(
+            notification_key="chapter_join_request_national",
+            default_roles=[Roles.VERENIGINGEN_ADMIN],
+            exclude_users=("Administrator",),
+            key_first=True,
         )
 
     def notify_chapter_board(self):
@@ -374,10 +368,10 @@ class ChapterJoinRequest(Document):
                     if member_email:
                         recipients.append(member_email)
 
-            # Also notify chapter managers
-            for manager_email in self._chapter_profile_holder_emails():
-                if manager_email not in recipients:
-                    recipients.append(manager_email)
+            # Plus the configured national set, not every Chapter-profile holder on the site (#2255)
+            for national_email in self._national_recipient_emails():
+                if national_email not in recipients:
+                    recipients.append(national_email)
 
             if recipients:
                 email_service = get_email_service()
