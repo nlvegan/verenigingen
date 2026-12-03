@@ -168,9 +168,8 @@ frappe.query_reports['Donation Summary'] = {
 						frappe.msgprint({
 							title: __('Error'),
 							indicator: 'red',
-							message: verenigingen.utils.getErrorMessage(
-								r.message,
-								__('Could not export the ANBI report')
+							message: verenigingen.utils.escapeHtml(
+								verenigingen.utils.getErrorMessage(r.message, __('Could not export the ANBI report'))
 							)
 						});
 					}
@@ -192,9 +191,11 @@ frappe.query_reports['Donation Summary'] = {
 								frappe.msgprint({
 									title: __('Error'),
 									indicator: 'red',
-									message: verenigingen.utils.getErrorMessage(
-										r.message,
-										__('Could not send the consent request emails')
+									message: verenigingen.utils.escapeHtml(
+										verenigingen.utils.getErrorMessage(
+											r.message,
+											__('Could not send the consent request emails')
+										)
 									)
 								});
 								return;

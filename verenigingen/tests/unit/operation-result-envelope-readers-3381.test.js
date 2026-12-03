@@ -117,7 +117,7 @@ function loadDeskFile(rel, fnNames) {
 			query_reports: {},
 			listview_settings: {},
 			datetime: new Proxy({ get_today: () => '2026-12-03' }, { get: (t, k) => (k in t ? t[k] : (d) => d) }),
-			utils: { escape_html: (s) => s },
+			utils: { escape_html: (s) => global.escapeHtml(s) },
 			show_alert: (a) => alerts.push(a),
 			msgprint: (m) => msgprints.push(m),
 			confirm: (_msg, yes) => yes(),
@@ -368,8 +368,9 @@ describe('sepa_payment_retry.js schedule_new_retry (retry_failed_payment)', () =
 
 	test('success alert carries the server text from meta.message (was undefined)', () => {
 		const message = env('retry_failed_payment.ok');
+		message.meta.message = 'Retry scheduled for 2026-12-06 (attempt 2 of 3)'; // differs from the code default
 		const ctx = schedule(message);
-		expect(ctx.alerts[0].message).toBe('Payment retry scheduled');
+		expect(ctx.alerts[0].message).toBe('Retry scheduled for 2026-12-06 (attempt 2 of 3)');
 		expect(ctx.alerts[0].indicator).toBe('green');
 	});
 
@@ -533,5 +534,73 @@ describe('dues-coverage-manager.html get_coverage_data reader', () => {
 		const { run, alerts } = load(env('get_coverage_data.ok'));
 		run();
 		expect(alerts).toEqual([]);
+	});
+});
+
+/* ------------------------------------------------------------------ raw-HTML sinks: msgprint renders HTML */
+
+describe('server failure text reaching frappe.msgprint is HTML-escaped', () => {
+	const PAYLOAD = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+	const hostile = (key) => {
+		const m = env(key);
+		m.error.message = PAYLOAD;
+		return m;
+	};
+	const safe = (shown) => {
+		const text = typeof shown === 'string' ? shown : shown.message;
+		expect(text).not.toContain('<img');
+		expect(text).not.toContain('<script');
+		expect(text).toContain('&lt;img');
+	};
+	const reportButtons = (rel, name, message) => {
+		const ctx = loadDeskFile(rel, []);
+		ctx.sandbox.frappe.call = (opts) => opts.callback({ message });
+		const found = {};
+		ctx.sandbox.frappe.query_reports[name].onload({
+			page: { add_inner_button: (l, fn) => (found[l] = fn) },
+			get_filter_values: () => ({}),
+			refresh() {}
+		});
+		return { ctx, found };
+	};
+	const SUMMARY = ['verenigingen/report/donation_summary/donation_summary.js', 'Donation Summary'];
+	const AGR = [
+		'verenigingen/report/anbi_periodic_agreements/anbi_periodic_agreements.js',
+		'ANBI Periodic Agreements'
+	];
+
+	test('donation_summary export', () => {
+		const { ctx, found } = reportButtons(...SUMMARY, hostile('export_belastingdienst_report.fail'));
+		found['Export for Belastingdienst']();
+		safe(ctx.msgprints[0]);
+	});
+	test('anbi export agreements', () => {
+		const { ctx, found } = reportButtons(...AGR, hostile('export_agreements.fail'));
+		found['Export Agreements']();
+		safe(ctx.msgprints[0]);
+	});
+	test('anbi generate tax receipts', () => {
+		const { ctx, found } = reportButtons(...AGR, hostile('generate_tax_receipts.fail'));
+		found['Generate Tax Receipts']();
+		safe(ctx.msgprints[0]);
+	});
+	test('e_boekhouden review and fix', () => {
+		const FILE = 'e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.js';
+		let ctx = loadDeskFile(FILE, ['check_account_types', 'fix_account_type_issues']);
+		ctx.sandbox.frappe.call = (opts) => opts.callback({ message: hostile('review_account_types.fail') });
+		ctx.fns.check_account_types({ doc: { company: 'X' } });
+		safe(ctx.msgprints[0]);
+		ctx = loadDeskFile(FILE, ['check_account_types', 'fix_account_type_issues']);
+		ctx.sandbox.frappe.call = (opts) => opts.callback({ message: hostile('fix_account_type_issues.fail') });
+		ctx.fns.fix_account_type_issues([{}]);
+		safe(ctx.msgprints[0]);
+	});
+	test('dues-coverage-manager', () => {
+		document.body.innerHTML = '';
+		const shown = [];
+		const frappe = { ...answer(hostile('get_coverage_data.fail')), msgprint: (m) => shown.push(m) };
+		const script = pageScript('www/dues-coverage-manager.html', 'get_coverage_data');
+		new Function('frappe', 'document', `${script}\n;return loadCoverageData;`)(frappe, lazyDocument())();
+		safe(shown[0]);
 	});
 });

@@ -913,7 +913,7 @@ function check_account_types(frm) {
 			} else {
 				frappe.msgprint({
 					title: __('Error'),
-					message: getErrorMessage(r.message, __('Failed to review account types')),
+					message: frappe.utils.escape_html(getErrorMessage(r.message, __('Failed to review account types'))),
 					indicator: 'red'
 				});
 			}
@@ -937,7 +937,9 @@ function fix_account_type_issues(issues) {
 			} else {
 				frappe.msgprint({
 					title: __('Error'),
-					message: getErrorMessage(r.message, __('Failed to fix account type issues')),
+					message: frappe.utils.escape_html(
+						getErrorMessage(r.message, __('Failed to fix account type issues'))
+					),
 					indicator: 'red'
 				});
 			}

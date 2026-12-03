@@ -176,9 +176,11 @@ frappe.query_reports['ANBI Periodic Agreements'] = {
 									frappe.msgprint({
 										title: __('Error'),
 										indicator: 'red',
-										message: verenigingen.utils.getErrorMessage(
-											r.message,
-											__('Could not send the renewal reminder emails')
+										message: verenigingen.utils.escapeHtml(
+											verenigingen.utils.getErrorMessage(
+												r.message,
+												__('Could not send the renewal reminder emails')
+											)
 										)
 									});
 									return;
@@ -226,9 +228,11 @@ frappe.query_reports['ANBI Periodic Agreements'] = {
 									frappe.msgprint({
 										title: __('Error'),
 										indicator: 'red',
-										message: verenigingen.utils.getErrorMessage(
-											r.message,
-											__('Could not generate the tax receipts')
+										message: verenigingen.utils.escapeHtml(
+											verenigingen.utils.getErrorMessage(
+												r.message,
+												__('Could not generate the tax receipts')
+											)
 										)
 									});
 									return;
@@ -257,9 +261,8 @@ frappe.query_reports['ANBI Periodic Agreements'] = {
 						frappe.msgprint({
 							title: __('Error'),
 							indicator: 'red',
-							message: verenigingen.utils.getErrorMessage(
-								r.message,
-								__('Could not export the agreements')
+							message: verenigingen.utils.escapeHtml(
+								verenigingen.utils.getErrorMessage(r.message, __('Could not export the agreements'))
 							)
 						});
 					}

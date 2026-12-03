@@ -428,7 +428,7 @@
 		}
 	},
 	"update_member_mollie_fields.fail": {
-		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; unknown member id",
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; permission refusal (the endpoint answers an unknown and an unwritable member identically, #1334)",
 		"envelope": {
 			"success": false,
 			"timestamp": "2026-12-03 20:22:27.567275",
