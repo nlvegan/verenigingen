@@ -71,7 +71,6 @@ class TestServiceLayerValidation(unittest.TestCase):
             "iban",
             "bic",
             "batch_size_limit",
-            "grace_period_days",
             "country_code",
         ]
 
@@ -328,11 +327,26 @@ class TestServiceLayerValidation(unittest.TestCase):
 
         self.assertIsInstance(date_settings, dict)
 
-        expected_keys = ["offset_days", "grace_period_days", "minimum_notice_days", "maximum_notice_days"]
+        expected_keys = ["minimum_notice_days", "maximum_notice_days"]
 
         for key in expected_keys:
             self.assertIn(key, date_settings)
             self.assertIsInstance(date_settings[key], int)
+
+        # The notice window is the fixed SEPA scheme window batch_validation_service
+        # enforces; pin the values so removing the dead keys cannot drag them along.
+        self.assertEqual(date_settings["minimum_notice_days"], 1)
+        self.assertEqual(date_settings["maximum_notice_days"], 35)
+
+    def test_sepa_configuration_service_dropped_dead_grace_and_offset_keys_830(self):
+        """#830 ruling: grace_period_days / collection_date_offset had no reader and are gone."""
+        self.assertNotIn("grace_period_days", sepa_config_service.get_sepa_settings())
+        self.assertNotIn("collection_date_offset", sepa_config_service.get_sepa_settings())
+        date_settings = sepa_config_service.get_collection_date_settings()
+        self.assertNotIn("grace_period_days", date_settings)
+        self.assertNotIn("offset_days", date_settings)
+        # test_mode was never set by _load_sepa_settings, so is_test_mode() was always False.
+        self.assertFalse(hasattr(sepa_config_service, "is_test_mode"))
 
     def test_sepa_configuration_service_batch_limits(self):
         """Test batch processing limits"""
