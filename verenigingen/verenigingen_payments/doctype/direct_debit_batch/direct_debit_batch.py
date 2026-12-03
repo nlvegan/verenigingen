@@ -515,9 +515,14 @@ class DirectDebitBatch(Document):
             return
         from verenigingen.verenigingen_payments.api.sepa_batch_ui import resolve_invoice_mandate_info
 
+        before_save = self.get_doc_before_save()
+        saved_invoices = {r.name: r.invoice for r in (before_save.invoices if before_save else [])}
         for row in self.invoices or []:
-            if not row.invoice or not self._row_needs_mandate_fill(row):
+            if not row.invoice or not self._row_needs_mandate_fill(row, saved_invoices):
                 continue
+            # Same resolution as the picker, but this path is gated by Direct Debit Batch
+            # write + DocPerm read on SEPA Mandate/Member, not by the endpoint's
+            # @high_security_api(FINANCIAL) Role Profile check.
             info = resolve_invoice_mandate_info(row.invoice)
             if info and info.get("valid"):
                 row.iban = info["iban"]
@@ -529,12 +534,10 @@ class DirectDebitBatch(Document):
                 row.mandate_sign_date = None
 
     @staticmethod
-    def _row_needs_mandate_fill(row):
+    def _row_needs_mandate_fill(row, saved_invoices):
         if not (row.iban and row.mandate_reference):
             return True
-        if not row.name:
-            return False
-        saved_invoice = frappe.db.get_value("Direct Debit Batch Invoice", row.name, "invoice")
+        saved_invoice = saved_invoices.get(row.name)
         return saved_invoice is not None and saved_invoice != row.invoice
 
     def before_update_after_submit(self):

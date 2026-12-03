@@ -109,3 +109,48 @@ class TestDirectDebitBatchRowMandateAutofill1262(SepaBatchUITestBase):
 
         self.assertFalse(row.mandate_reference, "chain A's mandate survived on chain B's row")
         self.assertFalse(row.iban)
+
+    def test_rows_swapping_invoices_are_each_refilled(self):
+        """Two persisted rows exchange invoices: each must take the OTHER's mandate
+        (rows are matched to their saved copy by name, not by position)."""
+        chain_a = self._build_member_with_invoice(first_name="SwapA1262")
+        chain_b = self._build_member_with_invoice(first_name="SwapB1262")
+        batch = self._batch_with_row(chain_a)
+        batch.append(
+            "invoices",
+            {
+                "invoice": chain_b["invoice"].name,
+                "membership": chain_b["membership"].name,
+                "member": chain_b["member"].name,
+                "member_name": chain_b["member"].full_name,
+                "amount": 25.0,
+                "currency": "EUR",
+                "status": "Pending",
+            },
+        )
+        batch.insert()
+        first, second = batch.invoices
+        first.invoice, second.invoice = second.invoice, first.invoice
+        first.membership, second.membership = second.membership, first.membership
+        first.member, second.member = second.member, first.member
+        first.member_name, second.member_name = second.member_name, first.member_name
+        batch.save()
+
+        self._assert_row_carries_mandate_of(batch.invoices[0], chain_b)
+        self._assert_row_carries_mandate_of(batch.invoices[1], chain_a)
+
+    def test_a_non_draft_batch_is_not_refilled(self):
+        """The docstatus guard. PROBE SHORTCUT: docstatus is set to 1 in memory on a saved
+        draft instead of submitting (submit needs a generated SEPA file), then
+        `before_validate` is called directly with a blanked row."""
+        chain = self._build_member_with_invoice(first_name="NonDraft1262")
+        batch = self._batch_with_row(chain)
+        batch.insert()
+        batch.docstatus = 1
+        row = batch.invoices[0]
+        row.iban = row.mandate_reference = None
+
+        batch.before_validate()
+
+        self.assertFalse(row.iban)
+        self.assertFalse(row.mandate_reference)
