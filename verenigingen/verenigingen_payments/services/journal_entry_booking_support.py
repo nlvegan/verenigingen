@@ -12,6 +12,7 @@ other, which is how a reversal came to be booked twice.
 Only the identical parts live here. What each creator posts stays with it.
 """
 
+import re
 from typing import Optional
 
 import frappe
@@ -193,6 +194,76 @@ def discard_unposted_journal_entry(journal_entry_name: str, subject: str, error_
             f"Redeliveries will report it as already processed. Cancel it by hand.",
         )
     return None
+
+
+_REVERSAL_KEY = re.compile(r"^(?P<payment>.+?)_(?P<type>refund|chargeback)_(?P<id>.+)$")
+
+
+def rebuild_reversal_bank_transaction(journal_entry_name: str, reference_number: str) -> None:
+    """Give a reversal Journal Entry finished during discovery the bank line the normal path books (#2608).
+
+    The creators write the withdrawal first and the entry second, and withdraw (cancel)
+    the bank line when the entry's submit fails (#2626 frees its key). Finishing the
+    stranded draft later, in ``find_booked_reversal``, reports the reversal "booked"
+    so no creator runs again: ledger and bank lines stayed out of step. This rebuilds
+    the withdrawal from the entry and reconciles it.
+
+    Idempotent: ``create_from_dict`` returns a live bank line for this reference
+    instead of writing a second, and an already-linked entry is not linked twice.
+    The counter-entry of a reversed chargeback (#638) books no bank line, so it is
+    skipped. Never raises: the money is posted; a failure is reported.
+    """
+    key = _REVERSAL_KEY.match(reference_number or "")
+    if not key or key["id"].endswith("_reversed"):
+        return
+    try:
+        from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
+            UnifiedWebhookWrapperService,
+        )
+        from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
+            get_bank_transaction_creator,
+        )
+        from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import (
+            SYSTEM_ISSUED_FIELDNAME,
+        )
+
+        je = frappe.get_doc("Journal Entry", journal_entry_name)
+        amount = flt(je.total_debit, 2)
+        creator = get_bank_transaction_creator()
+        config = creator.get_mollie_bank_account_config()
+        if config.get("error"):
+            raise ValueError(f"Mollie configuration error: {config['error']}")
+        party_row = next((row for row in je.accounts if row.party_type and row.party), None)
+        party_type, party = (party_row.party_type, party_row.party) if party_row else (None, None)
+        bank_party_name = (
+            frappe.db.get_value("Customer", party, "customer_name") if party_type == "Customer" else None
+        )
+        reversal_type = key["type"]
+        bank_transaction_name = creator.create_from_dict(
+            transaction_data={
+                "date": je.posting_date,
+                "amount": -amount,
+                "currency": UnifiedWebhookWrapperService._resolve_bank_currency(config),
+                "reference_number": reference_number,
+                "description": f"Mollie {reversal_type.capitalize()}: {journal_entry_name} | {key['id']}",
+                "party_type": party_type,
+                "party": party,
+                "bank_party_name": bank_party_name,
+                SYSTEM_ISSUED_FIELDNAME: 1,
+            },
+            bank_account=config["bank_account"],
+            company=config["company"],
+            source_type=f"Mollie {reversal_type.capitalize()}",
+        )
+        if not bank_transaction_name:
+            raise ValueError("Bank Transaction creation failed")
+        reconcile_bank_transaction_with_journal_entry(bank_transaction_name, journal_entry_name, amount)
+    except Exception as e:
+        frappe.log_error(
+            title="Mollie Reversal Bank Transaction Rebuild Failed",
+            message=f"Journal Entry {journal_entry_name} ({reference_number}) was finished but its Bank "
+            f"Transaction could not be rebuilt: {e}",
+        )
 
 
 def reconcile_bank_transaction_with_journal_entry(

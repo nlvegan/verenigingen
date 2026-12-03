@@ -206,6 +206,51 @@ class TestStrandedDuesReversalDraft(_DuesReversalFixture):
         self.assertEqual(self._journal_entries_for(reversal_id), drafts, "a second entry was created")
         self.assertEqual(self._outstanding(), self.INVOICE_AMOUNT, "the invoice outstanding was not restored")
 
+    def test_a_finished_stranded_draft_gets_its_reconciled_bank_line_2608(self):
+        """#2608: the redelivery that finishes the draft must leave the SAME bank line the normal path does."""
+        from unittest.mock import patch
+
+        from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
+
+        reversal_id = f"re_dues_{frappe.generate_hash(length=8)}"
+        self.expectErrorLog(
+            "Secure Operation Failed", "Mollie Journal Entry", "financial_entry_error", "Mollie Reversal Booking Failed"
+        )
+        with patch.object(JournalEntry, "before_submit", side_effect=frappe.ValidationError("period refused")):
+            self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "precondition: no live bank line")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        je = self._journal_entries_for(reversal_id)
+        self.assertEqual(len(je), 1)
+        bts = self._bank_transactions_for(reversal_id)
+        self.assertEqual(len(bts), 1, f"expected exactly one live withdrawal, got {bts}")
+        bt = frappe.get_doc("Bank Transaction", bts[0])
+        self.assertEqual(flt(bt.withdrawal), self.INVOICE_AMOUNT)
+        self.assertIn(("Journal Entry", je[0]), [(r.payment_document, r.payment_entry) for r in bt.payment_entries])
+        self.assertEqual(bt.status, "Reconciled")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        self.assertEqual(self._bank_transactions_for(reversal_id), bts, "a third delivery rebuilt the bank line")
+        self.assertEqual(self._journal_entries_for(reversal_id), je)
+
+    def test_discovery_does_not_rebuild_the_bank_line_of_an_already_posted_reversal_2608(self):
+        """Control: only a draft finished BY discovery gets a bank line; a posted reversal whose line staff cancelled does not.
+
+        Scope pin. A wrong fix that rebuilds whenever discovery sees a live entry would put a
+        fresh unreconciled line back beside staff's deliberate cancel.
+        """
+        reversal_id = f"re_dues_{frappe.generate_hash(length=8)}"
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        (bt_name,) = self._bank_transactions_for(reversal_id)
+        frappe.get_doc("Bank Transaction", bt_name).cancel()
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "precondition: staff cancelled the line")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        self.assertEqual(self._bank_transactions_for(reversal_id), [])
+
 
 class TestDuesReversalBooksAgainstTheInvoice(_DuesReversalFixture):
     def test_the_forward_booking_is_recognised_as_dues(self):

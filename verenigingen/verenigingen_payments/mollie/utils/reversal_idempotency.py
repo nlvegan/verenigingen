@@ -111,6 +111,23 @@ def _resolve_draft(reference: str, expected_amount: Optional[float]) -> Optional
     return resolve_journal_entry_by_reference(reference, expected_amount)
 
 
+def _finish_draft_and_rebuild_bank_line(reversal_key: str, expected_amount: Optional[float]) -> Optional[str]:
+    """:func:`_resolve_draft`, then rebuild the bank line of a draft THIS call just posted (#2608).
+
+    The caller sees "booked" and never reaches a creator, so a reversal finished here
+    would otherwise keep a withdrawn (cancelled) or missing Bank Transaction.
+    """
+    draft = frappe.db.get_value("Journal Entry", {"cheque_no": reversal_key, "docstatus": 0}, "name")
+    existing = _resolve_draft(reversal_key, expected_amount)
+    if draft and existing == draft and frappe.db.get_value("Journal Entry", draft, "docstatus") == 1:
+        from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
+            rebuild_reversal_bank_transaction,
+        )
+
+        rebuild_reversal_bank_transaction(draft, reversal_key)
+    return existing
+
+
 def find_booked_reversal(reversal_key: str, expected_amount: Optional[float]) -> Optional[Tuple[str, str]]:
     """Return ``(doctype, name)`` of an existing booking for this key, or None.
 
@@ -128,9 +145,7 @@ def find_booked_reversal(reversal_key: str, expected_amount: Optional[float]) ->
 
     for doctype, field in _REVERSAL_ARTEFACTS:
         if doctype == "Journal Entry":
-            # #2608 (not fixed here): a reversal finished by this call never gets its
-            # Bank Transaction rebuilt or reconciled, because the caller sees "booked".
-            existing = _resolve_draft(reversal_key, expected_amount)
+            existing = _finish_draft_and_rebuild_bank_line(reversal_key, expected_amount)
         else:
             # Submitted only: a draft Payment Entry is a submit that failed and whose discard
             # also failed (#2384), so it is a stranded artefact, not a booking (#2609).

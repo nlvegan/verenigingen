@@ -1592,6 +1592,51 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
             drafts,
         )
 
+    def test_2608_a_finished_stranded_refund_draft_gets_its_reconciled_bank_line(self):
+        """#2608: the redelivery that finishes the refund draft must leave one reconciled withdrawal."""
+        origin = self._setup_origin()
+        payment_id = f"tr_draft_bt_{self.tag}"
+        refund_id = f"re_draft_bt_{self.tag}"
+        payment = self._charge(
+            payment_id,
+            origin.name,
+            refunds=[
+                {
+                    "id": refund_id,
+                    "status": "refunded",
+                    "amount": {"value": "25.00", "currency": "EUR"},
+                    "createdAt": "2026-08-05T09:00:00+00:00",
+                }
+            ],
+        )
+        key = f"{payment_id}_refund_{refund_id}"
+        self.expectErrorLog(*self._STRAND_ERRORS, "refund")
+        with self._before_submit_refusing("_refund_"):
+            self._deliver(payment)
+        self.assertEqual(
+            frappe.get_all("Bank Transaction", filters={"reference_number": key, "docstatus": 2}, pluck="name"),
+            frappe.get_all("Bank Transaction", filters={"reference_number": key}, pluck="name"),
+            "precondition: the first delivery left only a withdrawn (cancelled) bank line",
+        )
+
+        self._deliver(payment)
+
+        live = frappe.get_all(
+            "Bank Transaction", filters={"reference_number": key, "docstatus": ["!=", 2]}, pluck="name"
+        )
+        self.assertEqual(len(live), 1, f"expected exactly one live withdrawal, got {live}")
+        bt = frappe.get_doc("Bank Transaction", live[0])
+        je = frappe.get_value("Journal Entry", {"cheque_no": key, "docstatus": 1}, "name")
+        self.assertTrue(je)
+        self.assertIn(("Journal Entry", je), [(r.payment_document, r.payment_entry) for r in bt.payment_entries])
+        self.assertEqual(bt.status, "Reconciled")
+
+        self._deliver(payment)
+        again = frappe.get_all(
+            "Bank Transaction", filters={"reference_number": key, "docstatus": ["!=", 2]}, pluck="name"
+        )
+        self.assertEqual(again, live, "a third delivery rebuilt the bank line")
+
     def test_2535_a_hand_edited_stranded_refund_draft_is_not_submitted(self):
         """The refund route runs find_booked_reversal BEFORE any creator; it must guard the amount too.
 
