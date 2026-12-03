@@ -16,9 +16,7 @@ from verenigingen.utils.application_helpers import (
     get_member_field_info,
     get_membership_fee_info as get_membership_fee_info_util,
     get_membership_type_details as get_membership_type_details_util,
-    load_draft_application as load_draft_application_util,
     parse_application_data,
-    save_draft_application as save_draft_application_util,
     suggest_membership_amounts as suggest_membership_amounts_util,
 )
 from verenigingen.utils.application_payments import (
@@ -740,32 +738,6 @@ def get_payment_methods_endpoint() -> OperationResult[Dict[str, Any]]:
 
 @frappe.whitelist(allow_guest=True)
 @public_api(operation_type=OperationType.MEMBER_DATA)
-def save_draft_application_endpoint(data) -> OperationResult[Dict[str, Any]]:
-    """Save application as draft"""
-    return _wrap_success_check(
-        lambda: save_draft_application_util(parse_application_data(data)),
-        success_message="Draft application saved successfully",
-        fail_message="Failed to save draft application",
-        fail_error="save_failed",
-        operation="save_draft_application",
-    )
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def load_draft_application_endpoint(draft_id) -> OperationResult[Dict[str, Any]]:
-    """Load application draft"""
-    return _wrap_success_check(
-        lambda: load_draft_application_util(draft_id),
-        success_message="Draft application loaded successfully",
-        fail_message="Failed to load draft application",
-        fail_error="load_failed",
-        operation="load_draft_application",
-    )
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
 def get_member_field_info_endpoint() -> OperationResult[Dict[str, Any]]:
     """Get information about member fields for form generation"""
     return _wrap_data_fetch(
@@ -797,20 +769,6 @@ def check_application_status_endpoint(application_id) -> OperationResult[Dict[st
 def validate_custom_amount(membership_type: str, amount) -> OperationResult[Dict[str, Any]]:
     """Legacy endpoint - validate custom membership amount"""
     return validate_custom_amount_endpoint(membership_type, amount)
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def save_draft_application(data) -> OperationResult[Dict[str, Any]]:
-    """Legacy endpoint - save application as draft"""
-    return save_draft_application_endpoint(data)
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def load_draft_application(draft_id) -> OperationResult[Dict[str, Any]]:
-    """Legacy endpoint - load application draft"""
-    return load_draft_application_endpoint(draft_id)
 
 
 @frappe.whitelist(allow_guest=True)

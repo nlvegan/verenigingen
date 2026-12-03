@@ -3,7 +3,6 @@ Helper utilities for membership application processing
 """
 
 import json
-import time
 
 import frappe
 from frappe import _
@@ -1314,36 +1313,6 @@ def _get_membership_type_currency(membership_type_doc):
         "Membership Type Currency Configuration",
     )
     return "EUR"
-
-
-def save_draft_application(data):
-    """Save application as draft"""
-    try:
-        draft_id = f"DRAFT-{int(time.time())}"
-
-        # Store in cache for 24 hours
-        frappe.cache().set_value(
-            f"application_draft:{draft_id}", json.dumps(data), expires_in_sec=86400  # 24 hours
-        )
-
-        return {"success": True, "draft_id": draft_id, "message": _("Draft saved successfully")}
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "message": _("Error saving draft")}
-
-
-def load_draft_application(draft_id):
-    """Load application draft"""
-    try:
-        draft_data = frappe.cache().get_value(f"application_draft:{draft_id}")
-
-        if not draft_data:
-            return {"success": False, "message": _("Draft not found or expired")}
-
-        return {"success": True, "data": json.loads(draft_data), "message": _("Draft loaded successfully")}
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "message": _("Error loading draft")}
 
 
 def get_member_field_info():
