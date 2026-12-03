@@ -1090,6 +1090,11 @@ class PaymentReconciliationManager:
                     )
                     deposit_total = Decimal(str(bank_trans.deposit or 0))
 
+                    # #521: the booked entries are on the ledger whether or not the deposit
+                    # is fully covered, so link them now; the shortfall path below reloads
+                    # the document, hence the save before it.
+                    self._allocate_submitted_payment_entries(bank_trans, created_entries)
+
                     if created_entries and allocated_total == deposit_total:
                         bank_trans.add_comment(
                             "Comment",
@@ -1102,6 +1107,8 @@ class PaymentReconciliationManager:
                         )
                         return True
 
+                    if bank_trans.payment_entries:
+                        bank_trans.save()
                     self._mark_transaction_unreconciled(
                         transaction,
                         f"Batch reconciliation incomplete: booked {allocated_total} of "
@@ -1152,7 +1159,9 @@ class PaymentReconciliationManager:
                         )
                         return False
 
-                    # Update bank transaction
+                    # Update bank transaction. #521: ERPNext derives allocated_amount from
+                    # this child table in before_validate, so append before the save.
+                    self._allocate_submitted_payment_entries(bank_trans, [payment_entry])
                     bank_trans.add_comment(
                         "Comment",
                         f'Auto-reconciled: {match["match_reason"]} (Confidence: {match["confidence"]:.0%})',
@@ -2538,7 +2547,28 @@ class PaymentReconciliationManager:
 
         return journal_entry
 
-    def _ensure_deposit_allocated(self, bank_trans, journal_entry_name, amount):
+    def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
+        """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).
+
+        Additive: ``custom_bank_transaction`` on the Payment Entry stays as it was. The row
+        carries the bank-side amount the entry actually received (``received_amount``), not
+        the deposit, so a batch's rows add up to the deposit only when it was fully covered.
+        A draft entry (submit permission missing) is on no ledger and is skipped. ERPNext
+        removes the row itself when the entry is cancelled.
+        """
+        for payment_entry in payment_entries:
+            if payment_entry is None or payment_entry.docstatus != 1:
+                continue
+            self._ensure_deposit_allocated(
+                bank_trans,
+                payment_entry.name,
+                flt(payment_entry.received_amount),
+                payment_document="Payment Entry",
+            )
+
+    def _ensure_deposit_allocated(
+        self, bank_trans, journal_entry_name, amount, payment_document="Journal Entry"
+    ):
         """Allocate the deposit to its payout leg, idempotently.
 
         Without an allocation the deposit is marked Reconciled with
@@ -2556,7 +2586,7 @@ class PaymentReconciliationManager:
         already = [
             row
             for row in (bank_trans.payment_entries or [])
-            if row.payment_document == "Journal Entry" and row.payment_entry == journal_entry_name
+            if row.payment_document == payment_document and row.payment_entry == journal_entry_name
         ]
         if already:
             return
@@ -2564,7 +2594,7 @@ class PaymentReconciliationManager:
         bank_trans.append(
             "payment_entries",
             {
-                "payment_document": "Journal Entry",
+                "payment_document": payment_document,
                 "payment_entry": journal_entry_name,
                 "allocated_amount": amount,
             },
