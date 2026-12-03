@@ -52,6 +52,8 @@ class TestPageManageDonationsCoverage(EnhancedTestCase):
         self.user = self._ensure_user(self.email)
         self.member.db_set("user", self.user)
         self.donor = self.create_test_donor(donor_email=self.email)
+        # Portal ownership is the Donor -> Member link (#3288); the factory ignores a member kwarg.
+        self.donor.db_set("member", self.member.name)
 
     def tearDown(self):
         # form_dict is a LocalProxy; never reassign it. Just clear our keys.
