@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import flt, getdate, nowdate
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
     discard_unposted_journal_entry,
     reconcile_bank_transaction_with_journal_entry,
@@ -430,6 +431,9 @@ class DonationJournalEntryCreator:
 
             return je.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # The reconcile helper re-raises a lock error (#3741); it must reach the webhook, not become None.
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to create Journal Entry: {e}")
             frappe.log_error(

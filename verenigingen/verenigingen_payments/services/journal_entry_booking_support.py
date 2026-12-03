@@ -351,6 +351,10 @@ def reconcile_bank_transaction_with_journal_entry(
         frappe.logger().info(
             f"Reconciled Bank Transaction {bank_transaction_name} with Journal Entry {journal_entry_name}"
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # A deadlock/lock timeout already rolled the server transaction back, so the delivery must
+        # fail and Mollie redeliver (#3002); swallowing it reported success with the line unreconciled (#3741).
+        raise
     except Exception as e:
         # Not raised: the money is already posted, and failing here would undo
         # nothing while reporting the booking as unbooked. Reported instead --
