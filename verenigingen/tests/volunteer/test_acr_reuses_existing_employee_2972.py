@@ -128,23 +128,69 @@ class TestAccountPipelineReusesExistingEmployee2972(_ReuseFixture2850, EnhancedT
         self.assertEqual(frappe.db.get_value("Employee", older, "status"), "Active")
         self.assertEqual(frappe.db.get_value("Employee", newer, "status"), "Suspended", "left alone")
 
-    def test_the_existence_checks_see_a_not_active_employee(self):
-        """A user whose only Employee is retired HAS an Employee: no "Employee record" is missing.
+    def _queue_request_2972(self):
+        """The real queueing entry: validate_member_for_account, then _check_missing_artifacts."""
+        member = frappe.get_doc("Member", self.member_2850.name)
+        return AccountCreationService().create_account_request(
+            member, ["Verenigingen Volunteer"], create_employee=True
+        )
 
-        Pins the unfiltered ``exists`` in AccountCreationService._check_missing_artifacts
-        (the sibling site at :112 is the same expression). With an Active-only filter here a
-        Left Employee would count as missing and the request would be queued to build a second one.
+    def _acr_of_member_2972(self):
+        return frappe.get_all(
+            "Account Creation Request", filters={"source_record": self.member_2850.name}, pluck="name"
+        )
+
+    def test_a_returning_volunteer_with_only_a_retired_employee_gets_an_acr_that_reactivates_it(self):
+        """Maintainer ruling 2026-12-02: a retired Employee counts as MISSING (both checks).
+
+        Linked User, Volunteer and roles complete; the ONLY thing missing is an Active Employee.
         """
+        for status in _NOT_REUSABLE:
+            with self.subTest(status=status):
+                old = self._employee_2850(self.email, status)
+                frappe.db.set_value("Employee", old, "relieving_date", "2024-06-30")
+
+                ok, error, result = self._queue_request_2972()
+
+                self.assertTrue(ok, error)
+                self.assertEqual((result or {}).get("action"), "created", (error, result))
+                acr = self._acr_of_member_2972()
+                self.assertEqual(len(acr), 1)
+                from verenigingen.services.member.account.account_creation_manager import (
+                    AccountCreationManager,
+                )
+
+                AccountCreationManager(acr[0]).process_complete_pipeline()
+                self.assertEqual(frappe.db.get_value("Employee", old, "status"), "Active")
+                self.assertEqual(self._employees_2850(self.email), {old}, "no second Employee")
+                frappe.db.delete("Account Creation Request", {"name": acr[0]})
+                frappe.db.delete("Employee", {"name": old})
+
+    def test_the_two_existence_checks_each_report_a_retired_employee_as_missing(self):
         service = AccountCreationService()
         old = self._employee_2850(self.email, "Left")
-        self.assertTrue(old)
-        _, missing = service._check_missing_artifacts(
-            self.email, self.member_2850.name, [], create_employee=True
-        )
-        self.assertNotIn("Employee record", missing)
+        member = frappe.get_doc("Member", self.member_2850.name)
+        roles = [{"role": "Verenigingen Volunteer"}]
 
-        frappe.db.delete("Employee", {"name": old})
         _, missing = service._check_missing_artifacts(
-            self.email, self.member_2850.name, [], create_employee=True
+            self.email, member.name, ["Verenigingen Volunteer"], create_employee=True
         )
-        self.assertIn("Employee record", missing, "control: no Employee at all is still missing")
+        self.assertIn("Employee record", missing, "_check_missing_artifacts (~:166)")
+        valid, message = service.validate_member_for_account(member, roles=roles, create_employee=True)
+        self.assertTrue(valid, f"validate_member_for_account (~:112): {message}")
+
+        frappe.db.set_value("Employee", old, "status", "Active")
+        _, missing = service._check_missing_artifacts(
+            self.email, member.name, ["Verenigingen Volunteer"], create_employee=True
+        )
+        self.assertNotIn("Employee record", missing, "control: an Active Employee is present")
+        valid, message = service.validate_member_for_account(member, roles=roles, create_employee=True)
+        self.assertFalse(valid, "control: Active Employee and all else complete -> no ACR")
+        self.assertIn("complete account setup", message)
+
+    def test_a_user_with_no_employee_at_all_still_gets_an_acr(self):
+        ok, error, result = self._queue_request_2972()
+        self.assertTrue(ok, error)
+        self.assertEqual(result["action"], "created")
+        frappe.db.delete("Account Creation Request", {"name": result["request_name"]})
+
