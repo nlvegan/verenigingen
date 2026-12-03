@@ -33,16 +33,8 @@ GRANT/REMOVAL decision itself, S1), and get_user_board_chapters's board
 resolution for the chapter dashboard API (S2, tested via a real
 whitelisted endpoint).
 
-NOT end-to-end tested: Donation. Empirically confirmed (test_site_2) that
-Donation's base DocPerm grants read to System Manager / Verenigingen
-Administrator / Verenigingen Webhook User ONLY -- neither "Verenigingen
-Chapter Board Member" nor "Verenigingen Member" appears, and Frappe's
-has_permission hooks can only DENY, never grant beyond the base role
-permission. So has_donation_permission's and
-get_donation_permission_query's board/own-record branches cannot actually
-grant access through the real permission surface today, regardless of this
-fix. See the comment beside the (removed) Donation test below for detail;
-this is reported as a separate, out-of-scope discovery, not fixed here.
+Donation has no board branch: it was dead code and was deleted in #1567 (Donations
+are staff/admin-only; refusal is pinned in test_permissions_coverage).
 
 PROBE SHORTCUT (see CLAUDE.md "Probe shortcuts"): the "user unset" state is
 produced by building a REAL board seat with ``create_test_board_member()``
@@ -182,25 +174,9 @@ class TestBoardIdentityResolution1546(EnhancedTestCase):
         self._relink_board_user()
         self._assert_board_access("Donor", donor.name, True, "linked board user, target donor")
 
-    # ---- Donation: NOT end-to-end tested. Empirically confirmed (test_site_2, ---
-    # ---- direct DocPerm read on `tabDocPerm`) that Donation's base DocPerm ------
-    # ---- grants read to System Manager / Verenigingen Administrator / -----------
-    # ---- Verenigingen Webhook User ONLY -- neither "Verenigingen Chapter Board ---
-    # ---- Member" nor "Verenigingen Member" appears. frappe's has_permission -----
-    # ---- hooks can only DENY, never grant beyond the base role permission -------
-    # ---- (frappe/permissions.py::has_controller_permissions docstring: -----------
-    # ---- "Controllers can only deny permission, they can not explicitly grant ---
-    # ---- any permission that wasn't already present"), so has_donation_permission
-    # ---- and get_donation_permission_query's CHAPTER_BOARD_MEMBER/own-record -----
-    # ---- branches can never actually grant access through the real permission ---
-    # ---- surface today -- confirmed by reproducing the PermissionError this -----
-    # ---- test hit before it was removed. This predates #1546 and is unrelated ---
-    # ---- to identity resolution; it is reported as a separate discovery rather --
-    # ---- than fixed or end-to-end tested here. The identity-resolution fix to ---
-    # ---- get_donation_permission_query's board branch (via
-    # ---- get_member_name_for_board_access) is still applied for consistency with
-    # ---- its siblings, but is unreachable in practice until that DocPerm gap is
-    # ---- closed.
+    # ---- Donation: no board branch exists (#1567). Donations are staff/admin-only; the ---
+    # ---- board-member branch was dead through the real permission surface and was ------
+    # ---- deleted. Refusal is pinned in test_permissions_coverage.TestDonationPermissions.
 
     # ---- Address (board lookup strict since #1546; own-record lookup strict since #2205) --
 
