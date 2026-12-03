@@ -5,6 +5,10 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_analytics import (
+    get_chapters_at_termination,
+)
+
 
 def execute(filters=None):
     columns = get_columns()
@@ -49,19 +53,6 @@ def get_data(filters):
         conditions.append("mtr.termination_type = %(termination_type)s")
         values["termination_type"] = filters["termination_type"]
 
-    if filters.get("chapter"):
-        conditions.append(
-            """
-            EXISTS (
-                SELECT 1 FROM `tabChapter Member` cm
-                WHERE cm.member = m.name
-                AND cm.parent = %(chapter)s
-                AND cm.enabled = 1
-            )
-        """
-        )
-        values["chapter"] = filters["chapter"]
-
     if conditions:
         where_clause = "WHERE " + " AND ".join(conditions)
     else:
@@ -79,14 +70,9 @@ def get_data(filters):
             mtr.disciplinary_documentation,
             mtr.approved_by,
             mtr.approval_date,
-            (
-                SELECT cm.parent
-                FROM `tabChapter Member` cm
-                WHERE cm.member = m.name
-                AND cm.enabled = 1
-                ORDER BY cm.chapter_join_date DESC
-                LIMIT 1
-            ) as primary_chapter
+            mtr.member,
+            mtr.termination_date,
+            mtr.execution_date
         FROM `tabMembership Termination Request` mtr
         LEFT JOIN `tabMember` m ON mtr.member = m.name
         {where_clause}
@@ -97,6 +83,11 @@ def get_data(filters):
 
     data = []
     for row in results:
+        # #2768 ruling 2026-12-03: the chapter filter asks which chapter(s) the member belonged to
+        # when the termination ran, which a disabled Chapter Member row no longer says.
+        if filters.get("chapter") and filters["chapter"] not in get_chapters_at_termination(row):
+            continue
+
         days_pending = 0
         compliance_issue = ""
         priority = "Normal"

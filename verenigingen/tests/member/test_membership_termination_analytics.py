@@ -144,10 +144,13 @@ class TestMembershipTerminationAnalytics(VereningingenTestCase):
     # ============================================================ analyze_chapter_patterns + risk
 
     def test_analyze_chapter_patterns_no_chapter_bucket(self):
-        # Member with no enabled Chapter Member row lands in "No Chapter".
+        # A member with no chapter membership at all lands in "No Chapter". Since #2768 the chapter is
+        # read from the member's chapter history (what the member belonged to when the termination ran),
+        # so the factory's history entries go too; the attributed case is test_chapter_member_rulings_2768b3.
         m = self._fresh_member("NoChap")
         # Remove any chapter membership the factory may have added.
         frappe.db.delete("Chapter Member", {"member": m.name})
+        frappe.db.delete("Chapter Membership History", {"parent": m.name, "parenttype": "Member"})
         rows = [
             frappe._dict(member=m.name, termination_type="Expulsion", requested_by="Administrator"),
             frappe._dict(member=m.name, termination_type="Voluntary", requested_by="Administrator"),
