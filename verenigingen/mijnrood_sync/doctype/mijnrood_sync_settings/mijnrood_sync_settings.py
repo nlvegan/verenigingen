@@ -394,6 +394,14 @@ class MijnRoodSyncSettings(Document):
                     ).format(row.idx, row.mijnrood_role)
                 )
 
+            if row.add_to_chapter_board and not row.create_volunteer:
+                frappe.throw(
+                    _(
+                        "Row {0} ({1}): 'Toevoegen aan Afdelingsbestuur' requires 'Maak Vrijwilliger Aan' "
+                        "to be checked (Volunteer record is needed for a board seat)"
+                    ).format(row.idx, row.mijnrood_role)
+                )
+
             if row.mijnrood_role == "ROLE_ADMIN" and row.add_to_chapter_board:
                 frappe.msgprint(
                     _(
