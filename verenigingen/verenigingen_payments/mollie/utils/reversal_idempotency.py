@@ -111,6 +111,29 @@ def _resolve_draft(reference: str, expected_amount: Optional[float]) -> Optional
     return resolve_journal_entry_by_reference(reference, expected_amount)
 
 
+def _finish_draft_and_ensure_bank_line(reversal_key: str, expected_amount: Optional[float]) -> Optional[str]:
+    """:func:`_resolve_draft`, then rebuild the bank line if THIS call posted a stranded draft (#2608).
+
+    The caller sees "booked" and never reaches a creator, so a reversal finished here
+    would otherwise keep a withdrawn (cancelled) Bank Transaction. Event-based on purpose:
+    only the draft -> posted transition made by this call acts. A live entry that was
+    already posted is never touched, because a missing or unlinked bank line there may be
+    staff's decision (unreconcile, cancel, a hand-booked line) or a #2754 half-posted
+    entry whose ledger completeness is unknown.
+    """
+    from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
+        ensure_reversal_bank_transaction,
+        find_journal_entry_by_reference,
+    )
+
+    stranded = find_journal_entry_by_reference(reversal_key)
+    was_draft = bool(stranded) and frappe.db.get_value("Journal Entry", stranded, "docstatus") == 0
+    existing = _resolve_draft(reversal_key, expected_amount)
+    if was_draft and existing and frappe.db.get_value("Journal Entry", existing, "docstatus") == 1:
+        ensure_reversal_bank_transaction(existing, reversal_key)
+    return existing
+
+
 def find_booked_reversal(reversal_key: str, expected_amount: Optional[float]) -> Optional[Tuple[str, str]]:
     """Return ``(doctype, name)`` of an existing booking for this key, or None.
 
@@ -128,9 +151,7 @@ def find_booked_reversal(reversal_key: str, expected_amount: Optional[float]) ->
 
     for doctype, field in _REVERSAL_ARTEFACTS:
         if doctype == "Journal Entry":
-            # #2608 (not fixed here): a reversal finished by this call never gets its
-            # Bank Transaction rebuilt or reconciled, because the caller sees "booked".
-            existing = _resolve_draft(reversal_key, expected_amount)
+            existing = _finish_draft_and_ensure_bank_line(reversal_key, expected_amount)
         else:
             # Submitted only: a draft Payment Entry is a submit that failed and whose discard
             # also failed (#2384), so it is a stranded artefact, not a booking (#2609).
