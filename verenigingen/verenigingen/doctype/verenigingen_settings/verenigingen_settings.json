@@ -86,6 +86,7 @@
   "volunteer_step_label",
   "column_break_application_form",
   "available_countries",
+  "home_country",
   "payment_methods_section",
   "application_payment_methods",
   "volunteer_skills_section",
@@ -725,6 +726,14 @@
    "label": "Available Countries"
   },
   {
+   "default": "Netherlands",
+   "description": "The association's own country. Paper delivery (magazine, starter guide) on /word-lid is only offered to addresses in this country, and it is preselected in the country dropdown. Leave empty and paper delivery is refused for everyone.",
+   "fieldname": "home_country",
+   "fieldtype": "Link",
+   "label": "Home Country",
+   "options": "Country"
+  },
+  {
    "fieldname": "payment_methods_section",
    "fieldtype": "Section Break",
    "label": "Payment Methods",
@@ -794,7 +803,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2025-10-07 17:34:19.151252",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Verenigingen Settings",

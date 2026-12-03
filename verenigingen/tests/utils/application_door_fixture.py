@@ -61,6 +61,14 @@ class ApplicationDoorMixin:
     fields (`monthly_dues_template` and friends) are still accepted and become plan rows.
     """
 
+    def set_home_country(self, country="Netherlands"):
+        """Set Verenigingen Settings.home_country for this test and restore the stored value afterwards.
+        Paper delivery on /word-lid is offered to that country only (#3438), and a fresh site has no value
+        until the settings are saved, so a test that posts paper delivery sets it explicitly."""
+        previous = frappe.db.get_single_value("Verenigingen Settings", "home_country")
+        frappe.db.set_single_value("Verenigingen Settings", "home_country", country)
+        self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "home_country", previous)
+
     def _plan_template(self, frequency="Monthly", mode="Flexible", **fields):
         """A tracked template of `self.membership_type` with the given billing frequency and contribution
         mode. The values are written after the insert: validate rewrites the minimum from the type."""
