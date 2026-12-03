@@ -57,11 +57,47 @@ Date: 2025-07-25
 Version: 1.0
 """
 
+import hashlib
+
 import frappe
 from frappe.model.document import Document
 from frappe.utils import now
 
+from verenigingen.utils.db_advisory_lock import get_lock, release_lock
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, utility_api
+
+ALERT_LOCK_TIMEOUT = 10
+
+
+def _alert_lock_name(alert_type):
+    # GET_LOCK names are server-wide (not per database) and capped at 64 chars.
+    digest = hashlib.md5(f"{frappe.local.site}:{alert_type}".encode()).hexdigest()
+    return f"system_alert:{digest}"
+
+
+def _release_lock_after_transaction(lock_name):
+    """Hold the lock until the new row is visible to other sessions.
+
+    Releasing at function exit would let a second worker look up before this transaction
+    commits, see no Active row, and insert a duplicate. commit() resets after_rollback and
+    rollback() resets after_commit, so both are registered.
+    """
+    frappe.db.after_commit.add(lambda: release_lock(lock_name))
+    frappe.db.after_rollback.add(lambda: release_lock(lock_name))
+
+
+def _lock_active_alert(alert_type):
+    """Newest Active alert of this type; FOR UPDATE reads past this session's snapshot."""
+    rows = frappe.db.sql(
+        """
+        SELECT name FROM `tabSystem Alert`
+        WHERE alert_type = %s AND status = 'Active'
+        ORDER BY creation DESC LIMIT 1
+        FOR UPDATE
+        """,
+        (alert_type,),
+    )
+    return rows[0][0] if rows else None
 
 
 class SystemAlert(Document):
@@ -139,8 +175,23 @@ class SystemAlert(Document):
 
     @staticmethod
     def create_alert(alert_type, severity, message, details=None):
-        """Create a new system alert"""
+        """Create a system alert, or re-fire the Active one of the same alert_type (#3774).
+
+        "Same type" is alert_type alone: that is the only identity callers supply (the
+        ``source`` field is never passed), and AlertManager already treats alert_type as
+        the condition's name. Only an Active alert is re-fired; an Acknowledged or Resolved
+        one is left untouched and a new row is inserted.
+        """
         try:
+            lock_name = _alert_lock_name(alert_type)
+            if not get_lock(lock_name, timeout=ALERT_LOCK_TIMEOUT):
+                frappe.throw(f"Could not lock System Alert type {alert_type}")
+            _release_lock_after_transaction(lock_name)
+
+            existing = _lock_active_alert(alert_type)
+            if existing:
+                return SystemAlert._refire(existing, severity, message, details)
+
             alert = frappe.new_doc("System Alert")
             alert.update(
                 {
@@ -150,6 +201,8 @@ class SystemAlert(Document):
                     "details": details or {},
                     "status": "Active",
                     "timestamp": now(),
+                    "last_seen": now(),
+                    "occurrence_count": 1,
                 }
             )
             alert.insert()
@@ -157,6 +210,17 @@ class SystemAlert(Document):
         except Exception as e:
             frappe.log_error(f"Failed to create system alert: {str(e)}")
             return None
+
+    @staticmethod
+    def _refire(name, severity, message, details):
+        alert = frappe.get_doc("System Alert", name)
+        alert.severity = severity
+        alert.message = message
+        alert.details = details or {}
+        alert.last_seen = now()
+        alert.occurrence_count = (alert.occurrence_count or 1) + 1
+        alert.save()
+        return alert
 
     @staticmethod
     def get_active_alerts():
