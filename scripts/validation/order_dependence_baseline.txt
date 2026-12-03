@@ -302,7 +302,7 @@ COMMIT verenigingen_payments/tests/test_sepa_xml_compliance.py::2  # order-depen
 COMMIT_EXEMPT e_boekhouden/doctype/e_boekhouden_migration/test_e_boekhouden_migration.py::1  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/doctype/mijnrood_sync_settings/test_mijnrood_sync_settings.py::2  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/doctype/mijnrood_sync_settings/test_mijnrood_sync_settings_remote.py::1  # order-dep-exempt
-COMMIT_EXEMPT mijnrood_sync/services/event_application/test_dispatcher.py::1  # order-dep-exempt
+COMMIT_EXEMPT mijnrood_sync/services/event_application/test_dispatcher.py::3  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/services/event_application/test_sync_services.py::2  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/test_field_mapping_and_utils.py::2  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/test_tasks.py::1  # order-dep-exempt
