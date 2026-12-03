@@ -87,6 +87,7 @@ from verenigingen.services.volunteer.volunteer_link_guard_service import guard_e
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import AgeValidator, DocumentExistenceValidator
 
 
@@ -802,6 +803,10 @@ def create_volunteer_from_member(
         return {"success": False, "error": f"Permission denied: {str(e)}"}
     except frappe.ValidationError as e:
         return {"success": False, "error": f"Validation failed: {str(e)}"}
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3758 (#3002): a 1213/1205 is not a "Failed to create volunteer" result. Returning one lets the
+        # caller (e.g. MijnRood _ensure_volunteer) carry on against a transaction MariaDB has discarded.
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error creating volunteer from member {member_name}: {str(e)}", "Volunteer Creation Error"
