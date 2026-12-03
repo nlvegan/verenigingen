@@ -49,8 +49,8 @@ def get_financial_admin_emails(notification_key=None, default_roles=None, includ
     4. enabled holders of ``default_roles`` (default: the admin roles, Roles.ADMIN_PAIR)
 
     The Administrator user is never a recipient (it is not in active use), and there is no
-    literal fallback address (#2002). Recipients are resolved whatever the key's enabled state (EmailService skips a
-    disabled key itself). When nobody resolves, or the lookup fails, one Error Log row per key per
+    literal fallback address (#2002). A disabled key resolves to nobody (#3717; EmailService skips a
+    disabled key itself too). When nobody resolves, or the lookup fails, one Error Log row per key per
     day is written (none for a disabled key) and the caller gets [], which every caller treats as "send nothing".
     """
     try:
@@ -76,7 +76,7 @@ def get_financial_admin_emails(notification_key=None, default_roles=None, includ
 
 def _is_enabled(notification_key):
     """False for a disabled key: nothing is sent for it (EmailService skips it), so a gap in
-    its recipients is not worth an Error Log row. Recipients are resolved regardless."""
+    its recipients is not worth an Error Log row."""
     config_service = _get_email_config_service()
     if not notification_key or not config_service:
         return True
