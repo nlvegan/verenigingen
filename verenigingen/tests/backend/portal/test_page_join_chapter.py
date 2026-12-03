@@ -221,3 +221,82 @@ class TestPageJoinChapter(EnhancedTestCase):
         self.assertNotIn("join_success", ctx)
         self.assertEqual(self._join_requests_3273(), [])
         self.assertFalse(self._chapter_member_rows_3273())
+
+    def _render_3285(self, route="verenigingen/join-chapter", user=None):
+        """Render the REAL page (template + get_context) for the POST in form_dict."""
+        from frappe.website.serve import get_response_content
+
+        frappe.local.request = self._FakeRequest("POST")
+        with self.as_user(user or self.user):
+            return get_response_content(route)
+
+    def _post_render_3285(self, **form):
+        frappe.form_dict = frappe._dict(
+            {
+                "chapter": self.chapter.name,
+                "introduction": "I would like to contribute.",
+                "website_url": "https://example.com",
+                **form,
+            }
+        )
+        return self._render_3285()
+
+    def test_rendered_success_says_request_awaits_approval_not_welcome(self):
+        """#3285: after a successful POST the page says the request was submitted for approval;
+        it neither welcomes the member to the chapter nor re-shows the form."""
+        html = self._post_render_3285()
+        self.assertEqual(len(self._join_requests_3273()), 1)
+        self.assertIn("submitted for approval", html)
+        self.assertNotIn("Welcome to chapter", html)
+        self.assertNotIn('name="introduction"', html)
+
+    def test_rendered_refusal_shows_the_error_and_the_form(self):
+        """#3285: a refused POST (a Pending request already exists) shows the API's generic
+        refusal, not the bare form and not a welcome."""
+        self._post_render_3285()
+        self.expectErrorLog("Chapter Join Request Error")
+        html = self._post_render_3285()
+        self.assertIn("Unable to submit chapter join request", html)
+        self.assertNotIn("submitted for approval", html)
+        self.assertNotIn("Welcome to chapter", html)
+        self.assertEqual(len(self._join_requests_3273()), 1)
+
+    def test_rendered_missing_website_shows_the_error(self):
+        self.expectErrorLog("Error in chapter join request")
+        html = self._post_render_3285(website_url="")
+        self.assertIn("Website URL is required", html)
+        self.assertNotIn("Welcome to chapter", html)
+        self.assertEqual(self._join_requests_3273(), [])
+
+    def test_rendered_already_member_unchanged(self):
+        """Control: an enabled Active Chapter Member row still gets the 'already a member' page."""
+        chapter = frappe.get_doc("Chapter", self.chapter.name)
+        chapter.append(
+            "members",
+            {"member": self.member.name, "enabled": 1, "status": "Active", "chapter_join_date": frappe.utils.today()},
+        )
+        chapter.save()
+        html = self._post_render_3285()
+        self.assertIn("You are already a member of", html)
+        self.assertNotIn("submitted for approval", html)
+        self.assertEqual(self._join_requests_3273(), [])
+
+    def test_rendered_error_text_is_escaped(self):
+        """The refusal text is raw-HTML territory: markup in it must come out escaped."""
+        from verenigingen.templates.pages.verenigingen import join_chapter as page
+
+        frappe.form_dict = frappe._dict(
+            {"chapter": self.chapter.name, "introduction": "Hi", "website_url": "https://example.com"}
+        )
+        original = page.file_join_request
+
+        def _refuse(context, chapter, member, introduction=None):
+            context.join_error = "<script>alert(1)</script>"
+
+        page.file_join_request = _refuse  # Mock justified: injects a refusal text, to see the sink
+        try:
+            html = self._render_3285()
+        finally:
+            page.file_join_request = original
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
