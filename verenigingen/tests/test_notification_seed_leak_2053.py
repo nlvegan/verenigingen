@@ -22,7 +22,7 @@ DOCTYPE = "Verenigingen Email Configuration"
 # that caller is pinned to the test that reaches it.
 CALLERS = [
     ("verenigingen.tests.test_operationresult_callers_2177", "TestOperationResultCallers2177", None),
-    ("verenigingen.tests.chapter.test_chapter_join_request_second_profile_2286", "TestChapterJoinRequestSecondProfile2286", None),
+    ("verenigingen.tests.chapter.test_chapter_join_request_recipients_2255", "TestChapterJoinRequestRecipients2255", None),
     ("verenigingen.tests.backend.components.test_payment_processing_api", "TestPaymentProcessingAPI", None),
     ("verenigingen.tests.backend.components.test_payment_processing_api_real", "TestPaymentProcessingAPIReal", None),
     ("verenigingen.tests.integration.test_payment_processing_api_integration", "TestPaymentProcessingAPIIntegration", None),

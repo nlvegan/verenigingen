@@ -317,6 +317,16 @@ NOTIFICATION_KEYS = {
         "priority": PRIORITY_MEDIUM,
         "recipient_policy": POLICY_ROLE_BASED,
     },
+    "chapter_join_request_national": {
+        "label": "Chapter Join Request (National Recipients)",
+        "category": CATEGORY_CHAPTER,
+        "description": "Who besides the requested chapter's board is told of a new chapter join request (e.g. the membership admin). Edit the recipients here; Administrator is never mailed.",
+        "priority": PRIORITY_MEDIUM,
+        "recipient_policy": POLICY_ROLE_BASED,
+        # Its own key: the chapter_join_request_submitted row gates the mail and its cooldown, while
+        # this row only names the national audience (#2255).
+        "recipient_roles": "Verenigingen Administrator",
+    },
     "chapter_join_request_approved": {
         "label": "Chapter Join Request Approved",
         "category": CATEGORY_CHAPTER,
