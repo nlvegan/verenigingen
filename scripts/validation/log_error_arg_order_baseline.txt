@@ -358,7 +358,6 @@ verenigingen/utils/deleted_document_cleanup.py::permanently_delete_doctype_docum
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._ensure_department::1
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._ensure_expense_approver_role::1
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._update_department_approvers::1
-verenigingen/utils/document_save_retry.py::save_with_rollback::1
 verenigingen/utils/file_storage.py::_create_file_record::1
 verenigingen/utils/financial_history_batch_processor.py::FinancialHistoryBatchProcessor._process_expense_batches::1
 verenigingen/utils/financial_history_batch_processor.py::FinancialHistoryBatchProcessor._process_payment_batches::1
