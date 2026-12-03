@@ -19,7 +19,6 @@ scripts/debug/fix_expense_claim_accounts.py::run_expense_account_setup::1
 scripts/deployment/deploy_phase_1_final.py::deploy_phase_1_complete::1
 scripts/deployment/post_deploy_checks.py::PostDeploymentChecker.check_version_deployed::1
 scripts/field_rename_safety.py::FieldRenameSafety.perform_safe_field_rename::1
-scripts/fix_eboekhouden_workspace.py::install_eboekhouden_workspace::1
 scripts/install_sepa_schemas.py::download_sepa_xsd_schema::1
 scripts/maintenance/rename_roles_with_prefix.py::get_role_usage_count::1
 scripts/migration/create_missing_item_mappings.py::verify_mappings::1
