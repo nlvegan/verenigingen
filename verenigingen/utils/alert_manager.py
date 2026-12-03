@@ -281,8 +281,19 @@ class AlertManager:
 
             # Check background job queue
             try:
-                # RQ Job is a virtual DocType (Redis, no table): a raw frappe.db.count raises 1146 (#3755)
-                queued_jobs = len(frappe.get_all("RQ Job", filters={"status": "queued"}, fields=["name"]))
+                # RQ Job is a virtual DocType (Redis, no table): a raw frappe.db.count raises 1146 (#3755).
+                # RQJob.get_list slices to 20 rows unless told otherwise, which made `> 20` unreachable;
+                # MAX_MATCHED_JOBS is the most it can ever match.
+                from frappe.core.doctype.rq_job.rq_job import MAX_MATCHED_JOBS
+
+                queued_jobs = len(
+                    frappe.get_all(
+                        "RQ Job",
+                        filters={"status": "queued"},
+                        fields=["name"],
+                        limit_page_length=MAX_MATCHED_JOBS,
+                    )
+                )
                 if queued_jobs > 20:
                     self.send_alert(
                         alert_type="HIGH_JOB_QUEUE",
