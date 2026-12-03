@@ -413,6 +413,27 @@ class MembershipApplicationService(StatelessService):
             frappe.log_error(f"Error calculating suggested contribution: {str(e)}")
             return {"error": "An error occurred while calculating the suggested contribution"}
 
+    def get_public_income_template(self, schedule_name: str):
+        """The Income-Based dues template an application page may ask a suggestion for, else None.
+
+        Public means exactly what get_dues_schedules() already publishes to the form: a template
+        row in Active/Draft on an ACTIVE Membership Type. Anything else (unknown, not a template,
+        inactive type, Fixed/Flexible mode) returns None, so the caller refuses all of them alike.
+        """
+        if not schedule_name or not isinstance(schedule_name, str):
+            return None
+        row = frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"name": schedule_name, "is_template": 1, "status": ["in", ["Active", "Draft"]]},
+            ["name", "membership_type", "contribution_mode"],
+            as_dict=True,
+        )
+        if not row or row.contribution_mode != "Income-Based":
+            return None
+        if not frappe.db.get_value("Membership Type", row.membership_type, "is_active"):
+            return None
+        return frappe.get_doc("Membership Dues Schedule", row.name)
+
     # -------------------------------------------------------------------------
     # Private helpers
     # -------------------------------------------------------------------------
