@@ -99,19 +99,20 @@ class TestPaymentEntryHandlerLockErrors3195(_PayProcBase):
         self.expectErrorLog("E-Boekhouden Bank Transaction Creation")
         self._reaches_caller_3195("`tabBank Transaction`", ("INSERT",), self._create_call_3195, codes=(1213,))
 
-    def test_a_lock_timeout_from_the_creator_still_returns_none(self):
-        """Control: 1213 only is re-raised. A 1205 rolls back just its statement and the creator
-        never emits one today (#2983), so the handler keeps its old contract for it. NOT
-        driver-injected: the creator's raise is stood in for."""
+    def test_a_lock_timeout_from_the_creator_is_not_returned_as_none(self):
+        """#3354 ruling (2026-12-03, #3308): 1205 is re-raised like 1213, now that
+        atomic_migration_operation rolls its savepoint back. The creator cannot emit a 1205 today
+        (#2983), so this is NOT driver-injected: the creator's raise is stood in for."""
         self.expectErrorLog("E-Boekhouden Bank Transaction Creation")
         n = next(self._seq_3195)
-        # Mock justified: the creator cannot emit a 1205 today; pins that the re-raise is 1213-only
+        # Mock justified: the creator cannot emit a 1205 today; pins the handler's own re-raise
         with patch(
             "verenigingen.verenigingen_payments.services.bank_transaction_creator."
             "BankTransactionCreator.create_from_dict",
             side_effect=frappe.QueryTimeoutError("injected"),
         ):
-            self.assertIsNone(self._create_call_3195(n)())
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._create_call_3195(n)()
 
     def test_an_ordinary_error_creating_the_bank_transaction_still_returns_none(self):
         """Control: the re-raise is narrow; an ordinary failure keeps the log-and-None contract."""
@@ -126,19 +127,19 @@ class TestPaymentEntryHandlerLockErrors3195(_PayProcBase):
             self.assertIsNone(self._create_call_3195(n)())
 
     # --- _link_bank_transaction_to_payment ---------------------------------------------------
-    def test_a_deadlock_linking_the_bank_transaction_keeps_its_class(self):
+    def test_a_lock_error_linking_the_bank_transaction_keeps_its_class(self):
         self.expectErrorLog("E-Boekhouden Bank Transaction Linking")
-        self._reaches_caller_3195("`tabBank Transaction`", ("UPDATE",), self._link_call_3195, codes=(1213,))
+        self._reaches_caller_3195("`tabBank Transaction`", ("UPDATE",), self._link_call_3195)
 
     def test_a_lock_timeout_linking_inside_the_atomic_operation_rolls_the_draft_payment_entry_back(self):
-        """1205 keeps the ValidationError path so atomic_migration_operation rolls its savepoint
-        back. Re-raising the 1205 class would skip that rollback and strand the draft Payment
-        Entry that `_allocate_and_insert_payment` wrote (#3354)."""
+        """#3354 ruling (2026-12-03, #3308): the 1205 now propagates as its own class, and
+        atomic_migration_operation rolls its savepoint back, so the draft Payment Entry that
+        `_allocate_and_insert_payment` wrote is not stranded."""
         self.expectErrorLog("E-Boekhouden Bank Transaction Linking")
         n = next(self._seq_3195)
         bt = self._draft_bank_transaction_3195(n)
         inject = hits = None
-        with self.assertRaises(frappe.ValidationError):
+        with self.assertRaises(frappe.QueryTimeoutError):
             with atomic_migration_operation("payment_processing"):
                 pe = self._draft_payment_entry_3195(n)
                 frappe.db.set_value("Payment Entry", pe.name, "eboekhouden_mutation_nr", str(n))
@@ -159,3 +160,54 @@ class TestPaymentEntryHandlerLockErrors3195(_PayProcBase):
         with patch("verenigingen.utils.secure_operations.secure_document_operation", side_effect=ValueError("ordinary")):
             with self.assertRaises(frappe.ValidationError):
                 act()
+
+    # --- _find_invoice_by_number / process_payment_mutation (#3354 ruling) ---------------------
+    def test_a_lock_error_finding_an_invoice_is_not_returned_as_no_invoice(self):
+        """Driver-injected on the real invoice lookup: [] would read as 'no such invoice'."""
+        def build(n):
+            return lambda: self._handler_3195()._find_invoice_by_number(
+                "INV-3354-0001", "Sales Invoice", "customer", "Probe Customer"
+            )
+
+        self._reaches_caller_3195("`tabSales Invoice`", ("SELECT",), build)
+
+    def _always_fail_at_driver_3354(self, code):
+        """Like the #3029 injector but fires on EVERY matching statement, so the retry wrapper's
+        three attempts all fail. Returns (patcher, hits)."""
+        hits = []
+        cursor_cls = frappe.db._cursor.__class__
+        real_execute = cursor_cls.execute
+
+        def execute(cursor, query, *args, **kwargs):
+            if isinstance(query, str) and query.lstrip().upper().startswith("SELECT") and "`tabCustomer`" in query:
+                hits.append(query)
+                raise frappe.db.OperationalError(code, "injected at the driver")
+            return real_execute(cursor, query, *args, **kwargs)
+
+        # Mock justified: fault injection at the driver; calls through for every other statement
+        return patch.object(cursor_cls, "execute", execute), hits
+
+    def _mutation_3354(self, n):
+        return {"id": n, "type": 3, "relationId": f"{n}", "amount": 10.0, "description": "wrapper 3354"}
+
+    def test_a_lock_error_on_the_last_attempt_is_not_returned_as_none(self):
+        """Driver-injected on every attempt (a real party lookup inside the atomic operation): the
+        wrapper still retries three times, then the lock error reaches the caller."""
+        for code, error in _ERRORS_3195.items():
+            with self.subTest(code=code):
+                inject, hits = self._always_fail_at_driver_3354(code)
+                with inject, patch("time.sleep"):  # skip the backoff only
+                    with self.assertRaises(error):
+                        self._handler_3195().process_payment_mutation(self._mutation_3354(next(self._seq_3195)))
+                self.assertEqual(len(hits), 3, "the wrapper must still retry before giving up")
+
+    def test_an_ordinary_error_in_the_retry_wrapper_still_returns_none(self):
+        """Control: an ordinary driver error (1146) at the same statement keeps the log-and-None
+        contract, so only the lock classes escape the wrapper."""
+        self.expectErrorLog("E-Boekhouden Payment Import")
+        inject, hits = self._always_fail_at_driver_3354(1146)
+        with inject:
+            self.assertIsNone(
+                self._handler_3195().process_payment_mutation(self._mutation_3354(next(self._seq_3195)))
+            )
+        self.assertTrue(hits, "the injection must have fired")

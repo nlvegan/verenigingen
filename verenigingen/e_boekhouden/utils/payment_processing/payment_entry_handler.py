@@ -12,7 +12,6 @@ from typing import Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
-from frappe.exceptions import QueryDeadlockError
 from frappe.utils import flt, getdate, nowdate
 
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
@@ -1197,6 +1196,10 @@ class PaymentEntryHandler:
             self._log(f"No invoice found for number: {invoice_num}")
             return []
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3354/#3002: a lock error is not "no such invoice"; [] would let the payment go on
+            # unallocated against a transaction the server may have rolled back
+            raise
         except Exception as e:
             self._log(f"ERROR: Failed to find invoice for number {invoice_num}: {str(e)[:100]}")
             return []
@@ -1548,10 +1551,10 @@ class PaymentEntryHandler:
 
             return bank_transaction_name
 
-        except QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             # #3195: a 1213 rolled the whole transaction back; returning None would let the caller
             # submit the Payment Entry without its Bank Transaction against discarded state.
-            # 1213 only: the creator never emits a 1205 (#2983), so none can arrive here.
+            # 1205 too since #3354 (atomic_migration_operation now rolls its savepoint back).
             raise
         except Exception as e:
             self._log(f"ERROR creating Bank Transaction: {str(e)}")
@@ -1659,12 +1662,10 @@ class PaymentEntryHandler:
             # Re-raise known errors without modification
             raise
 
-        except QueryDeadlockError:
-            # #3195: converting a 1213 to ValidationError would hide the class from every caller's
-            # `except NON_RESUMABLE_DB_ERRORS`. 1213 ONLY: a 1205 rolls back just its statement, and
-            # atomic_migration_operation re-raises it WITHOUT rolling back its savepoint, which would
-            # strand the draft Payment Entry (#3354). A 1205 keeps the ValidationError path, whose
-            # savepoint rollback makes the retry clean.
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3195: converting a lock error to ValidationError would hide the class from every
+            # caller's `except NON_RESUMABLE_DB_ERRORS`. 1205 too since #3354: atomic_migration_operation
+            # now rolls its savepoint back, so a 1205 no longer strands the draft Payment Entry.
             raise
 
         except Exception as e:

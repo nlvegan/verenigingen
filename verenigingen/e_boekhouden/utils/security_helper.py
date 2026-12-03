@@ -515,6 +515,7 @@ def atomic_migration_operation(operation_type: str = "general"):
 
     flag_guard = restored_flags("in_atomic_migration", "atomic_operation_type", "atomic_initiated_by")
     flag_guard.__enter__()  # #3221: restored in the finally below
+    savepoint_created = False  # defined before any raise so the except branches can read it
     try:
         # Check permissions
         if not has_migration_permission(operation_type):
@@ -529,7 +530,6 @@ def atomic_migration_operation(operation_type: str = "general"):
         frappe.flags.atomic_initiated_by = current_user
 
         # Start transaction with fallback
-        savepoint_created = False
         try:
             frappe.db.sql("SAVEPOINT atomic_migration")
             savepoint_created = True
@@ -544,11 +544,22 @@ def atomic_migration_operation(operation_type: str = "general"):
 
         frappe.logger().info(f"Atomic migration operation completed: {operation_type}")
 
-    except NON_RESUMABLE_DB_ERRORS:
-        # 1213/1205 already discarded the whole transaction, savepoint included --
-        # there is nothing left for rollback_to_savepoint to roll back to, and a
-        # full frappe.db.rollback() below would be undoing a transaction the
-        # server has already thrown away. Re-raise directly.
+    except NON_RESUMABLE_DB_ERRORS as lock_error:
+        # #3354: only a 1213 discards the whole transaction (savepoint included). A 1205 rolls back
+        # just the failing statement (innodb_rollback_on_timeout=0), so earlier writes in this block
+        # -- a draft Payment Entry -- would survive the re-raise and be committed later by anyone.
+        # Roll back to the savepoint; after a 1213 it is gone and the helper reports that instead
+        # of raising 1305. Whatever the rollback itself raises, the caller must see the ORIGINAL
+        # lock error, never a rollback error.
+        if savepoint_created:
+            try:
+                if rollback_to_savepoint("atomic_migration"):
+                    release_savepoint_if_present("atomic_migration")
+            except Exception as rollback_error:  # non-resumable-ok: original re-raised below
+                frappe.log_error(
+                    title="Atomic migration savepoint rollback failed",
+                    message=f"{operation_type}: rollback after {type(lock_error).__name__} raised {rollback_error!r}",
+                )
         raise
     except Exception as e:
         # Rollback on any error
