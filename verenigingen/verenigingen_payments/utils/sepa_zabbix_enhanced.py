@@ -19,6 +19,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
+from verenigingen.monitoring.zabbix_integration import _require_zabbix_auth
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import log_error
 from verenigingen.utils.performance_dashboard import _performance_dashboard
@@ -1121,6 +1122,8 @@ def get_sepa_zabbix_metrics() -> Dict[str, Any]:
     Returns:
         Zabbix-formatted metrics
     """
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
+    _require_zabbix_auth()
     try:
         return _zabbix_integration.get_zabbix_metrics()
     except Exception as e:
@@ -1143,6 +1146,8 @@ def get_sepa_zabbix_discovery() -> Dict[str, Any]:
     Returns:
         Discovery data
     """
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
+    _require_zabbix_auth()
     try:
         return _zabbix_integration.get_zabbix_discovery_data()
     except Exception as e:
@@ -1202,6 +1207,8 @@ def get_enhanced_metrics_for_zabbix() -> Dict[str, Any]:
     Returns:
         Combined metrics from original and SEPA-enhanced monitoring
     """
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
+    _require_zabbix_auth()
     try:
         # Get SEPA-specific metrics
         sepa_metrics = _zabbix_integration.get_zabbix_metrics()

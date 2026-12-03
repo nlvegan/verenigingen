@@ -21,6 +21,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, add_to_date, cint, cstr, flt, get_datetime, now_datetime, today
 
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.constant_time import safe_compare_digest
 
@@ -815,7 +816,7 @@ def format_metrics_for_zabbix_v7(metrics):
 def is_valid_request():
     """Validate that a monitoring request is from an authorized source.
 
-    Resolution order: authenticated (non-Guest) session > Bearer token
+    Resolution order: authenticated session with a staff role (``Roles.ADMIN_ROLES``) > Bearer token
     (constant-time compare against ``zabbix_api_token``) > source-IP allow-list
     (``zabbix_allowed_ips``) > explicit ``zabbix_allow_guest`` opt-in.
 
@@ -823,9 +824,11 @@ def is_valid_request():
     ``zabbix_allow_guest`` unset, an anonymous request is denied. This is what
     keeps the metrics/health endpoints from leaking to the public internet.
     """
-    # Internal dashboard calls run as a logged-in user.
+    # Internal dashboard calls run as a logged-in STAFF user (#3743: a plain login, e.g. a
+    # portal Member, is not enough; the metrics include SEPA amounts and counts).
     if frappe.session.user and frappe.session.user != "Guest":
-        return True
+        if Roles.ADMIN_ROLES.intersection(frappe.get_roles()):
+            return True
 
     # The remaining checks need an HTTP request; there is none for CLI/in-process
     # calls, where the authenticated-user branch above already applied.
