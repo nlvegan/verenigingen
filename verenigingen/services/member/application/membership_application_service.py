@@ -416,15 +416,15 @@ class MembershipApplicationService(StatelessService):
     def get_public_income_template(self, schedule_name: str):
         """The Income-Based dues template an application page may ask a suggestion for, else None.
 
-        Public means exactly what get_dues_schedules() already publishes to the form: a template
-        row in Active/Draft on an ACTIVE Membership Type. Anything else (unknown, not a template,
+        Public means: a template row in status Active on an ACTIVE Membership Type. (get_dues_schedules
+        also lists "Draft", which is not a Membership Dues Schedule status option, so it is not carried over.) Anything else (unknown, not a template,
         inactive type, Fixed/Flexible mode) returns None, so the caller refuses all of them alike.
         """
         if not schedule_name or not isinstance(schedule_name, str):
             return None
         row = frappe.db.get_value(
             "Membership Dues Schedule",
-            {"name": schedule_name, "is_template": 1, "status": ["in", ["Active", "Draft"]]},
+            {"name": schedule_name, "is_template": 1, "status": "Active"},
             ["name", "membership_type", "contribution_mode"],
             as_dict=True,
         )

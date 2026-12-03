@@ -9,6 +9,8 @@ quarterly. Every case runs against a REAL Membership Type + its auto-created tem
 import frappe
 
 from verenigingen.services.billing.progressive_dues_service import (
+    MAX_MONTHLY_INCOME,
+    InvalidProgressiveConfiguration,
     UnsupportedBillingFrequency,
     get_progressive_dues_service,
 )
@@ -112,6 +114,27 @@ class TestIncomeSuggestion2129(VereningingenTestCase):
         template.progressive_max_percentage = 1.0
         with self.assertRaises(frappe.ValidationError):
             service.validate_progressive_configuration(template)
+
+    def test_income_that_is_not_a_sane_finite_number_is_refused(self):
+        template = self._template_2129()
+        ok = self._suggest_2129(template, MAX_MONTHLY_INCOME)  # control: the cap itself still prices
+        self.assertTrue(ok.amount > 0 and ok.amount < float("inf"))
+        for bad in (float("inf"), float("nan"), float("-inf"), float("1e999"), MAX_MONTHLY_INCOME + 1, 0, -5):
+            with self.subTest(income=bad):
+                with self.assertRaises(ValueError):
+                    self._suggest_2129(template, bad)
+
+    def test_the_service_validator_refuses_a_negative_minimum(self):
+        """Service level, for the same reason as the min > max test above."""
+        template = self._template_2129()
+        template.progressive_min_percentage = -0.1
+        with self.assertRaises(frappe.ValidationError):
+            get_progressive_dues_service().validate_progressive_configuration(template)
+
+    def test_a_misconfigured_template_is_a_configuration_error_not_bad_input(self):
+        template = self._template_2129(progressive_reference_income=1000, progressive_lower_threshold=2000)
+        with self.assertRaises(InvalidProgressiveConfiguration):
+            self._suggest_2129(template, 1500)
 
     def test_percentage_mode_uses_the_flat_percentage(self):
         template = self._template_2129(income_calculation_type="Percentage", income_percentage=0.75)

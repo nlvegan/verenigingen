@@ -17,6 +17,7 @@ Architecture:
 - Pure calculation functions with no database side effects
 """
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
@@ -48,6 +49,16 @@ FREQUENCY_MONTHS = {
 
 class UnsupportedBillingFrequency(ValueError):
     """The billing frequency has no whole-month length, so no income suggestion can be priced."""
+
+
+class InvalidProgressiveConfiguration(ValueError):
+    """The template itself is unusable (reference income <= lower threshold): an admin error, not input."""
+
+
+# Upper bound on a monthly income the suggestion will price. Far above any real net income, low enough
+# that amount = income * pct * months stays a small finite number a browser can print (a guest can send
+# "1e308"; "inf" and "nan" are refused as non-finite).
+MAX_MONTHLY_INCOME = 1_000_000
 
 
 @dataclass
@@ -172,8 +183,8 @@ class ProgressiveDuesService(StatelessService):
             ValueError: non-positive income or an unusable progressive configuration
         """
         income = float(monthly_income or 0)
-        if income <= 0:
-            raise ValueError("monthly income must be greater than zero")
+        if not math.isfinite(income) or income <= 0 or income > MAX_MONTHLY_INCOME:
+            raise ValueError(f"monthly income must be between 0 and {MAX_MONTHLY_INCOME}")
 
         frequency = billing_frequency or schedule_doc.billing_frequency
         months = FREQUENCY_MONTHS.get(frequency)
@@ -197,7 +208,9 @@ class ProgressiveDuesService(StatelessService):
         reference_income = float(getattr(schedule_doc, "progressive_reference_income", 0) or 0)
         lower_threshold = float(getattr(schedule_doc, "progressive_lower_threshold", 0) or 0)
         if reference_income <= lower_threshold:
-            raise ValueError("progressive reference income must exceed the lower threshold")
+            raise InvalidProgressiveConfiguration(
+                "progressive reference income must exceed the lower threshold"
+            )
 
         # `is None`, not `or`: 0 is a legitimate minimum. A NULL means the row predates the fields.
         low = getattr(schedule_doc, "progressive_min_percentage", None)

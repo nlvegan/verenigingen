@@ -48,7 +48,7 @@ SCRIPT = textwrap.dedent(
                 frappe.delete_doc("Membership Dues Schedule", sch, force=True, ignore_permissions=True)
             frappe.delete_doc("Membership Type", mt, force=True, ignore_permissions=True)
 
-    def make(tag, mode="Income-Based", active=1, min_pct=0.8, max_pct=2.5):
+    def make(tag, mode="Income-Based", active=1, min_pct=0.8, max_pct=2.5, reference=3500, lower=2200):
         mt = frappe.new_doc("Membership Type")
         mt.membership_type_name = PREFIX + tag
         mt.is_active = 1
@@ -59,8 +59,8 @@ SCRIPT = textwrap.dedent(
         tpl.contribution_mode = mode
         tpl.income_calculation_type = "Progressive"
         tpl.billing_frequency = "Annual"
-        tpl.progressive_reference_income = 3500
-        tpl.progressive_lower_threshold = 2200
+        tpl.progressive_reference_income = reference
+        tpl.progressive_lower_threshold = lower
         tpl.progressive_min_percentage = min_pct
         tpl.progressive_max_percentage = max_pct
         tpl.suggested_amount = 30
@@ -78,6 +78,7 @@ SCRIPT = textwrap.dedent(
         public = make("public")
         inactive = make("inactive", active=0)
         fixed = make("fixed", mode="Fixed")
+        broken = make("broken", reference=1000, lower=2000)
         frappe.db.commit()
         out["public"] = public
 
@@ -106,6 +107,9 @@ SCRIPT = textwrap.dedent(
         out["responses"]["unknown"] = call("NO-SUCH-TEMPLATE-2129", "10.21.29.2")
         out["responses"]["inactive"] = call(inactive, "10.21.29.3")
         out["responses"]["fixed"] = call(fixed, "10.21.29.4")
+        for label, income in (("inf", "inf"), ("nan", "nan"), ("huge", "1e999"), ("big", "1e308")):
+            out["responses"]["income_" + label] = call(public, "10.21.29.6", income=income)
+        out["responses"]["broken"] = call(broken, "10.21.29.7")
         out["responses"]["not_a_template"] = call("Administrator", "10.21.29.5")
 
         # rate limit: hammer one IP until it is refused, then show a second IP is unaffected
@@ -190,6 +194,24 @@ class TestIncomeSuggestionGuestWsgi2129(EnhancedTestCase):
         for case in ("inactive", "fixed", "not_a_template"):
             with self.subTest(case=case):
                 self.assertEqual(self._reply_2129(case), unknown)
+
+    def test_a_non_finite_or_absurd_income_is_a_refusal_with_valid_json(self):
+        def _refuse_constant(name):
+            raise AssertionError(f"body contains the non-JSON constant {name}")
+
+        unknown = self._reply_2129("unknown")
+        for label in ("inf", "nan", "huge", "big"):
+            with self.subTest(income=label):
+                resp = self.out["responses"]["income_" + label]
+                json.loads(resp["body"], parse_constant=_refuse_constant)  # strict: Infinity/NaN fail
+                self.assertEqual(self._reply_2129("income_" + label), unknown)
+
+    def test_a_misconfigured_public_template_refuses_like_the_rest_but_leaves_a_trace(self):
+        unknown = self._reply_2129("unknown")
+        broken = self._reply_2129("broken")
+        self.assertEqual(unknown["error_logs"], 0, "control: the other refusals write no Error Log")
+        self.assertEqual(broken["error_logs"], 1)
+        self.assertEqual({**broken, "error_logs": 0}, unknown)  # same status and body for the guest
 
     def test_the_fixtures_were_removed(self):
         self.assertEqual(self.out["before"], self.out["after"])

@@ -678,6 +678,7 @@ def get_income_contribution_suggestion(
 ) -> OperationResult[Dict[str, Any]]:
     """The server's suggested contribution for a monthly income on one Income-Based dues template."""
     from verenigingen.services.billing.progressive_dues_service import (
+        InvalidProgressiveConfiguration,
         UnsupportedBillingFrequency,
         get_progressive_dues_service,
     )
@@ -694,6 +695,14 @@ def get_income_contribution_suggestion(
         suggestion = get_progressive_dues_service().calculate_income_suggestion(
             template, flt(monthly_income), billing_frequency
         )
+    except InvalidProgressiveConfiguration as e:
+        # A public template an admin misconfigured: the guest sees the usual refusal, staff get a trace.
+        # Only reachable for templates that are already public, so it tells a guest nothing new.
+        frappe.log_error(
+            title="Income suggestion: misconfigured dues template",
+            message=f"{template.name}: {e}",
+        )
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
     except (UnsupportedBillingFrequency, ValueError):
         return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
     return OperationResult.ok(
