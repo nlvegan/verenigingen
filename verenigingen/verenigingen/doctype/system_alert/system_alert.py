@@ -68,6 +68,9 @@ from verenigingen.utils.security.api_security_framework import OperationType, hi
 
 ALERT_LOCK_TIMEOUT = 10
 
+# Doctype Select order, lowest first. A re-fire never downgrades an alert (#3774 review).
+SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+
 
 def _alert_lock_name(alert_type):
     # GET_LOCK names are server-wide (not per database) and capped at 64 chars.
@@ -87,11 +90,12 @@ def _release_lock_after_transaction(lock_name):
 
 
 def _lock_active_alert(alert_type):
-    """Newest Active alert of this type; FOR UPDATE reads past this session's snapshot."""
+    """Newest unresolved (Active or Acknowledged) alert of this type; FOR UPDATE reads past this
+    session's snapshot."""
     rows = frappe.db.sql(
         """
         SELECT name FROM `tabSystem Alert`
-        WHERE alert_type = %s AND status = 'Active'
+        WHERE alert_type = %s AND status IN ('Active', 'Acknowledged')
         ORDER BY creation DESC LIMIT 1
         FOR UPDATE
         """,
@@ -175,12 +179,13 @@ class SystemAlert(Document):
 
     @staticmethod
     def create_alert(alert_type, severity, message, details=None):
-        """Create a system alert, or re-fire the Active one of the same alert_type (#3774).
+        """Create a system alert, or re-fire the unresolved one of the same alert_type (#3774).
 
         "Same type" is alert_type alone: that is the only identity callers supply (the
         ``source`` field is never passed), and AlertManager already treats alert_type as
-        the condition's name. Only an Active alert is re-fired; an Acknowledged or Resolved
-        one is left untouched and a new row is inserted.
+        the condition's name. An Active or Acknowledged alert is re-fired (count and last_seen
+        bumped, status kept); a new row is inserted only once the earlier one is Resolved
+        (maintainer ruling 2026-12-04). Severity never downgrades on a re-fire.
         """
         try:
             lock_name = _alert_lock_name(alert_type)
@@ -214,7 +219,8 @@ class SystemAlert(Document):
     @staticmethod
     def _refire(name, severity, message, details):
         alert = frappe.get_doc("System Alert", name)
-        alert.severity = severity
+        if SEVERITY_RANK.get(severity, -1) >= SEVERITY_RANK.get(alert.severity, -1):
+            alert.severity = severity
         alert.message = message
         alert.details = details or {}
         alert.last_seen = now()

@@ -11,7 +11,10 @@ Run:
 """
 
 import threading
+import time
 import uuid
+
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, now, now_datetime
@@ -77,15 +80,79 @@ class TestSystemAlertDedup3774(EnhancedTestCase):
         self.assertEqual([r.occurrence_count for r in _dedup_3774_rows(type_a)], [1])
         self.assertEqual([r.occurrence_count for r in _dedup_3774_rows(type_b)], [1])
 
-    def test_acknowledged_alert_is_not_refired(self):
-        """Control: only Active is updated (ruling wording). Acknowledged stays as it was."""
+    def test_acknowledged_alert_is_refired_and_stays_acknowledged(self):
+        """Maintainer ruling 2026-12-04 (replaces the round-1 test
+        ``test_acknowledged_alert_is_not_refired``, which encoded the literal reading "Active
+        only"): an unresolved Acknowledged alert is re-fired, keeps its status, and only a
+        Resolved alert gets a new row. Control: test_fire_after_resolve_inserts_new_row."""
         alert_type = _dedup_3774_type()
         first = SystemAlert.create_alert(alert_type, "HIGH", "m")
         first.acknowledge_alert()
         SystemAlert.create_alert(alert_type, "HIGH", "m")
         rows = _dedup_3774_rows(alert_type)
-        self.assertEqual(sorted(r.status for r in rows), ["Acknowledged", "Active"])
-        self.assertTrue(all(r.occurrence_count == 1 for r in rows))
+        self.assertEqual([(r.status, r.occurrence_count) for r in rows], [("Acknowledged", 2)])
+
+    def test_refire_never_downgrades_severity(self):
+        alert_type = _dedup_3774_type()
+        first = SystemAlert.create_alert(alert_type, "CRITICAL", "m")
+        SystemAlert.create_alert(alert_type, "LOW", "m")
+        self.assertEqual(frappe.db.get_value("System Alert", first.name, "severity"), "CRITICAL")
+
+    def test_two_concurrent_creators_make_one_row(self):
+        """Two real sessions (own threads, own DB connections) fire the same type on an empty table.
+
+        Timing injection: the first lookup is paused AFTER it found nothing (a wrapper around
+        _lock_active_alert), so worker B starts while A is mid-create. With the advisory lock B
+        waits, then re-fires A's committed row. Without it both saw "no Active alert": B's insert
+        collides with A's gap lock (deadlock error) or both insert. Measured: FOR UPDATE alone does
+        NOT make this safe. Rows are committed by the workers and deleted in _cleanup_ below."""
+        alert_type = _dedup_3774_type()
+        site, sites_path = frappe.local.site, frappe.local.sites_path
+        a_looked, a_may_continue = threading.Event(), threading.Event()
+        calls, errors = [], []
+        real_lookup = system_alert_module._lock_active_alert
+
+        def paused_lookup(alert_type_arg):
+            found = real_lookup(alert_type_arg)
+            calls.append(1)
+            if len(calls) == 1:
+                a_looked.set()
+                a_may_continue.wait(30)
+            return found
+
+        def _create_alert_in_own_session():
+            try:
+                frappe.init(site=site, sites_path=sites_path)
+                frappe.connect()
+                frappe.set_user("Administrator")
+                SystemAlert.create_alert(alert_type, "HIGH", "m")
+                frappe.db.commit()  # load-bearing: a real second session must see this row
+            except Exception as e:
+                errors.append(repr(e))
+            finally:
+                frappe.destroy()
+
+        thread_a = threading.Thread(target=_create_alert_in_own_session)
+        thread_b = threading.Thread(target=_create_alert_in_own_session)
+        try:
+            with patch.object(system_alert_module, "_lock_active_alert", paused_lookup):
+                thread_a.start()
+                self.assertTrue(a_looked.wait(30))
+                thread_b.start()
+                time.sleep(2)  # B is now blocked on the lock, or has run its own lookup
+                a_may_continue.set()
+                thread_a.join(30)
+                thread_b.join(30)
+            frappe.db.rollback()  # drop this session's snapshot so it sees the workers' commits
+            rows = _dedup_3774_rows(alert_type)
+            self.assertEqual((errors, [r.occurrence_count for r in rows]), ([], [2]))
+        finally:
+            a_may_continue.set()
+            self._cleanup_committed_dedup_3774_rows(alert_type)
+
+    def _cleanup_committed_dedup_3774_rows(self, alert_type):
+        frappe.db.delete("System Alert", {"alert_type": alert_type})
+        frappe.db.commit()
 
     def test_lock_is_held_by_another_session_and_released_after_commit_or_rollback(self):
         """A second worker holding the type's lock blocks create_alert (no row, no duplicate);
