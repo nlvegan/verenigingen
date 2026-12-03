@@ -1597,6 +1597,7 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         origin = self._setup_origin()
         payment_id = f"tr_draft_bt_{self.tag}"
         refund_id = f"re_draft_bt_{self.tag}"
+        refund_amount = "25.00"
         payment = self._charge(
             payment_id,
             origin.name,
@@ -1604,7 +1605,7 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
                 {
                     "id": refund_id,
                     "status": "refunded",
-                    "amount": {"value": "25.00", "currency": "EUR"},
+                    "amount": {"value": refund_amount, "currency": "EUR"},
                     "createdAt": "2026-08-05T09:00:00+00:00",
                 }
             ],
@@ -1630,6 +1631,9 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         self.assertTrue(je)
         self.assertIn(("Journal Entry", je), [(r.payment_document, r.payment_entry) for r in bt.payment_entries])
         self.assertEqual(bt.status, "Reconciled")
+        self.assertEqual(flt(bt.withdrawal), flt(refund_amount))
+        self.assertEqual(flt(bt.withdrawal), flt(frappe.db.get_value("Journal Entry", je, "total_debit")))
+        self.assertEqual(flt(bt.deposit), 0)
 
         self._deliver(payment)
         again = frappe.get_all(

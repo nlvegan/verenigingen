@@ -18,6 +18,7 @@ from typing import Optional
 import frappe
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.bank_transaction_status import RECONCILED, record_pool_outcome
 
 
@@ -199,22 +200,45 @@ def discard_unposted_journal_entry(journal_entry_name: str, subject: str, error_
 _REVERSAL_KEY = re.compile(r"^(?P<payment>.+?)_(?P<type>refund|chargeback)_(?P<id>.+)$")
 
 
-def rebuild_reversal_bank_transaction(journal_entry_name: str, reference_number: str) -> None:
-    """Give a reversal Journal Entry finished during discovery the bank line the normal path books (#2608).
+def _bank_transaction_docstatuses_linked_to(journal_entry_name: str) -> list:
+    return frappe.db.sql_list(
+        """
+        SELECT bt.docstatus
+        FROM `tabBank Transaction Payments` btp
+        INNER JOIN `tabBank Transaction` bt ON bt.name = btp.parent
+        WHERE btp.payment_document = 'Journal Entry' AND btp.payment_entry = %s
+        """,
+        journal_entry_name,
+    )
+
+
+def ensure_reversal_bank_transaction(journal_entry_name: str, reference_number: str) -> None:
+    """Give a LIVE reversal Journal Entry the reconciled bank line the normal path books (#2608).
 
     The creators write the withdrawal first and the entry second, and withdraw (cancel)
-    the bank line when the entry's submit fails (#2626 frees its key). Finishing the
-    stranded draft later, in ``find_booked_reversal``, reports the reversal "booked"
-    so no creator runs again: ledger and bank lines stayed out of step. This rebuilds
-    the withdrawal from the entry and reconciles it.
+    the bank line when the entry's submit fails (#2626 frees its key). A stranded draft
+    finished later, in ``find_booked_reversal``, is reported "booked" so no creator runs
+    again: ledger and bank lines stayed out of step.
+
+    **State-based, so a failed attempt is retried by the next delivery.** Acts when no
+    Bank Transaction is linked to the entry. A linked live one means done; a linked
+    CANCELLED one means staff cancelled a reconciled line on purpose, so it is left
+    alone. The withdrawn line of a failed first delivery was never linked (the link is
+    written only after the entry posts), which is what tells the two apart. Both cases
+    show a cancelled row sharing the reference; only the link differs.
 
     Idempotent: ``create_from_dict`` returns a live bank line for this reference
     instead of writing a second, and an already-linked entry is not linked twice.
     The counter-entry of a reversed chargeback (#638) books no bank line, so it is
-    skipped. Never raises: the money is posted; a failure is reported.
+    skipped. A deadlock/lock timeout propagates (the delivery must fail so Mollie
+    redelivers, #3002); anything else is reported, not raised: the money is posted.
+    The reconcile helper swallows its own errors, so success is read back from the
+    database, not from the absence of an exception.
     """
     key = _REVERSAL_KEY.match(reference_number or "")
     if not key or key["id"].endswith("_reversed"):
+        return
+    if _bank_transaction_docstatuses_linked_to(journal_entry_name):
         return
     try:
         from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
@@ -258,6 +282,10 @@ def rebuild_reversal_bank_transaction(journal_entry_name: str, reference_number:
         if not bank_transaction_name:
             raise ValueError("Bank Transaction creation failed")
         reconcile_bank_transaction_with_journal_entry(bank_transaction_name, journal_entry_name, amount)
+        if 1 not in _bank_transaction_docstatuses_linked_to(journal_entry_name):
+            raise ValueError(f"Bank Transaction {bank_transaction_name} is not linked to the entry")
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(
             title="Mollie Reversal Bank Transaction Rebuild Failed",
