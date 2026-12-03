@@ -1030,8 +1030,11 @@ def has_donation_permission(doc, user=None, ptype=None):
     """Direct permission check for Donation doctype
 
     Donations are staff/admin-only (#1567). Grants access to:
-    - Admins (System Manager, Verenigingen Staff, Verenigingen Administrator)
+    - Admin roles (Roles.ADMIN_ROLES) - True from this hook
     - Service accounts (Webhooks) - Defer to standard DocPerm
+
+    Verenigingen Staff counts as admin here, but Donation's DocPerm does not list Staff, so
+    Frappe refuses Staff before this hook runs; only a direct call of this function sees True.
 
     Everyone else is refused. Chapter board members and members used to have branches
     here, but no base DocPerm grants either role read on Donation and a controller hook

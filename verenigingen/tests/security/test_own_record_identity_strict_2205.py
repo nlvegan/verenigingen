@@ -16,7 +16,7 @@ no board seat):
 - ``nobody``     a User with no Member at all
 
 For every own-record site changed (Member, Volunteer, Donor, SEPA Mandate,
-Donation, Address, Membership, Chapter Member, Team Member) both the doc-level
+Address, Membership, Chapter Member, Team Member) both the doc-level
 check and the list-query condition are asserted: ``linked`` sees the record,
 ``email_only`` does not, and ``email_only`` is refused IDENTICALLY to ``nobody``
 (same return value / SQL condition, same ``message_log`` length, same Error Log
@@ -25,9 +25,9 @@ row count).
 PROBE SHORTCUTS: the unlinked state is a Member built by the real factory whose
 ``user`` field is simply never written; the linked state is ``Member.user``
 written with ``db.set_value`` (what staff do through the form field). SEPA
-Mandate and Donation doc-level checks receive a ``frappe._dict`` carrying only the
-linking field, because both read nothing else from the doc; the real Donor /
-Donation rows exist and drive the list-query half.
+Mandate doc-level check receives a ``frappe._dict`` carrying only the
+linking field, because it reads nothing else from the doc. (Donation is no longer
+covered here: it is staff/admin-only since #1567.)
 """
 
 import frappe
@@ -86,7 +86,6 @@ class TestOwnRecordIdentityStrict2205(EnhancedTestCase):
             frappe.db.set_value("Member", member.name, "user", user, update_modified=False)
         volunteer = self.create_test_volunteer(member=member)
         donor = self.create_test_donor(member=member.name, donor_email=f"d-{user}")
-        donation = self.create_test_donation(donor=donor.name)
         membership = self.create_test_membership(member.name)
         address = frappe.get_doc(
             {
@@ -109,7 +108,6 @@ class TestOwnRecordIdentityStrict2205(EnhancedTestCase):
             "member": member.name,
             "volunteer": volunteer.name,
             "donor": donor.name,
-            "donation": donation.name,
             "membership": membership.name,
             "address": address.name,
             "team_member": team_member.name,

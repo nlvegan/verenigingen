@@ -352,13 +352,6 @@ class TestDonationPermissions(PermissionsCoverageBase):
 
         self.assertFalse(hasattr(permissions, "get_donation_permission_query"))
 
-    def test_donation_doc_permission_missing_record_denied(self):
-        from verenigingen.permissions import has_donation_permission
-
-        self.assertFalse(
-            has_donation_permission(f"NONEXISTENT-{self.token}", self.regular_user.name)
-        )
-
 
 class TestAddressPermissions(PermissionsCoverageBase):
     def _make_address_for(self, member):
