@@ -359,14 +359,6 @@ class MemberManager(BaseManager):
                         "message": _("You are already a member of this chapter"),
                         "action": "already_member",
                     }
-                elif existing_member.status == "Inactive":
-                    # #2768 ruling 2026-12-03: an enabled Inactive row is a suspended member. A request
-                    # must not reset it to Pending; lifting a suspension is a staff action.
-                    return {
-                        "success": False,
-                        "message": _("Your membership of this chapter is suspended"),
-                        "action": "suspended",
-                    }
             if existing_member:
                 # #2210: the member's row is still there but they are not in the chapter: they left
                 # (remove_member leaves status Active, enabled=0), were terminated and reinstated

@@ -2,14 +2,14 @@
 
 1. A chapter's board MAY see a Pending applicant of that chapter (disabled rows do not count).
 2. The join guard (request_to_join): Pending blocks as awaiting approval; a current membership blocks; a
-   suspended member (enabled=1, Inactive) is refused and told so, the row left untouched.
+   current membership blocks. (The "suspended member is refused" check is deferred to the PR that adds a
+   real suspend/reinstate writer; until then it would falsely block reinstated members.)
 3. The dues dashboard INCLUDES Pending applicants.
 4. members_without_chapter lists a member whose only row is Pending.
 5. Termination analytics / compliance report count a termination under the chapter(s) the member belonged
    to WHEN IT RAN, read from Member.chapter_membership_history (the Chapter Member row is disabled by then).
 
-Every Chapter Member row comes from a REAL writer (request_to_join, a plain add, the Member suspend writer,
-remove_member). Probe shortcut, stated: for item 5 the termination is run through the real chapter writer
+Every Chapter Member row comes from a REAL writer (request_to_join, a plain add, remove_member). Probe shortcut, stated: for item 5 the termination is run through the real chapter writer
 ``disable_chapter_memberships_safe`` (what DisableChapterMembershipsOperation calls) with the request's
 termination_date, not through the whole execution service, and the request's status is then set to
 "Executed" with ``db.set_value``.
@@ -26,8 +26,6 @@ EXPECTED_ROW = {"active": (1, "Active"), "pending": (1, "Pending"), "suspended":
 
 class TestChapterMemberRulings2768B3(EnhancedTestCase):
     def _member_in_state_2768b3(self, chapter_name, state):
-        from verenigingen.events.subscribers.member_subscribers import _update_chapter_membership_status
-
         member = self.create_test_member(
             first_name="Rul",
             last_name=state,
@@ -40,7 +38,12 @@ class TestChapterMemberRulings2768B3(EnhancedTestCase):
             chapter_doc.append("members", {"member": member.name, "enabled": 1})
             chapter_doc.save()
         if state == "suspended":
-            _update_chapter_membership_status(frappe.get_doc("Member", member.name), "Suspended")
+            # Probe shortcut, stated: no live writer produces an enabled Inactive row on suspension (the
+            # old subscriber is unreachable, #2768); the row state is set directly. The reads under test
+            # only care that such a row counts as a current membership.
+            frappe.db.set_value(
+                "Chapter Member", {"parent": chapter_name, "member": member.name}, "status", "Inactive"
+            )
         if state == "removed":
             frappe.get_doc("Chapter", chapter_name).member_manager.remove_member(
                 member.name, permanent=False, notify=False
@@ -78,14 +81,14 @@ class TestChapterMemberRulings2768B3(EnhancedTestCase):
             )
             for s, m in members.items()
         }
-        result = {s: chapter_doc.member_manager.request_to_join(m.name, notify=False) for s, m in members.items()}
+        result = {
+            s: chapter_doc.member_manager.request_to_join(m.name, notify=False)
+            for s, m in members.items()
+            if s != "suspended"
+        }
         self.assertEqual(result["pending"].get("action"), "already_pending")
         self.assertIn("pending approval", result["pending"]["message"])  # the live wording of "awaiting approval"
         self.assertEqual(result["active"].get("action"), "already_member")
-        # #2768: a suspended member is told so and the row is left Inactive (lifting it is a staff action)
-        self.assertEqual(result["suspended"].get("action"), "suspended", result["suspended"])
-        self.assertFalse(result["suspended"]["success"])
-        self.assertIn("suspended", result["suspended"]["message"])
         # control: a disabled row (left / removed member) can still re-request, and is reactivated as Pending
         self.assertTrue(result["removed"]["success"], result["removed"])
         after = {
@@ -94,7 +97,7 @@ class TestChapterMemberRulings2768B3(EnhancedTestCase):
             )
             for s, m in members.items()
         }
-        for state in ("active", "pending", "suspended"):
+        for state in ("active", "pending"):
             self.assertEqual(after[state], before[state], f"{state} row untouched")
         self.assertEqual((after["removed"].enabled, after["removed"].status), (1, "Pending"))
 

@@ -134,11 +134,9 @@ class TestMemberManagerCoverage(VereningingenTestCase):
 
     # ------------------------------------------------------------ request_to_join reactivation
 
-    def test_request_to_join_refuses_inactive_enabled_member(self):
-        # An enabled Inactive row is a suspended member. Maintainer ruling 2026-12-03 (#2768): the
-        # request is refused (it used to reset the row to Pending) and the row stays Inactive.
-        # Row written by hand (status/enabled set on the child row); the real suspend writer is
-        # covered by test_chapter_member_rulings_2768b3.
+    def test_request_to_join_reactivates_inactive_enabled_member(self):
+        # Add member, then update to Inactive status while keeping enabled, so the
+        # reactivation branch (status == Inactive and enabled) fires on re-request.
         self.manager.add_member(self.member.name, notify=False)
         self._reload()
         row = self.manager._find_chapter_member(self.member.name)
@@ -148,11 +146,11 @@ class TestMemberManagerCoverage(VereningingenTestCase):
         self._reload()
 
         result = self.chapter.member_manager.request_to_join(self.member.name, notify=False)
-        self.assertFalse(result["success"])
-        self.assertEqual(result["action"], "suspended")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["action"], "rejoin_requested")
         self._reload()
         row = self.chapter.member_manager._find_chapter_member(self.member.name)
-        self.assertEqual((row.status, row.enabled), ("Inactive", 1))
+        self.assertEqual(row.status, "Pending")
 
     # ------------------------------------------------------------ _remove_stale_member_links
 
