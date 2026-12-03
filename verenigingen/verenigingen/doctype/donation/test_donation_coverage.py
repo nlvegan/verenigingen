@@ -18,7 +18,6 @@ All real-DB integration tests. No business logic is mocked. Donation inserts
 only enqueue their email job (#1003), so nothing email-related is patched.
 """
 
-
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture

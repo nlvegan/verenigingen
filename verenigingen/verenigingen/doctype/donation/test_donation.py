@@ -100,8 +100,7 @@ class TestDonation(EnhancedTestCase):
     def _create_periodic_agreement_donation(self):
         """Create a draft Donation linked to a 5-year ANBI periodic agreement.
 
-        Returns the unsubmitted Donation document. Callers should run this
-        inside a `patch("frappe.sendmail")` block (the inserts send email).
+        Returns the unsubmitted Donation document.
         """
         # Donor with BSN — required for ANBI periodic agreement validation
         donor = frappe.new_doc("Donor")
