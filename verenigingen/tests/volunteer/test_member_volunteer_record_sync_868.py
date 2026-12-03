@@ -77,6 +77,26 @@ class TestMemberVolunteerRecordSync868(EnhancedTestCase):
         self.assertTrue(frappe.db.exists("Volunteer", volunteer.name))
         self.assertEqual(self._record_868(self.member_a), volunteer.name)
 
+    def test_a_forced_delete_past_another_link_clears_the_back_link(self):
+        """force=True skips the link check, so on_trash sees a blocker and keeps the pointer;
+        after_delete must then clear it, or the Member names a Volunteer that no longer exists."""
+        volunteer = self.create_test_volunteer(member_name=self.member_a.name)
+        activity = frappe.get_doc(
+            {
+                "doctype": "Volunteer Activity",
+                "volunteer": volunteer.name,
+                "activity_type": "Other",
+                "role": "Helper868f",
+                "status": "Active",
+                "start_date": frappe.utils.today(),
+            }
+        ).insert()
+        self.factory.track_document("Volunteer Activity", activity.name, priority=0)
+        self._seed_pointer_868(self.member_a, volunteer)
+        frappe.delete_doc("Volunteer", volunteer.name, force=True)
+        self.assertFalse(frappe.db.exists("Volunteer", volunteer.name))
+        self.assertIsNone(self._record_868(self.member_a))
+
     def test_a_pointer_naming_a_different_volunteer_is_not_cleared(self):
         """Control: a member whose pointer names ANOTHER volunteer keeps it when this one moves/dies.
 
