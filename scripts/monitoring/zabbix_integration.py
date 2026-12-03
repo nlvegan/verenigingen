@@ -19,7 +19,17 @@ from datetime import datetime, timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_to_date, cint, cstr, flt, get_datetime, now_datetime, today
+from frappe.utils import (
+    add_days,
+    add_to_date,
+    cint,
+    cstr,
+    flt,
+    get_datetime,
+    getdate,
+    now_datetime,
+    today,
+)
 
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.constant_time import safe_compare_digest
@@ -155,7 +165,7 @@ def get_business_metrics():
         metrics["frappe.volunteer.engagement"] = 0
 
     # Donation metrics
-    today_start = datetime.combine(datetime.now().date(), datetime.min.time())
+    today_start = datetime.combine(getdate(), datetime.min.time())
     donations_today = frappe.db.get_value("Donation", {"creation": [">=", today_start]}, "SUM(amount)") or 0
     metrics["frappe.donations.today"] = float(donations_today)
 
@@ -167,7 +177,7 @@ def get_financial_metrics():
     metrics = {}
 
     # Invoice metrics for today
-    today_start = datetime.combine(datetime.now().date(), datetime.min.time())
+    today_start = datetime.combine(getdate(), datetime.min.time())
 
     # Sales invoices
     sales_invoices_today = frappe.db.count(
@@ -340,7 +350,7 @@ def get_dues_schedule_metrics():
 
     # Invoices generated today
     try:
-        today_start = datetime.combine(datetime.now().date(), datetime.min.time())
+        today_start = datetime.combine(getdate(), datetime.min.time())
         invoices_today = frappe.db.count("Sales Invoice", {"creation": [">", today_start], "docstatus": 1})
         metrics["frappe.invoices.generated_today"] = invoices_today
 

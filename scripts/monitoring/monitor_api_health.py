@@ -12,7 +12,7 @@ import requests
 from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional
 import frappe
-from frappe.utils import cint
+from frappe.utils import cint, getdate
 
 
 class APIHealthMonitor:
@@ -227,7 +227,7 @@ class APIHealthMonitor:
     
     def save_metrics(self):
         """Save current metrics to file"""
-        filename = f'api_health_metrics_{datetime.now().strftime("%Y%m%d")}.json'
+        filename = f'api_health_metrics_{getdate().strftime("%Y%m%d")}.json'
         
         with open(filename, 'w') as f:
             json.dump(self.metrics, f, indent=2)
