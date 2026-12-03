@@ -60,28 +60,35 @@ class TestDataRetentionLatentBugFixes(VereningingenTestCase):
         self.track_doc("Mollie Audit Log", doc.name)
         return doc.name
 
-    def test_archive_audit_log_marks_archived_field(self):
+    # #2893 (maintainer ruling, option a): ARCHIVE has no storage, so it fails closed.
+    # These two tests used to assert archived==1 (the old log-only "archive"); they
+    # now assert the refusal. The archived-stays-falsy assertions are the control:
+    # they fail if archiving ever silently marks rows again.
+    def test_archive_audit_log_refuses_and_leaves_archived_unset(self):
+        self.expectErrorLog("Data retention archive refused")
         name = self._make_audit_row()
         engine = DataRetentionPolicy()
-        # Previously raised "Unknown column 'archived'"; the field now exists.
-        engine._archive_audit_log({"name": name, "timestamp": now_datetime(), "action": "x", "status": "y"})
-        self.assertEqual(frappe.db.get_value("Mollie Audit Log", name, "archived"), 1)
+        with self.assertErrorLog("Data retention archive refused"):
+            with self.assertRaises(RuntimeError):
+                engine._archive_audit_log(
+                    {"name": name, "timestamp": now_datetime(), "action": "x", "status": "y"}
+                )
+        self.assertFalse(frappe.db.get_value("Mollie Audit Log", name, "archived"))
+        self.assertTrue(frappe.db.exists("Mollie Audit Log", name))
 
-    def test_process_audit_logs_live_is_idempotent(self):
+    def test_process_audit_logs_live_refuses_and_stays_unarchived(self):
+        self.expectErrorLog("Data retention archive refused")
         name = self._make_audit_row(age_days=500)
         engine = DataRetentionPolicy()
         cutoff = add_days(now_datetime(), -365)
 
-        # First live archive run marks the row archived and counts it.
-        first = engine._process_audit_logs(cutoff, RetentionAction.ARCHIVE, dry_run=False)
-        self.assertGreaterEqual(first, 1)
-        self.assertEqual(frappe.db.get_value("Mollie Audit Log", name, "archived"), 1)
+        with self.assertErrorLog("Data retention archive refused"):
+            with self.assertRaises(RuntimeError):
+                engine._process_audit_logs(cutoff, RetentionAction.ARCHIVE, dry_run=False)
+        self.assertFalse(frappe.db.get_value("Mollie Audit Log", name, "archived"))
 
-        # Second run must NOT re-count/re-archive the already-archived row.
-        second_count = frappe.db.count(
-            "Mollie Audit Log", {"name": name, "timestamp": ["<", cutoff], "archived": ["!=", 1]}
-        )
-        self.assertEqual(second_count, 0)
+        # Still counted as pending (not archived) on the next dry run.
+        self.assertGreaterEqual(engine._process_audit_logs(cutoff, RetentionAction.ARCHIVE, True), 1)
 
     # ----- Bug 2: anonymize mutated a SUBMITTED Payment Entry (GL/eBoekhouden desync)
     def _create_submitted_payment_entry(self):

@@ -764,4 +764,5 @@ def _summarize_retention_results(results: Dict[str, Any]) -> str:
         lines.append(f"{cat['category']}: {cat['records_affected']} ({cat['action']})")
     if results.get("errors"):
         lines.append(f"errors: {len(results['errors'])}")
+        lines.extend(f"{e['category']}: {e['error']}" for e in results["errors"])
     return "\n".join(lines)[:1000]

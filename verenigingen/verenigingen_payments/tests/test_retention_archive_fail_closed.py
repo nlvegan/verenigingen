@@ -35,16 +35,56 @@ class TestRetentionArchiveFailClosed(VereningingenTestCase):
         self.track_doc("Mollie Audit Log", doc.name)
         return doc.name
 
+    def _refusals(self):
+        return frappe.db.count("Error Log", {"method": "Data retention archive refused"})
+
+    def _submitted_payment_entry(self):
+        pe = frappe.get_doc(
+            {
+                "doctype": "Payment Entry",
+                "payment_type": "Receive",
+                "party_type": "Customer",
+                "party": "ORIG-PARTY",
+                "reference_no": "ORIG-REF",
+                "paid_amount": 100,
+                "received_amount": 100,
+            }
+        )
+        pe.flags.ignore_mandatory = True
+        pe.flags.ignore_links = True
+        pe.flags.ignore_validate = True
+        pe.insert()  # runs as Administrator
+        frappe.db.set_value("Payment Entry", pe.name, "docstatus", 1)
+        self.track_doc("Payment Entry", pe.name)
+        return pe.name
+
+    def test_payment_archive_refuses_and_keeps_the_entry(self):
+        self.expectErrorLog("Data retention archive refused")
+        name = self._submitted_payment_entry()
+        before = self._refusals()
+        with self.assertRaises(RuntimeError):
+            DataRetentionPolicy()._process_payment_data(
+                add_days(now_datetime(), 1), RetentionAction.ARCHIVE, False
+            )
+        self.assertEqual(self._refusals(), before + 1)
+        self.assertEqual(frappe.db.get_value("Payment Entry", name, "docstatus"), 1)
+        self.assertEqual(frappe.db.get_value("Payment Entry", name, "party"), "ORIG-PARTY")
+
     def test_audit_log_archive_refuses_and_does_not_mark_archived(self):
+        self.expectErrorLog("Data retention archive refused")
         aged = self._row(age_days=4000)
         policy = DataRetentionPolicy()
         cutoff = add_days(now_datetime(), -2555)
-        with self.assertRaises(RuntimeError):
-            policy._process_audit_logs(cutoff, RetentionAction.ARCHIVE, False)
+        before = self._refusals()
+        with self.assertErrorLog("Data retention archive refused"):
+            with self.assertRaises(RuntimeError):
+                policy._process_audit_logs(cutoff, RetentionAction.ARCHIVE, False)
+        self.assertEqual(self._refusals(), before + 1)
         self.assertFalse(frappe.db.get_value("Mollie Audit Log", aged, "archived"))
         self.assertTrue(frappe.db.exists("Mollie Audit Log", aged))
 
     def test_engine_reports_error_not_success(self):
+        self.expectErrorLog("Data retention archive refused")
         aged = self._row(age_days=4000)
         policy = DataRetentionPolicy()
         policy.category_live_flags = {DataCategory.AUDIT_LOGS: True}
@@ -58,6 +98,7 @@ class TestRetentionArchiveFailClosed(VereningingenTestCase):
         self.assertFalse(frappe.db.get_value("Mollie Audit Log", aged, "archived"))
 
     def test_archive_record_refuses_directly(self):
+        self.expectErrorLog("Data retention archive refused")
         with self.assertRaises(RuntimeError):
             DataRetentionPolicy()._archive_record("Payment Entry", {"name": "PE-X"})
 
