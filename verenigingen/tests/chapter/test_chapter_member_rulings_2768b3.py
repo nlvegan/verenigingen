@@ -226,3 +226,67 @@ class TestChapterMemberRulings2768B3(EnhancedTestCase):
         )
         found_second = {r["request_id"] for r in report.get_data({"chapter": second.name})}
         self.assertEqual(found_second & {q.name for q in requests.values()}, {requests["active"].name})
+
+    # ---- round 3 --------------------------------------------------------------------------------
+    def test_a_backdated_termination_through_the_history_fallback_is_still_attributed(self):
+        """The chapter hook closes the history entry on the execution day. When it is missed,
+        disable_chapter_memberships_safe closes it itself with the request's (backdated) termination_date, which
+        can precede the execution day and even the entry's own start_date. Probe shortcut, stated: the hook is
+        missed by patching ChapterMembershipHistoryManager.end_chapter_membership to a no-op for the run."""
+        from unittest.mock import patch
+
+        from verenigingen.services.termination.termination_integration import disable_chapter_memberships_safe
+        from verenigingen.utils.chapter_membership_history_manager import ChapterMembershipHistoryManager
+        from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_analytics import (
+            get_termination_trends,
+        )
+        from verenigingen.verenigingen.report.termination_compliance_report import (
+            termination_compliance_report as report,
+        )
+
+        chapter = self.ensure_test_chapter(f"Rl2768b3f{frappe.generate_hash()[:6]}")
+        backdated = add_days(today(), -3)
+        starts = {"long_before": add_days(today(), -30), "after_the_backdated_date": add_days(today(), -1)}
+        requests = {}
+        for label, start_date in starts.items():
+            member = self._member_in_state_2768b3(chapter.name, "active")
+            for entry in frappe.get_all(
+                "Chapter Membership History", {"parent": member.name, "chapter_name": chapter.name}, pluck="name"
+            ):
+                frappe.db.set_value("Chapter Membership History", entry, "start_date", start_date)
+            request = self._termination_2768b3(member, backdated, False)
+            with patch.object(ChapterMembershipHistoryManager, "end_chapter_membership", return_value=True):
+                disable_chapter_memberships_safe(member.name, backdated, "Member terminated - Type: Voluntary")
+            frappe.db.set_value(
+                "Membership Termination Request", request.name, {"status": "Executed", "execution_date": now()}
+            )
+            closed = frappe.db.get_value(
+                "Chapter Membership History",
+                {"parent": member.name, "chapter_name": chapter.name},
+                ["status", "end_date"],
+                as_dict=True,
+            )
+            self.assertEqual((closed.status, str(closed.end_date)), ("Quit", backdated), "fixture: " + label)
+            requests[label] = request
+        by_chapter = get_termination_trends("12_months")["chapter_analysis"]
+        self.assertEqual(by_chapter.get(chapter.name, {}).get("total"), 2, by_chapter.keys())
+        found = {r["request_id"] for r in report.get_data({"chapter": chapter.name})}
+        self.assertEqual({r.name for r in requests.values()} - found, set())
+
+    # ---- round 3: control for the wrong fix "the suspended branch also covers disabled Inactive rows" -------
+    def test_a_left_member_with_a_disabled_inactive_row_can_still_re_request(self):
+        """A termination leaves enabled=0, status Inactive. Unlike an enabled Inactive row (suspended) this
+        member is not suspended and may ask to join again; the row comes back as Pending."""
+        from verenigingen.services.termination.termination_integration import disable_chapter_memberships_safe
+
+        chapter = self.ensure_test_chapter(f"Rl2768b3d{frappe.generate_hash()[:6]}")
+        member = self._member_in_state_2768b3(chapter.name, "active")
+        disable_chapter_memberships_safe(member.name, today(), "Member terminated - Type: Voluntary")
+        key = {"parent": chapter.name, "member": member.name}
+        self.assertEqual(
+            tuple(frappe.db.get_value("Chapter Member", key, ["enabled", "status"])), (0, "Inactive"), "fixture"
+        )
+        result = frappe.get_doc("Chapter", chapter.name).member_manager.request_to_join(member.name, notify=False)
+        self.assertTrue(result["success"], result)
+        self.assertNotEqual(result.get("action"), "suspended")
+        self.assertEqual(tuple(frappe.db.get_value("Chapter Member", key, ["enabled", "status"])), (1, "Pending"))

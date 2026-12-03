@@ -240,7 +240,7 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
         )
 
     @staticmethod
-    def get_chapters_at_date(member_id: str, reference_date) -> list:
+    def get_chapters_at_date(member_id: str, reference_date, closed_on=None) -> list:
         """Chapters the member belonged to (as a member, not a board seat) on `reference_date`.
 
         Reads Member.chapter_membership_history, which keeps a membership after it ends (a
@@ -248,6 +248,10 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
         row is disabled and stops saying where the member was). Pending applicants (not yet
         members) and Inactive entries (rejected requests, #2500) are not memberships. An entry
         covers the day it ends on, so a termination dated D belongs to the chapter it closed on D.
+
+        `closed_on` additionally counts a Quit entry that ended on that day whatever its start_date:
+        the termination backup (terminate_chapter_membership) closes an entry with the request's
+        termination_date, which may precede the execution day and even the entry's own start_date.
         """
         from frappe.utils import getdate
 
@@ -260,14 +264,20 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
                 "assignment_type": "Member",
                 "status": ["in", ["Active", "Quit", "Completed"]],
             },
-            fields=["chapter_name", "start_date", "end_date"],
+            fields=["chapter_name", "status", "start_date", "end_date"],
             order_by="start_date asc, idx asc",
         )
         chapters = []
         for row in rows:
             starts = row.start_date and getdate(row.start_date) > day
             ended = row.end_date and getdate(row.end_date) < day
-            if not starts and not ended and row.chapter_name not in chapters:
+            closed_then = (
+                closed_on
+                and row.status == "Quit"
+                and row.end_date
+                and getdate(row.end_date) == getdate(closed_on)
+            )
+            if (closed_then or (not starts and not ended)) and row.chapter_name not in chapters:
                 chapters.append(row.chapter_name)
         return chapters
 
