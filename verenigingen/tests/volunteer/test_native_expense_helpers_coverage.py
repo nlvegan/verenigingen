@@ -83,7 +83,7 @@ class _NativeHelperFixtureMixin:
         treasurer_member = self.create_test_member(first_name="NativeTreas", last_name="Seat")
         treasurer = self.create_test_volunteer(member_name=treasurer_member.name)
         frappe.db.set_value("Volunteer", treasurer.name, "email", treasurer_user.email)
-        role = self.factory.ensure_chapter_role(
+        role = self.factory.ensure_throwaway_chapter_role(
             f"NativeFin{frappe.generate_hash(length=6)}", {"permissions_level": "Financial"}
         )
         chapter_doc = frappe.get_doc("Chapter", chapter.name)

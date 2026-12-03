@@ -38,7 +38,7 @@ class TestExpenseApproverListClaimant3228(EnhancedTestCase):
 
     # ------------------------------------------------------------------ helpers
     def _fin_role_3228(self):
-        return self.factory.ensure_chapter_role(
+        return self.factory.ensure_throwaway_chapter_role(
             f"F3228{frappe.generate_hash(length=6)}", {"permissions_level": "Financial"}
         ).name
 

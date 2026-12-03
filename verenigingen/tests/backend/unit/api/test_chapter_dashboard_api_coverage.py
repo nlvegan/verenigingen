@@ -84,7 +84,7 @@ class _ChapterDashboardBase(PortalSelfServiceTestMixin, EnhancedTestCase):
         member = self._make_member()
         volunteer = self.factory.create_volunteer(member_name=member.name)
         role_name = chapter_role_name or f"CD Board Role {self.uid}"
-        role = self.factory.ensure_chapter_role(
+        role = self.factory.ensure_throwaway_chapter_role(
             role_name, attributes={"permissions_level": role_permissions_level}
         )
         chapter_doc = frappe.get_doc("Chapter", self.chapter.name)

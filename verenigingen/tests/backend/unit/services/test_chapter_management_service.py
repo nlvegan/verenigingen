@@ -193,7 +193,7 @@ class TestChapterManagementService(EnhancedTestCase):
         Chapter Board Member row to the chapter. Returns the volunteer.
         """
         volunteer = self.create_test_volunteer(member.name)
-        role = self.factory.ensure_chapter_role(role_name or f"Test Board Role {chapter.name[:20]}")
+        role = self.factory.ensure_throwaway_chapter_role(role_name or f"Test Board Role {chapter.name[:20]}")
         chapter_doc = frappe.get_doc("Chapter", chapter.name)
         chapter_doc.append(
             "board_members",
