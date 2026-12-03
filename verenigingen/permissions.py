@@ -167,6 +167,42 @@ def _query_user_treasurer_chapters(user):
     return [c.chapter_name for c in treasurer_chapters]
 
 
+# #1596 maintainer ruling (2026-12-02): any active board seat may READ the Members of its
+# chapter, but only an Admin (or Membership) seat may WRITE them. "Membership" is not an
+# option Chapter Role.permissions_level offers today (Basic/Financial/Admin); it is kept so
+# this agrees with chapter_security.get_user_manageable_chapters, which names the same pair.
+_MEMBER_WRITE_SEAT_LEVELS = ("Admin", "Membership")
+_MEMBER_READ_PTYPES = frozenset({"read", "select", "print", "email", "export", "report"})
+
+
+def get_user_member_write_chapters_cached(user):
+    """Chapters where `user` holds an active seat that may WRITE Member records (#1596)."""
+    if not user:
+        return []
+
+    return _request_memo("member_write", user, _query_user_member_write_chapters)
+
+
+def _query_user_member_write_chapters(user):
+    # No try/except, for the same reason as _query_user_chapter_memberships.
+    rows = frappe.db.sql(
+        """
+        SELECT DISTINCT cbm.parent as chapter_name
+        FROM `tabChapter Board Member` cbm
+        JOIN `tabVolunteer` v ON cbm.volunteer = v.name
+        JOIN `tabMember` m ON v.member = m.name
+        JOIN `tabChapter Role` cr ON cbm.chapter_role = cr.name
+        WHERE m.user = %s
+        AND cbm.is_active = 1
+        AND cr.permissions_level IN %s
+    """,
+        (user, _MEMBER_WRITE_SEAT_LEVELS),
+        as_dict=True,
+    )
+
+    return [r.chapter_name for r in rows]
+
+
 def invalidate_board_seat_memo():
     """Drop only this request's seat lookups. Call wherever a board seat is written,
     including Chapter saves, which write the rows without running their own hooks."""
@@ -521,6 +557,12 @@ def has_member_permission(doc, user=None, ptype=None):
         try:
             # Use cached function to get user's chapters
             user_chapter_names = get_user_chapter_memberships_cached(user, get_cache_key())
+
+            # #1596: a Basic (or Financial) seat reads but never writes a Member, so for any
+            # write-like ptype only the chapters where the user holds an Admin/Membership seat
+            # count. None/"read"-like ptypes keep every active seat.
+            if user_chapter_names and ptype not in (None, *_MEMBER_READ_PTYPES):
+                user_chapter_names = get_user_member_write_chapters_cached(user)
 
             if user_chapter_names:
                 # include_pending=True: Member is the doctype a membership
