@@ -22,7 +22,7 @@ state with proper rollback of partial changes.
 import time
 import random
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import Mock
 
 import frappe
 from frappe.utils import today, now_datetime
