@@ -136,3 +136,49 @@ class TestCampaignRecentDonations3546(EnhancedTestCase):
         for row in rows:
             self.assertEqual(set(row), {"display_name", "donation_date", "amount"})
         self.assertNotIn(f"Secret {self.token}", json.dumps(rows))
+
+    # ------------------------------------------------------------------ round 2
+    def test_a_null_donation_date_renders_the_page_with_no_date_on_that_row(self):
+        """Probe shortcut: the date is NULLed with db.set_value (no UI flow clears it); it stands in
+        for a legacy / imported row. ``pretty_date("None")`` raised and took the page down."""
+        frappe.db.set_value("Donation", self.anon_donation.name, "donation_date", None)
+        _, html = self._page_3546()
+        block = self._recent_block_3546(html)
+        self.assertIn("222", block, "the row with no date is still listed")
+        self.assertIn("111", block)
+        self.assertNotIn("None", block)
+
+    def test_a_caller_who_reads_donation_but_not_donor_gets_no_names(self):
+        """A real permission row, not a mock: a test role with a Custom DocPerm on Donation only.
+        NOTE a Custom DocPerm replaces Donation's whole permission set while it exists; it is
+        deleted again in the cleanup."""
+        role = f"Reader3546 {self.token}"
+        frappe.get_doc({"doctype": "Role", "role_name": role}).insert()
+        perm = frappe.get_doc(
+            {"doctype": "Custom DocPerm", "parent": "Donation", "parenttype": "DocType",
+             "parentfield": "permissions", "role": role, "permlevel": 0, "read": 1}
+        ).insert()
+
+        def drop_rows():
+            frappe.delete_doc("Custom DocPerm", perm.name, force=True)
+            frappe.delete_doc("Role", role, force=True)
+            frappe.clear_cache(doctype="Donation")
+
+        self.addCleanup(drop_rows)
+        frappe.clear_cache(doctype="Donation")
+        reader = self.create_test_user(email=f"x3546-reader-{self.token}@test.com", roles=[role])
+        previous_user = frappe.session.user
+        frappe.set_user(reader.name)
+        try:
+            self.assertTrue(frappe.has_permission("Donation", "read"), "precondition")
+            self.assertFalse(frappe.has_permission("Donor", "read"), "precondition")
+            # The security-tier decorators need a role profile this test role lacks; call the
+            # method body (what the decorators wrap) so the Donation/Donor checks are what is tested.
+            method = type(self.campaign).get_recent_donations
+            while hasattr(method, "__wrapped__"):
+                method = method.__wrapped__
+            rows = method(self.campaign)
+        finally:
+            frappe.set_user(previous_user)
+        self.assertEqual(sorted(r["amount"] for r in rows), [111, 222], "control: donations are listed")
+        self.assertEqual([r["display_name"] for r in rows], [None, None])

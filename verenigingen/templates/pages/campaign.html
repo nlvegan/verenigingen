@@ -201,7 +201,9 @@
                 <div class="d-flex justify-content-between align-items-center">
                     <div>
                         <strong>{{ (donation.display_name or _("Anonymous"))|e }}</strong>
+                        {% if donation.donation_date %}
                         <small class="text-muted">{{ frappe.utils.pretty_date(donation.donation_date|string)|e }}</small>
+                        {% endif %}
                     </div>
                     <div class="text-end">
                         <strong>€{{ donation.amount|round(2)|e }}</strong>
