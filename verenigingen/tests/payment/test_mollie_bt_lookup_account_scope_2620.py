@@ -93,12 +93,15 @@ class TestCreatorMollieLookup2620(BankTransactionScopeCase):
         self.seed_bt("CANCELLED", MOLLIE_ACCOUNT, docstatus=2)
         self.assertFalse(get_bank_transaction_creator().check_mollie_payment_processed(self.ref)["already_processed"])
 
-    def test_mollie_check_unresolvable_account_falls_back_to_the_unscoped_live_lookup(self):
-        own = self.seed_bt("ANY", OTHER_ACCOUNT)
-        self.seed_bt("CANCELLED-NEWER", OTHER_ACCOUNT, docstatus=2, date="2026-03-01")
+    def test_mollie_check_unresolvable_account_fails_closed_2698(self):
+        # Was "falls back to the unscoped live lookup" (#2620); #2698 ruled it must fail closed.
+        self.seed_bt("ANY", OTHER_ACCOUNT)
         with patch.object(BankTransactionCreator, "get_mollie_bank_account_config", return_value={"error": "x"}):
             result = get_bank_transaction_creator().check_mollie_payment_processed(self.ref)
-        self.assertEqual(result["bank_transaction"], own)
+        self.assertEqual(result["config_error"], "x")
+        self.assertFalse(result["already_processed"])
+        self.assertIsNone(result["bank_transaction"], "the foreign row must not be reported")
+        self.assertIsNone(result["payment_entry"])
 
     def test_mollie_check_other_accounts_row_is_not_processed(self):
         self.seed_bt("OTHER", OTHER_ACCOUNT)
@@ -435,3 +438,163 @@ class TestOrphanConfigBeforeCustomer2620(BankTransactionScopeCase):
         self.assertEqual(result.status, "error")
         self.assertIn("config error", result.error)
         orchestrator._find_or_create_customer_from_mollie.assert_not_called()
+
+
+class TestUnresolvableAccountFailsClosed2698(BankTransactionScopeCase):
+    """#2698: with the Mollie account config unresolvable, no caller may book on a foreign row
+    nor treat the payment as processed. The fault is injected at the config seam only
+    (get_mollie_bank_account_config -> {"error": ...}); the checks and callers are real."""
+
+    def _unresolvable(self):
+        return patch.object(
+            BankTransactionCreator, "get_mollie_bank_account_config", return_value={"error": "x-2698"}
+        )
+
+    def _process(self, **kwargs):
+        from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
+        from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import (
+            DuesPaymentProcessor,
+        )
+
+        processor = object.__new__(DuesPaymentProcessor)
+        processor.bank_tx_creator = get_bank_transaction_creator()
+        processor.classifier = PaymentClassifier()
+        payment = SimpleNamespace(
+            id=self.ref, status="paid", amount={"value": "10.00", "currency": "EUR"}
+        )
+        booked = []
+        with patch.object(
+            DuesPaymentProcessor, "_create_payment_entry_for_dues", lambda *a, **k: booked.append(a) or None
+        ):
+            return processor.process_dues_payment(self.ref, payment=payment, **kwargs), booked
+
+    def test_dues_processor_does_not_book_and_reports_error(self):
+        self.seed_bt("OTHER", OTHER_ACCOUNT)
+        with self._unresolvable():
+            result, booked = self._process()
+        self.assertEqual(result["status"], "error", result)
+        self.assertIn("config error", result["error"])
+        self.assertIn("x-2698", result["error"])
+        self.assertEqual(booked, [])
+        self.assertFalse(frappe.db.exists("Payment Entry", {"reference_no": self.ref}))
+
+    def test_dues_processor_with_foreign_payment_entry_is_not_processed_either(self):
+        pe_name = f"TEST-2698-PE-{self.ref}"
+        frappe.db.sql(
+            """INSERT INTO `tabPayment Entry` (name, creation, modified, owner, modified_by, docstatus, reference_no)
+               VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 1, %s)""",
+            (pe_name, self.ref),
+        )
+        self.addCleanup(frappe.db.sql, "DELETE FROM `tabPayment Entry` WHERE name = %s", pe_name)
+        with self._unresolvable():
+            result, _ = self._process()
+        self.assertEqual(result["status"], "error", result)
+        self.assertNotEqual(result.get("skipped_reason"), "Payment Entry already exists (legacy mode)")
+
+    def test_control_resolvable_config_ignores_foreign_row_and_goes_on(self):
+        self.seed_bt("OTHER", OTHER_ACCOUNT)
+        result, _ = self._process()
+        self.assertNotEqual(result["status"], "already_processed", result)
+        self.assertNotIn("config error", result.get("error") or "")
+
+    def test_control_resolvable_config_own_rows_are_already_processed(self):
+        own = self.seed_bt("OWN", MOLLIE_ACCOUNT)
+        pe_name = f"TEST-2698-OWNPE-{self.ref}"
+        frappe.db.sql(
+            """INSERT INTO `tabPayment Entry` (name, creation, modified, owner, modified_by, docstatus, reference_no)
+               VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 1, %s)""",
+            (pe_name, self.ref),
+        )
+        self.addCleanup(frappe.db.sql, "DELETE FROM `tabPayment Entry` WHERE name = %s", pe_name)
+        result, booked = self._process()
+        self.assertEqual(result["status"], "already_processed", result)
+        self.assertEqual(result["bank_transaction"], own)
+        self.assertEqual(booked, [])
+
+    def test_bulk_checker_customer_path_marks_unknown_not_processable(self):
+        from verenigingen.tests.payment.test_bulk_payment_checker import (
+            _build_checker,
+            _FakeSDKClient,
+            _sdk_payment,
+        )
+
+        self.seed_bt("OTHER", OTHER_ACCOUNT)
+        sdk = _FakeSDKClient(payments_by_customer={"cst_1": [_sdk_payment(self.ref)]})
+        with self._unresolvable():
+            result = _build_checker(sdk).check_payments_for_customer("cst_1", "MEM-1")
+        row = result["payments"][0]
+        self.assertEqual(row["config_error"], "x-2698")
+        self.assertFalse(row["processable"])
+        self.assertIsNone(row["bank_transaction"])
+        self.assertEqual(result["new_payments"], 0)
+
+    def _customer_path_row(self, config_patch=None):
+        from verenigingen.tests.payment.test_mollie_debug_service_bulk import (
+            FakeSDKClient,
+            _make_service,
+            _patch_sdk,
+            _Payment,
+        )
+
+        cid = f"cst_{frappe.generate_hash(length=16)}"
+        member = self.create_test_member(mollie_customer_id=cid)
+        payment = _Payment(payment_id=self.ref, status="paid", customer_id=cid)
+        with _patch_sdk(FakeSDKClient(customer_payments=[payment])):
+            service = _make_service()
+            if config_patch:
+                with config_patch:
+                    result = service.retrieve_customer_payments_for_processing(cid)
+            else:
+                result = service.retrieve_customer_payments_for_processing(cid)
+        row = result["payments"][0]
+        self.assertEqual(row["member"], member.name)
+        return row
+
+    def test_debug_customer_path_unresolvable_is_not_processable(self):
+        row = self._customer_path_row(self._unresolvable())
+        self.assertEqual(row["config_error"], "x-2698")
+        self.assertFalse(row["processable"])
+
+    def test_debug_customer_path_control_resolvable_is_processable(self):
+        row = self._customer_path_row()
+        self.assertIsNone(row["config_error"])
+        self.assertTrue(row["processable"])
+
+    def _bulk_retrieve_row(self, config_patch=None):
+        from verenigingen.services.mollie_debug_service import MollieDebugService
+
+        payment = SimpleNamespace(
+            id=self.ref, status="paid", amount={"value": "1.00", "currency": "EUR"},
+            created_at=f"{frappe.utils.today()}T12:00:00.000Z", paid_at=None, description="x",
+        )
+        matcher = MagicMock()
+        matcher.find_member_for_payment.return_value = {"name": "M-2698", "full_name": "X"}
+        invoice_checker = MagicMock()
+        invoice_checker.check_invoice_match_for_payment.return_value = None
+        member_results, result = {}, {
+            "total_filtered_by_date": 0, "total_filtered_by_duplicate": 0, "total_filtered_by_member": 0,
+            "total_payments": 0, "total_payments_after_filtering": 0, "unprocessed_payments": 0,
+        }
+        creator = get_bank_transaction_creator()
+
+        def run():
+            MollieDebugService()._process_retrieved_payment(
+                payment, matcher, creator, invoice_checker, set(), "2000-01-01", "all", 0, member_results, result
+            )
+
+        if config_patch:
+            with config_patch:
+                run()
+        else:
+            run()
+        return member_results["M-2698"]["payments"][0]
+
+    def test_debug_bulk_retrieve_unresolvable_offers_no_processing_mode(self):
+        row = self._bulk_retrieve_row(self._unresolvable())
+        self.assertEqual(row["config_error"], "x-2698")
+        self.assertIsNone(row["processing_mode"])
+
+    def test_debug_bulk_retrieve_control_resolvable_offers_bt_only(self):
+        row = self._bulk_retrieve_row()
+        self.assertIsNone(row["config_error"])
+        self.assertEqual(row["processing_mode"], "bt_only")

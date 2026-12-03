@@ -1952,10 +1952,12 @@ class MollieDebugService(StatelessService):
                     "payment_type": payment_type,
                     "member": member_name,
                     "already_processed": idempotency_check["already_processed"],
+                    "config_error": idempotency_check.get("config_error"),
                     "payment_entry": idempotency_check.get("payment_entry"),
                     "processable": payment.status == "paid"
                     and payment_type == "dues"
-                    and not idempotency_check["already_processed"],
+                    and not idempotency_check["already_processed"]
+                    and not idempotency_check.get("config_error"),
                 }
 
                 result["payments"].append(payment_info)
@@ -2486,9 +2488,13 @@ class MollieDebugService(StatelessService):
         )
         is_processed = idempotency_check["already_processed"]
 
-        # Invoice matching for unprocessed paid payments
-        matching_invoice, processing_mode = self._check_invoice_for_retrieval(
-            payment, is_processed, member_info, invoice_checker
+        # Invoice matching for unprocessed paid payments. #2698: with the Mollie account
+        # unresolvable "processed?" is unknown, so no processing mode is offered.
+        config_error = idempotency_check.get("config_error")
+        matching_invoice, processing_mode = (
+            (None, None)
+            if config_error
+            else self._check_invoice_for_retrieval(payment, is_processed, member_info, invoice_checker)
         )
 
         # Build payment info and accumulate
@@ -2552,6 +2558,7 @@ class MollieDebugService(StatelessService):
                 str(getattr(payment, "paid_at", None)) if getattr(payment, "paid_at", None) else None
             ),
             "is_processed": is_processed,
+            "config_error": idempotency_check.get("config_error"),
             "payment_entry": idempotency_check.get("payment_entry") if is_processed else None,
             "bank_transaction": idempotency_check.get("bank_transaction") if is_processed else None,
             "matching_invoice": matching_invoice,
