@@ -167,11 +167,12 @@ def _query_user_treasurer_chapters(user):
     return [c.chapter_name for c in treasurer_chapters]
 
 
-# #1596 maintainer ruling (2026-12-02): any active board seat may READ the Members of its
-# chapter, but only an Admin (or Membership) seat may WRITE them. "Membership" is not an
-# option Chapter Role.permissions_level offers today (Basic/Financial/Admin); it is kept so
-# this agrees with chapter_security.get_user_manageable_chapters, which names the same pair.
-_MEMBER_WRITE_SEAT_LEVELS = ("Admin", "Membership")
+# #1596 maintainer rulings (2026-12-02, 2026-12-03): any active board seat may READ the Members
+# of its chapter; only an Admin, Financial (treasurer) or Membership seat may WRITE them; Basic
+# stays read-only. "Membership" is not an option Chapter Role.permissions_level offers today
+# (Basic/Financial/Admin); it is kept so this agrees with
+# chapter_security.get_user_manageable_chapters, which names the same pair.
+_MEMBER_WRITE_SEAT_LEVELS = ("Admin", "Financial", "Membership")
 _MEMBER_READ_PTYPES = frozenset({"read", "select", "print", "email", "export", "report"})
 
 
@@ -559,8 +560,8 @@ def has_member_permission(doc, user=None, ptype=None):
             # Use cached function to get user's chapters
             user_chapter_names = get_user_chapter_memberships_cached(user, get_cache_key())
 
-            # #1596: a Basic (or Financial) seat reads but never writes a Member, so for any
-            # write-like ptype only the chapters where the user holds an Admin/Membership seat
+            # #1596: a Basic seat reads but never writes a Member, so for any
+            # write-like ptype only the chapters where the user holds an Admin/Financial/Membership seat
             # count. None/"read"-like ptypes keep every active seat.
             is_read_like = ptype is None or ptype in _MEMBER_READ_PTYPES
             if user_chapter_names and not is_read_like:

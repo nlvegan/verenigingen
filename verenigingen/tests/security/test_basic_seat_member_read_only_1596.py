@@ -55,10 +55,15 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         with self.assertRaises(frappe.PermissionError):
             self._save_as(seat.user)
 
-    def test_financial_seat_is_read_only_too(self):
+    def test_financial_seat_reads_and_writes(self):
+        """Maintainer ruling 2026-12-03 (on #1596): Financial (treasurer) seats may edit Member
+        records alongside Admin. Replaces test_financial_seat_is_read_only_too, which encoded the
+        round 1-2 reading (Financial read-only) that the ruling reversed."""
         seat = self._board_seat_1596("Financial")
         self.assertTrue(self._can(seat.user, "read"))
-        self.assertFalse(self._can(seat.user, "write"))
+        self.assertTrue(self._can(seat.user, "write"))
+        self._save_as(seat.user)
+        self.assertTrue(frappe.db.get_value("Member", self.target.name, "notes").startswith("edited by seat"))
 
     def test_admin_seat_writes(self):
         seat = self._board_seat_1596("Admin")
@@ -78,13 +83,19 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         frappe.local.cache.pop("verenigingen_board_seat_lookups", None)
         self.assertTrue(self._can(seat.user, "write"))
 
-    def _basic_here_admin_elsewhere_1596(self):
-        """One user: Basic seat on self.chapter (the target's), Admin seat on self.other_chapter."""
+    def _basic_here_admin_elsewhere_1596(self, elsewhere_level="Admin"):
+        """One user: Basic seat on self.chapter (the target's), `elsewhere_level` seat on
+        self.other_chapter."""
         seat = self._board_seat_1596("Basic")
-        admin_role = f"Test 1596 Admin {self.uid[:6]}"
+        admin_role = f"Test 1596 {elsewhere_level} {self.uid[:6]}"
         if not frappe.db.exists("Chapter Role", admin_role):
             role = frappe.get_doc(
-                {"doctype": "Chapter Role", "role_name": admin_role, "permissions_level": "Admin", "is_active": 1}
+                {
+                    "doctype": "Chapter Role",
+                    "role_name": admin_role,
+                    "permissions_level": elsewhere_level,
+                    "is_active": 1,
+                }
             )
             role.insert()
             self.factory.track_document("Chapter Role", role.name, priority=3)
@@ -106,6 +117,15 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
         seat, _ = self._basic_here_admin_elsewhere_1596()
         self.assertFalse(self._can(seat.user, "write", self.target), "Basic in the target's chapter")
         self.assertTrue(self._can(seat.user, "write", self.foreign), "Admin in the foreign member's chapter")
+
+    def test_basic_here_financial_elsewhere_is_refused_here(self):
+        seat, _ = self._basic_here_admin_elsewhere_1596("Financial")
+        self.assertFalse(self._can(seat.user, "write", self.target), "Basic in the target's chapter")
+        self.assertTrue(
+            self._can(seat.user, "write", self.foreign), "Financial in the foreign member's chapter"
+        )
+        with self.assertRaises(frappe.PermissionError):
+            self._save_as(seat.user)
 
     def test_termination_request_does_not_turn_basic_seat_into_write(self):
         """The MTR fallback passes for ANY active seat; it must stay read-only. The seat holder
