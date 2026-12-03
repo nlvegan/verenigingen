@@ -94,7 +94,7 @@ _cleanup_user::3
 _cleanup_volunteer::4  # clone family, 6 near-identical pair(s)
 _clear_assignment_cache::3  # clone family, 3 near-identical pair(s)
 _clear_children::2  # clone family, 1 near-identical pair(s)
-_clear_rate_limit::5  # clone family, 3 near-identical pair(s)
+_clear_rate_limit::2  # clone family, 1 near-identical pair(s)
 _client_with_stub::2
 _company::12  # clone family, 17 near-identical pair(s)
 _compute_file_hash::2
