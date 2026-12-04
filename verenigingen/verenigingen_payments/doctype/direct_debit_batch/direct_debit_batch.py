@@ -114,7 +114,7 @@ class DirectDebitBatch(Document):
         WHY IT THROWS EVEN UNDER `_automated_processing`, and the cost. The
         sequence-type criticals below are recorded on the document and acted on by
         `sepa_batch_notifications.handle_automated_batch_validation`, which flips
-        the batch to "Validation Failed" and notifies. `dd_batch_optimizer.
+        the batch to status "Failed" and notifies. `dd_batch_optimizer.
         create_dd_batch_document` never calls it -- it inserts and never reads
         `validation_status` -- but its scheduler caller `dd_batch_scheduler` DOES,
         for every batch name `create_optimal_batches` returns. So the recorded

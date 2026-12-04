@@ -156,6 +156,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
+from validator_file_walk import iter_py_files as _iter_py  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASELINE = Path(__file__).with_name("failed_write_baseline.txt")
 
@@ -639,42 +642,6 @@ def _rel(path: Path) -> str:
         return str(path.resolve().relative_to(REPO_ROOT))
     except ValueError:
         return str(path)
-
-
-def _iter_py(paths: list[str]):
-    """Yield the .py files under `paths`, each PHYSICAL file exactly once.
-
-    Same dedupe, and the same reason, as `error_swallow_validator._iter_py`: a
-    symlinked module and its target are two `os.walk` entries but one file, and `_rel`
-    keys findings by `path.resolve()`, so both visits land on the same baseline key
-    and its count DOUBLES. That cost the swallow guard four free ratchet slots (#588).
-
-    Here it is LATENT rather than live, which is the only reason the baseline looks
-    clean: this validator walks the same collision -- measured, 3227 files, one
-    symlink, one same-target pair on `templates/pages/member_portal.py` -- and simply
-    has no finding in that file yet. The first one to land would arrive as `::2`.
-    """
-    candidates: list[Path] = []
-    for raw in paths:
-        p = Path(raw)
-        if p.is_dir():
-            for dirpath, dirnames, filenames in os.walk(p):
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d not in {"node_modules", ".git", "__pycache__", "worktrees", ".claude", "archived"}
-                ]
-                candidates.extend(Path(dirpath) / fn for fn in filenames if fn.endswith(".py"))
-        elif p.suffix == ".py" and p.exists():
-            candidates.append(p)
-
-    seen: set[Path] = set()
-    for path in sorted(candidates, key=lambda q: (q.is_symlink(), str(q))):
-        target = path.resolve()
-        if target in seen:
-            continue
-        seen.add(target)
-        yield path
 
 
 # #2815: a file the scan could not read or parse is reported, not treated as clean.

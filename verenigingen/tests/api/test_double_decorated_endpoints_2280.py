@@ -137,7 +137,8 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
         self.assertIsInstance(error, frappe.PermissionError)
         # the declaration says so too (it used to advertise GET and POST)
         endpoint = frappe.get_attr(cmd)
-        self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[endpoint], ["POST"])
+        # list(): frappe now registers a tuple (#3823)
+        self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[endpoint]), ["POST"])
 
     def test_get_workflow_status_ticks_one_bucket_and_reports_the_real_status(self):
         """get_workflow_status ran two decorated endpoints; when the first was refused it silently

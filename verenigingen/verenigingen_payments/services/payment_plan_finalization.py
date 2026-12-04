@@ -11,7 +11,9 @@ import hashlib
 import json
 
 import frappe
-from frappe.utils import today
+from frappe.utils import flt, today
+
+from verenigingen.utils.db_advisory_lock import advisory_lock
 
 # #1330: failed finalization attempts for ONE gateway payment id before finance staff are alerted.
 # Mollie's and Pay.nl's retry counts are not established here, so this is kept low.
@@ -19,15 +21,40 @@ PE_FAILURE_ALERT_THRESHOLD = 3
 
 ATTEMPT_LOG_TITLE = "Payment Plan Payment Webhook"
 ALERT_LOG_TITLE = "Payment Plan Payment Repeated Failure"
+MISMATCH_LOG_TITLE = "Payment Plan Payment Amount Mismatch"
+DOUBLE_PAYMENT_LOG_TITLE = "Payment Plan Payment Double Payment"
+# One row per refused gateway payment id once its finance alert reached someone (#3076 F1).
+REFUSED_ALERT_LOG_TITLE = "Payment Plan Payment Refused Payment Alert"
+REFUSED_ALERT_LOCK_BUSY_LOG_TITLE = "Payment Plan Payment Refused Alert Lock Busy"
+REFUSED_ALERT_LOCK_WAIT = 10  # seconds
 ALERT_NOTIFICATION_KEY = "payment_alert_failure"
 
 
-def finalize_payment_plan_installment(intent_name: str, payment_reference: str, status: str = "paid") -> dict:
+# Default of finalize_payment_plan_installment's paid_amount: the gateway did not offer an amount
+# to compare (Mollie's caller). Distinct from None, which means "the gateway reported none".
+AMOUNT_NOT_CHECKED = object()
+
+
+def finalize_payment_plan_installment(
+    intent_name: str,
+    payment_reference: str,
+    status: str = "paid",
+    paid_amount=AMOUNT_NOT_CHECKED,
+    amount_problem: str = None,
+) -> dict:
     """Idempotently finalize the installment for a Payment Plan Payment intent.
 
     status: the gateway-neutral payment status ("paid" finalizes; "failed"/
     "expired" record and leave the installment payable; anything else is
     treated the same as an unrecognized non-paid status).
+
+    paid_amount: what the gateway says it collected, in EUR. When given (None included), a paid
+    status is booked only if it equals the intent's amount to the cent (#3076); otherwise the
+    intent stays unbooked, an Error Log row flags it for finance and the result is "refused"
+    (not "error": a mismatch is deterministic, so a gateway retry cannot fix it).
+
+    amount_problem: why paid_amount is None, for the refusal text (e.g. "an amount with currency
+    USD, not EUR"); a None paid_amount with no reason reads "no amount" (#3607).
     """
     try:
         # Lock the intent row and read the fields we act on FROM THE LOCKED ROW
@@ -77,19 +104,27 @@ def finalize_payment_plan_installment(intent_name: str, payment_reference: str, 
             "status",
         )
         if installment_status == "Paid":
-            frappe.log_error(
-                title="Payment Plan Payment Double Payment",
-                message=f"Duplicate payment-plan installment payment: intent {intent_name} for installment "
+            double_message = (
+                f"Duplicate payment-plan installment payment: intent {intent_name} for installment "
                 f"{row.installment_number} of {row.payment_plan}, which is already Paid. A real "
-                f"payment ({payment_reference}) was taken -> MANUAL REFUND REVIEW NEEDED.",
+                f"payment ({payment_reference}) was taken -> MANUAL REFUND REVIEW NEEDED."
             )
+            frappe.log_error(title=DOUBLE_PAYMENT_LOG_TITLE, message=double_message)
             frappe.db.set_value(
                 "Payment Plan Payment",
                 intent_name,
                 {"status": "Paid", "paid": 1, "payment_id": row.payment_id or payment_reference},
             )
             frappe.db.commit()
+            _alert_refused_payment(
+                intent_name, payment_reference, "Double payment: refund needed", double_message
+            )
             return {"status": "skipped", "message": "installment already paid"}
+
+        if paid_amount is not AMOUNT_NOT_CHECKED and (
+            _cents(paid_amount) is None or _cents(paid_amount) != _cents(row.amount)
+        ):
+            return _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount, amount_problem)
 
         # Confirmed paid: finalize the installment FIRST, mark the intent Paid only
         # AFTER it returns (a mid-finalize failure must leave the intent
@@ -130,6 +165,34 @@ def finalize_payment_plan_installment(intent_name: str, payment_reference: str, 
         if status == "paid":
             _alert_after_repeated_failure(intent_name, payment_reference, str(e))
         return {"status": "error", "message": str(e)}
+
+
+def _cents(amount):
+    """EUR as whole cents; None when there is no usable number."""
+    try:
+        return None if amount is None else round(flt(amount) * 100)
+    except (TypeError, ValueError):
+        return None
+
+
+def _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount, amount_problem=None):
+    """Do not book; flag a real payment of the wrong sum for manual review (#3076)."""
+    if paid_amount is None:
+        reported = amount_problem or "no amount"
+    else:
+        reported = f"EUR {flt(paid_amount):.2f}"
+    mismatch_message = (
+        f"Gateway payment {_payment_id_display(payment_reference)} for intent {intent_name} "
+        f"(installment {row.installment_number} of {row.payment_plan}) reported {reported}, but the "
+        f"installment is EUR {flt(row.amount):.2f}. NOT BOOKED -> MANUAL REVIEW NEEDED."
+    )
+    frappe.log_error(title=MISMATCH_LOG_TITLE, message=mismatch_message)
+    # Alert BEFORE the commit so the intent row's FOR UPDATE lock is held while the alert is sent.
+    # That row lock is NOT what serializes two deliveries: the alert's own commit releases it before
+    # the marker exists. The named advisory lock inside `_alert_refused_payment` is the serializer.
+    _alert_refused_payment(intent_name, payment_reference, "Amount mismatch: not booked", mismatch_message)
+    frappe.db.commit()
+    return {"status": "refused", "message": "paid amount does not match the installment"}
 
 
 def _payment_id_line(payment_reference):
@@ -198,7 +261,99 @@ def _alert_after_repeated_failure(intent_name, payment_reference, cause):
         )
 
 
+def _alert_refused_payment(intent_name, payment_reference, headline, cause):
+    """#3076 F1: a paid gateway payment was REFUSED (amount mismatch, or a second payment for an
+    installment already Paid): money was collected and nothing is booked, so tell finance staff,
+    once per gateway payment id, through the same channel as `_alert_after_repeated_failure`.
+
+    A refusal answers the gateway 200, so Pay.nl does NOT redeliver on its own; a repeat delivery
+    (a manual re-send, a duplicate) is refused again, and a marker Error Log row (non-transactional,
+    same device as #1330) records that the alert reached someone so it is mailed once. There is no
+    retry loop: the Double Payment branch marks its intent Paid, so it can never reach here a
+    second time, and with no finance recipient at all the alert is LOST and only the Error Log
+    rows remain. Never raises: the refusal itself already happened.
+
+    Order: send, commit, THEN write the marker (#3076 N3). The mail is an Email Queue row in the
+    transaction while the marker is a MyISAM row that survives a rollback, so a marker written
+    first and a crash before the commit would silence the alert for good. The commit also releases
+    the intent row lock, so a session-level named lock (not released by a commit) covers the
+    check, the send, the commit and the marker (`utils/db_advisory_lock`, whose release never
+    raises). A delivery that cannot take it within REFUSED_ALERT_LOCK_WAIT logs an Error Log row
+    and sends anyway: a duplicate mail beats a lost alert.
+    """
+    lock_name = "ppp-refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1]
+    try:
+        # raise_on_timeout=False: a busy lock must never lose the alert (see below).
+        with advisory_lock(lock_name, timeout=REFUSED_ALERT_LOCK_WAIT, raise_on_timeout=False) as locked:
+            if not locked:
+                # A duplicate mail beats a lost alert (maintainer ruling, #3076 review round 3): the
+                # holder may have died after taking the lock, so send anyway and say so.
+                frappe.log_error(
+                    title=REFUSED_ALERT_LOCK_BUSY_LOG_TITLE,
+                    message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): the "
+                    f"alert lock was busy for {REFUSED_ALERT_LOCK_WAIT}s; sending the alert anyway.",
+                )
+            _send_refused_alert_once(intent_name, payment_reference, headline, cause)
+    except Exception as alert_error:
+        frappe.log_error(
+            title=f"{REFUSED_ALERT_LOG_TITLE} Failed",
+            message=f"Payment {_payment_id_display(payment_reference)}: the alert could not be sent ({alert_error}). Cause: {cause}",
+        )
+
+
+def _send_refused_alert_once(intent_name, payment_reference, headline, cause):
+    """The check-send-commit-marker body of `_alert_refused_payment`, run under its named lock."""
+    delivered_rows = _error_log_lines(REFUSED_ALERT_LOG_TITLE, payment_reference, from_end=2)
+    if any(r.error.splitlines()[-1] == "Mail delivered: yes" for r in delivered_rows):
+        return
+    delivered = _send_staff_alert(
+        subject=f"URGENT: payment {_payment_id_display(payment_reference)} was collected but NOT booked ({headline})",
+        body=(
+            "<p>Gateway payment <strong>{payment}</strong> (payment plan intent {intent}) was "
+            "collected from the member but refused by the finalizer: {headline}. No Payment Entry "
+            "was created for it.</p><p><strong>Detail:</strong></p><pre>{cause}</pre>"
+            "<p>Check the payment at the gateway, then book it by hand or refund the member.</p>"
+        ),
+        fields={
+            "payment": _payment_id_display(payment_reference),
+            "intent": intent_name,
+            "headline": headline,
+            "cause": cause,
+        },
+        scope="refused-" + _payment_id_line(payment_reference).rsplit(" ", 1)[-1],
+    )
+    frappe.db.commit()
+    frappe.log_error(
+        title=REFUSED_ALERT_LOG_TITLE,
+        message=f"Payment {_payment_id_display(payment_reference)} (intent {intent_name}): {headline}\n"
+        f"{_payment_id_line(payment_reference)}\nMail delivered: {'yes' if delivered else 'no'}",
+    )
+
+
 def _send_failure_alert(intent_name, payment_reference, cause):
+    return _send_staff_alert(
+        subject=f"URGENT: payment {_payment_id_display(payment_reference)} is paid but its installment could not be booked",
+        body=(
+            "<p>Gateway payment <strong>{payment}</strong> (payment plan intent "
+            "{intent}) has failed to book " + str(PE_FAILURE_ALERT_THRESHOLD) + " times. The member "
+            "has paid; the installment is still Pending and no Payment Entry exists.</p>"
+            "<p><strong>Cause:</strong></p><pre>{failure_cause}</pre>"
+            "<p>The gateway keeps retrying until it gives up. Fix the cause (for example the company's "
+            "default accounts) or book the payment by hand.</p>"
+        ),
+        fields={
+            "payment": _payment_id_display(payment_reference),
+            "intent": intent_name,
+            "failure_cause": cause,
+        },
+        # per payment: one payment's alert must not silence another's
+        scope=_payment_id_line(payment_reference).rsplit(" ", 1)[-1],
+    )
+
+
+def _send_staff_alert(subject, body, fields, scope):
+    """Mail the ALERT_NOTIFICATION_KEY recipients (finance staff). `body` is a template whose
+    `{name}` slots are filled with the HTML-escaped `fields`. True once the mail was queued."""
     from frappe.utils import escape_html
 
     from verenigingen.services.communication.email_service import get_email_service
@@ -210,18 +365,9 @@ def _send_failure_alert(intent_name, payment_reference, cause):
         return False
     result = get_email_service().send_simple_email(
         recipients=recipients,
-        subject=f"URGENT: payment {_payment_id_display(payment_reference)} is paid but its installment could not be booked",
-        message=(
-            f"<p>Gateway payment <strong>{escape_html(_payment_id_display(payment_reference))}</strong> (payment plan intent "
-            f"{escape_html(intent_name)}) has failed to book {PE_FAILURE_ALERT_THRESHOLD} times. The member "
-            f"has paid; the installment is still Pending and no Payment Entry exists.</p>"
-            f"<p><strong>Cause:</strong></p><pre>{escape_html(cause)}</pre>"
-            f"<p>The gateway keeps retrying until it gives up. Fix the cause (for example the company's "
-            f"default accounts) or book the payment by hand.</p>"
-        ),
+        subject=subject,
+        message=body.format(**{k: escape_html(str(v)) for k, v in fields.items()}),
         notification_key=ALERT_NOTIFICATION_KEY,
-        cooldown_scope=_payment_id_line(payment_reference).rsplit(" ", 1)[
-            -1
-        ],  # per payment: one payment's alert must not silence another's
+        cooldown_scope=scope,
     )
     return bool(result.success and not result.skip_reason)

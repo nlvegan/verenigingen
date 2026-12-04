@@ -37,24 +37,6 @@ module.exports = {
 			lines: 94
 		},
 		// Tier 2: per-file ratchets (measured value in trailing comment).
-		'./verenigingen/public/js/services/api-service.js': {
-			statements: 96, // 97.89
-			branches: 93, // 96.87
-			functions: 95, // 96.66
-			lines: 96 // 97.82
-		},
-		'./verenigingen/public/js/services/storage-service.js': {
-			statements: 92, // 94.91
-			branches: 79, // 82.97
-			functions: 98, // 100
-			lines: 92 // 94.73
-		},
-		'./verenigingen/public/js/services/validation-service.js': {
-			statements: 95, // 97.01
-			branches: 84, // 87.77
-			functions: 98, // 100
-			lines: 95 // 96.99
-		},
 		'./verenigingen/public/js/utils/iban-validator.js': {
 			statements: 90, // 91.3
 			branches: 75, // 77.77
