@@ -268,7 +268,7 @@ _get_setting::2  # clone family, 1 near-identical pair(s)
 _get_settings::5  # clone family, 1 near-identical pair(s)
 _get_template::2
 _get_termination_reason::2
-_get_test_company::4  # clone family, 3 near-identical pair(s)
+_get_test_company::2
 _get_test_membership_type::2
 _get_user_chapters::2
 _get_user_from_member_doc::3

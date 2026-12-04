@@ -267,11 +267,15 @@ class TestProcessSingleTransactionSuccess(EnhancedTestCase):
 
         bank = get_or_create_unknown_bank()
         iban = "NL44RABO0123456789"
-        existing = frappe.db.get_value("Bank Account", {"bank_account_no": iban}, "name")
+        # Own row keyed on its own autoname (account_name + bank; `uid` is per-test), not
+        # on the IBAN: any other suite's Bank Account carrying this IBAN used to be
+        # adopted, with its own company/bank (#875, #308).
+        account_name = f"BalTx Test Account {self.uid}"
+        existing = frappe.db.get_value("Bank Account", {"account_name": account_name, "bank": bank}, "name")
         if existing:
             return existing
         ba = frappe.new_doc("Bank Account")
-        ba.account_name = f"BalTx Test Account {self.uid}"
+        ba.account_name = account_name
         ba.bank = bank
         ba.company = self.company
         ba.bank_account_no = iban
@@ -297,6 +301,31 @@ class TestProcessSingleTransactionSuccess(EnhancedTestCase):
             "verenigingen.verenigingen_payments.services.bank_transaction_creator."
             "BankTransactionCreator.get_mollie_bank_account_config",
             return_value=dict(self._config),
+        )
+
+    def test_ensure_bank_account_owns_its_row_not_any_row_with_its_iban(self):
+        """A foreign Bank Account (other bank, other name) carrying the same IBAN must not
+        be adopted (#875); a second call returns the row this helper created."""
+        foreign_bank = f"Foreign Bank {self.uid}"
+        frappe.get_doc({"doctype": "Bank", "bank_name": foreign_bank}).insert(ignore_permissions=True)
+        self.created_records.append(("Bank", foreign_bank))
+        foreign = frappe.get_doc(
+            {
+                "doctype": "Bank Account",
+                "account_name": f"Foreign IBAN Holder {self.uid}",
+                "bank": foreign_bank,
+                "bank_account_no": "NL44RABO0123456789",
+                "iban": "NL44RABO0123456789",
+            }
+        ).insert(ignore_permissions=True)
+        self.created_records.append(("Bank Account", foreign.name))
+
+        # setUp built ours BEFORE the foreign row existed; build again with it present.
+        owned = self.bank_account
+        self.assertNotEqual(owned, foreign.name)
+        self.assertEqual(self._ensure_bank_account(), owned)
+        self.assertEqual(
+            frappe.db.count("Bank Account", {"account_name": f"BalTx Test Account {self.uid}"}), 1
         )
 
     def test_regular_payment_records_gross_amount_as_deposit(self):
