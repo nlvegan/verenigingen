@@ -23,6 +23,7 @@ from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase
+from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 from verenigingen.tests.security.test_authorization_coverage import AuthorizationTestBase
 
 API = "verenigingen.verenigingen_payments.api.sepa_batch_ui"
@@ -100,6 +101,79 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
     def _assert_refused_mi1090(self, got):
         self.assertEqual(got["exc_type"], "PermissionError", got)
         self.assertNotIn("iban", str(got["value"]).lower())
+
+    def _member_only_invoice_1090(self):
+        """Probe shortcut: db.set_value drops the dues-schedule link on a real open invoice.
+
+        The picker (`load_unpaid_invoices`) deliberately offers such an invoice (real
+        "Membership Fee" invoice on veg11 missing only its schedule link), so it is a
+        state production can have; the link is removed directly rather than by a flow.
+        """
+        frappe.db.set_value("Sales Invoice", self.invoice, "membership_dues_schedule_display", None)
+        self.assertTrue(frappe.db.get_value("Sales Invoice", self.invoice, "member"))
+        return self.invoice
+
+    def _donation_like_invoice_1090(self):
+        """Probe shortcut (see above): an open invoice with neither member nor schedule."""
+        frappe.db.set_value(
+            "Sales Invoice",
+            self.victim["invoice"].name,
+            {"membership_dues_schedule_display": None, "member": None},
+        )
+        return self.victim["invoice"].name
+
+    def test_member_only_invoice_validates_the_invoices_member(self):
+        invoice = self._member_only_invoice_1090()
+        got = self._dispatch_mi1090(
+            self.reader, VALIDATE, invoice=invoice, member=self.victim["member"].name
+        )
+        self.assertIsNone(got["exc_type"], got)
+        self.assertEqual(got["value"]["iban"], self.own_iban)
+
+    def test_invoice_with_neither_member_nor_schedule_is_refused_like_unknown(self):
+        donation = self._donation_like_invoice_1090()
+        for user in (self.reader, self.outsider):
+            for cmd in (INFO, VALIDATE):
+                self._dispatch_mi1090(user, cmd, invoice=donation)  # warm-up
+                got = self._dispatch_mi1090(user, cmd, invoice=donation)
+                unknown = self._dispatch_mi1090(user, cmd, invoice=self.unknown_invoice)
+                self._assert_refused_mi1090(got)
+                for channel in (
+                    "exc_type", "http_status", "message", "message_log", "shape", "queries", "error_log_delta"
+                ):
+                    self.assertEqual(got[channel], unknown[channel], f"{user} {cmd}: {channel}")
+
+    def test_success_path_query_ceiling(self):
+        # Measured 4 and 4 on test_site_1 (frappe.db.sql round trips of the bare function, after a warm-up
+        # call, as a Staff reader); ceiling = measured + margin of 3. develop was 1-2 (no gate); 0c77a5abd was 7-9.
+        for fn, kwargs, ceiling in (
+            (frappe.get_attr(INFO), {"invoice": self.invoice}, 7),
+            (frappe.get_attr(VALIDATE), {"invoice": self.invoice}, 7),
+        ):
+            bare = fn
+            while hasattr(bare, "__wrapped__"):
+                bare = bare.__wrapped__
+            with self.as_user(self.reader):
+                bare(**kwargs)  # warm-up
+                with _QueryCounter_1090() as counter:
+                    self.assertTrue(bare(**kwargs)["valid"])
+            self.assertLessEqual(counter.count, ceiling, fn.__name__)
+
+    def test_named_batch_goes_through_the_per_document_check(self):
+        from unittest import mock
+
+        seen = []
+        real = permission_allowed_without_oracle
+
+        def spy(doctype, ptype, name):
+            seen.append((doctype, ptype, name))
+            return real(doctype, ptype, name)
+
+        # Mock justified: spy that delegates to the real permission check; asserts only the arguments
+        with mock.patch(f"{API}.permission_allowed_without_oracle", side_effect=spy):
+            got = self._dispatch_mi1090(self.reader, INFO, invoice=self.invoice, batch_name=self.batch.name)
+        self.assertIsNone(got["exc_type"], got)
+        self.assertIn(("Direct Debit Batch", "read", self.batch.name), seen)
 
     def test_both_endpoints_are_whitelisted(self):
         for fn in (INFO, VALIDATE):

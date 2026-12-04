@@ -52,6 +52,19 @@ def open_for_batching_filters():
     return {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1, "currency": "EUR"}
 
 
+def open_for_batching_or_filters():
+    """The picker's "some link to a member or dues schedule" rule (#1218), shared with the gate.
+
+    Without it a donation invoice would be refused by the picker yet answered by the
+    mandate endpoints. The member-only branch keeps the real "Membership Fee" invoice that
+    lacks only its schedule link (see the long comment in `load_unpaid_invoices`).
+    """
+    return [
+        ["membership_dues_schedule_display", "is", "set"],
+        ["member", "is", "set"],
+    ]
+
+
 def require_invoice_mandate_access(invoice, batch_name=None):
     """Gate for the invoice-keyed mandate endpoints (#1090, invoice half).
 
@@ -66,14 +79,24 @@ def require_invoice_mandate_access(invoice, batch_name=None):
     An unknown invoice and an existing-but-unavailable one run the same queries and are
     refused with the same exception and message, so this is not an existence oracle.
     """
-    require_batch_read_permission(batch_name) if batch_name else _require_batch_doctype_read()
+    if batch_name:
+        require_batch_read_permission(batch_name)
+    else:
+        _require_batch_doctype_read()
 
     in_batch = bool(
         batch_name
         and frappe.db.exists("Direct Debit Batch Invoice", {"parent": batch_name, "invoice": invoice})
     )
-    is_open = bool(frappe.get_all("Sales Invoice", filters={**open_for_batching_filters(), "name": invoice}))
-    spoken_for = invoice in get_open_batch_invoice_names()
+    is_open = bool(
+        frappe.get_all(
+            "Sales Invoice",
+            filters={**open_for_batching_filters(), "name": invoice},
+            or_filters=open_for_batching_or_filters(),
+        )
+    )
+    # Targeted: one indexed lookup for THIS invoice, not the whole open-batch set per call.
+    spoken_for = bool(get_open_batch_invoice_names(invoice=invoice))
     if not (in_batch or (is_open and not spoken_for)):
         frappe.throw(_("This invoice is not available for batching."), frappe.PermissionError)
 
@@ -83,7 +106,7 @@ def _require_batch_doctype_read():
         frappe.throw(_("You do not have permission to access this batch."), frappe.PermissionError)
 
 
-def get_open_batch_invoice_names():
+def get_open_batch_invoice_names(invoice=None):
     """Sales Invoice names already spoken for by an open Direct Debit Batch (#1217).
 
     An invoice is "already spoken for" while its `Direct Debit Batch Invoice`
@@ -122,6 +145,9 @@ def get_open_batch_invoice_names():
     Callers must not swallow an error from this call: a caller that fell back to
     "no exclusions" on failure would silently re-offer invoices this predicate
     exists to hide (fails open on a money path). Let it raise.
+
+    `invoice` narrows the lookup to that one name (same predicate, one row at most), for the
+    per-invoice gate in `require_invoice_mandate_access` (#1090).
     """
     rows = frappe.db.sql(
         f"""
@@ -132,8 +158,9 @@ def get_open_batch_invoice_names():
           AND NOT {non_locking_batch_sql_condition("ddb")}
           AND NOT (ddi.status = 'Failed' AND ddi.result_code = %(not_in_file)s)
           AND {stranded_batch_exclusion("ddb")}
+          AND (%(invoice)s IS NULL OR ddi.invoice = %(invoice)s)
         """,
-        {"today": getdate(today()), "not_in_file": ROW_NOT_IN_FILE_CODE},
+        {"today": getdate(today()), "not_in_file": ROW_NOT_IN_FILE_CODE, "invoice": invoice},
         as_dict=True,
     )
     # Defensive: `ddi.invoice` is a required Link and should never be NULL, but a
@@ -214,10 +241,7 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
     # exactly ONE (a real "Membership Fee" invoice missing only its schedule
     # link) carries a non-blank `member`; the OR keeps that one visible while
     # excluding the other 1361 unrelated invoices.
-    or_filters = [
-        ["membership_dues_schedule_display", "is", "set"],
-        ["member", "is", "set"],
-    ]
+    or_filters = open_for_batching_or_filters()
 
     # Add date range filter
     if date_range == "overdue":
@@ -547,11 +571,13 @@ def validate_invoice_mandate(invoice: str, member: str | None = None, batch_name
 
     require_invoice_mandate_access(invoice, batch_name)
     try:
+        # COALESCE: the picker also offers a member-only invoice (no dues schedule, see
+        # `load_unpaid_invoices`); still derived from the invoice, never from the caller.
         member = frappe.db.sql(
             """
-            SELECT mds.member
+            SELECT COALESCE(mds.member, si.member)
             FROM `tabSales Invoice` si
-            JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
+            LEFT JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
             WHERE si.name = %s
             """,
             invoice,
