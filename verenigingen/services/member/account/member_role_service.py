@@ -29,7 +29,7 @@ from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.secure_operations import follow_on_ignore_permissions, secure_document_operation
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
 
@@ -73,7 +73,9 @@ class MemberRoleService(StatelessService):
         """
         try:
             # Check if user has permission to modify roles
-            if not frappe.has_permission("User", "write"):
+            # follow_on_ignore_permissions() is True only inside an approval's authorised_follow_on_steps
+            # (the approver was already checked, #3822); everywhere else the check stands.
+            if not (follow_on_ignore_permissions() or frappe.has_permission("User", "write")):
                 frappe.throw(_("Insufficient permissions to modify user roles"))
 
             # #3217: the replacing path below must never run on a staff account.
@@ -204,7 +206,8 @@ class MemberRoleService(StatelessService):
         if role_profile_name not in held_profiles:
             user.append("role_profiles", {"role_profile": role_profile_name})
         record_requested_profile(user, role_profile_name, keep_existing=True)
-        user.save()
+        # Security: True only inside an approval's authorised_follow_on_steps (#3822), else None.
+        user.save(ignore_permissions=follow_on_ignore_permissions())
 
     @staticmethod
     def _record_member_profile_as_sync_granted(user_name: str) -> None:

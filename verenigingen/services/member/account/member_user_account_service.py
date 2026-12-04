@@ -932,6 +932,11 @@ def create_secure_user_account_for_member(member, activate_as_volunteer=False):
                     action="link_failed",
                 ).to_dict()
 
+            # Approval (#3822, ruling 2026-12-04, same rule as #1294): the existing user gets the
+            # member profile ON TOP of its roles/profiles, so the new member can reach the portal.
+            get_member_role_service().add_member_roles_to_user(member.email, linked_existing=True)
+            MemberUserAccountService._warn_linked_user_disabled(member.email)
+
             return OperationResult.ok(
                 member.email,
                 message=_("Linked to existing user account"),

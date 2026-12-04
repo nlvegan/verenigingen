@@ -1,0 +1,124 @@
+# Copyright (c) 2026, Veganisme.org and contributors
+# For license information, please see license.txt
+
+"""#3822 (maintainer ruling 2026-12-04, additive, same rule as #1294): when an application is APPROVED
+and the applicant's email already belongs to a User, the approval links the Member to that user and adds
+the Verenigingen Member profile on top of the user's roles and profiles. Nothing is stripped; a disabled
+account stays disabled and staff are told.
+
+Real flow, no injected fault: submit_application as Guest -> confirm -> approve_application, through
+``create_secure_user_account_for_member``'s "linked_existing" branch. Fixtures build the existing user
+through the User doc, as an admin would assign roles and profiles.
+"""
+
+import frappe
+
+from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
+
+STAFF_PROFILE_3822 = "Verenigingen Staff"  # no System Manager, so the staff (#3218) path does not apply
+MEMBER_PROFILE_3822 = "Verenigingen Member"
+
+
+class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
+    def setUp(self):
+        super().setUp()
+        if not frappe.get_meta("User").has_field("role_profiles"):
+            self.skipTest("requires Frappe v16 User.role_profiles child table")
+
+    def _existing_user_3822(self, profiles=(), roles=(), enabled=True):
+        user = self.create_test_user(self.email, roles=list(roles) or None)
+        if profiles:
+            user.set("role_profiles", [{"role_profile": p} for p in profiles])
+            user.save()
+        if not enabled:
+            frappe.db.set_value("User", user.name, "enabled", 0)
+        return user
+
+    @staticmethod
+    def _roles_3822(user_name):
+        return set(frappe.get_all("Has Role", filters={"parent": user_name, "parenttype": "User"}, pluck="role"))
+
+    @staticmethod
+    def _profiles_3822(user_name):
+        return set(
+            frappe.get_all(
+                "User Role Profile", filters={"parent": user_name, "parenttype": "User"}, pluck="role_profile"
+            )
+        )
+
+    def _approve_3822(self, user=None):
+        frappe.local.message_log = []
+        name = self._stage_and_confirm()
+        result = self._approve_as(name, user=user)
+        self.assertTrue(result["success"], result)
+        member = frappe.db.get_value(SUBMISSION, name, "member")
+        return member, result
+
+    def test_approval_adds_member_profile_and_keeps_existing_profiles_and_roles(self):
+        user = self._existing_user_3822(profiles=[STAFF_PROFILE_3822, "HR"])
+        before_roles = self._roles_3822(user.name)
+        before_profiles = self._profiles_3822(user.name)
+        self.assertEqual(before_profiles, {STAFF_PROFILE_3822, "HR"})  # control: real rows to lose
+        self.assertNotIn(MEMBER_PROFILE_3822, before_profiles)  # control: the member profile is not already there
+
+        member, result = self._approve_3822()
+
+        self.assertEqual(result.get("user_account_status"), "linked")
+        self.assertEqual(frappe.db.get_value("Member", member, "user"), user.name)
+        self.assertEqual(self._profiles_3822(user.name), before_profiles | {MEMBER_PROFILE_3822})
+        self.assertTrue(before_roles <= self._roles_3822(user.name), "an existing role was stripped")
+        self.assertIn("Verenigingen Member", self._roles_3822(user.name))
+
+    def test_approval_keeps_direct_roles_of_an_existing_user(self):
+        user = self._existing_user_3822(roles=["Accounts User", "Sales User"])
+
+        self._approve_3822()
+
+        self.assertTrue(
+            {"Accounts User", "Sales User", "Verenigingen Member"} <= self._roles_3822(user.name)
+        )
+        frappe.get_doc("User", user.name).save()  # a plain later save keeps them too
+        self.assertTrue(
+            {"Accounts User", "Sales User", "Verenigingen Member"} <= self._roles_3822(user.name)
+        )
+
+    def test_disabled_existing_user_stays_disabled_and_staff_is_told(self):
+        user = self._existing_user_3822(profiles=[STAFF_PROFILE_3822], enabled=False)
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)  # control
+
+        self._approve_3822()
+
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
+        self.assertIn(MEMBER_PROFILE_3822, self._profiles_3822(user.name))
+        self.assertIn(STAFF_PROFILE_3822, self._profiles_3822(user.name))
+        self.assertTrue(
+            any("is disabled" in str(m) and user.name in str(m) for m in frappe.local.message_log),
+            frappe.local.message_log,
+        )
+
+    def test_enabled_existing_user_gets_no_disabled_warning(self):
+        self._existing_user_3822(profiles=[STAFF_PROFILE_3822])
+
+        self._approve_3822()
+
+        self.assertFalse(any("is disabled" in str(m) for m in frappe.local.message_log))
+
+    def test_chapter_board_approver_gets_the_same_additive_result(self):
+        # Least-privileged real caller: a chapter board member holds no User write permission of their own.
+        board = self.create_test_board_member(self.chapter.name, permissions_level="Admin")
+        user = self._existing_user_3822(profiles=[STAFF_PROFILE_3822])
+        before_profiles = self._profiles_3822(user.name)
+
+        self._approve_3822(user=board.user)
+
+        self.assertEqual(self._profiles_3822(user.name), before_profiles | {MEMBER_PROFILE_3822})
+        self.assertIn("Verenigingen Member", self._roles_3822(user.name))
+
+    def test_applicant_with_no_existing_user_is_unchanged(self):
+        # Control: no User with that email -> the account is queued, nothing is linked.
+        self.assertFalse(frappe.db.exists("User", self.email))
+
+        member, result = self._approve_3822()
+
+        self.assertEqual(result.get("user_account_status"), "queued")
+        self.assertFalse(frappe.db.get_value("Member", member, "user"))
