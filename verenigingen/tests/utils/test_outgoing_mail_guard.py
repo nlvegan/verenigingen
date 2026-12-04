@@ -171,6 +171,15 @@ class TestDeliverToReservedTestDomains3823(unittest.TestCase):
         _send_to_3823(address)
         self.assertEqual(_queued_for_3823(address), 0)
 
+    def test_control_a_really_unsubscribed_deliverable_address_is_still_dropped(self):
+        # The guard must only re-admit .invalid addresses frappe drops by domain; a real
+        # unsubscribe of an ordinary address must still win (review of #3823, mutant M4).
+        deliver_to_reserved_test_domains(self.Probe)
+        address = self._address("example.org")
+        frappe.get_doc({"doctype": "Email Unsubscribe", "email": address, "global_unsubscribe": 1}).insert()
+        _send_to_3823(address)
+        self.assertEqual(_queued_for_3823(address), 0)
+
     def test_the_cleanup_removes_the_patch(self):
         from frappe.email.doctype.email_queue.email_queue import QueueBuilder
 
