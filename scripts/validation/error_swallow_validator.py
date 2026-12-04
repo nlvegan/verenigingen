@@ -253,6 +253,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
 import shrink_relocation  # noqa: E402
+from validator_file_walk import iter_py_files as _iter_py  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASELINE = Path(__file__).with_name("error_swallow_baseline.txt")
@@ -1054,50 +1055,6 @@ def _rel(path: Path) -> str:
         return str(path.resolve().relative_to(REPO_ROOT))
     except ValueError:
         return str(path)
-
-
-def _iter_py(paths: list[str]):
-    """Yield the .py files under `paths`, each PHYSICAL file exactly once.
-
-    A symlinked module and its target are two `os.walk` entries but one file, and
-    `_rel` keys findings by `path.resolve()` -- so both visits land on the SAME
-    baseline key and its count doubles. `templates/pages/me.py` is a symlink to
-    `member_portal.py`, which is why all four of that file's swallow sites were
-    recorded as `::2`: the gate fires on `count > baseline`, so `2 > 2` is false and
-    a second real swallow could be added to any of those four functions unnoticed
-    (#588).
-
-    Neither CI gate could see it. "Baseline is in sync with the tree" regenerates
-    and diffs, and the doubling is deterministic, so the regenerated file is
-    byte-identical. "Baseline did not grow" compares totals that were already
-    inflated on both sides.
-
-    Deduping here rather than in `_rel` also means the file is parsed once instead
-    of twice and merged. The real file is preferred over the link so the baseline
-    key names a path a reader can open, and the walk is sorted so which of two
-    links to the same target wins does not depend on directory order.
-    """
-    candidates: list[Path] = []
-    for raw in paths:
-        p = Path(raw)
-        if p.is_dir():
-            for dirpath, dirnames, filenames in os.walk(p):
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d not in {"node_modules", ".git", "__pycache__", "worktrees", ".claude", "archived"}
-                ]
-                candidates.extend(Path(dirpath) / fn for fn in filenames if fn.endswith(".py"))
-        elif p.suffix == ".py" and p.exists():
-            candidates.append(p)
-
-    seen: set[Path] = set()
-    for path in sorted(candidates, key=lambda q: (q.is_symlink(), str(q))):
-        target = path.resolve()
-        if target in seen:
-            continue
-        seen.add(target)
-        yield path
 
 
 # #2815: a file the scan could not read or parse is reported, not treated as clean.

@@ -250,6 +250,10 @@ class SEPAMandateLifecycleService:
             if mandate_doc.sign_date and getdate(mandate_doc.sign_date) > current_date:
                 return mandate_doc.status or "Draft"
 
+            # An explicit Cancelled is final: do not re-derive Expired over it (#3266)
+            if mandate_doc.status == "Cancelled":
+                return "Cancelled"
+
             # Check if mandate has expired
             if mandate_doc.expiry_date and getdate(mandate_doc.expiry_date) < current_date:
                 return "Expired"

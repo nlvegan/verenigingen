@@ -316,7 +316,10 @@ def handle_automated_batch_validation(batch, critical_errors, warnings):
     try:
         if critical_errors:
             # BLOCK: Critical SEPA compliance issues
-            batch.db_set("status", "Validation Failed")
+            # "Validation Failed" is an option of `validation_status`, not of `status`;
+            # db_set skips Select validation, so an invented status persists and the
+            # next save() is rejected (#2946, #1237 class). Maintainer ruling: "Failed".
+            batch.db_set("status", "Failed")
             batch.add_comment(
                 "Info",
                 f"Automated processing blocked: {len(critical_errors)} critical sequence type errors",

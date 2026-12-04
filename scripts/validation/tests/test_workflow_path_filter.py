@@ -134,6 +134,7 @@ _KNOWN_SCRIPTS_FILES_IMPORTED_UNDER_TESTS = {
     "scripts/migration/create_period_closing_vouchers.py",
     "scripts/migration/migrate_fee_overrides_to_dues_schedules.py",
     "scripts/validation/non_resumable_ast.py",
+    "scripts/validation/ast_dotted_name.py",  # #1557: tests/security/test_log_security_event_valid_types.py
     "scripts/validation/savepoint_rollback_validator.py",
     # #1193: imported by tests/test_no_db_clock_modified_writes.py and
     # tests/test_no_company_scan_by_currency.py

@@ -346,11 +346,6 @@ class TestBatchStatusLiteralsAreDeclaredOptions(VereningingenTestCase):
         for status in sorted(assigned):
             self.assertIn(status, options)
 
-    # Known gap, filed as #2946: a literal not in the options that nobody has decided how to
-    # fix. Listed here so the sweep is green, and pinned by the control below so it cannot
-    # outlive its fix.
-    _KNOWN_UNDECLARED = {"Validation Failed"}
-
     def test_every_status_literal_written_to_a_batch_anywhere_is_an_option(self):
         """#1237 class sweep: batch_processing_service wrote 'Partially Processed' through
         `new_status`, a shape the processor-only scan above cannot see. This scans every
@@ -361,17 +356,16 @@ class TestBatchStatusLiteralsAreDeclaredOptions(VereningingenTestCase):
         undeclared = sorted(
             (path, line, lit)
             for path, line, lit in written
-            if lit not in options and lit not in self._KNOWN_UNDECLARED
+            if lit not in options
         )
         self.assertEqual(undeclared, [], "status literal(s) written but not declared as options")
 
-    def test_control_the_sweep_sees_the_new_status_shape_and_the_known_gap(self):
+    def test_control_the_sweep_sees_the_new_status_shape_and_the_validation_failure_write(self):
         written = _dd_batch_status_literals_in_production_code()
         by_literal = {(path.rsplit("/", 1)[-1], lit) for path, _line, lit in written}
         # #1237's own shape: assigned to `new_status`, then db_set("status", new_status).
         self.assertIn(("batch_processing_service.py", "Partially Processed"), by_literal)
-        # The exemption must still match a real write; when #2946 is fixed this fails and
-        # the entry has to be deleted.
-        options = set(get_select_options("Direct Debit Batch", "status"))
-        still_undeclared = {lit for _p, _l, lit in written if lit not in options}
-        self.assertEqual(still_undeclared, self._KNOWN_UNDECLARED)
+        # #2946: handle_automated_batch_validation's db_set must stay visible to the sweep,
+        # now as the declared "Failed" (it used to write the invented "Validation Failed").
+        self.assertIn(("sepa_batch_notifications.py", "Failed"), by_literal)
+        self.assertNotIn(("sepa_batch_notifications.py", "Validation Failed"), by_literal)

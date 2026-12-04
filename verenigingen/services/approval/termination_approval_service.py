@@ -334,6 +334,7 @@ class TerminationApprovalService(StatefulService):
                 reference_doctype="Membership Termination Request",
                 reference_name=self.request.name,
                 notification_key="termination_approved",
+                cooldown_scope=self.request.name,
             )
 
             if not result.success:
@@ -377,6 +378,7 @@ class TerminationApprovalService(StatefulService):
                 reference_doctype="Membership Termination Request",
                 reference_name=self.request.name,
                 notification_key="termination_rejected",
+                cooldown_scope=self.request.name,
             )
 
             if not result.success:
