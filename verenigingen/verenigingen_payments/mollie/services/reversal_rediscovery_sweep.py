@@ -49,6 +49,12 @@ _MAX_PAGES = 20
 # a setting. The list is newest-first, so paging stops at the first older item.
 _LOOKBACK_DAYS = 7
 
+# Chargebacks are scanned over this much longer creation window (#3468): a dispute is
+# reversed weeks or months after it was created, and the counter-entry is owed when it is
+# REVERSED. Within it the 7-day lookback applies to ``reversedAt`` for a reversed chargeback
+# and to ``createdAt`` for any other. Cost: extra pages per run, bounded by _MAX_PAGES.
+_CHARGEBACK_SCAN_DAYS = 180
+
 # Candidate payments handled per run; the rest drain on later runs. Keeps the job
 # inside the default queue's 300 s timeout.
 _MAX_PAYMENTS_PER_RUN = 100
@@ -134,10 +140,16 @@ def _payments_with_unbooked_reversals(client: MollieClient, summary: Dict[str, A
     """
     wanted: Dict[str, set] = {}
     seen = set()
-    cutoff = datetime.now(timezone.utc) - timedelta(days=_LOOKBACK_DAYS)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=_LOOKBACK_DAYS)
 
-    for reversal_type, resource in (("refund", "refunds"), ("chargeback", "chargebacks")):
-        for reversal in _iter_recent(client, resource, cutoff):
+    for reversal_type, resource, scan_days in (
+        ("refund", "refunds", _LOOKBACK_DAYS),
+        ("chargeback", "chargebacks", _CHARGEBACK_SCAN_DAYS),
+    ):
+        for reversal in _iter_recent(client, resource, now - timedelta(days=scan_days)):
+            if not _within_lookback(reversal_type, reversal, cutoff):
+                continue
             # #1806: only a refund Mollie reports as paid out is bookable; the delivery
             # sent when a queued/pending/processing one changes status finds it later.
             if reversal_type == "refund" and read_payment_field(reversal, "status") != "refunded":
@@ -188,8 +200,20 @@ def _booked_chargeback_awaits_counter(
     return not find_booked_reversal(counter_key, amount)
 
 
+def _within_lookback(reversal_type: str, reversal: Any, cutoff: datetime) -> bool:
+    """Is this reversal's EVENT inside the lookback: ``reversedAt`` for a reversed chargeback, else ``createdAt`` (#3468)."""
+    if reversal_type == "chargeback" and read_payment_field(reversal, "reversed_at", "reversedAt"):
+        event = _parse_time(read_payment_field(reversal, "reversed_at", "reversedAt"))
+    else:
+        event = _created_at(reversal)
+    return event is not None and event >= cutoff
+
+
 def _created_at(reversal: Any) -> Optional[datetime]:
-    raw = read_payment_field(reversal, "created_at", "createdAt")
+    return _parse_time(read_payment_field(reversal, "created_at", "createdAt"))
+
+
+def _parse_time(raw: Any) -> Optional[datetime]:
     try:
         created = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except ValueError:
