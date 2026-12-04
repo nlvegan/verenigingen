@@ -296,7 +296,10 @@ describe('donor.js show_anbi_report', () => {
 				} else {
 					field += c;
 				}
-			} else if (c === '"') {
+			} else if (c === '"' && field === '') {
+				// RFC 4180: a quote opens a quoted field only as its first character. A quote
+				// mid-field stays literal, as Excel reads it, so an apostrophe placed outside
+				// the quotes ('"=x") is caught (review of #3829).
 				quoted = true;
 			} else if (c === ',') {
 				row.push(field);
