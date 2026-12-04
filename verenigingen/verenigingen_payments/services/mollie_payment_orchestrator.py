@@ -403,6 +403,13 @@ class MolliePaymentOrchestrator:
             status.status = "unprocessed"
             status.missing_documents = ["Bank Transaction", "Payment Entry", "Sales Invoice"]
 
+        # A DRAFT Bank Transaction is not a booking (#3379, as #822). Without this a pair the
+        # pre-#822 flow left (draft BT + linked submitted PE) reads "complete", and process_payment
+        # answers already_processed before its draft guard can resubmit the row.
+        if bt and bt.docstatus == 0:
+            status.status = "partial"
+            status.missing_documents.append("Bank Transaction (still a draft)")
+
         return status
 
     def find_matching_invoice(
@@ -1133,7 +1140,9 @@ class MolliePaymentOrchestrator:
             # creating a second one for the same payment. Without this, a redelivery
             # that got past invoice creation but failed before the Payment Entry left a
             # duplicate invoice behind on every retry.
-            invoice_name = status.sales_invoice
+            # status.sales_invoice is only filled once a Payment Entry exists (and then this path
+            # already returned), so the earlier run's invoice is looked up by its remarks (#3407).
+            invoice_name = status.sales_invoice or self._find_live_orphan_invoice(payment_id, orphan_customer)
             if invoice_name:
                 result.actions_taken.append(f"Reusing existing orphan Sales Invoice: {invoice_name}")
             else:
@@ -1147,7 +1156,8 @@ class MolliePaymentOrchestrator:
 
             if invoice_name:
                 result.sales_invoice = invoice_name
-                result.actions_taken.append(f"Created orphan Sales Invoice: {invoice_name}")
+                if not any("Reusing existing orphan" in a for a in result.actions_taken):
+                    result.actions_taken.append(f"Created orphan Sales Invoice: {invoice_name}")
             else:
                 result.status = "error"
                 result.error = "Failed to create orphan invoice"
@@ -1253,6 +1263,29 @@ class MolliePaymentOrchestrator:
                 message=f"Failed to create orphan customer: {e}",
             )
             return None
+
+    def _find_live_orphan_invoice(self, payment_id: str, customer: str) -> Optional[str]:
+        """The submitted orphan invoice an earlier, incomplete run made for this payment id (#3407).
+
+        _create_orphan_invoice stamps 'Mollie Payment ID: <id>' on its own line in the remarks. The
+        LIKE only narrows the candidates (it would also match 'tr_1' inside 'tr_12', and '_' is a
+        wildcard); the exact-line comparison decides. Cancelled invoices are not reusable.
+        """
+        marker = f"Mollie Payment ID: {payment_id}"
+        candidates = frappe.get_all(
+            "Sales Invoice",
+            filters={
+                "customer": customer,
+                "docstatus": 1,
+                "remarks": ["like", f"%{marker}%"],
+            },
+            fields=["name", "remarks"],
+            order_by="creation asc",
+        )
+        for candidate in candidates:
+            if marker in (candidate.remarks or "").splitlines():
+                return candidate.name
+        return None
 
     def _create_orphan_invoice(
         self,
