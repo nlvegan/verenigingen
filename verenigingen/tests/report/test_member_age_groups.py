@@ -17,6 +17,10 @@ from frappe.utils import add_days, add_years, getdate, today
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
+# `modified` of member_age_groups.json on origin/develop, before #672 changed the file.
+OLD_REPORT_JSON_MODIFIED = "2025-08-13 21:40:14.868738"
+
+
 class _ViaQueryReportRun:
     """`report.execute({})` stand-in that goes through the path users hit.
 
@@ -39,9 +43,40 @@ report = _ViaQueryReportRun
 class TestMemberAgeGroupsReport(VereningingenTestCase):
     def setUp(self):
         super().setUp()
-        # Sync the Report record from the JSON on disk, as `bench migrate` does. Per test,
-        # not per class: the harness rolls back after every test method.
-        frappe.reload_doc("verenigingen", "report", "member_age_groups", force=True)
+        # Sync the Report record exactly as `bench migrate` does (no force): a JSON whose
+        # `modified` was not bumped is skipped here, so a stale site cannot be masked.
+        self._migrate_sync_report()
+
+    def _report_json_path(self):
+        return frappe.get_app_path(
+            "verenigingen", "verenigingen", "report", "member_age_groups", "member_age_groups.json"
+        )
+
+    def _migrate_sync_report(self):
+        from frappe.modules.import_file import import_file_by_path
+
+        return import_file_by_path(self._report_json_path(), force=False)
+
+    def test_migrate_switches_a_stale_query_report_row_to_a_script_report(self):
+        # The state of every site that ran the old release: Query Report with the old JSON's
+        # `modified` (what origin/develop's member_age_groups.json carries) (#672). Without a bumped `modified` in the
+        # JSON, migrate's non-forced import skips the file and the row never switches.
+        frappe.db.set_value(
+            "Report",
+            "Member Age Groups",
+            {
+                "report_type": "Query Report",
+                "query": "SELECT 1 AS age_group, 1 AS count",  # stands in for the old query text
+                "modified": OLD_REPORT_JSON_MODIFIED,
+            },
+            update_modified=False,
+        )
+
+        self.assertTrue(self._migrate_sync_report(), "migrate's import skipped the changed Report JSON")
+
+        report_type, query = frappe.db.get_value("Report", "Member Age Groups", ["report_type", "query"])
+        self.assertEqual(report_type, "Script Report")
+        self.assertFalse(query)
 
     def _member_with_age(self, age, status="Active"):
         member = self.create_test_member(
