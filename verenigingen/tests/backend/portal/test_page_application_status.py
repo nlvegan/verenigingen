@@ -7,7 +7,7 @@ and a token minted for another application must be refused the same way on every
 Probe shortcuts, stated: the rows are inserted and then moved to a status with a db write
 (update_modified=False), standing in for the confirm / review flow; `review_notes` is written by hand,
 or by the same helper the reject endpoint uses, to stand in for a reviewer. The real reject flow is
-covered in test_application_record_approval (test_rejected_application_status_page_shows_no_review_notes).
+covered in test_application_record_approval (test_rejected_application_status_page_shows_only_the_reason).
 `review_date` / `confirmed_on` / `creation` are back-dated by hand to stand in for an old decision (#1205).
 The oracle comparison runs through the real WSGI app in a subprocess (rule 21 of dispatch/README.md):
 frappe.app.application destroys frappe.local per request, which would pull the running test's
@@ -29,6 +29,7 @@ from verenigingen.services.member.application.application_record import build_st
 from verenigingen.templates.pages.application_status import (
     APPLICATION_STATUS_TOKEN_PURPOSE,
     STATUS_LINK_DAYS_AFTER_DECISION,
+    applicant_visible_reason,
     get_context,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -96,6 +97,7 @@ class TestStatusPageReadsTheApplication(StatusPageCase):
         self.assertEqual(ctx.application.status, "Pending Review")
         self.assertEqual(ctx.application.application_id, row.application_id)
         self.assertTrue(ctx.application.applied_on)
+        self.assertEqual(ctx.application.reason, "")
 
     def test_the_link_the_confirmation_hands_out_opens_the_page(self):
         """The minted link and the page agree on the purpose, the parameter names and the identifier."""
@@ -152,9 +154,10 @@ class TestStatusPageReadsTheApplication(StatusPageCase):
 
 
 class TestStatusPageDisclosure(StatusPageCase):
-    def test_review_notes_and_reviewer_are_never_shown_for_any_status(self):
-        """#1205: neither the rendered page nor the context carries review_notes (not even the applicant-facing
-        reason) or the reviewing staff member's name, whatever the status."""
+    def test_only_the_reason_is_shown_and_only_when_rejected(self):
+        """#1205 (clarified): a Rejected applicant sees the applicant-facing reason. Nothing else from
+        review_notes (category, template name, internal notes), no reviewer name or email, and no reason at
+        all for any other status."""
         reviewer = self.create_test_user_with_roles(
             email=f"reviewer.{frappe.generate_hash(length=6)}@example.com",
             roles=["Verenigingen Administrator"],
@@ -169,6 +172,7 @@ class TestStatusPageDisclosure(StatusPageCase):
                 "email_template": "Some Template",
             }
         )
+        self.assertIn(STAFF_ONLY, notes, "control: the stored notes do carry the internal note")
         for status in ("Unconfirmed", "Pending Review", "Approved", "Rejected", "Superseded", "Expired"):
             row = self._make_status_row(
                 status,
@@ -180,31 +184,46 @@ class TestStatusPageDisclosure(StatusPageCase):
             token = _status_token(row.name)
 
             page = self._page_as_guest(row.name, token)
+            ctx = self._context_as_guest(row.name, token)
 
             self.assertIn(row.application_id, page, f"control: {status} is shown")
-            for secret in (
-                "buiten Nederland",
-                STAFF_ONLY,
-                "Fraudulent-looking",
-                "Some Template",
-                reviewer.email,
-                "Beoordelaar",
-                "Zeldzame",
-            ):
+            self.assertEqual(set(ctx.application), {"status", "application_id", "applied_on", "reason"}, status)
+            if status == "Rejected":
+                self.assertIn("Wij zoeken geen leden buiten Nederland", page)
+                self.assertEqual(ctx.application.reason, "Wij zoeken geen leden buiten Nederland")
+            else:
+                self.assertNotIn("buiten Nederland", page, status)
+                self.assertEqual(ctx.application.reason, "", status)
+            for secret in (STAFF_ONLY, "Fraudulent-looking", "Some Template", reviewer.email, "Beoordelaar", "Zeldzame"):
                 self.assertNotIn(secret, page, f"{status}: {secret}")
-            ctx = self._context_as_guest(row.name, token)
-            self.assertEqual(set(ctx.application), {"status", "application_id", "applied_on"}, status)
+
+    def test_the_reason_is_cut_at_the_labels_the_reject_helper_writes(self):
+        """Tied to _rejection_review_notes, so a change to its format reddens here, not on the page."""
+
+        def notes(reason, internal=None):
+            return _rejection_review_notes(
+                {"rejection_category": "Other", "reason": reason, "internal_notes": internal, "email_template": None}
+            )
+
+        self.assertEqual(applicant_visible_reason(notes("Reden")), "Reden")
+        self.assertEqual(applicant_visible_reason(notes("Reden", STAFF_ONLY)), "Reden")
+        self.assertEqual(applicant_visible_reason(notes("Regel een\nregel twee", STAFF_ONLY)), "Regel een\nregel twee")
+        self.assertEqual(applicant_visible_reason("free text a reviewer typed"), "")
+        self.assertEqual(applicant_visible_reason(None), "")
 
     def test_every_printed_value_is_escaped(self):
         """Jinja autoescape is off here: a value the template prints without `|e` lands as markup."""
         row = self._make_status_row(
             "Rejected",
             application_id='"><img src=x onerror=alert(1)>',
+            review_notes="Rejection Category: x\nReason: <script>alert(2)</script>\nEmail Template Used: Default",
         )
 
         page = self._page_as_guest(row.name, _status_token(row.name))
 
         self.assertNotIn("<img src=x", page)
+        self.assertNotIn("<script>alert(2)", page)
+        self.assertIn("&lt;script&gt;alert(2)&lt;/script&gt;", page)
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
 
     def test_a_logged_in_member_needs_the_token_too(self):
@@ -402,7 +421,8 @@ class TestStatusPageOverWsgi(StatusPageCase):
         self.assertIn(out["ids"]["pending"], out["pending_ok"]["body"])
         self.assertNotIn(out["ids"]["pending"], refusals[0]["body"])
         self.assertIn(out["ids"]["rejected"], out["rejected_ok"]["body"])
-        self.assertNotIn("zichtbare reden", out["rejected_ok"]["body"])
+        self.assertIn("zichtbare reden", out["rejected_ok"]["body"])
+        self.assertNotIn("zichtbare reden", refusals[0]["body"])
         self.assertNotIn(STAFF_ONLY, out["rejected_ok"]["body"])
         self.assertNotIn(out["ids"]["stale"], refusals[0]["body"])
         self.assertEqual(frappe.db.count(SUBMISSION, {"application_id": out["ids"]["pending"]}), 0)
