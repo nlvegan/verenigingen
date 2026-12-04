@@ -233,6 +233,7 @@ class MemberContactRequest(Document):
                         reference_doctype=self.doctype,
                         reference_name=self.name,
                         notification_key="contact_request_assigned",
+                        cooldown_scope=self.name,
                     )
             except Exception as e:
                 frappe.log_error(f"Failed to notify assigned user: {str(e)}", "Assignment Notification Error")

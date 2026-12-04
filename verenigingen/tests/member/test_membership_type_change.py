@@ -88,6 +88,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Verify request was created
         self.assertTrue(request.name)
@@ -139,6 +140,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request1.insert()
+        self.track_doc("Contribution Amendment Request", request1.name)
 
         # Try to create second request
         request2 = frappe.get_doc(
@@ -182,6 +184,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Approve the request
         request.status = "Approved"
@@ -226,6 +229,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Apply the change
         self.apply_membership_type_change(request)
@@ -259,6 +263,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Reject the request
         request.status = "Rejected"
@@ -303,6 +308,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Approve and apply
         request.status = "Approved"
@@ -351,6 +357,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Apply the change
         self.apply_membership_type_change(request)
@@ -397,6 +404,9 @@ class TestMembershipTypeChange(BaseTestCase):
             "name",
         )
         if template:
+            # The auto-made template is not tracked by anything else, and a test that commits
+            # (applying a type change does) puts it beyond the per-test rollback (#3177).
+            self.track_doc("Membership Dues Schedule", template)
             template_doc = frappe.get_doc("Membership Dues Schedule", template)
             template_doc.suggested_amount = minimum_amount
             template_doc.dues_rate = minimum_amount

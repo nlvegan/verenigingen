@@ -110,6 +110,27 @@ class TestWordLidPage(ApplicationDoorMixin, VereningingenUnitTestCase):
         self.assertIn('data-require-iban="1"', self._render_page_html(strict.slug))
         self.assertIn('data-require-iban="0"', self._render_page_html(plain.slug))
 
+    def test_a_door_with_codes_asks_for_one_under_its_own_label_and_never_prints_a_code(self):
+        door = self._door(
+            access_code_label="Kampcode",
+            access_code_help="Staat op je uitnodiging <b>Q&A</b><script>alert(1)</script>",
+            access_codes=[{"code": "Zomer-Kamp-77", "label": "Kamp Noord", "enabled": 1}],
+        )
+        html = self._render_page_html(door.slug)
+        self.assertIn('name="access_code"', html)
+        self.assertIn("Kampcode", html)
+        self.assertIn("Staat op je uitnodiging Q&amp;A</p>", html)
+        self.assertNotIn("<b>Q", html)
+        self.assertNotIn("alert(1)", html)
+        self.assertNotIn("zomer-kamp-77", html.lower())
+        self.assertNotIn("Kamp Noord", html)
+
+    def test_a_door_with_codes_and_no_label_uses_the_default_label_and_a_door_without_codes_has_no_field(self):
+        coded = self._door(access_codes=[{"code": "Zomer-Kamp-77", "label": "Kamp Noord", "enabled": 1}])
+        plain = self._door(access_code_label="Kampcode")
+        self.assertIn(">Access code *<", self._render_page_html(coded.slug))
+        self.assertNotIn('name="access_code"', self._render_page_html(plain.slug))
+
     def test_unknown_or_disabled_door_is_404(self):
         disabled = self._door(enabled=0)
         for slug in (disabled.slug, "bestaat-niet"):
