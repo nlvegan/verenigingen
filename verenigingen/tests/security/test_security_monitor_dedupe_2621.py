@@ -160,3 +160,31 @@ class TestSecurityMonitorIpSet2740(VereningingenTestCase):
         self.assertEqual(len(set(incident.source_ips)), cap)
         self.assertEqual(incident.source_ips_dropped, extra)
         self.assertEqual(incident.occurrence_count, cap + extra)
+
+    def test_anonymous_validation_errors_split_per_ip_per_type(self):
+        # Interleaved so a window filtered by user alone mixes both IPs.
+        for _ in range(25):
+            for ip in ("1.1.1.1", "2.2.2.2"):
+                self.monitor.record_security_event(
+                    MonitoringMetric.VALIDATION_ERRORS, "Guest", "ep", ip_address=ip
+                )
+        for kind in ("input_fuzzing", "endpoint_probing"):
+            found = _active(self.monitor, kind)
+            self.assertEqual(sorted(i.source_ip for i in found), ["1.1.1.1", "2.2.2.2"], kind)
+            for incident in found:
+                self.assertEqual(incident.source_ips, [incident.source_ip], kind)
+
+    def test_every_anonymous_label_splits_per_ip(self):
+        for label in (None, "", "unknown", "anonymous", "Guest"):
+            monitor = _make_isolated_monitor()
+            for ip in ("3.3.3.3", "4.4.4.4"):
+                _fire(monitor, RATE, self.threshold, user=label, ip=ip)
+            found = _active(monitor, "rate_limit_abuse")
+            self.assertEqual(sorted(i.source_ip for i in found), ["3.3.3.3", "4.4.4.4"], repr(label))
+
+    def test_non_ip_values_are_not_stored_verbatim(self):
+        hostile = "<img src=x onerror=alert(1)>" * 1000
+        self._rotate("evil@example.com", ["10.6.0.1"] * (self.threshold - 1) + [hostile, "10.6.0.2"])
+        (incident,) = _active(self.monitor, "rate_limit_abuse")
+        self.assertEqual(incident.source_ips, ["invalid", "10.6.0.2"])
+        self.assertNotIn("<img", repr(self.monitor.get_security_dashboard()["active_incidents"]))

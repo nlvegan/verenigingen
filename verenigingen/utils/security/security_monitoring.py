@@ -6,6 +6,7 @@ performance tracking, and automated security testing capabilities for the
 Verenigingen API security framework.
 """
 
+import ipaddress
 import json
 import time
 from collections import defaultdict, deque
@@ -183,6 +184,7 @@ class SecurityMonitor:
     ):
         """Record security event for threat detection"""
         timestamp = get_datetime()
+        ip_address = self._clean_ip(ip_address)
 
         event_data = {
             "timestamp": timestamp,
@@ -340,6 +342,8 @@ class SecurityMonitor:
             event
             for event in self.sliding_windows["validation_errors"]
             if event["timestamp"] > cutoff_time and event["user"] == user
+            # Anonymous visitors share one user label, so only the same IP is one actor.
+            and (not self._is_anonymous(user) or event["ip_address"] == (ip_address or "unknown"))
         ]
 
         endpoint_errors = [e for e in validation_errors if e["endpoint"] == endpoint]
@@ -464,6 +468,21 @@ class SecurityMonitor:
             frappe.enqueue(self._auto_resolve_incident, incident_id=incident_id)
 
     @staticmethod
+    def _is_anonymous(user) -> bool:
+        """Guest and the labels callers use for 'no logged-in user' (#2740)."""
+        return not user or str(user).lower() in ("guest", "unknown", "anonymous")
+
+    @staticmethod
+    def _clean_ip(ip_address):
+        """The IP in canonical form, or "invalid": a client-controlled header must not be stored verbatim."""
+        if ip_address is None:
+            return None
+        try:
+            return str(ipaddress.ip_address(str(ip_address).strip()))
+        except ValueError:
+            return "invalid"
+
+    @staticmethod
     def _medium_merge_key(incident_type, user, source_ip, endpoint) -> tuple:
         """(type, user), plus the IP for Guest and the endpoint for `endpoint_probing`.
 
@@ -477,7 +496,7 @@ class SecurityMonitor:
         carries a constant, so neither keys on it.
         """
         key = (incident_type, user)
-        if user == "Guest":
+        if SecurityMonitor._is_anonymous(user):
             key += (source_ip,)
         if incident_type == "endpoint_probing":
             key += (endpoint,)
