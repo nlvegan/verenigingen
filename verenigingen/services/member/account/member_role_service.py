@@ -21,6 +21,7 @@ Architecture:
 - Role creation for new installations
 """
 
+import json
 from typing import Optional
 
 import frappe
@@ -48,7 +49,7 @@ class MemberRoleService(StatelessService):
         super().__init__(service_name="MemberRoleService")
 
     def add_member_roles_to_user(
-        self, user_name: str, role_profile_name: Optional[str] = None
+        self, user_name: str, role_profile_name: Optional[str] = None, linked_existing: bool = False
     ) -> Optional[str]:
         """
         Add appropriate role profile for a member user to access portal pages.
@@ -57,7 +58,12 @@ class MemberRoleService(StatelessService):
             user_name: Username/email of the user
             role_profile_name: Optional role profile to assign. If not provided,
                               defaults to "Verenigingen Member"
-                              Ignored for staff accounts, which always get "Verenigingen Member".
+                              Ignored for staff accounts and linked existing users, which
+                              always get "Verenigingen Member".
+            linked_existing: True when the member was linked to a user that ALREADY existed
+                              (#1294, maintainer ruling 2026-12-04): the member profile is
+                              added on top of the user's roles and profiles, which are never
+                              emptied. A brand-new user keeps getting only the member profile.
 
         Returns:
             Optional[str]: Username if successful, None if failed
@@ -70,8 +76,7 @@ class MemberRoleService(StatelessService):
             if not frappe.has_permission("User", "write"):
                 frappe.throw(_("Insufficient permissions to modify user roles"))
 
-            # #3217: this method REPLACES every role, so it must never run on a staff
-            # account. Administrator is a Frappe standard user: role profiles are discarded
+            # #3217: the replacing path below must never run on a staff account. Administrator is a Frappe standard user: role profiles are discarded
             # for it, so there is nothing to add and the refusal stays.
             if user_name == "Administrator":
                 # Error Log row (self.logger writes only a site log file): without it a
@@ -88,7 +93,9 @@ class MemberRoleService(StatelessService):
 
             # #3218 (maintainer ruling 2026-11-25): a System Manager who is also a member gets
             # the member profile as a SECOND profile, additively; staff roles are kept.
-            if self._is_staff_account(user_name):
+            # #1294 (ruling 2026-12-04): the same holds for ANY existing user the member was
+            # linked to; only a brand-new account is given the member profile alone.
+            if linked_existing or self._is_staff_account(user_name):
                 return self._add_member_profile_to_staff(user_name)
 
             # Use provided role profile or default to Verenigingen Member
@@ -104,19 +111,8 @@ class MemberRoleService(StatelessService):
             # Add role profile to user
             user = frappe.get_doc("User", user_name)
 
-            # INTENTIONAL: Clear ALL existing roles before assigning role profile
-            #
-            # JUSTIFICATION:
-            # - Role profiles provide complete role sets and don't work well when mixed with individual roles
-            # - This method is called during member account creation/setup, not for existing active users
-            # - Member accounts should have ONLY member-related roles (Verenigingen Member, All)
-            # - If this user account already has roles (e.g., Roles.SYSTEM_MANAGER), those roles
-            #   were assigned incorrectly or the account is being re-purposed as a member account
-            #
-            # GUARD (#3217/#3218): callers include the "linked_existing" paths in
-            # member_user_account_service, so existing users DO reach this method.
-            # Administrator is refused and System Managers take the additive path above,
-            # before anything is cleared; every other account is reduced to the member profile.
+            # A brand-new account: nothing to preserve (existing users, staff or not, were
+            # routed to the additive path above, #1294), so it starts from the member profile alone.
             user.roles = []
 
             # Assign the role profile. Frappe v16 moved role-profile assignment to
@@ -151,7 +147,9 @@ class MemberRoleService(StatelessService):
             return None
 
     def _add_member_profile_to_staff(self, user_name: str) -> str:
-        """Give a staff account member access WITHOUT replacing anything (#3218, per #1969).
+        """Give an existing account member access WITHOUT replacing anything (#3218, per #1969).
+
+        Used for staff accounts (#3218) and for every existing user a member is linked to (#1294).
 
         "Profile if safe, else role" (maintainer ruling on #3218): attach the member profile
         as a second profile only when that cannot let a later User.save() drop a role the
@@ -177,6 +175,7 @@ class MemberRoleService(StatelessService):
             self._attach_member_profile(user, held_profiles, role_profile_name)
         else:
             self._grant_member_role_directly(user_name)
+            self._record_member_profile_as_sync_granted(user_name)
         self.logger.info(f"Added member access '{role_profile_name}' to staff user {user_name}")
         return user.name
 
@@ -205,6 +204,32 @@ class MemberRoleService(StatelessService):
             user.append("role_profiles", {"role_profile": role_profile_name})
         record_requested_profile(user, role_profile_name, keep_existing=True)
         user.save()
+
+    @staticmethod
+    def _record_member_profile_as_sync_granted(user_name: str) -> None:
+        """Mark the member profile as the sync's own although it is not attached (role path).
+
+        Without any record the first sync takes its bootstrap branch and withdraws every
+        built-in profile the user holds (e.g. a hand-assigned Volunteer) that it does not derive.
+        A saved User doc would re-derive roles and drop the direct role just granted, so the
+        marker is written straight to the column, as the sync does when only the record moved.
+        """
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            PROFILE_MEMBER,
+            SYNC_GRANTED_FIELD,
+            read_sync_granted_profiles,
+        )
+
+        if not frappe.get_meta("User").has_field(SYNC_GRANTED_FIELD):
+            return
+        recorded = read_sync_granted_profiles(user_name) or []
+        frappe.db.set_value(
+            "User",
+            user_name,
+            SYNC_GRANTED_FIELD,
+            json.dumps(sorted({*recorded, PROFILE_MEMBER})),
+            update_modified=False,
+        )
 
     def _grant_member_role_directly(self, user_name: str) -> None:
         """Write the Verenigingen Member role as a Has Role row; no profile, no role replacement."""
@@ -252,23 +277,10 @@ class MemberRoleService(StatelessService):
             # Add roles to user
             user = frappe.get_doc("User", user_name)
 
-            # INTENTIONAL: Clear ALL existing roles before individual role assignment
-            #
-            # JUSTIFICATION:
-            # - This fallback method is used when role profile is unavailable
-            # - Ensures clean slate for member role assignment (no conflicts with system roles)
-            # - This method is called during member account creation/setup, not for existing active users
-            # - Member accounts should have ONLY member-related roles (Verenigingen Member, All)
-            #
-            # SAFETY NOTES:
-            # - Same safety considerations as add_member_roles_to_user()
-            # - Reached only via add_member_roles_to_user(), which never sends it a staff account
-            #   (Administrator refused, System Manager additive, #3217/#3218)
-            #
-            # ALTERNATIVE APPROACH (if needed in future):
-            # - Could use selective removal: only remove conflicting roles, preserve others
-            # - Example: roles_to_remove = ["Verenigingen Member", "All"]
-            # - However, for member accounts, a clean role slate is preferred
+            # Reached only for a brand-new account whose member profile record is missing:
+            # add_member_roles_to_user() sends every existing user (linked_existing, staff)
+            # down the additive path instead (#1294, #3217/#3218), so nothing is cleared that
+            # anyone assigned.
             user.roles = []
 
             for role in member_roles:

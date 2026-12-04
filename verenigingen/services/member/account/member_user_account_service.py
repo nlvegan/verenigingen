@@ -278,8 +278,8 @@ class MemberUserAccountService(StatelessService):
             member_doc.flags.ignore_mandatory = False
             member_doc.save()
 
-            # Add member roles to existing user
-            get_member_role_service().add_member_roles_to_user(user.name)
+            # Add member roles to existing user (on top of what it holds, #1294)
+            get_member_role_service().add_member_roles_to_user(user.name, linked_existing=True)
 
             if not silent:
                 frappe.msgprint(_("Linked to existing user {0}").format(user.name))
@@ -383,7 +383,7 @@ class MemberUserAccountService(StatelessService):
             member_doc.user = existing_user.name
             member_doc.flags.ignore_validate_update_after_submit = True
             member_doc.save()
-            get_member_role_service().add_member_roles_to_user(existing_user.name)
+            get_member_role_service().add_member_roles_to_user(existing_user.name, linked_existing=True)
             frappe.msgprint(_("Linked to existing user {0}").format(existing_user.name))
             return existing_user.name, "linked_existing"
 
