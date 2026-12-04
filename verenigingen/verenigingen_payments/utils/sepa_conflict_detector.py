@@ -19,7 +19,7 @@ from frappe.utils import add_days, getdate, now, today
 from verenigingen.utils.error_handling import SEPAError, ValidationError, handle_api_error
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
-from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_status_sql_list
+from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_sql_condition
 
 
 class ConflictSeverity(Enum):
@@ -164,7 +164,8 @@ class SEPAConflictDetector:
                 JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
                 WHERE ddi.invoice IN %(invoices)s
                 AND ddb.docstatus != 2  -- Not cancelled
-                AND ddb.status NOT IN ({non_locking_batch_status_sql_list()}, 'Rejected')
+                AND NOT {non_locking_batch_sql_condition("ddb")}
+                AND ddb.status != 'Rejected'
                 ORDER BY ddb.creation DESC
             """,
                 {"invoices": invoice_names},
@@ -190,7 +191,10 @@ class SEPAConflictDetector:
                 # batches is exactly as removable/reassignable, so it must get
                 # the same CRITICAL treatment rather than silently falling
                 # through to the generic WARNING branch below.
-                if recent_assignment.batch_status in ["Draft", "Generated", "Partially Collected"]:
+                # #2946: a "Failed" batch that reaches here is a DRAFT that failed validation
+                # (a submitted Failed batch is filtered out above); it still locks the
+                # invoice and is removed the same way a Draft is, so it is CRITICAL too.
+                if recent_assignment.batch_status in ["Draft", "Generated", "Partially Collected", "Failed"]:
                     severity = ConflictSeverity.CRITICAL
                     action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
                 elif recent_assignment.batch_status in ["Submitted", "Processing"]:
