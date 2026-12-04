@@ -135,8 +135,11 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
 
             parked_request = stage_reapplication(existing_volunteer.name, data.get("email"), data)
 
-        # Check if they're already a member (link volunteer to existing member)
-        member_link = member_for_applicant(data)
+        # Check if they're already a member (link volunteer to existing member). A Guest's Member is NOT
+        # resolved from the typed email here: that is a claim, not a proof (#3067). It is linked only
+        # after the emailed link is followed (a new Volunteer below, a dormant one at confirm), and the
+        # membership step below runs whether or not a Member exists, so the answer does not say.
+        member_link = None if frappe.session.user == "Guest" else member_for_applicant(data)
 
         # A dormant Volunteer linked to ANOTHER Member must not be repointed to this
         # applicant's Member (#3026, as #2784): the reactivation runs as the system user,
@@ -190,6 +193,12 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
                 _add_interest_areas(volunteer.name, data)
 
             volunteer_name = volunteer.name
+            if frappe.session.user == "Guest" and data.get("become_member"):
+                from verenigingen.services.volunteer.volunteer_reapplication_service import (
+                    stage_member_link,
+                )
+
+                parked_request = stage_member_link(volunteer_name, data)
 
         # If they also want membership, create member application
         membership_result = None
@@ -295,14 +304,17 @@ def _written_row_was_rolled_back(volunteer_name, parked_request) -> bool:
     return bool(parked_request) and not frappe.db.exists("Volunteer Reapplication Request", parked_request)
 
 
-def member_for_applicant(data):
-    """The Member this applicant is: the logged-in user's, else (Guest + become_member) the one
-    registered under the submitted email. None when there is none."""
-    if not (data.get("become_member") or frappe.session.user != "Guest"):
+def member_for_applicant(data, user=None):
+    """The Member this applicant is: the logged-in `user`'s, else (Guest + become_member) the one
+    registered under the submitted email. None when there is none. `user` defaults to the session
+    user; the emailed-link confirm passes "Guest" so the person following the link (who may be
+    logged in as someone else) is never mistaken for the applicant."""
+    user = user or frappe.session.user
+    if not (data.get("become_member") or user != "Guest"):
         return None
     filters = {"email": data.get("email")}
-    if frappe.session.user != "Guest":
-        filters = {"user": frappe.session.user}
+    if user != "Guest":
+        filters = {"user": user}
     return frappe.db.get_value("Member", filters, "name") or None
 
 

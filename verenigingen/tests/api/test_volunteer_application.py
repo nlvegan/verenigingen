@@ -613,9 +613,16 @@ class TestVolunteerApplication(VereningingenTestCase):
         result = self._track_created_volunteer(self._submit_as_guest(payload))
         self.assertTrue(self._ok(result), self._error_message(result))
 
-        vol = frappe.get_doc("Volunteer", self._data(result)["volunteer_name"])
-        self.assertEqual(vol.member, member.name, "Volunteer should link to the pre-existing member")
-        # No new membership application was created (member_link short-circuits it).
+        # The typed email is a claim, not a proof (#3067): the link waits for the emailed link.
+        name = frappe.db.get_value("Volunteer", {"email": member.email}, "name")
+        self.assertIsNone(frappe.db.get_value("Volunteer", name, "member"))
+        (link,) = links_mailed_to(member.email)
+        self.assertTrue(follow_link(link).get("success"))
+        self.assertEqual(
+            frappe.db.get_value("Volunteer", name, "member"),
+            member.name,
+            "Volunteer should link to the pre-existing member once the email is proven",
+        )
         self.assertIsNone(self._data(result)["member_name"])
 
     # ------------------------------------------------------------------

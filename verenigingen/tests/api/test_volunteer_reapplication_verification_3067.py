@@ -278,3 +278,106 @@ class TestVolunteerReapplicationVerification3067(VereningingenTestCase):
                 "Deleted Document", {"deleted_doctype": "Volunteer Reapplication Request", "deleted_name": name}
             )
         )
+
+    # -- F1: the applicant's Member, never the clicker's --------------------------------------------
+    def _logged_in_member_user(self):
+        user_email = f"clicker.{self._uniq}@example.com"
+        self.create_test_user(user_email, roles=["Verenigingen Member"])
+        member = self.create_test_member(
+            first_name="Clic", last_name="Ker", email=f"clicker.m.{self._uniq}@example.com", user=user_email
+        )
+        return user_email, member
+
+    def test_following_the_reactivation_link_logged_in_as_another_member_attaches_nothing_of_theirs(self):
+        """The applicant has NO Member under the typed email; the person who follows the link is logged
+        in as a Member-owning user. Resolving the Member from the session would attach theirs."""
+        email, vol = self._dormant()
+        frappe.db.set_value("Volunteer", vol.name, "member", None)
+        clicker, clicker_member = self._logged_in_member_user()
+        self._guest_submit(self._payload(email, become_member=1))
+        (link,) = links_mailed_to(email)
+
+        self.assertTrue(follow_link(link, user=clicker).get("success"))
+
+        self.assertIsNone(frappe.db.get_value("Volunteer", vol.name, "member"))
+        self.assertNotEqual(frappe.db.get_value("Volunteer", vol.name, "member"), clicker_member.name)
+
+    def test_following_the_reactivation_link_logged_in_adopts_the_typed_emails_member(self):
+        """Control: the applicant HAS a Member under the typed email; that one is adopted, not the clicker's."""
+        email, vol = self._dormant()
+        frappe.db.set_value("Volunteer", vol.name, "member", None)
+        applicant = self.create_test_member(first_name="App", last_name="Licant", email=email)
+        clicker, _clicker_member = self._logged_in_member_user()
+        self._guest_submit(self._payload(email, become_member=1))
+        (link,) = links_mailed_to(email)
+
+        self.assertTrue(follow_link(link, user=clicker).get("success"))
+
+        self.assertEqual(frappe.db.get_value("Volunteer", vol.name, "member"), applicant.name)
+
+    # -- ruling: a NEW volunteer is linked to a Member-by-email only after the email is proven ------
+    def _new_applicant_with_member(self):
+        email = f"newvol.{self._uniq}@example.com"
+        member = self.create_test_member(first_name="Joris", last_name="Bakker", email=email)
+        return email, member
+
+    def _submit_new(self, email, **overrides):
+        result = self._guest_submit(self._payload(email, become_member=1, **overrides))
+        vols = frappe.get_all("Volunteer", {"email": email}, pluck="name")
+        for name in vols:
+            self.track_doc("Volunteer", name)
+        return result, (vols[0] if vols else None)
+
+    def test_a_new_volunteer_is_not_linked_to_the_member_by_email_until_the_link_is_followed(self):
+        email, member = self._new_applicant_with_member()
+
+        result, vol = self._submit_new(email)
+
+        self.assertTrue(result.get("success"), result)
+        self.assertIsNone(frappe.db.get_value("Volunteer", vol, "member"), "no link before proof")
+        self.assertEqual(len(links_mailed_to(email)), 1)
+        (link,) = links_mailed_to(email)
+        self.assertTrue(follow_link(link).get("success"))
+        self.assertEqual(frappe.db.get_value("Volunteer", vol, "member"), member.name)
+        self.assertFalse(follow_link(link).get("success"), "single use")
+
+    def test_the_member_link_is_the_typed_emails_member_even_when_a_stranger_follows_it_logged_in(self):
+        email, member = self._new_applicant_with_member()
+        clicker, _clicker_member = self._logged_in_member_user()
+        _result, vol = self._submit_new(email)
+        (link,) = links_mailed_to(email)
+
+        self.assertTrue(follow_link(link, user=clicker).get("success"))
+
+        self.assertEqual(frappe.db.get_value("Volunteer", vol, "member"), member.name)
+
+    def test_the_member_link_is_refused_when_the_volunteer_was_linked_elsewhere_meanwhile(self):
+        email, member = self._new_applicant_with_member()
+        other = self.create_test_member(first_name="Oth", last_name="Er", email=f"o2.{self._uniq}@example.com")
+        _result, vol = self._submit_new(email)
+        (link,) = links_mailed_to(email)
+        frappe.db.set_value("Volunteer", vol, "member", other.name)
+
+        self.assertFalse(follow_link(link).get("success"))
+        self.assertEqual(frappe.db.get_value("Volunteer", vol, "member"), other.name)
+
+    def test_no_member_under_the_email_parks_and_mails_nothing(self):
+        email = f"nomember.{self._uniq}@example.com"
+        _result, vol = self._submit_new(email)
+        self.assertEqual(links_mailed_to(email), [])
+        self.assertIsNone(frappe.db.get_value("Volunteer", vol, "member"))
+
+    def test_a_new_application_answers_alike_whether_or_not_a_member_has_the_email(self):
+        known, _member = self._new_applicant_with_member()
+        unknown = f"nomember2.{self._uniq}@example.com"
+        address = {"address_line1": "Straat 1", "city": "Utrecht", "postal_code": "3511AB"}
+        for extra in ({}, address):
+            seen_known = self._observe(self._payload(known, become_member=1, **extra))
+            seen_unknown = self._observe(self._payload(unknown, become_member=1, **extra))
+            for email in (known, unknown):
+                for name in frappe.get_all("Volunteer", {"email": email}, pluck="name"):
+                    self.track_doc("Volunteer", name)
+                    frappe.db.delete("Volunteer", {"name": name})
+            self.assertEqual(seen_known["result"], seen_unknown["result"], extra)
+            self.assertEqual(seen_known["message_log"], seen_unknown["message_log"])
+            self.assertEqual(seen_known["error_log_rows"], seen_unknown["error_log_rows"])

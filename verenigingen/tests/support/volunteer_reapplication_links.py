@@ -27,12 +27,12 @@ def links_mailed_to(address):
     return [link.replace("&amp;", "&") for link in dict.fromkeys(links)]
 
 
-def confirm_as_guest(request_name, token, method="POST"):
+def confirm_as_guest(request_name, token, method="POST", user="Guest"):
     had_request = hasattr(frappe.local, "request")
     previous_request = getattr(frappe.local, "request", None)
     frappe.local.request = frappe._dict(method=method)
     previous_user = frappe.session.user
-    frappe.set_user("Guest")
+    frappe.set_user(user)
     try:
         return confirm_reapplication(request_name, token)
     finally:
@@ -43,6 +43,6 @@ def confirm_as_guest(request_name, token, method="POST"):
             del frappe.local.request
 
 
-def follow_link(link, method="POST"):
+def follow_link(link, method="POST", user="Guest"):
     query = parse_qs(urlparse(link).query)
-    return confirm_as_guest(query["request"][0], query["token"][0], method)
+    return confirm_as_guest(query["request"][0], query["token"][0], method, user)
