@@ -38,6 +38,7 @@ from verenigingen.verenigingen_payments.mollie.utils.subscription_activation_rea
     MISSING_SUBSCRIPTION_DETAILS,
     MOLLIE_BAD_REQUEST,
 )
+from verenigingen.verenigingen_payments.utils import charge_amount
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -598,10 +599,7 @@ class MollieGateway(PaymentGateway):
         """
         if getattr(doc, "doctype", None) != "Sales Invoice":
             return doc.amount
-        if doc.docstatus != 1:
-            return None
-        outstanding = flt(doc.outstanding_amount)
-        return outstanding if outstanding > 0 else None
+        return charge_amount.sales_invoice_charge_amount(doc)
 
     @staticmethod
     def _has_field(doc, fieldname):
