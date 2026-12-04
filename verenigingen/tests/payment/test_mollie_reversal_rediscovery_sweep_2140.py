@@ -84,12 +84,13 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
             "createdAt": _iso_days_ago(days_ago),
         }
 
-    def _chargeback(self, amount=20.0):
+    def _chargeback(self, amount=20.0, days_ago=0, reversed_at=None):
         return {
             "id": f"chb_{frappe.generate_hash(length=8)}",
             "paymentId": self.payment_id,
             "amount": {"value": f"{amount:.2f}", "currency": "EUR"},
-            "createdAt": _iso_days_ago(),
+            "createdAt": _iso_days_ago(days_ago),
+            "reversedAt": reversed_at,
             "reason": {"code": "AC01", "description": "test"},
         }
 
@@ -316,6 +317,76 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
         self.assertEqual(summary["reversals_booked"], 1, summary)
         self.assertEqual(flt_(self._outstanding_of(second_invoice)), 20.0)
         self.assertEqual(self._outstanding(), 0.0)
+
+    # ---- #3422: a booked chargeback Mollie later reports as reversed ---------
+
+    def _counters_3422(self, chargeback):
+        key = f"{chargeback['paymentId']}_chargeback_{chargeback['id']}_reversed"
+        return frappe.get_all("Journal Entry", filters={"cheque_no": key, "docstatus": 1}, pluck="name")
+
+    def test_a_booked_chargeback_later_reversed_is_countered_by_the_sweep_once(self):
+        chargeback = self._chargeback()
+        first = self._sweep(chargebacks=[chargeback])
+        self.assertEqual(first["reversals_booked"], 1, first)
+        self.assertEqual(self._outstanding(), 20.0, "precondition: the chargeback re-opened the invoice")
+        reversed_cb = {**chargeback, "reversedAt": _iso_days_ago()}
+
+        summary = self._sweep(chargebacks=[reversed_cb])
+
+        self.assertEqual(summary["errors"], [], summary)
+        self.assertEqual(summary["reversals_booked"], 1, summary)
+        self.assertEqual(len(self._counters_3422(chargeback)), 1)
+        self.assertEqual(self._outstanding(), 0.0, "the counter-entry must close the invoice again")
+        self.assertEqual(len(self._journal_entries_for(chargeback["id"], "chargeback")), 1, "no second forward")
+
+        again = self._sweep(chargebacks=[reversed_cb])
+        self.assertEqual(again["payments_checked"], 0, "an already countered chargeback must not be re-checked")
+        self.assertEqual(len(self._counters_3422(chargeback)), 1)
+        self.assertEqual(self._outstanding(), 0.0)
+
+    def test_a_booked_chargeback_not_reversed_is_not_rechecked(self):
+        """Control: only a REVERSED booked chargeback is selected again (an always-select mutant is red)."""
+        chargeback = self._chargeback()
+        first = self._sweep(chargebacks=[chargeback])
+        self.assertEqual(first["reversals_booked"], 1, first)
+
+        again = self._sweep(chargebacks=[chargeback])
+
+        self.assertEqual(again["payments_checked"], 0, again)
+        self.assertEqual(again["reversals_booked"], 0, again)
+        self.assertEqual(self._counters_3422(chargeback), [])
+
+    def test_a_reversed_chargeback_that_was_never_booked_is_not_countered(self):
+        """Control: a real reversed row with no forward booking has nothing to counter."""
+        reversed_cb = self._chargeback(reversed_at=_iso_days_ago())
+        summary = self._sweep(chargebacks=[reversed_cb])
+        self.assertEqual(summary["errors"], [], summary)
+        self.assertEqual(summary["reversals_booked"], 0, summary)
+        self.assertEqual(self._counters_3422(reversed_cb), [])
+        self.assertEqual(self._journal_entries_for(reversed_cb["id"], "chargeback"), [])
+        self.assertEqual(self._outstanding(), 0.0)
+
+    def test_a_counter_outside_the_lookback_is_not_booked_when_the_payment_is_selected_anyway(self):
+        """The lookback keeps hand-settled old reversals from being re-booked.
+
+        The old chargeback's reversedAt is also outside the lookback, so it is left alone
+        under either a createdAt or a reversedAt lookback (#3468).
+
+        An old booked-then-reversed chargeback (A, booked by the webhook path) shares a payment
+        with a recent unbooked refund (R): the payment is selected for R, and A must be left alone.
+        """
+        old = self._chargeback(amount=5.0, days_ago=reversal_rediscovery_sweep._LOOKBACK_DAYS + 3)
+        _, booked = self._reverse(5.0, "chargeback", reversal_id=old["id"])
+        self.assertEqual(booked.get("status"), "success", booked)
+        old_reversed = {**old, "reversedAt": _iso_days_ago(reversal_rediscovery_sweep._LOOKBACK_DAYS + 2)}
+        refund = self._refund(amount=5.0)
+
+        summary = self._sweep([refund], [old_reversed])
+
+        self.assertEqual(summary["errors"], [], summary)
+        self.assertEqual(summary["reversals_booked"], 1, summary)
+        self.assertEqual(len(self._journal_entries_for(refund["id"])), 1, "control: the selected refund books")
+        self.assertEqual(self._counters_3422(old), [], "an old chargeback's counter was booked past the lookback")
 
 
 def flt_(value):

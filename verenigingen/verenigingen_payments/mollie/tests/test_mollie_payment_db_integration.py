@@ -16,6 +16,8 @@ Targets:
     - MolliePaymentOrchestrator.get_processing_status         (document-state probe)
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -24,6 +26,7 @@ from verenigingen.tests.support.invoice_payments import member_with_customer
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.utils.bank_utils import get_or_create_unknown_bank
 from verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker import BulkPaymentChecker
+from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
     MolliePaymentOrchestrator,
 )
@@ -187,7 +190,11 @@ class TestBatchCheckAlreadyProcessed(EnhancedTestCase):
     def test_unprocessed_ids_pass_through(self):
         token = frappe.generate_hash()[:10]
         ids = [f"tr_unproc_{token}_{i}" for i in range(3)]
-        result = BulkPaymentChecker._batch_check_already_processed(ids)
+        # #3574: an unresolvable Mollie account now refuses; pin a resolvable one so the
+        # lookup answers "no row on this account" rather than "unknown".
+        config = {"bank_account": "TEST-3574-Account", "company": "TEST-3574-Company"}
+        with patch.object(BankTransactionCreator, "get_mollie_bank_account_config", return_value=config):
+            result = BulkPaymentChecker._batch_check_already_processed(ids)
         # None of these references exist anywhere -> all returned as unprocessed
         self.assertEqual(set(result), set(ids))
 

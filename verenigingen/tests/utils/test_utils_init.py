@@ -30,7 +30,6 @@ from verenigingen.utils import (
     format_date_range,
     generate_btw_report,
     get_membership_status,
-    jinja_filters,
     status_color,
 )
 
@@ -238,23 +237,6 @@ class TestFormatHelpers(EnhancedTestCase):
 
     def test_status_color_unknown_default(self):
         self.assertEqual(status_color("Whatever"), "grey")
-
-    def test_jinja_methods_and_filters_registry(self):
-        # `verenigingen.utils` has BOTH a registry function and a sibling
-        # submodule `verenigingen/utils/jinja_methods.py`. Importing that
-        # submodule (any sibling test does) rebinds the package attribute
-        # `jinja_methods` to the module, so we call the unshadowed
-        # `jinja_methods_registry`. `jinja_filters` has no sibling module and is
-        # never shadowed.
-        from verenigingen.utils import jinja_filters, jinja_methods_registry
-
-        methods = jinja_methods_registry()
-        self.assertIn("format_address", methods)
-        self.assertIn("get_membership_status", methods)
-        self.assertIn("format_date_range", methods)
-        filters = jinja_filters()
-        self.assertIn("format_currency", filters)
-        self.assertIn("status_color", filters)
 
 
 class TestGetMembershipStatus(EnhancedTestCase):

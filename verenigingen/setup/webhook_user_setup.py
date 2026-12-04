@@ -19,7 +19,14 @@ WEBHOOK_PROFILE = "Verenigingen Webhook User"
 # /api/resource. Every gateway webhook (Mollie, ING Checkout, Ponto) only does
 # frappe.set_user(webhook_user) in-process, so the account holds NO password or API key and
 # refuse_webhook_user_authentication() refuses it on every login and every request.
-_WEBHOOK_ADDRESS = re.compile(r"^webhook-user(-\d+)?@", re.IGNORECASE)
+#
+# #3385: setup/__init__.py::create_background_service_user also creates an account holding ONLY this
+# role, background.service@verenigingen.local (Verenigingen Settings.creation_user usually names it;
+# secure_user_context_with_validation / background_service_context only set_user() it in-process).
+# Its fixed literal is matched whole, so a look-alike address is never locked out.
+_WEBHOOK_ADDRESS = re.compile(
+    r"^(webhook-user(-\d+)?@|background\.service@verenigingen\.local$)", re.IGNORECASE
+)
 
 
 def setup_webhook_user():
@@ -78,7 +85,8 @@ def setup_webhook_user():
 
 def is_webhook_user(user):
     """True for the account setup creates: it holds the webhook role AND has the address
-    `_canonical_webhook_email()` mints (`webhook-user[-N]@<domain>`).
+    `_canonical_webhook_email()` mints (`webhook-user[-N]@<domain>`) or is the background service
+    user's fixed address (#3385).
 
     Both are required, so a staff user who was granted the role, or who merely has a similar
     address, is never locked out. Other roles are irrelevant on purpose: a webhook user that
