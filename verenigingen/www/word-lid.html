@@ -46,6 +46,14 @@
             <label>Laat dit veld leeg <input type="text" name="leave_this_empty" tabindex="-1" autocomplete="off" value=""></label>
         </div>
 
+    {% if door.access_codes %}
+        <section class="wl-card mb-6">
+            <label class="wl-label" for="access_code">{{ (door.access_code_label or _("Access code")) | e }} *</label>
+            <input class="wl-input" type="text" name="access_code" id="access_code" autocomplete="off" required>
+            {% if access_code_help %}<p class="wl-hint mt-1">{{ access_code_help | e }}</p>{% endif %}
+        </section>
+    {% endif %}
+
     {% if door.form_shape == "Regular" %}
         <section class="wl-card mb-6">
             <h2 class="text-xl font-semibold mb-4">{{ _("My choices") }}</h2>
