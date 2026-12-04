@@ -82,7 +82,7 @@ from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_status_sql_list
+from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_sql_condition
 
 
 @frappe.whitelist()
@@ -551,7 +551,7 @@ def get_eligible_invoices(filters: dict | None = None):
             WHERE ddi.invoice = %(invoice)s
               AND ddi.docstatus != 2
               AND ddi.status IN ('Pending', 'Processing')
-              AND ddb.status NOT IN ({non_locking_batch_status_sql_list()})
+              AND NOT {non_locking_batch_sql_condition("ddb")}
             LIMIT 1
             """,
             {"invoice": invoice.name},
