@@ -95,7 +95,7 @@ class TestCampaignProjectSummaryClaimLeak(StaffExpenseBase):
         previous_response = frappe.local.response
         frappe.set_user(user if isinstance(user, str) else user.name)
         frappe.local.request = request  # Mock justified: Infrastructure
-        frappe.local.response = frappe._dict(docs=[])
+        frappe.local.response = frappe._dict(docs=[])  # Mock justified: Infrastructure - request-local response
         try:
             run_doc_method(method="get_project_summary", docs=json.dumps(doc, default=str))
             # serialised as the HTTP layer does, so the test sees the wire shape

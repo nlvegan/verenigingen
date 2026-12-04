@@ -303,8 +303,8 @@ class TestCSRFValidation(VereningingenTestCase):
     
     def test_csrf_enabled_requires_token(self):
         """Test that CSRF validation requires token when enabled"""
-        frappe.conf.ignore_csrf = 0
-        frappe.local.form_dict = {}
+        frappe.conf.ignore_csrf = 0  # Mock justified: Infrastructure - CSRF enforcement switched on for this test
+        frappe.local.form_dict = {}  # Mock justified: Infrastructure - empty request form data
         
         # Mock justified: Infrastructure - external dependency, not the boundary under test
         with patch('frappe.get_request_header', return_value=None):

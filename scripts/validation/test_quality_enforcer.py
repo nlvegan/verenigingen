@@ -339,6 +339,46 @@ def _db_mock_justifications(content: str) -> dict:
     return out
 
 
+def _tier3_justified_lines(content: str) -> set:
+    """Lines a Tier 3 justification comment is ATTACHED to (#1601).
+
+    A `# Mock justified:` / `# External service` / `# Infrastructure` comment
+    counts for the line it trails, or, when it sits in a comment-only block, for
+    the first code line directly below that block (a block may run several lines;
+    a blank line or code line ends it). The old +/-3-line window let a comment
+    written for one mock exempt an unrelated, uncommented one nearby. Real
+    COMMENT tokens only, so text inside a string (or a docstring) never counts.
+    The marker must START the comment (`# prose # Infrastructure` does not count).
+    A marker trailing the LAST line of a multi-line statement does not reach the
+    statement's first line: only the site's own line counts (deliberately strict).
+    A tokenize error fails closed: no exemption.
+    """
+    marked = set()
+    comment_only_rows = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(content).readline):
+            if tok.type != tokenize.COMMENT:
+                continue
+            row = tok.start[0]
+            only = tok.line.strip().startswith("#")
+            if only:
+                comment_only_rows.add(row)
+            if re.match(r"#\s*(Mock justified:|External service|Infrastructure)", tok.string):
+                marked.add((row, only))
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return set()
+    out = set()
+    for row, only in marked:
+        if not only:
+            out.add(row)
+            continue
+        below = row + 1
+        while below in comment_only_rows:
+            below += 1
+        out.add(below)
+    return out
+
+
 def _reassign_targets(content: str) -> List[Tuple[int, str]]:
     """Every direct `frappe.<...> = <value>` reassignment, as (line, dotted target).
 
@@ -994,7 +1034,7 @@ class TestQualityEnforcer:
         are supposed to verify. They MAY mock external infrastructure (HTTP
         clients, IP/secret retrievers, cache) so the test can drive the
         boundary code with controlled inputs — provided the mock carries a
-        ``# Mock justified:`` comment within 3 lines, mirroring Tier 2.
+        ``# Mock justified:`` comment attached to that site (#1601).
 
         Unlike every other check in this file, this one is text/window-based
         (it scans for ``patch(``) rather than going through
@@ -1109,16 +1149,11 @@ class TestQualityEnforcer:
             ]
         )
 
+        justified_lines = _tier3_justified_lines(content)
+
         def _justified_within_3_lines(at_line: int) -> bool:
-            """A ``# Mock justified:``-style comment within 3 lines either side."""
-            start = max(0, at_line - 4)
-            end = min(len(lines), at_line + 3)
-            return any(
-                "# Mock justified:" in lines[i]
-                or "# External service" in lines[i]
-                or "# Infrastructure" in lines[i]
-                for i in range(start, end)
-            )
+            """Name kept for the call sites; since #1601 this is per-site, not a window."""
+            return at_line in justified_lines
 
         for line_num, line in enumerate(lines, 1):
             if not self._search(mock_pattern, line, line_num):
@@ -1135,8 +1170,8 @@ class TestQualityEnforcer:
                 if idx < len(lines):
                     scan_window += " " + lines[idx]
 
-            # Allow if the patch target is infrastructure AND has a justification
-            # comment within 3 lines on either side.
+            # Allow if the patch target is infrastructure AND a justification
+            # comment is attached to this very site (#1601).
             is_infrastructure = any(
                 re.search(p, scan_window, re.IGNORECASE) for p in infrastructure_for_security
             )

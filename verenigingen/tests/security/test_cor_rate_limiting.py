@@ -556,7 +556,7 @@ def _wsgi_request(remote_addr: str, forwarded_for: str = None, user: str = "Gues
     )
     try:
         frappe.local.request = request  # Mock justified: Infrastructure - execution context
-        frappe.local.request_ip = (forwarded_for or remote_addr).split(",")[0].strip()
+        frappe.local.request_ip = (forwarded_for or remote_addr).split(",")[0].strip()  # Mock justified: Infrastructure - execution context
         frappe.set_user(user)
         yield
     finally:
