@@ -335,6 +335,9 @@
 				found.push(__('Please fill in all required fields.'));
 			}
 		});
+		if (state.form.elements.access_code && !data.access_code) {
+			found.push(__('Please enter your access code.'));
+		}
 		if (state.isRegular) {
 			found.push(...regularProblems(state, data));
 		} else if (!data.housemate_of_name || !data.housemate_confirmed) {

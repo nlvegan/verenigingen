@@ -161,14 +161,37 @@ def stranded_batch_exclusion(alias="ddb"):
 # nothing, so each invoice must stay collectable in a new batch (#1217, #3055). A
 # Rolled Back batch belongs here: its Payment Entries are cancelled and its rows are
 # back to Pending, and re-collection is only via a NEW batch.
-NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Failed", "Rolled Back")
+NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Rolled Back")
+
+# "Failed" LOCKS its invoices at docstatus 0 and 1 (#2946; maintainer ruling 2026-12-01 on
+# #2946 and #1222, reversing the earlier "submitted Failed is re-collectable" ruling). A DRAFT
+# Failed batch failed VALIDATION (handle_automated_batch_validation) and can still be
+# submitted. A SUBMITTED Failed batch is written by
+# batch_processing_service._update_batch_status_after_processing when NO Payment Entry was
+# booked, AFTER the SEPA file went to the bank, so re-offering the invoice could collect it
+# twice. How staff RESOLVE a submitted Failed batch is a separate, undecided question. Only a
+# cancelled (docstatus 2) Failed batch is non-locking; on_cancel rewrites its status to
+# Cancelled anyway.
+FAILED_BATCH_STATUS = "Failed"
 
 
-def batch_status_locks_invoices(status) -> bool:
-    """True when a batch in this status still holds its invoices out of new batches."""
-    return status not in NON_LOCKING_BATCH_STATUSES
+def batch_status_locks_invoices(status, docstatus) -> bool:
+    """True when a batch in this status/docstatus still holds its invoices out of new batches.
+
+    Keep in step with `non_locking_batch_sql_condition`, its SQL twin.
+    """
+    if status in NON_LOCKING_BATCH_STATUSES:
+        return False
+    return not (status == FAILED_BATCH_STATUS and docstatus == 2)
 
 
-def non_locking_batch_status_sql_list() -> str:
-    """The statuses above as a SQL list body, for `status NOT IN (...)`. Constants only."""
-    return ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
+def non_locking_batch_sql_condition(alias="ddb") -> str:
+    """SQL boolean fragment, TRUE when the batch `alias` no longer holds its invoices.
+
+    Use as `AND NOT {fragment}`. SQL twin of `batch_status_locks_invoices`. Constants only.
+    """
+    statuses = ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
+    return (
+        f"({alias}.status IN ({statuses}) "
+        f"OR ({alias}.status = '{FAILED_BATCH_STATUS}' AND {alias}.docstatus = 2))"
+    )

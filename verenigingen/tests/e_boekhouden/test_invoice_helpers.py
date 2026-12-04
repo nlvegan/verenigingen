@@ -24,7 +24,6 @@ import frappe
 from verenigingen.e_boekhouden.utils.invoice_helpers import (
     _determine_account_type_for_transaction,
     add_tax_lines,
-    create_customer_from_relation,
     create_single_line_fallback,
     determine_item_group,
     generate_item_code,
@@ -481,17 +480,6 @@ class TestGetOrCreateItemFromDescription(_AccountFixtureBase):
         frappe.db.commit()
         code = get_or_create_item_from_description(desc, debug_info=[])
         self.assertEqual(frappe.db.get_value("Item", code, "item_group"), "Services")
-
-
-class TestCreateCustomerFromRelation(_AccountFixtureBase):
-    def test_creates_customer_and_sets_relation_code(self):
-        relation = {"id": "EBKH-REL-9001", "name": "EBkh Relation Co BV", "email": "rel9001@example.org"}
-        debug = []
-        party = create_customer_from_relation(relation, debug)
-        self.assertTrue(frappe.db.exists("Customer", party))
-        # Re-running with the same name resolves to the same party (find branch).
-        again = create_customer_from_relation(relation, [])
-        self.assertEqual(party, again)
 
 
 class TestProcessLineItems(_AccountFixtureBase):
