@@ -21,22 +21,20 @@ TOP_BAND = "68+"
 UNKNOWN_BAND = "Unknown"
 
 
-def execute(filters=None):
-    from verenigingen.utils.validation_utilities import QueryBuilder
+# The Query Report this replaced counted Active and Pending members; keep that.
+COUNTED_STATUSES = ["Active", "Pending"]
 
+
+def execute(filters=None):
     columns = [
         {"fieldname": "age_group", "label": "Age Group", "fieldtype": "Data", "width": 120},
         {"fieldname": "count", "label": "Count", "fieldtype": "Int", "width": 100},
     ]
 
-    # Get standardized status filtering for active members
-    status_config = QueryBuilder.DOCTYPE_STATUS_CONFIG.get("Member", {})
-    active_values = status_config.get("active_values", ["Active"])
-
     # Bucket from birth_date, not the denormalised Member.age column: that column
     # is refreshed only on save and lags by a year for about half the members (#658).
     # One query; the arithmetic is the canonical owner's, on the site clock (#672).
-    birth_dates = frappe.get_all("Member", filters={"status": ["in", active_values]}, pluck="birth_date")
+    birth_dates = frappe.get_all("Member", filters={"status": ["in", COUNTED_STATUSES]}, pluck="birth_date")
 
     counts = {}
     for birth_date in birth_dates:

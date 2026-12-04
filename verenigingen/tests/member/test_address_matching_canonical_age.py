@@ -132,6 +132,12 @@ class TestRelationshipInferenceUsesWholeYears(VereningingenTestCase):
         self.assertEqual(service.guess_relationship(older, younger), "Sibling")
         self.assertEqual(service.guess_relationship(younger, older), "Sibling")
 
+    def test_sixteen_calendar_years_apart_is_parent_child_even_though_365_25_says_fifteen(self):
+        """1897-01-01 -> 1913-01-01 is 5843 days: days / 365.25 floors to 15, calendar years are 16."""
+        older = {"full_name": "Jan Jansen", "birth_date": "1897-01-01"}
+        younger = {"full_name": "Piet Jansen", "birth_date": "1913-01-01"}
+        self.assertEqual(member_address_service.guess_relationship(older, younger), "Parent/Child")
+
     def test_control_sixteen_whole_years_apart_is_parent_child(self):
         older = {"full_name": "Jan Jansen", "birth_date": "1960-01-01"}
         younger = {"full_name": "Piet Jansen", "birth_date": "1976-01-01"}

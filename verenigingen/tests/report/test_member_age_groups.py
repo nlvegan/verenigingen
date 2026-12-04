@@ -15,10 +15,34 @@ import frappe
 from frappe.utils import add_days, add_years, getdate, today
 
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.verenigingen.report.member_age_groups import member_age_groups as report
+
+
+class _ViaQueryReportRun:
+    """`report.execute({})` stand-in that goes through the path users hit.
+
+    A Query Report's `.py` is never called by frappe.desk.query_report.run (it runs the
+    JSON `query`), so calling `execute` directly proved nothing about what users see (#672).
+    """
+
+    @staticmethod
+    def execute(filters=None):
+        from frappe.desk.query_report import run
+
+        result = run("Member Age Groups", filters or {})
+        columns = [{"fieldname": c} if isinstance(c, str) else c for c in result["columns"]]
+        return columns, result["result"]
+
+
+report = _ViaQueryReportRun
 
 
 class TestMemberAgeGroupsReport(VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        # Sync the Report record from the JSON on disk, as `bench migrate` does. Per test,
+        # not per class: the harness rolls back after every test method.
+        frappe.reload_doc("verenigingen", "report", "member_age_groups", force=True)
+
     def _member_with_age(self, age, status="Active"):
         member = self.create_test_member(
             first_name="Age",
@@ -66,6 +90,32 @@ class TestMemberAgeGroupsReport(VereningingenTestCase):
         for band in ("Under 18", "18-22", "28-32", "68+"):
             self.assertIn(band, counts, f"expected an {band} bucket")
             self.assertGreaterEqual(counts[band], 1)
+
+    def test_the_report_is_a_script_report_so_the_py_is_what_runs(self):
+        self.assertEqual(frappe.db.get_value("Report", "Member Age Groups", "report_type"), "Script Report")
+        self.assertFalse(frappe.db.get_value("Report", "Member Age Groups", "query"))
+
+    def test_pending_members_are_counted_like_the_query_report_did(self):
+        before = self._counts_by_group(report.execute({})[1])
+        self._member_with_age(30, status="Pending")
+        after = self._counts_by_group(report.execute({})[1])
+        self.assertEqual(after.get("28-32", 0), before.get("28-32", 0) + 1)
+
+    def test_the_dashboard_chart_reads_the_columns_this_report_returns(self):
+        """The chart has use_report_chart=1: the client plots query_report.run's rows, with the
+        x/y fields named in the Report's `json` chart config (there is no server chart path)."""
+        import json
+
+        self.assertEqual(
+            frappe.db.get_value("Dashboard Chart", "Member Age Distribution (5-Year Groups)", "report_name"),
+            "Member Age Groups",
+        )
+        chart_config = json.loads(frappe.db.get_value("Report", "Member Age Groups", "json"))["chart"]["data"]
+        self._member_with_age(30)
+        columns, data = report.execute({})
+        fieldnames = {c["fieldname"] for c in columns}
+        self.assertLessEqual({chart_config["x"], chart_config["y"]}, fieldnames)
+        self.assertIn("28-32", {row[chart_config["x"]] for row in data})
 
     def test_a_member_with_no_birth_date_is_unknown(self):
         # Member.age is a non-nullable Int, so the old column-based report put a
