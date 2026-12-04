@@ -26,6 +26,7 @@ import frappe
 from frappe.utils import get_datetime, getdate, now
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.address_matching.dutch_address_normalizer import (
     AddressFingerprintCollisionHandler,
     DutchAddressNormalizer,
@@ -419,7 +420,10 @@ class MemberAddressService(StatelessService):
                     try:
                         member_date = getdate(member_birth_date)
                         other_date = getdate(other_birth_date)
-                        age_diff = abs((member_date - other_date).days // 365)
+                        # Whole calendar years between the two birth dates, via the
+                        # age owner (days // 365 drifts a year around age 60; #672).
+                        older, younger = sorted((member_date, other_date))
+                        age_diff = calculate_member_age(older, reference_date=younger)
 
                         if age_diff < 5:
                             return "Spouse/Partner"

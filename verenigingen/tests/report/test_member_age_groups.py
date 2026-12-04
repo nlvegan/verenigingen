@@ -8,7 +8,11 @@ values (and a NULL-age member) and assert the bucket boundaries, the Unknown
 bucket and the active-status filtering, calling ``execute`` directly.
 """
 
+from datetime import datetime, time
+from unittest.mock import patch
+
 import frappe
+from frappe.utils import add_days, add_years, getdate, today
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.report.member_age_groups import member_age_groups as report
@@ -22,9 +26,14 @@ class TestMemberAgeGroupsReport(VereningingenTestCase):
             email=f"age.{frappe.generate_hash(length=6)}@test.invalid",
             status=status,
         )
-        # The report groups on the Member.age column directly; set it explicitly
-        # (and the status, in case the factory normalizes it).
-        frappe.db.set_value("Member", member.name, "age", age, update_modified=False)
+        # The report buckets from birth_date (#672). Born `age` whole years and 30 days
+        # ago, so the age is stable whichever side of a birthday today falls on.
+        # Probe shortcut: set_value stands in for the member's real birth date and the
+        # stored Member.age is set to the same value (the stale case is its own test).
+        birth_date = add_days(add_years(getdate(today()), -age), -30)
+        frappe.db.set_value(
+            "Member", member.name, {"birth_date": birth_date, "age": age}, update_modified=False
+        )
         frappe.db.set_value("Member", member.name, "status", status, update_modified=False)
         return member
 
@@ -58,20 +67,40 @@ class TestMemberAgeGroupsReport(VereningingenTestCase):
             self.assertIn(band, counts, f"expected an {band} bucket")
             self.assertGreaterEqual(counts[band], 1)
 
-    def test_zero_age_falls_into_under_18_bucket(self):
-        # NOTE: Member.age is a non-nullable Int (read-only, computed from
-        # birth_date). It can never be SQL NULL, so the report's
-        # ``WHEN age IS NULL THEN 'Unknown'`` branch is effectively unreachable
-        # for the .py report -- a member with no birth date gets age=0, which
-        # buckets as 'Under 18' (FLAGGED for the caller; not fixed here since the
-        # behaviour is benign and the JSON Query variant computes age differently).
-        self._member_with_age(0)
-        with self.assertNoErrorLog():
-            _columns, data = report.execute({})
-        counts = self._counts_by_group(data)
-        self.assertIn("Under 18", counts)
-        self.assertGreaterEqual(counts["Under 18"], 1)
-        self.assertNotIn("Unknown", counts, "non-nullable Int age never yields the Unknown bucket")
+    def test_a_member_with_no_birth_date_is_unknown(self):
+        # Member.age is a non-nullable Int, so the old column-based report put a
+        # member with no birth date in 'Under 18' (age 0). From birth_date it is Unknown.
+        member = self._member_with_age(40)
+        frappe.db.set_value("Member", member.name, {"birth_date": None, "age": 0}, update_modified=False)
+        before = self._counts_by_group(report.execute({})[1])
+        frappe.db.set_value("Member", member.name, {"birth_date": None, "age": 40}, update_modified=False)
+        after = self._counts_by_group(report.execute({})[1])
+        self.assertGreaterEqual(after.get("Unknown", 0), 1)
+        self.assertEqual(after.get("38-42", 0), before.get("38-42", 0), "stored age 40 must not bucket it")
+
+    def test_buckets_from_birth_date_not_the_stale_stored_age(self):
+        """Born 30 years ago but Member.age still says 15 (refreshed only on save; #658)."""
+        before = self._counts_by_group(report.execute({})[1])
+        member = self._member_with_age(30)
+        frappe.db.set_value("Member", member.name, "age", 15, update_modified=False)
+        after = self._counts_by_group(report.execute({})[1])
+        self.assertEqual(after.get("28-32", 0), before.get("28-32", 0) + 1)
+        self.assertEqual(after.get("Under 18", 0), before.get("Under 18", 0))
+
+    def test_buckets_follow_the_site_clock_at_a_boundary(self):
+        """Born exactly 18 years before the site date, which is tomorrow by the DB clock."""
+        site_date = add_days(getdate(today()), 1)
+        member = self._member_with_age(30)
+        frappe.db.set_value(
+            "Member", member.name, "birth_date", add_years(site_date, -18), update_modified=False
+        )
+        with patch(
+            "frappe.utils.data.now_datetime", return_value=datetime.combine(site_date, time(12))
+        ):
+            on_site_clock = self._counts_by_group(report.execute({})[1])
+        on_real_clock = self._counts_by_group(report.execute({})[1])
+        self.assertEqual(on_site_clock.get("18-22", 0), on_real_clock.get("18-22", 0) + 1)
+        self.assertEqual(on_site_clock.get("Under 18", 0), on_real_clock.get("Under 18", 0) - 1)
 
     def test_inactive_member_is_excluded(self):
         # A Quit member must not be counted (report filters on active status only).
