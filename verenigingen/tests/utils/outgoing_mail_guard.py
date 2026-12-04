@@ -95,9 +95,11 @@ def deliver_to_reserved_test_domains(test_class) -> None:
             ]
         return self._unsubscribed_user_emails
 
-    patcher = mock.patch.object(QueueBuilder, "get_unsubscribed_user_emails", get_unsubscribed_user_emails)
-    patcher.start()
-    test_class.addClassCleanup(patcher.stop)
+    # enterClassContext: entered now, exited by the class cleanups even when setUpClass raises
+    # later (#1785's rule, in the shape test_setup_patches_have_cleanup reads as class scope).
+    test_class.enterClassContext(
+        mock.patch.object(QueueBuilder, "get_unsubscribed_user_emails", get_unsubscribed_user_emails)
+    )
 
 
 def _is_unsubscribed(builder, address) -> bool:
