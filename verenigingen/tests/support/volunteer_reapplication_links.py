@@ -12,7 +12,7 @@ import frappe
 
 from verenigingen.services.volunteer.volunteer_reapplication_service import confirm_reapplication
 
-LINK_PATTERN = r"https?://[^'\"\s<>]*/volunteer-bevestig\?[^'\"\s<>]+"
+LINK_PATTERN = r"https?://[^'\"\s<>)]*/volunteer-bevestig\?[^'\"\s<>)]+"
 
 
 def links_mailed_to(address):
@@ -24,7 +24,9 @@ def links_mailed_to(address):
             body = part.get_payload(decode=True) if not part.is_multipart() else None
             text = body.decode(part.get_content_charset() or "utf-8", "replace") if body else ""
             links += re.findall(LINK_PATTERN, text)
-    return [link.replace("&amp;", "&") for link in dict.fromkeys(links)]
+    # One mail carries the link twice: in the HTML part (with "&amp;") and in the plain-text part, which frappe
+    # now builds from the HTML as "[label](url)" (hence ")" is not part of a link). Unescape, then de-duplicate.
+    return list(dict.fromkeys(link.replace("&amp;", "&") for link in links))
 
 
 def confirm_as_guest(request_name, token, method="POST", user="Guest"):

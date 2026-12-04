@@ -85,9 +85,10 @@ SCRIPT = textwrap.dedent(
             for part in message_from_string(raw).walk():
                 body = part.get_payload(decode=True) if not part.is_multipart() else None
                 text += body.decode(part.get_content_charset() or "utf-8", "replace") if body else ""
-        links = re.findall(r"/volunteer-bevestig\\?[^'\\"\\s<>]+", text)
+        links = re.findall(r"/volunteer-bevestig\\?[^'\\"\\s<>)]+", text)
+        links = [x.replace("&amp;", "&") for x in links]
         out["links"] = len(set(links))
-        link = links[0].replace("&amp;", "&")
+        link = links[0]
         request_name = re.search(r"request=([^&]+)", link).group(1)
         token = re.search(r"token=([^&]+)", link).group(1)
         frappe.destroy()
