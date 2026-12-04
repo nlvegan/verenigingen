@@ -779,7 +779,7 @@ class TestAPartiallyFailedRunStillHandlesTheBatchesItCommitted(_SchedulerOrchest
     It was `if result["success"] and result["batches_created"] > 0`, so a run that
     failed after committing two batches skipped the block entirely: nobody read
     their `validation_status`, which is what flips a non-compliant batch to
-    "Validation Failed" and notifies. Those batches are already in the database and
+    status "Failed" and notifies. Those batches are already in the database and
     their invoices are already excluded from the next run's eligibility SQL, so
     skipping them does not undo them -- it just leaves them unchecked.
 

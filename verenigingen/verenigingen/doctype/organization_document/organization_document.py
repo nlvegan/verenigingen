@@ -26,6 +26,7 @@ from frappe.model.document import Document
 from frappe.utils import getdate, today
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.jinja_safe_url import safe_url
 
 
 class OrganizationDocument(Document):
@@ -51,6 +52,7 @@ class OrganizationDocument(Document):
     def validate(self):
         """Validate document before save"""
         self._validate_organization_reference()
+        self._validate_file_url_scheme()
         self._validate_file_extension()
         self._normalize_applies_on_precision()
         self._populate_metadata_fields()
@@ -82,6 +84,14 @@ class OrganizationDocument(Document):
             self.team = None
         else:
             frappe.throw(_("Invalid Organization Type"))
+
+    def _validate_file_url_scheme(self):
+        """Refuse a script-scheme URL (#3380): the board pages bind document_file into an href.
+
+        Uses the #2884 allowlist, so /files/... and /private/files/... pass unchanged.
+        """
+        if self.document_file and not safe_url(self.document_file):
+            frappe.throw(_("Document File must be an uploaded file or an http(s) link."))
 
     def _validate_file_extension(self):
         """Validate that the uploaded file has an allowed extension"""

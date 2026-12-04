@@ -67,6 +67,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_board_added",
+                cooldown_scope=self.chapter_name,
             )
 
         except Exception as e:
@@ -122,6 +123,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_board_removed",
+                cooldown_scope=self.chapter_name,
             )
 
         except Exception as e:
@@ -165,6 +167,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_member_joined",
+                cooldown_scope=self.chapter_name,
             )
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -216,6 +219,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_member_left",
+                cooldown_scope=self.chapter_name,
             )
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -334,6 +338,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key=notification_key,
+                cooldown_scope=f"{self.chapter_name}:{member_id}",
             )
             # A skip (disabled key, cooldown, opt-out) queued nothing (#2096)
             return bool(result and result.success and not result.skip_reason)
@@ -631,6 +636,7 @@ class CommunicationManager(BaseManager):
         reference_doctype: str = None,
         reference_name: str = None,
         notification_key: str = None,
+        cooldown_scope: str = None,
     ) -> bool:
         """Send email using template - MIGRATED to unified EmailService"""
         try:
@@ -652,6 +658,7 @@ class CommunicationManager(BaseManager):
                 context=context,
                 communication_type="Email",
                 notification_key=notification_key,
+                cooldown_scope=cooldown_scope,
             )
 
             # send_chapter_email returns an OperationResult dataclass (not a dict),

@@ -91,6 +91,30 @@ def chosen_plan_still_on_door(source, payload, door) -> bool:
     )
 
 
+def access_code_refusal() -> dict:
+    """Only reachable once the token has validated, like the plan refusal: it names the reason."""
+    return {
+        "success": False,
+        "message": _("The access code you used is no longer valid. Please apply again."),
+    }
+
+
+def access_code_still_enabled(payload, door) -> bool:
+    """The code row the applicant used must still be an enabled row of the door (confirmation can come days
+    after the submit). A payload without a code row (a door without codes, staged before #3452) has none."""
+    row = payload.get("access_code_row")
+    if not row:
+        return True
+    return bool(
+        isinstance(row, str)
+        and door
+        and frappe.db.exists(
+            "Membership Application Door Code",
+            {"name": row, "parent": door, "parenttype": "Membership Application Door", "enabled": 1},
+        )
+    )
+
+
 def _type_is_active(name) -> bool:
     """One lookup for "exists and is_active": a missing or non-string name reads as not active."""
     return isinstance(name, str) and bool(frappe.db.get_value("Membership Type", name, "is_active"))

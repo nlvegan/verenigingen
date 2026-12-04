@@ -101,7 +101,6 @@ verenigingen/e_boekhouden/utils/payment_processing/payment_entry_handler.py::Pay
 verenigingen/e_boekhouden/utils/processors/payment_processor.py::PaymentProcessor._create_bank_transaction_for_journal_entry::1
 verenigingen/e_boekhouden/utils/processors/transaction_coordinator.py::TransactionCoordinator.process_mutation::1
 verenigingen/e_boekhouden/utils/smart_tegenrekening_mapper.py::SmartTegenrekeningMapper._create_dynamic_item::1
-verenigingen/e_boekhouden/utils/transaction_utils.py::get_suspense_account_impl::1
 verenigingen/e_boekhouden/utils/uom_manager.py::UOMManager._create_custom_uom::1
 verenigingen/mijnrood_sync/services/document_reclassify_service.py::reclassify_documents.get_folder_tree::1
 verenigingen/mijnrood_sync/services/event_application/related_records_orchestrator.py::MijnRoodRelatedRecordsOrchestrator._assign_chapter_from_division::1
@@ -406,7 +405,6 @@ verenigingen/verenigingen_payments/services/mollie_payment_orchestrator.py::Moll
 verenigingen/verenigingen_payments/services/mollie_payment_orchestrator.py::MolliePaymentOrchestrator._find_or_create_customer_from_mollie::1
 verenigingen/verenigingen_payments/services/mollie_payment_orchestrator.py::MolliePaymentOrchestrator._get_or_create_orphan_customer::1
 verenigingen/verenigingen_payments/services/sepa_batch_processor.py::SEPABatchProcessor.member_has_sepa_enabled::1
-verenigingen/verenigingen_payments/services/sepa_batch_processor.py::SEPABatchProcessor.parse_sepa_return_file::1
 verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._create_payment_entry::1
 verenigingen/verenigingen_payments/utils/bank_transaction_reconciliation.py::PaymentReconciliationManager._batch_fetch_invoice_data::1
 verenigingen/verenigingen_payments/utils/bank_transaction_reconciliation.py::PaymentReconciliationManager.create_reconciliation::3
