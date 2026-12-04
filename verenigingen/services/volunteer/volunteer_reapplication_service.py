@@ -104,10 +104,17 @@ def confirm_reapplication(request, token) -> dict:
     if not verify_guest_return_token(TOKEN_PURPOSE, name, token if isinstance(token, str) else ""):
         return refusal()
     row = _consume(name)
-    if not row or not _apply(row.volunteer, json.loads(row.payload)):
+    payload = json.loads(row.payload) if row else {}
+    if not row or not _apply(row.volunteer, payload):
         return refusal()
     frappe.db.commit()  # the link's one write must persist with its response, like the other guest confirms
-    return {"success": True, "message": _("Welcome back! Your volunteer application has been received")}
+    return {"success": True, "message": _confirmation_message(payload.get("purpose"))}
+
+
+def _confirmation_message(purpose) -> str:
+    if purpose == LINK_MEMBER:
+        return _("Thank you! Your volunteer application is now linked to your membership")
+    return _("Welcome back! Your volunteer application has been received")
 
 
 def purge_expired_requests() -> int:

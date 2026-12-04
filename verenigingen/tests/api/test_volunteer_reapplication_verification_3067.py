@@ -381,3 +381,56 @@ class TestVolunteerReapplicationVerification3067(VereningingenTestCase):
             self.assertEqual(seen_known["result"], seen_unknown["result"], extra)
             self.assertEqual(seen_known["message_log"], seen_unknown["message_log"])
             self.assertEqual(seen_known["error_log_rows"], seen_unknown["error_log_rows"])
+
+    # -- confirmation messages and Dutch copy (round 3) -----------------------------------------
+    def test_the_link_member_confirmation_says_it_linked_and_the_reactivation_keeps_welcome_back(self):
+        email, _member = self._new_applicant_with_member()
+        _result, _vol = self._submit_new(email)
+        (link,) = links_mailed_to(email)
+        linked = follow_link(link)["message"]
+
+        react_email, _dormant = self._dormant("Retired")
+        self._guest_submit(self._payload(react_email))
+        (react_link,) = links_mailed_to(react_email)
+        welcome = follow_link(react_link)["message"]
+
+        self.assertIn("linked to your membership", linked)
+        self.assertNotIn("Welcome back", linked)
+        self.assertIn("Welcome back", welcome)
+
+    def test_every_new_string_has_a_dutch_row_that_matches_its_source_exactly(self):
+        email, _member = self._new_applicant_with_member()
+        original_lang = frappe.local.lang
+        frappe.local.lang = "nl"
+        try:
+            self._submit_new(email)
+            (link,) = links_mailed_to(email)
+            body = self._queued_body(email)
+            linked = follow_link(link)["message"]
+            from frappe import _
+
+            notice = _(
+                "If you have volunteered with us before, or are already a member, we may have emailed you a "
+                "link to confirm your application. Nothing changes until you follow it."
+            )
+        finally:
+            frappe.local.lang = original_lang
+        self.assertIn("Koppel mijn vrijwilligersaanmelding aan mijn lidmaatschap", body)
+        self.assertIn("gekoppeld aan je lidmaatschap", linked)
+        self.assertIn("of ben je al lid", notice)
+
+    def _queued_body(self, address):
+        from email import message_from_string
+
+        queues = frappe.get_all("Email Queue Recipient", {"recipient": address}, pluck="parent")
+        raw = frappe.get_all("Email Queue", {"name": ["in", queues]}, pluck="message")[0]
+        text = ""
+        for part in message_from_string(raw).walk():
+            payload = None if part.is_multipart() else part.get_payload(decode=True)
+            text += payload.decode("utf-8", "replace") if payload else ""
+        return text
+
+    def test_the_apply_page_notice_covers_new_applicants_who_may_become_members(self):
+        with open(frappe.get_app_path("verenigingen", "templates/pages/volunteer/apply.html")) as page:
+            html = page.read()
+        self.assertIn("or are already a member", html)
