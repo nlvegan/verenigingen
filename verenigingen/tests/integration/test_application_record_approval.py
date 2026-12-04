@@ -688,6 +688,7 @@ class TestRejectApplication(ApprovalCase):
 
         self.assertEqual(application.status, "Rejected")
         self.assertEqual(application.reason, "Buiten ons werkgebied")
+        self.assertNotIn("staff only", str(application))
 
     def test_reject_new_applicant_creates_nothing(self):
         name = self._stage_and_confirm()
