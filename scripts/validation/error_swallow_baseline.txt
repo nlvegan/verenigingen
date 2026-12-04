@@ -314,7 +314,6 @@ verenigingen/verenigingen/doctype/chapter/chapter.py::get_board_memberships::1
 verenigingen/verenigingen/doctype/chapter/chapter.py::get_chapter_board_history::1
 verenigingen/verenigingen/doctype/chapter/chapter.py::get_chapter_stats::1
 verenigingen/verenigingen/doctype/chapter/chapter.py::get_user_accessible_chapters_optimized::1
-verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager._dispatch_board_lifecycle_notification::1
 verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager._send_templated_email::1
 verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager.create_email_communication::1
 verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager.get_communication_history::1
