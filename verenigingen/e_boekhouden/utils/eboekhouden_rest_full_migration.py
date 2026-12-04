@@ -1033,8 +1033,7 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
             }
         else:
             try:
-                je.save()
-                je.submit()
+                _save_and_submit_opening_je(je)
                 debug_info.append(f"Successfully created opening balance journal entry: {je.name}")
 
                 # Handle stock accounts via Stock Reconciliation
@@ -1163,8 +1162,7 @@ def _import_opening_balances_from_data(mutations_data, company, cost_center, deb
             }
 
         try:
-            je.save()
-            je.submit()
+            _save_and_submit_opening_je(je)
             debug_info.append(f"Created and submitted Journal Entry {je.name}")
             return {
                 "success": True,
@@ -1186,6 +1184,33 @@ def _import_opening_balances_from_data(mutations_data, company, cost_center, deb
         debug_info.append(f"Error in _import_opening_balances_from_data: {str(e)}")
         debug_info.append(f"Traceback: {traceback.format_exc()}")
         return {"success": False, "error": str(e)}
+
+
+def _save_and_submit_opening_je(je):
+    """Save and submit the opening Journal Entry as one unit: all of it or none of it (#3193).
+
+    ``save()`` writes the draft before ``submit()`` runs. If submit() then fails, the draft
+    stays in the open transaction, and the next commit anyone issues (the abort handler in
+    start_full_rest_import commits after a 1205/1213) makes it permanent. The rerun's
+    existence check has no docstatus filter, so it reports "already imported" for the draft
+    and never books the opening balance; the global unique index on
+    ``eboekhouden_mutation_nr`` also stops a second draft being inserted.
+
+    A savepoint is the unit-of-work boundary. ``rollback_to_savepoint`` tolerates the 1305 a
+    1213 produces (the server already discarded the whole transaction, savepoints included),
+    so the original error is what propagates. Every failure rolls back, not only lock errors:
+    an ordinary submit() failure returns ``success: False`` and would otherwise strand the
+    same draft for the next commit.
+    """
+    savepoint_name = f"eb_opening_{frappe.generate_hash(length=10)}"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        je.save()
+        je.submit()
+    except Exception:
+        rollback_to_savepoint(savepoint_name)
+        raise
+    release_savepoint_if_present(savepoint_name)
 
 
 def _get_or_create_temporary_diff_account(company, debug_info):

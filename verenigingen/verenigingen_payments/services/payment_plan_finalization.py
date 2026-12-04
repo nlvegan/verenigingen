@@ -36,7 +36,11 @@ AMOUNT_NOT_CHECKED = object()
 
 
 def finalize_payment_plan_installment(
-    intent_name: str, payment_reference: str, status: str = "paid", paid_amount=AMOUNT_NOT_CHECKED
+    intent_name: str,
+    payment_reference: str,
+    status: str = "paid",
+    paid_amount=AMOUNT_NOT_CHECKED,
+    amount_problem: str = None,
 ) -> dict:
     """Idempotently finalize the installment for a Payment Plan Payment intent.
 
@@ -48,6 +52,9 @@ def finalize_payment_plan_installment(
     status is booked only if it equals the intent's amount to the cent (#3076); otherwise the
     intent stays unbooked, an Error Log row flags it for finance and the result is "refused"
     (not "error": a mismatch is deterministic, so a gateway retry cannot fix it).
+
+    amount_problem: why paid_amount is None, for the refusal text (e.g. "an amount with currency
+    USD, not EUR"); a None paid_amount with no reason reads "no amount" (#3607).
     """
     try:
         # Lock the intent row and read the fields we act on FROM THE LOCKED ROW
@@ -117,7 +124,7 @@ def finalize_payment_plan_installment(
         if paid_amount is not AMOUNT_NOT_CHECKED and (
             _cents(paid_amount) is None or _cents(paid_amount) != _cents(row.amount)
         ):
-            return _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount)
+            return _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount, amount_problem)
 
         # Confirmed paid: finalize the installment FIRST, mark the intent Paid only
         # AFTER it returns (a mid-finalize failure must leave the intent
@@ -168,9 +175,12 @@ def _cents(amount):
         return None
 
 
-def _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount):
+def _refuse_amount_mismatch(intent_name, row, payment_reference, paid_amount, amount_problem=None):
     """Do not book; flag a real payment of the wrong sum for manual review (#3076)."""
-    reported = "no amount" if paid_amount is None else f"EUR {flt(paid_amount):.2f}"
+    if paid_amount is None:
+        reported = amount_problem or "no amount"
+    else:
+        reported = f"EUR {flt(paid_amount):.2f}"
     mismatch_message = (
         f"Gateway payment {_payment_id_display(payment_reference)} for intent {intent_name} "
         f"(installment {row.installment_number} of {row.payment_plan}) reported {reported}, but the "

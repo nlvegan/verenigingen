@@ -216,16 +216,9 @@ class AssociationControllerTestBuilder {
 				});
 			},
 
-			'should handle membership types': () => {
-				const membershipTypes = ['Regular', 'Student', 'Senior', 'Family', 'Honorary'];
-
-				membershipTypes.forEach((type) => {
-					this.controllerTest.mockForm.doc.membership_type = type;
-					expect(() => {
-						this.controllerTest.testEvent('refresh');
-					}).not.toThrow();
-				});
-			},
+			// TODO(#3292): removed 'should handle membership types'. It set
+			// doc.membership_type, which is not a Member field, and asserted only that
+			// refresh() does not throw, so it exercised nothing.
 
 			'should validate required fields for active members': () => {
 				this.controllerTest.mockForm.doc.status = 'Active';

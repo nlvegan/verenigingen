@@ -117,6 +117,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
 import shrink_relocation  # noqa: E402
+from validator_file_walk import iter_py_files as _iter_py  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASELINE = Path(__file__).with_name("log_error_arg_order_baseline.txt")
@@ -403,37 +404,6 @@ def _rel(path: Path) -> str:
         return str(path.resolve().relative_to(REPO_ROOT))
     except ValueError:
         return str(path)
-
-
-def _iter_py(paths: list[str]):
-    """Yield the .py files under `paths`, each PHYSICAL file exactly once.
-
-    A symlinked module and its target are two `os.walk` entries but one file,
-    and `_rel` keys findings by `path.resolve()` -- so both visits would land
-    on the same baseline key and double its count. Same dedupe, same reason,
-    as `error_swallow_validator._iter_py` / `failed_write_validator._iter_py`.
-    """
-    candidates: list[Path] = []
-    for raw in paths:
-        p = Path(raw)
-        if p.is_dir():
-            for dirpath, dirnames, filenames in os.walk(p):
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d not in {"node_modules", ".git", "__pycache__", "worktrees", ".claude", "archived"}
-                ]
-                candidates.extend(Path(dirpath) / fn for fn in filenames if fn.endswith(".py"))
-        elif p.suffix == ".py" and p.exists():
-            candidates.append(p)
-
-    seen: set[Path] = set()
-    for path in sorted(candidates, key=lambda q: (q.is_symlink(), str(q))):
-        target = path.resolve()
-        if target in seen:
-            continue
-        seen.add(target)
-        yield path
 
 
 # #2815: a file the scan could not read or parse is reported, not treated as clean.

@@ -23,6 +23,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
+from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     MAX_PAYMENT_INFO_ID_LENGTH,
@@ -200,7 +201,7 @@ class SEPAXMLAdapter:
             message_id=message_id,
             creation_datetime=creation_datetime,
             payment_infos=payment_infos,
-            initiating_party_name=settings["organization_name"],
+            initiating_party_name=sanitize_sepa_text(settings["organization_name"], "initiatingParty"),
         )
 
         # Log summary
@@ -412,7 +413,7 @@ class SEPAXMLAdapter:
     def _build_creditor_from_settings(self, settings: dict) -> SEPACreditor:
         """Build SEPACreditor from SEPA configuration settings."""
         return SEPACreditor(
-            name=settings["organization_name"],
+            name=sanitize_sepa_text(settings["organization_name"], "creditorName"),
             iban=settings["iban"],
             bic=settings.get("bic", ""),
             creditor_id=settings["creditor_id"],
@@ -562,9 +563,17 @@ class SEPAXMLAdapter:
         if not iban_result["valid"]:
             raise ValueError(f"Invalid debtor IBAN: {iban_result['message']}")
 
+        # Transliterate the name to the EPC basic Latin set (Zoe with a diaeresis ->
+        # Zoe, "&" -> "+"). The generator refuses the WHOLE message on one name
+        # outside that set (#3485). A name with nothing left raises here, so only
+        # its row is left out, like an invalid IBAN above.
+        debtor_name = sanitize_sepa_text(invoice_item.member_name or "UNKNOWN", "debtorName")
+        if not debtor_name:
+            raise ValueError(f"Debtor name {invoice_item.member_name!r} has no SEPA-allowed characters")
+
         # Build debtor
         debtor = SEPADebtor(
-            name=invoice_item.member_name or "UNKNOWN",
+            name=debtor_name,
             iban=invoice_item.iban or "",
             bic=getattr(invoice_item, "bic", None),
             country="NL",

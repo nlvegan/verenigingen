@@ -7,6 +7,7 @@ which counted decorator-shaped text inside a string literal as an endpoint.
 against the real old logic, not a paraphrase.
 """
 import importlib.util
+import os
 import sys
 import textwrap
 import unittest
@@ -124,6 +125,54 @@ class TestUnreadableHighRiskFileFailsClosed(unittest.TestCase):
     def test_control_parseable_protected_file_is_not_reported(self):
         src = b"@critical_api()\n@frappe.whitelist()\ndef p():\n    pass\n"
         self.assertEqual(self._audit_tree("payment_z.py", src), [])
+
+
+class TestScanScopeIsPathComponentsNotSubstrings(unittest.TestCase):
+    """#3334: the walk skipped every __init__.py and any path containing 'test'."""
+
+    _UNPROTECTED = "@frappe.whitelist()\ndef exposed():\n    pass\n"
+
+    def _scan_scope_tree_3334(self, relpaths):
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as root:
+            for rel in relpaths:
+                f = Path(root) / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(self._UNPROTECTED)
+            with mock.patch.object(audit, "SCAN_ROOTS", [root]):
+                scanned = sorted(os.path.relpath(p, root) for p in audit.iter_audit_scan_files())
+                flagged = sorted(os.path.relpath(p, root) for p, _n in audit.find_unprotected_high_risk())
+        return scanned, flagged
+
+    def test_package_init_is_scanned_and_flagged(self):
+        rel = os.path.join("payment_pkg", "__init__.py")
+        scanned, flagged = self._scan_scope_tree_3334([rel])
+        self.assertEqual(scanned, [rel])
+        self.assertEqual(flagged, [rel])
+
+    def test_dir_named_testing_is_scanned_and_flagged(self):
+        rel = os.path.join("testing", "payment_tools.py")
+        scanned, flagged = self._scan_scope_tree_3334([rel])
+        self.assertEqual(scanned, [rel])
+        self.assertEqual(flagged, [rel])
+
+    def test_other_test_substring_dirs_are_scanned(self):
+        rels = [os.path.join(d, "x.py") for d in ("latest", "contest", "attestation")]
+        scanned, _flagged = self._scan_scope_tree_3334(rels)
+        self.assertEqual(scanned, sorted(rels))
+
+    def test_control_dirs_named_tests_and_test_are_still_skipped(self):
+        skipped = [
+            os.path.join("tests", "payment_a.py"),
+            os.path.join("pkg", "test", "payment_b.py"),
+            os.path.join("pkg", "Tests", "nested", "payment_c.py"),
+        ]
+        kept = os.path.join("pkg", "payment_d.py")
+        scanned, flagged = self._scan_scope_tree_3334(skipped + [kept])
+        self.assertEqual(scanned, [kept])
+        self.assertEqual(flagged, [kept])
 
 
 class TestWholeTreeAndWorkflow(unittest.TestCase):
