@@ -555,7 +555,6 @@ def execute_bulk_payment_action(
 
         valid_actions = [
             "Send Payment Reminders",
-            # "Suspend Memberships",  # DISABLED: Automated suspension causes duplicate log entries
             "Create Payment Plan",
             "Mark for Collection Agency",
             "Apply Late Fees",
@@ -599,9 +598,6 @@ def execute_bulk_payment_action(
                     if not outcome:
                         # skipped or failed: not processed (#2015)
                         continue
-
-                elif action == "Suspend Memberships":
-                    suspend_member_for_nonpayment(payment_info.get("member_name"))
 
                 elif action == "Create Payment Plan":
                     create_payment_plan(payment_info.get("member_name"), payment_info)

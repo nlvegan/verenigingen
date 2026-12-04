@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.security.api_security_framework import critical_api
-from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
+from verenigingen.verenigingen_payments.mollie.core.client import MollieClient, retried_sdk_read
 
 
 class MandateSyncUtility:
@@ -105,7 +105,7 @@ class MandateSyncUtility:
                 raise Exception("Mollie SDK client not available")
 
             customer = self.client.sdk_client.customers.get(customer_id)
-            mandates = list(customer.mandates.list())
+            mandates = list(retried_sdk_read("list_customer_mandates", lambda: customer.mandates.list()))
 
             if len(mandates) == 0:
                 self.results["no_mandates"].append(

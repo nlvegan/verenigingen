@@ -64,32 +64,19 @@ frappe.ui.form.on('Expense Claim', {
 		});
 
 		// Set up the expense_approver query filter
-		// This needs to be in setup() to be applied before the form loads
+		// This needs to be in setup() to be applied before the form loads.
+		// One server query serves every case (chapter board, team's chapter, HRMS department
+		// list) so it can leave the claimant out of their own list (#3228).
 		frm.set_query('expense_approver', () => {
-			// If custom_chapter is set, filter by chapter board members
-			if (frm.doc.custom_chapter) {
-				return {
-					query: 'verenigingen.api.expense_claim_queries.get_chapter_expense_approvers',
-					filters: {
-						chapter: frm.doc.custom_chapter
-					}
-				};
-			}
-
-			// If custom_team is set, filter by team's chapter board members
-			if (frm.doc.custom_team) {
-				return {
-					query: 'verenigingen.api.expense_claim_queries.get_team_expense_approvers',
-					filters: {
-						team: frm.doc.custom_team
-					}
-				};
-			}
-
-			// Default: show all users with Expense Approver role
-			// Note: We can't easily filter by role using standard filters
-			// This will show all users, but the custom query will be used when chapter/team is set
-			return {};
+			return {
+				query: 'verenigingen.api.expense_claim_queries.get_expense_claim_approvers',
+				filters: {
+					employee: frm.doc.employee,
+					doctype: frm.doc.doctype,
+					chapter: frm.doc.custom_chapter,
+					team: frm.doc.custom_team
+				}
+			};
 		});
 	},
 
