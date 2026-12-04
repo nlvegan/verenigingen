@@ -47,6 +47,16 @@ class TestSetSiteLanguageNl3586(EnhancedTestCase):
         self.assertEqual(self._guest_language("xx-YY"), "nl")
         self.assertEqual(self._guest_language(None), "nl")
 
+    def test_the_after_install_hook_sets_dutch_on_a_fresh_en_site(self):
+        from verenigingen.hooks import lifecycle
+
+        entries = [e for e in lifecycle.after_install if e.endswith("site_language.set_site_language_nl")]
+        self.assertEqual(len(entries), 1, "after_install must call the shared step")
+        frappe.get_attr(entries[0])()
+        self.assertEqual(frappe.db.get_single_value("System Settings", "language"), "nl")
+        self.assertEqual(frappe.db.get_value("Language", "nl", "enabled"), 1)
+        self.assertEqual(self._guest_language("nl-NL,nl;q=0.9,en;q=0.8"), "nl")
+
     def test_a_deliberately_set_site_language_is_kept(self):
         frappe.db.set_single_value("System Settings", "language", "de")
         patch.execute()
