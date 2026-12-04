@@ -7,6 +7,8 @@ so both CSV-handling pages share a single, verbatim-preserved
 implementation.
 """
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
+
 
 def sanitize_csv_field(value: str) -> str:
     """
@@ -18,34 +20,6 @@ def sanitize_csv_field(value: str) -> str:
     Returns:
         str: Sanitized value safe for CSV output
     """
-    if not value:
-        return value
-
-    value_str = str(value)
-
-    # Prevent CSV injection by escaping formula indicators
-    dangerous_chars = ("=", "+", "-", "@", "\t", "\r")
-    if value_str.startswith(dangerous_chars):
-        return "'" + value_str
-
-    return value_str
-
-
-CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-
-
-def neutralise_csv_cell(value):
-    """Neutralise a spreadsheet formula in one CSV cell (#3831).
-
-    Excel and LibreOffice execute a cell whose text starts with = + - @ tab or CR.
-    Prefixing an apostrophe makes the spreadsheet show it as text. Mirrors the JS
-    ``verenigingen.utils.csvCell`` rule (#3829).
-
-    Only ``str`` is touched: numbers, None, dates and bools are returned unchanged,
-    because a negative amount is a legitimate numeric cell and must stay numeric.
-    Unlike ``sanitize_csv_field`` (which stringifies everything) this is the one to
-    use on a mixed row. Call it per text cell, before ``csv.writer`` quotes it.
-    """
-    if isinstance(value, str) and value.startswith(CSV_FORMULA_PREFIXES):
-        return "'" + value
-    return value
+    # One prefix rule shared with every other CSV export; non-strings (a negative
+    # amount) are returned unchanged rather than stringified (#3831).
+    return neutralise_csv_cell(value)

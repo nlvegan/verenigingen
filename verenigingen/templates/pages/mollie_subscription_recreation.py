@@ -17,16 +17,14 @@ from frappe.utils import getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     high_security_api,
 )
 from verenigingen.utils.settings_utils import populate_mollie_context
-from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import (
-    neutralise_csv_cell,
-    sanitize_csv_field,
-)
+from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
 
 # Configuration constants
 MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads

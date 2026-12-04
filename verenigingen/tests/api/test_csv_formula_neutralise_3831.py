@@ -24,7 +24,8 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
+from verenigingen.utils.csv_safety import neutralise_csv_cell
+from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
 
 PAYLOAD = '=HYPERLINK("http://x","y")'
 
@@ -48,6 +49,16 @@ class TestNeutraliseCsvCellHelper(EnhancedTestCase):
         for value in (-5, -5.25, 0, 7, None, True):
             with self.subTest(value=value):
                 self.assertIs(neutralise_csv_cell(value), value)
+
+
+class TestSanitizeCsvFieldSharesRule(EnhancedTestCase):
+    def test_strings_neutralised_non_strings_unchanged(self):
+        self.assertEqual(sanitize_csv_field("=cmd"), "'=cmd")
+        self.assertEqual(sanitize_csv_field("benign"), "benign")
+        self.assertEqual(sanitize_csv_field(""), "")
+        self.assertIsNone(sanitize_csv_field(None))
+        self.assertIs(sanitize_csv_field(-5), -5)  # was "'-5"
+        self.assertEqual(sanitize_csv_field(-5.5), -5.5)
 
 
 class TestVolunteerSkillsExportNeutralised(EnhancedTestCase):
@@ -101,12 +112,13 @@ class TestMt940CsvExportNeutralised(EnhancedTestCase):
         from verenigingen.verenigingen_payments.utils.mt940_import import convert_mt940_to_csv
 
         content = base64.b64encode(self.STATEMENT.format(n="1").encode()).decode()
-        result = convert_mt940_to_csv(content, "-Bank Account")
+        result = convert_mt940_to_csv(content, "Bank Account")
         self.assertTrue(result["success"], result.get("message"))
         rows = _rows(base64.b64decode(result["csv_content"]).decode())
         record = dict(zip(rows[0], rows[1]))
         self.assertEqual(record["Reference Number"], "'@REF1")
-        self.assertEqual(record["Bank Account"], "'-Bank Account")
+        # bank_account is a link name: left verbatim so a re-import still resolves it
+        self.assertEqual(record["Bank Account"], "Bank Account")
         # control: the debit is a Withdrawal of 150 (never "'150"), Deposit 0
         self.assertEqual(float(record["Withdrawal"]), 150.0)
         self.assertEqual(float(record["Deposit"]), 0.0)

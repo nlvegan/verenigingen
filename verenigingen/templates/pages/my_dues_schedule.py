@@ -8,11 +8,11 @@ from frappe.utils import add_days, add_months, flt, format_date, getdate, now_da
 
 from verenigingen.services.billing.billing_period_calculator import get_periods_per_year
 from verenigingen.templates.pages.payment_dashboard import get_current_dues_schedule
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_portal_utils import setup_portal_context
 from verenigingen.utils.member_utils import get_current_user_member_name_required
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
 from verenigingen.utils.validation_utilities import DateRangeValidator
-from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
 
 
 def get_context(context):

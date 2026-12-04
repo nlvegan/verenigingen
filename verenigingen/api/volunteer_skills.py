@@ -8,6 +8,7 @@ from typing import Any, Dict
 import frappe
 from frappe import _
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -15,7 +16,6 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
-from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
 
 
 @frappe.whitelist()

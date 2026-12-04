@@ -8,6 +8,7 @@ import traceback
 import frappe
 from frappe.utils import getdate, today
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
@@ -16,7 +17,6 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
-from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
 
 # =============================================================================
 # Constants
@@ -1463,7 +1463,7 @@ def convert_mt940_to_csv(file_content, bank_account):
                             neutralise_csv_cell(transaction_data.get("transaction_reference", "")),
                             max(amount, 0),  # Deposit (positive amounts)
                             abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
-                            neutralise_csv_cell(bank_account),
+                            bank_account,  # a link name: an apostrophe would corrupt a re-import
                             neutralise_csv_cell(transaction_data.get("counterparty_name", "")),
                             neutralise_csv_cell(transaction_data.get("counterparty_account", "")),
                         ]
