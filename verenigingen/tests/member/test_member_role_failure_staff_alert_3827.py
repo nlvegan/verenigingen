@@ -101,6 +101,51 @@ class TestMemberRoleFailureStaffAlert3827(VereningingenTestCase):
         self.assertEqual((name, action), (victim.name, "linked_existing"))
         self._assert_told_and_alerted_3827(victim.name)
 
+    def test_new_user_via_org_path_refused_tells_staff_and_alerts(self):
+        fresh = f"fresh3827.{self.tag_3827}@test.invalid"
+        self.assertFalse(frappe.db.exists("User", fresh))  # control: really a new account
+        self.assertFalse(self._gate_admits_3827(self.plain_3827.name))  # control
+
+        with self.as_user(self.plain_3827.name):
+            name, action = self.svc_3827.create_organization_user_for_member(
+                self.member_3827, email=fresh, first_name="Fresh", send_welcome_email=False
+            )
+
+        self.track_doc("User", name)
+        self.assertEqual((name, action), (fresh, "created_new"))
+        self._assert_told_and_alerted_3827(fresh)
+
+    def test_new_user_via_own_email_refused_tells_staff_and_alerts(self):
+        self.assertFalse(frappe.db.exists("User", self.member_3827.email))  # control: a new account
+        with self.as_user(self.plain_3827.name):
+            name, action = self.svc_3827.create_user_for_member(
+                self.member_3827, send_welcome_email=False, silent=True
+            )
+
+        self.track_doc("User", name)
+        self.assertEqual(action, "created_new")
+        self._assert_told_and_alerted_3827(name)
+
+    def test_account_name_is_escaped_in_the_message(self):
+        # msgprint renders raw HTML and itself only turns "&" into "&amp;", so the name needs a tag to
+        # discriminate. The refusal is the gate (plain session), so the name need not be a real user.
+        name = f"<i>x</i>&{self.tag_3827}"
+        with self.as_user(self.plain_3827.name):
+            MemberUserAccountService._add_member_roles_or_tell_staff(name, linked_existing=True)
+        told = [m for m in frappe.local.message_log if "could not be added" in str(m)]
+        self.assertTrue(told, frappe.local.message_log)
+        self.assertIn(f"&lt;i&gt;x&lt;/i&gt;&amp;{self.tag_3827}", str(told[-1]))
+        self.assertNotIn("<i>", str(told[-1]))
+
+    def test_disabled_account_warning_escapes_the_name(self):
+        name = f"<i>d</i>&{self.tag_3827}"  # no such user: the enabled lookup is empty, so it warns
+        frappe.local.message_log = []
+        MemberUserAccountService._warn_linked_user_disabled(name)
+        told = [m for m in frappe.local.message_log if "is disabled" in str(m)]
+        self.assertTrue(told, frappe.local.message_log)
+        self.assertIn(f"&lt;i&gt;d&lt;/i&gt;&amp;{self.tag_3827}", str(told[-1]))
+        self.assertNotIn("<i>", str(told[-1]))
+
     def test_approval_path_refused_tells_staff_and_alerts(self):
         victim = self.create_test_user(self.member_3827.email, roles=["Accounts User"])
         self.assertFalse(self._gate_admits_3827(self.plain_3827.name))  # control

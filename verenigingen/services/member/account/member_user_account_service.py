@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.account.member_role_service import get_member_role_service
@@ -355,6 +356,9 @@ class MemberUserAccountService(StatelessService):
         ahead anyway (the member record is fine), so a None must never pass silently: staff get a
         message now and ONE staff alert naming the account, to fix by hand (maintainer ruling
         2026-12-04, same pattern as the disabled-account warning, #1294).
+
+        The msgprint reaches only an interactive session. In a background-job approval nobody sees
+        it, so the staff alert is the signal there. msgprint renders raw HTML, hence escape_html.
         """
         extra = {"linked_existing": True} if linked_existing else {}
         result = get_member_role_service().add_member_roles_to_user(user_name, **extra)
@@ -364,7 +368,7 @@ class MemberUserAccountService(StatelessService):
             _(
                 "The member access could not be added to account {0}. The member is linked, but the account "
                 "may not reach the member portal. Staff have been alerted to fix it by hand."
-            ).format(user_name),
+            ).format(escape_html(user_name)),
             indicator="red",
         )
         MemberUserAccountService._alert_staff_member_roles_missing(user_name)
@@ -372,8 +376,6 @@ class MemberUserAccountService(StatelessService):
     @staticmethod
     def _alert_staff_member_roles_missing(user_name: str) -> None:
         """The staff alert for #3827. Best effort: the refusal is already in force and the link stands."""
-        from frappe.utils import escape_html
-
         from verenigingen.utils.notification_helpers import notify_administrators
 
         try:
@@ -403,7 +405,7 @@ class MemberUserAccountService(StatelessService):
             frappe.msgprint(
                 _(
                     "The linked account {0} is disabled and stays disabled. Enable it by hand if the member needs access."
-                ).format(user_name),
+                ).format(escape_html(user_name)),
                 indicator="orange",
             )
 
