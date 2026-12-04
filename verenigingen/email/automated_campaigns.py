@@ -11,9 +11,10 @@ fields (``campaign_type`` / ``template_id`` / ``content_config`` / ``chapter`` /
 created, and on email templates that may not exist. As a result:
   - ``create_campaign`` writes those fields, but Frappe silently drops unknown
     fields, so they are never persisted;
-  - ``process_scheduled_campaigns`` (daily scheduler) therefore reads them back
-    as absent. It now SKIPS such campaigns cleanly (previously it ``KeyError``-ed
-    and logged an error for every due campaign), and never fabricates content.
+  - there is no scheduler job: the daily ``process_scheduled_campaigns`` no-op
+    (it could only skip every campaign) was removed in #1214. ``_execute_campaign``
+    (reachable only from the manual ``trigger_campaign_test``) still SKIPS such
+    campaigns cleanly and never fabricates content.
 
 To actually build this, decide the model first — e.g. integrate with **Frappe
 CRM** (its Campaign/Email primitives) or add the custom fields above to Email
@@ -176,66 +177,6 @@ class AutomatedCampaignManager:
             # Event-driven campaigns don't have scheduled runs
             return None
 
-    def process_scheduled_campaigns(self) -> Dict:
-        """
-        Process all scheduled campaigns that are due to run
-        This function is called by the scheduler
-        """
-        now = now_datetime()
-        processed = []
-        errors = []
-        skipped = []
-
-        # SECURITY FIX: Check if DocType exists before querying
-        if not frappe.db.exists("DocType", "Email Campaign"):
-            return {
-                "success": False,
-                "processed": [],
-                "errors": ["Email Campaign DocType not found"],
-                "total_processed": 0,
-            }
-
-        # Get campaigns that are due to run
-        due_campaigns = frappe.get_all(
-            "Email Campaign",
-            filters={"status": "In Progress", "start_date": ["<=", now]},
-            fields=[
-                "name",
-                "campaign_name",
-                "email_campaign_for",
-                "recipient",
-                "sender",
-                "start_date",
-                "end_date",
-                "status",
-            ],
-        )
-
-        for campaign in due_campaigns:
-            try:
-                result = self._execute_campaign(campaign)
-                if result["success"]:
-                    processed.append(campaign["campaign_name"])
-                    # Update next run date
-                    self._update_next_run_date(campaign["name"])
-                elif result.get("skipped"):
-                    # Feature not built (missing custom-field schema) -> skip
-                    # quietly rather than reporting a run failure.
-                    skipped.append(campaign["campaign_name"])
-                else:
-                    errors.append(f"{campaign['campaign_name']}: {result['error']}")
-
-            except Exception as e:
-                errors.append(f"{campaign['campaign_name']}: {str(e)}")
-
-        return {
-            "success": len(errors) == 0,
-            "processed": processed,
-            "skipped": skipped,
-            "errors": errors,
-            "total_processed": len(processed),
-        }
-
     def _execute_campaign(self, campaign: Dict) -> Dict:
         """Execute a single campaign.
 
@@ -339,21 +280,6 @@ class AutomatedCampaignManager:
             "chapter_name": campaign.get("chapter", "Organization"),
             "date": formatdate(now_datetime().date()),
         }
-
-    def _update_next_run_date(self, campaign_id: str):
-        """Update the next run date for a campaign"""
-        campaign_doc = frappe.get_doc("Email Campaign", campaign_id)
-        campaign_type = getattr(campaign_doc, "campaign_type", "general")
-        campaign_def = self.campaign_types.get(campaign_type, {})
-
-        schedule_config_raw = getattr(campaign_doc, "schedule_config", "{}")
-        schedule_config = json.loads(schedule_config_raw or "{}")
-        next_run = self._calculate_next_run(campaign_def, schedule_config)
-
-        if next_run:
-            campaign_doc.next_run_date = next_run
-            campaign_doc.last_run_date = now_datetime()
-            campaign_doc.save()
 
     def _log_campaign_execution(self, campaign_id: str, result: Dict):
         """Log campaign execution for analytics"""
@@ -566,13 +492,3 @@ def trigger_campaign_test(campaign_id: str) -> Dict:
 
     except Exception as e:
         return {"success": False, "error": str(e)}
-
-
-# Scheduled function for automated campaigns
-def process_scheduled_campaigns():
-    """
-    Process scheduled campaigns
-    Add this to hooks.py scheduler_events
-    """
-    manager = AutomatedCampaignManager()
-    return manager.process_scheduled_campaigns()
