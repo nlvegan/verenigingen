@@ -387,14 +387,33 @@ class TestPaymentProcessingAPIIntegration(EnhancedTestCase):
             amount=30.0
         )
         
+        # Scope the action to this test's own member (plus the chapter filter) so the measured
+        # count does not scale with Amsterdam members leaked by earlier tests in a shard: each
+        # extra overdue member in the chapter costs ~60 queries (#1072).
+        bulk_filters = frappe.as_json({"chapter": "Amsterdam", "member": member2.name})
+
+        # Warm the DocType meta / table-columns caches with a throwaway call: a fully cold
+        # cache costs ~890 queries, none of it per-item work.
+        with patch('frappe.sendmail'):
+            execute_bulk_payment_action(action="Send Payment Reminders", filters=bulk_filters)
+        frappe.cache().delete_value("critical_operation_rules")
+        frappe.cache().delete_keys("critical_op_check:*")
+
+        # The rules are loaded only when the critical-operations registry is built, which is a
+        # per-process singleton behind two caches (the rules key and the per-function
+        # critical_op_check key, both dropped above). Once any earlier test or the warm-up built
+        # it, the measured block would never load the rules and a per-rule loop in
+        # CriticalOperationRule.get_all_rules (~4400 queries, #2025) would go unseen. Reset the
+        # singleton too so the measured block pays for the load: one query today.
         # Execute real bulk action
-        with self.assertQueryCount(250):  # measured 188 (warm and cold cache, #1072) + ~33% margin; an N+1 over the 2000+ critical rules costs ~4450
-            # Mock justified: External Service - SMTP delivery, not business logic
-            with patch('frappe.sendmail') as mock_smtp:  # Mock only SMTP
-                result = execute_bulk_payment_action(
-                    action="Send Payment Reminders",
-                    filters=frappe.as_json({"chapter": "Amsterdam"})
-                )
+        with patch("verenigingen.utils.secure_operations._critical_operations_registry", None):
+            with self.assertQueryCount(100):  # measured 69 warm, 1 member (rules load incl.)
+                # Mock justified: External Service - SMTP delivery, not business logic
+                with patch('frappe.sendmail') as mock_smtp:  # Mock only SMTP
+                    result = execute_bulk_payment_action(
+                        action="Send Payment Reminders",
+                        filters=bulk_filters
+                    )
         
         # execute_bulk_payment_action is @critical_api-decorated, which flattens
         # the OperationResult into a flat dict envelope: {"success", "count", ...}.
