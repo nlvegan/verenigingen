@@ -200,14 +200,14 @@ class TestGuestWebhookLogHelperContract1814(EnhancedTestCase):
         self.webhook_user = frappe.db.get_single_value("Verenigingen Payments Settings", "webhook_user")
         frappe.db.set_value("User", self.webhook_user, "enabled", 1)
         self.tag = frappe.generate_hash(length=8)
-        self.addCleanup(self._restore)
+        self.addCleanup(self._restore_1814)
 
-    def _restore(self):
+    def _restore_1814(self):
         frappe.set_user("Guest")
         frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", self.webhook_user)
         frappe.db.delete("Webhook Processing Log", {"webhook_id": ["like", f"%{self.tag}%"]})
 
-    def _log(self, suffix, status="success", payload=None):
+    def _log_1814(self, suffix, status="success", payload=None):
         from verenigingen.utils.webhook.logging import create_webhook_log
 
         return create_webhook_log(
@@ -219,7 +219,7 @@ class TestGuestWebhookLogHelperContract1814(EnhancedTestCase):
             auto_commit=False,
         )
 
-    def _row(self, suffix):
+    def _row_1814(self, suffix):
         return frappe.db.get_value(
             "Webhook Processing Log",
             {"webhook_id": f"t1814-{self.tag}-{suffix}"},
@@ -241,10 +241,10 @@ class TestGuestWebhookLogHelperContract1814(EnhancedTestCase):
         frappe.set_user("Guest")
         frappe.local.form_dict = frappe._dict({"cmd": "x", "k": "v"})
         form_dict = dict(frappe.local.form_dict)
-        self.assertTrue(self._log("ok"))
+        self.assertTrue(self._log_1814("ok"))
         self._assert_still_guest(form_dict)
         with patch.object(Document, "insert", side_effect=RuntimeError("boom")):
-            self.assertIsNone(self._log("refused"))
+            self.assertIsNone(self._log_1814("refused"))
         self._assert_still_guest(form_dict)
 
     def test_check_duplicate_counts_only_success_rows(self):
@@ -252,8 +252,8 @@ class TestGuestWebhookLogHelperContract1814(EnhancedTestCase):
 
         manager = get_idempotency_manager("ponto")
         frappe.set_user("Guest")
-        self._log("err", status="error")
-        self._log("ok", status="success")
+        self._log_1814("err", status="error")
+        self._log_1814("ok", status="success")
         err = manager.check_duplicate(f"t1814-{self.tag}-err", f"payload-{self.tag}-err")
         ok = manager.check_duplicate(f"t1814-{self.tag}-ok", f"payload-{self.tag}-ok")
         self.assertFalse(err.is_duplicate)
@@ -261,10 +261,10 @@ class TestGuestWebhookLogHelperContract1814(EnhancedTestCase):
 
     def test_a_second_failure_keeps_the_first_row_untouched(self):
         frappe.set_user("Guest")
-        first = self._log("twice", status="error")
+        first = self._log_1814("twice", status="error")
         self.assertTrue(first)
-        self.assertIsNone(self._log("twice", status="error"))  # no new row, no overwrite
-        row = self._row("twice")
+        self.assertIsNone(self._log_1814("twice", status="error"))  # no new row, no overwrite
+        row = self._row_1814("twice")
         self.assertEqual((row.name, row.status, row.error_details), (first, "error", "boom"))
         self.assertEqual(
             frappe.db.count("Webhook Processing Log", {"webhook_id": f"t1814-{self.tag}-twice"}), 1
@@ -272,14 +272,14 @@ class TestGuestWebhookLogHelperContract1814(EnhancedTestCase):
 
     def test_a_retry_success_updates_the_row_as_the_webhook_user(self):
         frappe.set_user("Guest")
-        first = self._log("retry", status="error")
-        self.assertEqual(self._log("retry", status="success"), first)
-        row = self._row("retry")
+        first = self._log_1814("retry", status="error")
+        self.assertEqual(self._log_1814("retry", status="success"), first)
+        row = self._row_1814("retry")
         self.assertEqual(row.status, "success")
         self.assertEqual(row.modified_by, self.webhook_user)
 
     def test_with_no_usable_webhook_user_a_guest_insert_writes_nothing(self):
         frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", None)
         frappe.set_user("Guest")
-        self.assertIsNone(self._log("nouser"))
-        self.assertIsNone(self._row("nouser"))
+        self.assertIsNone(self._log_1814("nouser"))
+        self.assertIsNone(self._row_1814("nouser"))
