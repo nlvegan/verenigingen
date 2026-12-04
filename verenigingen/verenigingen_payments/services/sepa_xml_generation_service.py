@@ -25,6 +25,10 @@ from verenigingen.verenigingen_payments.services.sepa_configuration_service impo
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
 from verenigingen.verenigingen_payments.utils.sepa_utilities import FileManagementUtilities, SEPAXMLValidator
 
+# Statuses a batch may be advanced to 'Generated' from. The doctype's status Select has only
+# 'Draft' before 'Generated'; 'Validated' is not an option today but authorization.py gates on it.
+PRE_GENERATION_STATUSES = ("Draft", "Validated")
+
 
 class SEPAXMLGenerationService:
     """Service for generating SEPA XML files for direct debit processing"""
@@ -212,7 +216,13 @@ class SEPAXMLGenerationService:
                 # Update batch document
                 batch_doc.db_set("sepa_file", file_url)
                 batch_doc.db_set("sepa_file_generated", 1)
-                batch_doc.db_set("status", "Generated")
+                # #796 (maintainer ruling 2026-12-04): advance ONLY from a pre-generation
+                # status. 'Partially Collected' / 'Partially Failed' and every later status
+                # stay; sepa_file_generated above already records that the XML exists.
+                # Read the DB, not batch_doc: the other writers use db.set_value.
+                current_status = frappe.db.get_value("Direct Debit Batch", batch_doc.name, "status")
+                if current_status in PRE_GENERATION_STATUSES:
+                    batch_doc.db_set("status", "Generated")
 
                 # Optionally update the upload log with file info
                 # Find log by file_hash and set file_name
