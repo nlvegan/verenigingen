@@ -7,6 +7,14 @@ class ExpenseCategory(Document):
         """Validate expense category"""
         self.validate_expense_account()
 
+    def after_insert(self):
+        """Every category gets a same-named Expense Claim Type (#2529)."""
+        from verenigingen.services.volunteer.volunteer_expense_setup import (
+            ensure_expense_claim_type_for_category,
+        )
+
+        ensure_expense_claim_type_for_category(self.name)
+
     def validate_expense_account(self):
         """Ensure the linked account is an expense account"""
         if self.expense_account:

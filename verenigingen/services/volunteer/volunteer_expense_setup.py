@@ -223,6 +223,37 @@ def get_fallback_cost_center(company):
     return None
 
 
+def ensure_expense_claim_type_for_category(category):
+    """Make sure an Expense Claim Type named exactly `category` exists (#2529).
+
+    The portal files the Expense Category NAME as the claim line's expense_type
+    (a Link to Expense Claim Type), so every category needs a same-named type.
+    A new type gets the category's expense account for that account's company.
+    An existing same-named type is reused untouched: it may have been
+    hand-configured, and the claim line carries its own default_account anyway.
+
+    The insert ignores permissions on purpose: the caller can be a portal
+    volunteer, who has no write access to Expense Claim Type, and this is a
+    system-owned side effect of a category the administrator already created.
+    """
+    if frappe.db.exists("Expense Claim Type", category):
+        return category
+
+    expense_type = frappe.new_doc("Expense Claim Type")
+    expense_type.expense_type = category
+    expense_account = frappe.db.get_value("Expense Category", category, "expense_account")
+    company = frappe.db.get_value("Account", expense_account, "company") if expense_account else None
+    if expense_account and company:
+        expense_type.append("accounts", {"company": company, "default_account": expense_account})
+    try:
+        expense_type.insert(ignore_permissions=True)
+    except frappe.DuplicateEntryError:
+        # A concurrent first submit created it between our check and insert; the
+        # type now exists, which is all the caller needs.
+        pass
+    return category
+
+
 def get_or_create_expense_type(category):
     """
     Get expense account from Expense Category.
@@ -230,8 +261,8 @@ def get_or_create_expense_type(category):
     This function returns the category name for use as expense_type in Expense Claim.
     The actual expense account is retrieved separately from the Expense Category DocType.
 
-    Note: Despite the name, this function no longer creates Expense Claim Types.
-    It validates that the Expense Category exists and is properly configured.
+    It validates that the Expense Category exists and is properly configured,
+    and creates the same-named Expense Claim Type if it is missing (#2529).
     """
     try:
         # Check if our custom Expense Category exists
@@ -251,9 +282,9 @@ def get_or_create_expense_type(category):
                 ).format(category)
             )
 
-        # Return the category name to be used as expense_type
-        # The expense account will be set separately from the Expense Category
-        return category
+        # The portal files the category name as the line's expense_type, so
+        # the same-named Expense Claim Type must exist (#2529).
+        return ensure_expense_claim_type_for_category(category)
 
     except frappe.ValidationError:
         # The validations above raise specific, user-facing ValidationErrors
