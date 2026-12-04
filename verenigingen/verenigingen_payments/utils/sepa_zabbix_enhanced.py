@@ -681,10 +681,16 @@ class SEPAZabbixIntegration:
         try:
             # Memory usage
             memory_snapshot = self.memory_monitor.take_snapshot()
-            memory_usage = memory_snapshot.process_memory_mb
 
-            # Query count (simplified - would need actual tracking)
-            query_count = memory_snapshot.query_cache_size
+            # A failed reading (valid=False, #3513) is not 0 MB / 0 queries: leave both
+            # items out so Zabbix sees "no data" instead of a healthy-looking zero.
+            memory_metrics = {}
+            if memory_snapshot.valid:
+                memory_metrics = {
+                    "sepa.performance.memory_usage": float(memory_snapshot.process_memory_mb),
+                    # Query count (simplified - would need actual tracking)
+                    "sepa.performance.query_count": memory_snapshot.query_cache_size,
+                }
 
             # API response time (get from performance dashboard)
             try:
@@ -706,8 +712,7 @@ class SEPAZabbixIntegration:
                 api_response_time = 500.0
 
             return {
-                "sepa.performance.memory_usage": float(memory_usage),
-                "sepa.performance.query_count": query_count,
+                **memory_metrics,
                 "sepa.performance.api_response_time": float(api_response_time),
             }
 
