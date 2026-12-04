@@ -72,6 +72,7 @@ def send_volunteer_email(
     extra_context: Optional[dict] = None,
     reference_doctype: Optional[str] = None,
     reference_name: Optional[str] = None,
+    cooldown_scope: Optional[str] = None,
 ) -> OperationResult:
     """
     Send email to a volunteer via their linked member's email address.
@@ -90,6 +91,8 @@ def send_volunteer_email(
         extra_context: Additional context variables for the template
         reference_doctype: DocType to link the email to
         reference_name: Document name to link the email to
+        cooldown_scope: Narrows the per-recipient cooldown to one incident (e.g. the chapter), so a
+                       second, different incident for the same volunteer is not suppressed
 
     Returns:
         OperationResult: The EmailService result on send or skip (a disabled key,
@@ -147,6 +150,7 @@ def send_volunteer_email(
             reference_doctype=reference_doctype,
             reference_name=reference_name,
             notification_key=notification_key,
+            cooldown_scope=cooldown_scope,
         )
 
         return result

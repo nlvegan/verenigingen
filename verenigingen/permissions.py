@@ -910,15 +910,30 @@ has_sepa_mandate_permission, get_sepa_mandate_permission_query = _make_member_li
 has_membership_permission = _make_member_linked_permission("Membership", include_pending=True)[0]
 
 
+# Whitelisted methods that build a document from the CLIENT's posted dict and permission-check it:
+# run_doc_method (#2562) and the two printview twins that call
+# ``frappe.get_doc(parse_json(doc), check_permission=True)`` (#2852).
+_CLIENT_DICT_METHODS = (
+    "run_doc_method",
+    "frappe.www.printview.get_html_and_style",
+    "frappe.www.printview.get_rendered_raw_commands",
+)
+
+
 def _is_run_doc_method_dispatch():
-    """True while the request being served is ``run_doc_method`` (v1 ``cmd``, short or dotted, or the v2 path).
+    """True while the request being served builds a document from the CLIENT's dict: ``run_doc_method`` or
+    the printview ``get_html_and_style`` / ``get_rendered_raw_commands`` (v1 ``cmd``, short or dotted, or
+    the v2 path).
 
     Those are the only routes that build a document from the CLIENT's dict and permission-check it.
     Elsewhere an unsaved document owned by the caller is server-made (``frappe.new_doc``, e.g. the
     check File.validate runs for an attachment on a form that is not saved yet), so it is legitimate."""
     cmd = str(frappe.form_dict.get("cmd") or "")  # str(): a client can post a non-string cmd
-    path = getattr(getattr(frappe.local, "request", None), "path", None) or ""
-    return cmd.rsplit(".", 1)[-1] == "run_doc_method" or path.rstrip("/").endswith("/run_doc_method")
+    path = (getattr(getattr(frappe.local, "request", None), "path", None) or "").rstrip("/")
+    return any(
+        cmd == method or cmd.rsplit(".", 1)[-1] == method or path.endswith("/" + method)
+        for method in _CLIENT_DICT_METHODS
+    )
 
 
 def _holds_unrestricted_permission(doctype, user, ptype):
