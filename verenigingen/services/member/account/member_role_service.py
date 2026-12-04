@@ -76,7 +76,8 @@ class MemberRoleService(StatelessService):
             if not frappe.has_permission("User", "write"):
                 frappe.throw(_("Insufficient permissions to modify user roles"))
 
-            # #3217: the replacing path below must never run on a staff account. Administrator is a Frappe standard user: role profiles are discarded
+            # #3217: the replacing path below must never run on a staff account.
+            # Administrator is a Frappe standard user: role profiles are discarded
             # for it, so there is nothing to add and the refusal stays.
             if user_name == "Administrator":
                 # Error Log row (self.logger writes only a site log file): without it a
@@ -96,7 +97,7 @@ class MemberRoleService(StatelessService):
             # #1294 (ruling 2026-12-04): the same holds for ANY existing user the member was
             # linked to; only a brand-new account is given the member profile alone.
             if linked_existing or self._is_staff_account(user_name):
-                return self._add_member_profile_to_staff(user_name)
+                return self._add_member_profile_additively(user_name)
 
             # Use provided role profile or default to Verenigingen Member
             if not role_profile_name:
@@ -146,7 +147,7 @@ class MemberRoleService(StatelessService):
             )
             return None
 
-    def _add_member_profile_to_staff(self, user_name: str) -> str:
+    def _add_member_profile_additively(self, user_name: str) -> str:
         """Give an existing account member access WITHOUT replacing anything (#3218, per #1969).
 
         Used for staff accounts (#3218) and for every existing user a member is linked to (#1294).
@@ -176,7 +177,7 @@ class MemberRoleService(StatelessService):
         else:
             self._grant_member_role_directly(user_name)
             self._record_member_profile_as_sync_granted(user_name)
-        self.logger.info(f"Added member access '{role_profile_name}' to staff user {user_name}")
+        self.logger.info(f"Added member access '{role_profile_name}' to existing user {user_name}")
         return user.name
 
     @staticmethod
@@ -297,11 +298,10 @@ class MemberRoleService(StatelessService):
             # Save with proper permissions (no bypass)
             user.save()
             # #1195: the appends above are silently defeated by User.validate()'s
-            # role-profile re-derivation if `user_name` already carries a Role
-            # Profile that doesn't include one of `member_roles` -- reachable on
-            # an EXISTING user via create_organization_user_for_member's
-            # "linked_existing" path. Verify and fall back to a direct Has Role
-            # insert for each.
+            # role-profile re-derivation if `user_name` carries a Role Profile that
+            # doesn't include one of `member_roles`. Existing users no longer reach
+            # this method (#1294), so this is a safety net for a new account; verify
+            # and fall back to a direct Has Role insert for each.
             for role in member_roles:
                 if frappe.db.exists("Role", role):
                     ensure_role_survives_profile_resync(user_name, role)

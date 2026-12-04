@@ -95,6 +95,10 @@ class TestExistingUserMemberLinkAdditive1294(VereningingenTestCase):
 
     def test_missing_member_profile_fallback_is_additive_too(self):
         user = self._existing_user_1294(f"addtv1294.fb.{self.tag_1294}@test.invalid", profiles=[STAFF_PROFILE])
+        from verenigingen.services.member.account.user_role_profile_calculator import _restore_direct_roles
+
+        _restore_direct_roles(user.name, ["Stock User"])  # direct: no profile supplies it
+        self.assertIn("Stock User", self._roles_1294(user.name))  # control
         before = self._roles_1294(user.name)
         MemberRoleService().add_member_roles_to_user(
             user.name, role_profile_name="NoSuchProfile-1294", linked_existing=True
@@ -140,3 +144,32 @@ class TestExistingUserMemberLinkAdditive1294(VereningingenTestCase):
             result = MemberRoleService().add_member_roles_to_user("Administrator", linked_existing=True)
         self.expectErrorLog("Member roles NOT applied")
         self.assertIsNone(result)
+
+    def _assert_disabled_link_1294(self, via):
+        email = self.member_1294.email if via == "own_email" else f"addtv1294.dis.{self.tag_1294}@test.invalid"
+        user = self._existing_user_1294(email, profiles=[STAFF_PROFILE])
+        frappe.db.set_value("User", user.name, "enabled", 0)
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)  # control
+        frappe.local.message_log = []
+
+        self._link_1294(via, user)
+
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
+        self.assertIn(MEMBER_PROFILE, self._profiles_1294(user.name))
+        self.assertIn(STAFF_PROFILE, self._profiles_1294(user.name))
+        self.assertTrue(
+            any("is disabled" in str(m) and user.name in str(m) for m in frappe.local.message_log),
+            frappe.local.message_log,
+        )
+
+    def test_disabled_existing_user_stays_disabled_and_staff_is_told_own_email(self):
+        self._assert_disabled_link_1294("own_email")
+
+    def test_disabled_existing_user_stays_disabled_and_staff_is_told_org(self):
+        self._assert_disabled_link_1294("org")
+
+    def test_enabled_existing_user_gets_no_disabled_warning(self):
+        user = self._existing_user_1294(self.member_1294.email, profiles=[STAFF_PROFILE])
+        frappe.local.message_log = []
+        self._link_1294("own_email", user)
+        self.assertFalse(any("is disabled" in str(m) for m in frappe.local.message_log))
