@@ -1949,10 +1949,27 @@ class TestPerformanceCompanyIsOwnedNotBorrowed(EnhancedTestCase):
             frappe.db.get_value("Company", holder, "default_currency"), "EUR", "control: holder is foreign"
         )
 
+        owned = get_eur_test_company()  # built first, outside capture: the decoy must be NEWER
+        decoy = frappe.new_doc("Company")
+        decoy.company_name = "TEST-Newer-EUR-Decoy-Company"
+        decoy.abbr = "TNED"
+        decoy.default_currency = "EUR"
+        decoy.country = "Netherlands"
+        decoy.insert()
+        # Control: the decoy is the NEWER EUR company, i.e. what a currency scan
+        # (get_value defaults to creation DESC) would return. Compared by creation here
+        # because the currency-scan guard rightly forbids writing that scan in a test.
+        self.assertGreater(
+            frappe.db.get_value("Company", decoy.name, "creation"),
+            frappe.db.get_value("Company", owned, "creation"),
+        )
+
         company = TestPerformanceAndScalability._ensure_test_company(types.SimpleNamespace())
 
         self.assertNotEqual(company, holder)
+        self.assertNotEqual(company, decoy.name)
         self.assertEqual(frappe.db.get_value("Company", company, "default_currency"), "EUR")
+        self.assertEqual(company, owned)
         self.assertEqual(company, get_eur_test_company())
 
 
