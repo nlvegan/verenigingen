@@ -21,20 +21,28 @@ from verenigingen.utils import user_desk_settings
 REMOVED_PROPERTY = "removed_in_v16_desk_property"
 
 
+def _columns_the_user_table_has():
+    # Independent of the fix under test, so the module also runs against unfixed code.
+    meta = frappe.get_meta("User")
+    return [p for p in user_desk_settings.DESK_PROPERTIES if meta.has_field(p)]
+
+
 class TestDeskSettingsSkipRemovedUserFields(VereningingenTestCase):
     def _make_user_without_desk_settings(self):
         email = f"desk3820.{frappe.generate_hash(length=8)}@test.invalid"
         user = self.create_test_user(email, roles=["Verenigingen Member"])
         self.track_doc("User", user.name)
-        for prop in user_desk_settings.DESK_PROPERTIES:
+        for prop in _columns_the_user_table_has():
             frappe.db.set_value("User", user.name, prop, 0, update_modified=False)
         return user.name
 
     def test_save_survives_a_desk_property_the_user_table_no_longer_has(self):
         self.assertFalse(frappe.get_meta("User").has_field(REMOVED_PROPERTY), "fixture: absent field")
         user = self._make_user_without_desk_settings()
-        props = user_desk_settings.DESK_PROPERTIES + (REMOVED_PROPERTY,)
+        props = tuple(_columns_the_user_table_has()) + (REMOVED_PROPERTY,)
         with patch.object(user_desk_settings, "DESK_PROPERTIES", props):
+            # Filtered out by the meta check, not swallowed after a failed write.
+            self.assertNotIn(REMOVED_PROPERTY, user_desk_settings.existing_desk_properties())
             doc = frappe.get_doc("User", user)
             doc.set("role_profiles", [{"role_profile": PROFILE_VOLUNTEER}])
             doc.save()  # 1054 Unknown column before the fix
@@ -52,10 +60,14 @@ class TestDeskSettingsSkipRemovedUserFields(VereningingenTestCase):
         doc.set("role_profiles", [{"role_profile": PROFILE_VOLUNTEER}])
         doc.flags.ignore_validate = True
         doc.save()
-        for prop in user_desk_settings.DESK_PROPERTIES:
+        for prop in _columns_the_user_table_has():
             frappe.db.set_value("User", user, prop, 0, update_modified=False)
-        props = user_desk_settings.DESK_PROPERTIES + (REMOVED_PROPERTY,)
-        with patch.object(user_desk_settings, "DESK_PROPERTIES", props):
+        props = tuple(_columns_the_user_table_has()) + (REMOVED_PROPERTY,)
+        # create=True: the unfixed patch module binds DESK_PROPERTIES at import and reads it
+        # from there; the fixed one reads the helper in user_desk_settings and has no such name.
+        with patch.object(user_desk_settings, "DESK_PROPERTIES", props), patch.object(
+            patch_module, "DESK_PROPERTIES", props, create=True
+        ):
             patch_module.execute()  # 1054 on get_all(fields=...) before the fix
         for prop in props[:-1]:
             self.assertEqual(frappe.db.get_value("User", user, prop), 1, prop)
