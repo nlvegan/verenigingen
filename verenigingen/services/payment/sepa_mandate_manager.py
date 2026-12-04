@@ -1040,6 +1040,10 @@ class SEPAMandateManager(StatelessService):
             for member_data in members_with_direct_debit:
                 try:
                     self._check_member_mandate_discrepancies(member_data, results)
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                    # result would let the caller carry on against that (#2969, rule from #2700).
+                    raise
                 except Exception as e:
                     results["errors"].append(
                         {"member": member_data.name, "error": str(e), "action": "member_processing_failed"}
@@ -1064,6 +1068,10 @@ class SEPAMandateManager(StatelessService):
 
             return results
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+            # result would let the caller carry on against that (#2969, rule from #2700).
+            raise
         except Exception as e:
             self.logger.error(f"Error in scheduled SEPA mandate discrepancy check: {e}")
             return {"error": str(e)}
@@ -1122,6 +1130,10 @@ class SEPAMandateManager(StatelessService):
                         results["auto_fixed"].append(
                             {**discrepancy, "action": "deactivated_old_mandate", "reason": "IBAN changed"}
                         )
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                        # result would let the caller carry on against that (#2969, rule from #2700).
+                        raise
                     except Exception as e:
                         results["errors"].append(
                             {**discrepancy, "error": str(e), "action": "failed_to_deactivate"}
@@ -1151,6 +1163,10 @@ class SEPAMandateManager(StatelessService):
                                     "reason": "minor_name_difference",
                                 }
                             )
+                        except NON_RESUMABLE_DB_ERRORS:
+                            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                            # result would let the caller carry on against that (#2969, rule from #2700).
+                            raise
                         except Exception as e:
                             results["errors"].append(
                                 {**discrepancy, "error": str(e), "action": "failed_to_update_name"}
@@ -1291,6 +1307,10 @@ The following settings are required for SEPA processing but are not configured:
 Please configure these in Verenigingen Payments Settings before processing SEPA mandates.
 """
             return ""
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+            # result would let the caller carry on against that (#2969, rule from #2700).
+            raise
         except Exception as e:
             return f"\nWARNING: Could not check company SEPA settings: {str(e)}\n"
 

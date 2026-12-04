@@ -1229,22 +1229,26 @@ def _staff_alert_recipients(excluded_user):
     )
 
 
-def _refuse_staff_deactivation(member_name, user_email, failures, cause=None):
+def _refuse_staff_deactivation(
+    member_name, user_email, failures, cause=None, step="Termination", verb="deactivated"
+):
     """#3219: record a refused (or unclassifiable) user deactivation where a human sees it.
+
+    #3436: a suspension records its refusal the same way, with `step`/`verb` worded for it.
 
     An Error Log row plus one ToDo per staff recipient; `failures` carries the operator line
     into the termination's own audit trail. The ToDo is best effort: the refusal itself is
     already in force, so a failure to raise it is logged, never allowed to undo the refusal.
     """
     if cause is None:
-        title = "Termination: staff user account NOT deactivated"
+        title = f"{step}: staff user account NOT {verb}"
         detail = (
             f"User {user_email} (linked to member {member_name}) is a staff account "
             "(Administrator or System Manager). Its roles, role profiles and enabled flag were "
             "left untouched; decide by hand whether the account should be changed."
         )
     else:
-        title = "Termination: user account NOT deactivated, staff check failed"
+        title = f"{step}: user account NOT {verb}, staff check failed"
         detail = (
             f"Could not tell whether {user_email} (linked to member {member_name}) is a staff "
             f"account: {cause}. Failing closed: roles, role profiles and enabled flag were left "
@@ -1254,7 +1258,7 @@ def _refuse_staff_deactivation(member_name, user_email, failures, cause=None):
         failures,
         title,
         detail,
-        f"User account {user_email} was NOT deactivated: staff account, left untouched (see ToDo)",
+        f"User account {user_email} was NOT {verb}: staff account, left untouched (see ToDo)",
     )
     try:
         for recipient in _staff_alert_recipients(user_email) or ["Administrator"]:
@@ -1276,7 +1280,7 @@ def _refuse_staff_deactivation(member_name, user_email, failures, cause=None):
         raise
     except Exception as e:
         frappe.log_error(
-            title="Termination: staff-account ToDo not created",
+            title=f"{step}: staff-account ToDo not created",
             message=f"Member {member_name}, user {user_email}: {e}\n{frappe.get_traceback()}",
         )
 
@@ -1491,7 +1495,19 @@ def suspend_member_safe(
             elif member_email and frappe.db.exists("User", member_email):
                 user_email = member_email
 
-            if user_email:
+            # #3436: a staff user is never disabled by a suspension (same guard as #3219);
+            # the member and team suspension still proceed.
+            is_staff, check_error = user_protection(user_email) if user_email else (False, None)
+            if is_staff:
+                _refuse_staff_deactivation(
+                    member_name,
+                    user_email,
+                    results["errors"],
+                    cause=check_error,
+                    step="Suspension",
+                    verb="disabled",
+                )
+            elif user_email:
                 user_doc = frappe.get_doc("User", user_email)
                 user_doc.enabled = 0
 

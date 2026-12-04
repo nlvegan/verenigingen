@@ -205,7 +205,11 @@ from verenigingen.tests.utils.force_delete import (
 )
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
@@ -2553,6 +2557,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #1758: CI's site config provides an outgoing mail account; local sites may not.
         ensure_outgoing_mail_account(cls)
+        deliver_to_reserved_test_domains(cls)  # #3823: frappe drops .invalid recipients since f387e07ca4
 
         # #528: give every class the SAME baseline and take it away again afterwards.
         # own_settings_company pins the harness company (and its income account) now and
@@ -2598,6 +2603,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         guard_form_dict(self)
         # #1983: frappe.local.response too (a bare `_dict()` has no `docs`).
         guard_local_response(self)
+
+        # #3478: the MijnRood orchestrator singleton's pending staff alerts, left by a test that drove a
+        # sync step without going through apply_event. See mijnrood_alert_guard.
+        discard_pending_mijnrood_alerts()
+        self.addCleanup(discard_pending_mijnrood_alerts)
 
         # BATCH-QUEUE ISOLATION: reset the FinancialHistoryBatchProcessor's
         # PROCESS-GLOBAL, class-level payment/expense queues. They are drained
