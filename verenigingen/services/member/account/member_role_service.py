@@ -75,7 +75,9 @@ class MemberRoleService(StatelessService):
             # Check if user has permission to modify roles
             # follow_on_ignore_permissions() is True only inside an approval's authorised_follow_on_steps
             # (the approver was already checked, #3822); everywhere else the check stands.
-            if not (follow_on_ignore_permissions() or frappe.has_permission("User", "write")):
+            # Per target doc (#3828): a doc-less check passes for every logged-in user, because
+            # User.share_with_self() shares each user's own doc to them.
+            if not (follow_on_ignore_permissions() or frappe.has_permission("User", "write", doc=user_name)):
                 frappe.throw(_("Insufficient permissions to modify user roles"))
 
             # #3217: the replacing path below must never run on a staff account.

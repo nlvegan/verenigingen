@@ -161,3 +161,37 @@ class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
 
         self.assertIsNone(result)
         self.assertEqual(self._roles_3822(user.name), before)
+
+    # --- #3828: the gate checks the TARGET user doc, not "any User doc is shared to me" ---
+
+    def _plain_member_3828(self):
+        """A session holding only "Verenigingen Member": the self-share gives it doc-less User write."""
+        plain = self.create_test_user(f"plain-3828-{frappe.generate_hash(length=6)}@example.com", roles=["Verenigingen Member"])
+        self.assertEqual(self._roles_3822(plain.name) - {"Guest", "All"}, {"Verenigingen Member"})  # control
+        # The hole: doc-less passes (self-share), per-doc does not for another user.
+        self.assertTrue(frappe.has_permission("User", "write", user=plain.name))
+        return plain
+
+    def test_plain_member_cannot_grant_the_member_role_to_another_users_account(self):
+        plain = self._plain_member_3828()
+        victim = self._existing_user_3822(roles=["System Manager", "Accounts User"])
+        before = self._roles_3822(victim.name)
+        self.assertNotIn("Verenigingen Member", before)  # control: there is something to grant
+        self.assertFalse(frappe.has_permission("User", "write", doc=victim.name, user=plain.name))  # control
+
+        with self.as_user(plain.name):
+            result = MemberRoleService().add_member_roles_to_user(victim.name, linked_existing=True)
+
+        self.assertIsNone(result)
+        self.assertEqual(self._roles_3822(victim.name), before)
+
+    def test_plain_member_targeting_their_own_account_passes_the_gate(self):
+        # Self-link is not reachable today (every caller is critical_api and refuses a plain member),
+        # so this pins the doc-level result: the user's own doc IS writable to them (self-share).
+        plain = self._plain_member_3828()
+        self.assertTrue(frappe.has_permission("User", "write", doc=plain.name, user=plain.name))  # control
+
+        with self.as_user(plain.name):
+            result = MemberRoleService().add_member_roles_to_user(plain.name, linked_existing=True)
+
+        self.assertEqual(result, plain.name)
