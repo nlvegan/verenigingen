@@ -13,6 +13,7 @@ through the User doc, as an admin would assign roles and profiles.
 
 import frappe
 
+from verenigingen.services.member.account.member_role_service import MemberRoleService
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
 
 STAFF_PROFILE_3822 = "Verenigingen Staff"  # no System Manager, so the staff (#3218) path does not apply
@@ -122,3 +123,41 @@ class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
 
         self.assertEqual(result.get("user_account_status"), "queued")
         self.assertFalse(frappe.db.get_value("Member", member, "user"))
+
+    def test_board_approver_gets_the_role_fallback_for_an_existing_system_manager(self):
+        # The role path (an unprofiled direct role makes attaching the profile unsafe) as the board approver.
+        board = self.create_test_board_member(self.chapter.name, permissions_level="Admin")
+        user = self._existing_user_3822(roles=["System Manager", "Accounts User"])
+        before_roles = self._roles_3822(user.name)
+        self.assertNotIn("Verenigingen Member", before_roles)  # control
+
+        self._approve_3822(user=board.user)
+
+        self.assertTrue(before_roles <= self._roles_3822(user.name), "an existing role was stripped")
+        self.assertIn("Verenigingen Member", self._roles_3822(user.name))
+
+    def _direct_call_without_user_write_3822(self, user):
+        """add_member_roles_to_user as a caller with no User write, OUTSIDE the approval's follow-on scope."""
+        # Guest: the unprivileged caller the doctype-level check refuses (a board member passes that
+        # check, and is only stopped by the document-level save).
+        self.assertFalse(frappe.has_permission("User", "write", user="Guest"))  # control
+        with self.as_user("Guest"):
+            return MemberRoleService().add_member_roles_to_user(user.name, linked_existing=True)
+
+    def test_caller_without_user_write_outside_approval_adds_no_profile(self):
+        user = self._existing_user_3822(profiles=[STAFF_PROFILE_3822])
+        before = (self._profiles_3822(user.name), self._roles_3822(user.name))
+
+        result = self._direct_call_without_user_write_3822(user)
+
+        self.assertIsNone(result)  # the refusal is the PermissionError the method catches and answers None for
+        self.assertEqual((self._profiles_3822(user.name), self._roles_3822(user.name)), before)
+
+    def test_caller_without_user_write_outside_approval_grants_no_role_on_the_role_path(self):
+        user = self._existing_user_3822(roles=["System Manager", "Accounts User"])
+        before = self._roles_3822(user.name)
+
+        result = self._direct_call_without_user_write_3822(user)
+
+        self.assertIsNone(result)
+        self.assertEqual(self._roles_3822(user.name), before)
