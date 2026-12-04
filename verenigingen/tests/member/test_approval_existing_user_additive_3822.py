@@ -185,13 +185,49 @@ class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
         self.assertIsNone(result)
         self.assertEqual(self._roles_3822(victim.name), before)
 
-    def test_plain_member_targeting_their_own_account_passes_the_gate(self):
-        # Self-link is not reachable today (every caller is critical_api and refuses a plain member),
-        # so this pins the doc-level result: the user's own doc IS writable to them (self-share).
+    def test_plain_member_targeting_their_own_account_is_refused(self):
+        # #3828 ruling: the gate admits the critical tier, System Manager and the approval bypass only.
+        # A plain member is none of them, and their own doc being writable to them (self-share) does not
+        # count, so self-linking outside the approval is refused too.
         plain = self._plain_member_3828()
+        before = self._roles_3822(plain.name)
         self.assertTrue(frappe.has_permission("User", "write", doc=plain.name, user=plain.name))  # control
 
         with self.as_user(plain.name):
             result = MemberRoleService().add_member_roles_to_user(plain.name, linked_existing=True)
 
-        self.assertEqual(result, plain.name)
+        self.assertIsNone(result)
+        self.assertEqual(self._roles_3822(plain.name), before)
+
+    def test_system_manager_may_add_the_member_role_to_another_user(self):
+        manager = self.create_test_user(f"sm-3828-{frappe.generate_hash(length=6)}@example.com", roles=["System Manager"])
+        victim = self._existing_user_3822(roles=["Accounts User"])
+
+        with self.as_user(manager.name):
+            result = MemberRoleService().add_member_roles_to_user(victim.name, linked_existing=True)
+
+        self.assertEqual(result, victim.name)
+        self.assertIn("Verenigingen Member", self._roles_3822(victim.name))
+
+    def test_critical_tier_caller_links_an_existing_user_through_create_user_for_member(self):
+        # Real flow as the least-privileged critical-tier caller: a National Board Member PROFILE
+        # holder (critical tier, no System Manager role) has no doc-level write on another user's User doc.
+        from verenigingen.services.member.account.member_user_account_service import MemberUserAccountService
+
+        admin = self.create_test_user(f"va-3828-{frappe.generate_hash(length=6)}@example.com")
+        admin.append("role_profiles", {"role_profile": "Verenigingen National Board Member"})
+        admin.save(ignore_permissions=True)
+        self.assertNotIn("System Manager", frappe.get_roles(admin.name))  # control
+        tag = frappe.generate_hash(length=6)
+        member = self.create_test_member(
+            first_name="Crit", last_name=f"Tier{tag}", email=f"crit3828.{tag}@test.invalid", status="Active"
+        )
+        victim = self.create_test_user(member.email, roles=["Accounts User"])
+        self.assertFalse(frappe.has_permission("User", "write", doc=victim.name, user=admin.name))  # control
+        self.assertNotIn("Verenigingen Member", self._roles_3822(victim.name))  # control
+
+        with self.as_user(admin.name):
+            name, action = MemberUserAccountService().create_user_for_member(member, silent=True)
+
+        self.assertEqual((name, action), (victim.name, "linked_existing"))
+        self.assertIn("Verenigingen Member", self._roles_3822(victim.name))

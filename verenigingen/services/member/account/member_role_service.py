@@ -48,6 +48,15 @@ class MemberRoleService(StatelessService):
         """Initialize the member role service."""
         super().__init__(service_name="MemberRoleService")
 
+    @staticmethod
+    def _caller_may_modify_user_roles() -> bool:
+        from verenigingen.utils.security.authorization_engine import get_authorization_engine
+        from verenigingen.utils.security.types import SecurityLevel
+
+        if Roles.SYSTEM_MANAGER in frappe.get_roles():
+            return True
+        return get_authorization_engine().authorize(frappe.session.user, SecurityLevel.CRITICAL).granted
+
     def add_member_roles_to_user(
         self, user_name: str, role_profile_name: Optional[str] = None, linked_existing: bool = False
     ) -> Optional[str]:
@@ -75,9 +84,13 @@ class MemberRoleService(StatelessService):
             # Check if user has permission to modify roles
             # follow_on_ignore_permissions() is True only inside an approval's authorised_follow_on_steps
             # (the approver was already checked, #3822); everywhere else the check stands.
-            # Per target doc (#3828): a doc-less check passes for every logged-in user, because
-            # User.share_with_self() shares each user's own doc to them.
-            if not (follow_on_ignore_permissions() or frappe.has_permission("User", "write", doc=user_name)):
+            # #3828: allow exactly the callers the entry points already require: the critical tier
+            # (the engine behind @critical_api, reused here) or System Manager. Not a doc-less
+            # has_permission("User", "write"): User.share_with_self() makes that True for every
+            # logged-in user, who could then grant the member role on another account. Nor a
+            # per-doc one: only System Manager has it on other users' docs, so a critical-tier
+            # caller (Verenigingen Administrator) would be refused silently.
+            if not (follow_on_ignore_permissions() or self._caller_may_modify_user_roles()):
                 frappe.throw(_("Insufficient permissions to modify user roles"))
 
             # #3217: the replacing path below must never run on a staff account.
