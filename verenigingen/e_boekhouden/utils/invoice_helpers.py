@@ -2,8 +2,6 @@
 import frappe
 from frappe.utils import add_days, flt, getdate, now
 
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
-
 # Re-exports from canonical locations for backward compatibility
 # New code should import directly from the consolidated modules
 from .consolidated.date_utils import ensure_fiscal_year_exists  # noqa: F401
@@ -1045,46 +1043,6 @@ def fetch_relation_details(relation_id):
     # This would require API call to get relation details
     # For now, return None to use provisional creation
     return None
-
-
-def create_customer_from_relation(relation_details, debug_info):
-    """
-    Create customer with proper details from relation data.
-
-    Uses centralized BankTransactionParser for party creation to ensure
-    consistent matching and creation logic across the codebase.
-    """
-    from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
-
-    parser = BankTransactionParser()
-
-    # Use actual name if available
-    customer_name = relation_details.get("name", f"E-Boekhouden {relation_details['id']}")
-
-    party_name, created = parser.find_or_create_party(
-        party_name=customer_name,
-        party_type="Customer",
-        iban=None,
-    )
-
-    if created:
-        # Set additional fields from relation data
-        try:
-            updates = {"eboekhouden_relation_code": str(relation_details["id"])}
-            if relation_details.get("email"):
-                updates["email_id"] = relation_details["email"]
-            frappe.db.set_value("Customer", party_name, updates)
-        except NON_RESUMABLE_DB_ERRORS:
-            # A 1213 rolled the batch back; the party created just above is gone too (#3029).
-            raise
-        except Exception:
-            pass  # Fields might not exist
-
-        debug_info.append(f"Created customer from relation data: {party_name}")
-    else:
-        debug_info.append(f"Found existing customer: {party_name}")
-
-    return party_name
 
 
 def create_single_line_fallback(invoice, mutation_detail, cost_center, debug_info):
