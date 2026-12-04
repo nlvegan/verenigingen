@@ -92,8 +92,11 @@ class TestMemberStatusTransitionsEnhanced(EnhancedTestCase):
 
             # Verify membership status (may not automatically update)
             updated_membership = frappe.get_doc("Membership", membership.name)
-            # The membership might remain in its original status or change
-            self.assertIn(updated_membership.status, ["Active", "Draft", "Suspended", "Pending"])
+            # Suspending a member does not touch its memberships. Membership.set_status derives
+            # status from docstatus, and this membership is inserted but never submitted, so it
+            # is Draft (not the "Active" it was constructed with).
+            self.assertEqual(updated_membership.docstatus, 0)
+            self.assertEqual(updated_membership.status, "Draft")
 
     def test_suspended_to_active_transition(self):
         """Test Suspended → Active transition"""
@@ -223,19 +226,16 @@ class TestMemberStatusTransitionsEnhanced(EnhancedTestCase):
         member1.notes = "Suspension reason: First reason"
         member1.save()
 
-        # Second user tries to change to Active (should handle conflict)
-        try:
-            member2.status = "Active"
-            member2.notes = "Reactivation after suspension"
+        # Second user holds a stale copy: Frappe's optimistic lock must refuse the save. The
+        # old try/except-pass swallowed this, so its assertIn never ran at all.
+        member2.status = "Active"
+        member2.notes = "Reactivation after suspension"
+        with self.assertRaises(frappe.TimestampMismatchError):
             member2.save()
 
-            # Should handle gracefully or detect conflict
-            final_member = frappe.get_doc("Member", member.name)
-            self.assertIn(final_member.status, ["Suspended", "Active"])
-
-        except Exception:
-            # Conflict detection is acceptable
-            pass
+        # The first user's change survives
+        final_member = frappe.get_doc("Member", member.name)
+        self.assertEqual(final_member.status, "Suspended")
 
     # ===== STATUS VALIDATION EDGE CASES =====
 
@@ -313,8 +313,10 @@ class TestMemberStatusTransitionsEnhanced(EnhancedTestCase):
         # Check membership status updates
         for membership in memberships:
             updated_membership = frappe.get_doc("Membership", membership.name)
-            # Membership might remain in various states when member is suspended
-            self.assertIn(updated_membership.status, ["Active", "Draft", "Suspended", "Pending"])
+            # Unsubmitted memberships derive "Draft" (Membership.set_status); suspending the
+            # member does not cascade to them.
+            self.assertEqual(updated_membership.docstatus, 0)
+            self.assertEqual(updated_membership.status, "Draft")
 
         # Note: Direct termination not allowed - would require Membership Termination Request
         # So we skip the termination test and just verify suspensions work
@@ -340,9 +342,11 @@ class TestMemberStatusTransitionsEnhanced(EnhancedTestCase):
         member.notes = "Suspension reason: Test suspension"
         member.save()
 
-        # Check volunteer status (should be updated or remain unchanged based on policy)
+        # A direct member status edit does not cascade to the volunteer; cascading happens only
+        # through a Membership Termination Request (termination_integration).
         updated_volunteer = frappe.get_doc("Volunteer", volunteer.name)
-        self.assertIn(updated_volunteer.status, ["Active", "Suspended", "Inactive"])
+        self.assertEqual(updated_volunteer.status, volunteer.status)
+        self.assertEqual(updated_volunteer.status, "Active")
 
         # Note: Direct termination not allowed - would require Membership Termination Request
         # So we just verify volunteer status after suspension
@@ -410,8 +414,9 @@ class TestMemberStatusTransitionsEnhanced(EnhancedTestCase):
             member.status = "Active"
             member.save()
 
-            # Some systems may allow this, others may prevent it
-            self.assertIn(member.status, ["Active", "Suspended"])
+            # An overdue membership does not block activation; the member stays Active
+            member.reload()
+            self.assertEqual(member.status, "Active")
 
         except frappe.ValidationError:
             # Prevention is also valid business rule

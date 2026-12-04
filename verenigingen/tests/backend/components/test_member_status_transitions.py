@@ -287,7 +287,10 @@ class TestMemberStatusTransitions(VereningingenTestCase):
 
         # Check volunteer status (should be updated or remain unchanged based on policy)
         updated_volunteer = frappe.get_doc("Volunteer", volunteer.name)
-        self.assertIn(updated_volunteer.status, ["Active", "Suspended", "Inactive"])
+        # No cascade on a direct member status edit (only a Membership Termination Request
+        # terminates volunteers), so the volunteer is exactly as the fixture made it.
+        self.assertEqual(updated_volunteer.status, volunteer.status)
+        self.assertEqual(updated_volunteer.status, "Active")
 
         # Terminate member
         member.reload()  # Prevent TimestampMismatchError
@@ -296,7 +299,8 @@ class TestMemberStatusTransitions(VereningingenTestCase):
 
         # Check volunteer termination
         updated_volunteer = frappe.get_doc("Volunteer", volunteer.name)
-        self.assertIn(updated_volunteer.status, ["Active", "Inactive", "Quit"])
+        # Setting Member.status="Quit" directly is not a termination: still no cascade.
+        self.assertEqual(updated_volunteer.status, "Active")
 
         # Cleanup handled automatically by VereningingenTestCase
     # ===== BUSINESS RULE VALIDATION =====
@@ -321,8 +325,9 @@ class TestMemberStatusTransitions(VereningingenTestCase):
             member.status = "Active"
             member.save()
 
-            # Some systems may allow this, others may prevent it
-            self.assertIn(member.status, ["Active", "Suspended"])
+            # An overdue membership does not block activation; the member stays Active
+            member.reload()
+            self.assertEqual(member.status, "Active")
 
         except frappe.ValidationError:
             # Prevention is also valid business rule
