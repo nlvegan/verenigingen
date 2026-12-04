@@ -155,6 +155,10 @@ def force_cleanup_orphaned_schedules_and_invoices(dry_run=True):
     - Membership invoices (is_membership_invoice = 1 OR membership_dues_schedule_display IS NOT NULL)
     - Where the member no longer exists OR the customer no longer exists
 
+    An orphaned schedule that any other document still links to (invoice, payment plan,
+    amendment request, fee history, a member's current schedule, ...) is kept, not
+    force-deleted, and listed in results["orphaned_schedules"]["skipped_referenced"].
+
     Also cleans up related GL Entries, Payment Ledger Entries, and Payment Entry References
     to prevent foreign key constraint violations.
 
@@ -170,7 +174,7 @@ def force_cleanup_orphaned_schedules_and_invoices(dry_run=True):
 
     results = {
         "dry_run": dry_run,
-        "orphaned_schedules": {"count": 0, "deleted": 0, "errors": []},
+        "orphaned_schedules": {"count": 0, "deleted": 0, "errors": [], "skipped_referenced": []},
         "orphaned_invoices": {"count": 0, "deleted": 0, "errors": []},
         "gl_entries_deleted": 0,
         "payment_ledger_deleted": 0,
@@ -318,10 +322,20 @@ def force_cleanup_orphaned_schedules_and_invoices(dry_run=True):
             # Security: Orphan cleanup protected by @critical_api + validate_cleanup_permissions()
             for schedule in [] if results.get("aborted") else orphaned_schedules:
                 try:
-                    frappe.delete_doc(
-                        "Membership Dues Schedule", schedule.name, ignore_permissions=True, force=True
-                    )
+                    # #1287: no force. A schedule can be orphaned (its own member is gone)
+                    # while a valid invoice that the invoice query above did not select
+                    # still names it via membership_dues_schedule_display; force=True
+                    # deleted it anyway and left that invoice dangling (#1250's shape).
+                    # The ordinary delete raises LinkExistsError for such a schedule, and
+                    # it is reported as skipped. Invoices deleted above no longer count.
+                    logged = len(frappe.local.message_log)
+                    frappe.delete_doc("Membership Dues Schedule", schedule.name, ignore_permissions=True)
                     results["orphaned_schedules"]["deleted"] += 1
+                except frappe.LinkExistsError:
+                    # frappe.throw() queued a red dialog before raising; this is a handled
+                    # skip on a successful call, so drop exactly what the refusal added.
+                    frappe.local.message_log = frappe.local.message_log[:logged]
+                    results["orphaned_schedules"]["skipped_referenced"].append(schedule.name)
                 except Exception as e:
                     results["orphaned_schedules"]["errors"].append(f"{schedule.name}: {str(e)}")
                     if _lost_the_transaction(e):
@@ -337,6 +351,12 @@ def force_cleanup_orphaned_schedules_and_invoices(dry_run=True):
             results["summary"] = (
                 f"Successfully deleted {results['orphaned_schedules']['deleted']} schedules and {results['orphaned_invoices']['deleted']} invoices (with {results['gl_entries_deleted']} GL entries, {results['payment_ledger_deleted']} payment ledger entries, {results['payment_references_deleted']} payment references)"
             )
+            skipped = results["orphaned_schedules"]["skipped_referenced"]
+            if skipped:
+                results["summary"] += (
+                    f"; kept {len(skipped)} schedules still referenced by other documents: "
+                    + ", ".join(skipped)
+                )
 
         except Exception as e:
             frappe.db.rollback()
