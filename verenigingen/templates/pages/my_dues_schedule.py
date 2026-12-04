@@ -12,6 +12,7 @@ from verenigingen.utils.member_portal_utils import setup_portal_context
 from verenigingen.utils.member_utils import get_current_user_member_name_required
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
 
 
 def get_context(context):
@@ -306,7 +307,15 @@ def export_schedule():
     writer = csv.writer(output)
     writer.writerow([_("Date"), _("Amount"), _("Status"), _("Description")])
     for payment in payment_data:
-        writer.writerow([payment["date"], payment["amount"], payment["status"], payment["description"]])
+        # amount stays numeric; text cells are neutralised against formulas (#3831)
+        writer.writerow(
+            [
+                payment["date"],
+                payment["amount"],
+                neutralise_csv_cell(payment["status"]),
+                neutralise_csv_cell(payment["description"]),
+            ]
+        )
     csv_content = output.getvalue()
 
     # Serve file via Frappe response mechanism

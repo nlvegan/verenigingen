@@ -16,6 +16,7 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
+from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
 
 # =============================================================================
 # Constants
@@ -1453,16 +1454,18 @@ def convert_mt940_to_csv(file_content, bank_account):
                         else str(trans_date or "")
                     )
 
+                    # Text cells come from the uploaded bank file (external source):
+                    # neutralise formulas (#3831). Amounts stay numeric.
                     csv_writer.writerow(
                         [
                             date_str,
-                            transaction_data.get("purpose", "MT940 Transaction"),
-                            transaction_data.get("transaction_reference", ""),
+                            neutralise_csv_cell(transaction_data.get("purpose", "MT940 Transaction")),
+                            neutralise_csv_cell(transaction_data.get("transaction_reference", "")),
                             max(amount, 0),  # Deposit (positive amounts)
                             abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
-                            bank_account,
-                            transaction_data.get("counterparty_name", ""),
-                            transaction_data.get("counterparty_account", ""),
+                            neutralise_csv_cell(bank_account),
+                            neutralise_csv_cell(transaction_data.get("counterparty_name", "")),
+                            neutralise_csv_cell(transaction_data.get("counterparty_account", "")),
                         ]
                     )
 

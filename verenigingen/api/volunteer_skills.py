@@ -15,6 +15,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import neutralise_csv_cell
 
 
 @frappe.whitelist()
@@ -451,7 +452,11 @@ def export_skills_data(format_type="json") -> OperationResult[Dict[str, Any]]:
             if skills_data:
                 writer = csv.DictWriter(output, fieldnames=skills_data[0].keys())
                 writer.writeheader()
-                writer.writerows(skills_data)
+                # Volunteer-entered text (name, skill, certifications) can start
+                # with a formula character; numbers and dates pass through (#3831).
+                writer.writerows(
+                    {key: neutralise_csv_cell(value) for key, value in row.items()} for row in skills_data
+                )
 
             return OperationResult.ok(
                 data={

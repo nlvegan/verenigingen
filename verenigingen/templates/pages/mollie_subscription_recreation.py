@@ -23,7 +23,10 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.settings_utils import populate_mollie_context
-from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
+from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import (
+    neutralise_csv_cell,
+    sanitize_csv_field,
+)
 
 # Configuration constants
 MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads
@@ -726,13 +729,14 @@ def export_subscriptions_from_customers(customer_ids_csv: str) -> Dict:
                 # Build output row matching recreation CSV format with CSV injection protection
                 output_rows.append(
                     {
-                        "customer_id": customer_id,
-                        "subscription_id": sub["id"],
+                        # customer_id comes from the uploaded CSV, the ids from Mollie (#3831)
+                        "customer_id": neutralise_csv_cell(customer_id),
+                        "subscription_id": neutralise_csv_cell(sub["id"]),
                         "amount": f"{amount:.2f}",
                         "interval": sanitize_csv_field(sub["interval"]),
                         "description": sanitize_csv_field(sub["description"]),
                         "next_payment_date": sub.get("next_payment_date", ""),
-                        "mandate_id": sub.get("mandate_id", ""),
+                        "mandate_id": neutralise_csv_cell(sub.get("mandate_id", "")),
                     }
                 )
 
