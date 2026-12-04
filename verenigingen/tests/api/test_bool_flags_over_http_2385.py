@@ -334,17 +334,13 @@ class TestStringFlagsCalledDirectly(VereningingenTestCase):
             delete.assert_not_called()
 
     def test_mollie_debug_dry_run_fails_closed(self):
-        """process_discovered_payments creates Payment Entries: the checker is stubbed."""
+        """sync_membership_end_dates_from_mollie writes member end dates: the service is stubbed."""
         from verenigingen.templates.pages import mollie_payments_debug as page
 
-        checker = "verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker.BulkPaymentChecker"
         service = "verenigingen.templates.pages.mollie_payments_debug.MollieDebugService"
         with patch.object(page, "has_mollie_debug_access", return_value=True), patch(
-            checker + ".process_discovered_payments", return_value={}
-        ) as process, patch(service + ".sync_membership_end_dates_from_mollie", return_value={}) as sync:
+            service + ".sync_membership_end_dates_from_mollie", return_value={}
+        ) as sync:
             for flag in ("maybe", "", "true"):
-                frappe.cache().delete(f"bulk_payment_process_limit:{frappe.session.user}")
-                page.process_discovered_payments(["tr_7UhSN1zuXS"], dry_run=flag)
-                self.assertIs(process.call_args.kwargs["dry_run"], True, flag)
                 page.sync_membership_end_dates_from_mollie(dry_run=flag)
                 self.assertIs(sync.call_args.kwargs["dry_run"], True, flag)

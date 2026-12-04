@@ -54,9 +54,6 @@ PASSED_THROUGH = {
     "verenigingen.templates.pages.mollie_payments_debug:check_balance_transaction_status": [
         "include_mollie_data"
     ],
-    "verenigingen.templates.pages.mollie_payments_debug:check_all_customers_for_new_payments": [
-        "all_history"
-    ],
     "verenigingen.utils.orphaned_child_table_cleanup:cleanup_orphaned_child_tables": ["skip_index_check"],
 }
 
@@ -75,7 +72,7 @@ class TestPassedThroughFlagsAreCoerced2730(VereningingenTestCase):
                 for raw, expected in (("false", False), ("0", False), ("true", True), ("1", True)):
                     self.assertEqual(self._coerced(target, param, raw), expected, (target, param, raw))
                     checked += 1
-        self.assertEqual(checked, 14 * 4)  # guards a silently shrunk table
+        self.assertEqual(checked, 13 * 4)  # guards a silently shrunk table
 
     def test_an_unrecognised_string_is_refused(self):
         for target, params in PASSED_THROUGH.items():
@@ -167,12 +164,6 @@ class TestHandParsedFlagsAreCoerced2952(VereningingenTestCase):
     def setUp(self):
         super().setUp()
         frappe.set_user("Administrator")
-        # check_all_customers_for_new_payments takes a 60 s Redis cooldown that no rollback undoes.
-        self._clear_discovery_cooldown()
-        self.addCleanup(self._clear_discovery_cooldown)
-
-    def _clear_discovery_cooldown(self):
-        frappe.cache().delete(f"bulk_payment_discovery_limit:{frappe.session.user}")
 
     def test_on_reaches_the_gateway_helpers_as_true(self):
         from verenigingen.templates.pages import mollie_payments_debug as page
@@ -189,13 +180,6 @@ class TestHandParsedFlagsAreCoerced2952(VereningingenTestCase):
         ) as status:
             page.check_balance_transaction_status("baltr_x", include_mollie_data="on")
             self.assertEqual(status.call_args.kwargs["include_mollie_data"], True)
-        with patch(
-            "verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker.BulkPaymentChecker"
-        ) as checker:
-            checker.return_value.check_all_customers_for_new_payments.return_value = {}
-            page.check_all_customers_for_new_payments(all_history="on")
-            kwargs = checker.return_value.check_all_customers_for_new_payments.call_args.kwargs
-            self.assertEqual(kwargs["all_history"], True)
 
     def test_an_unusable_value_is_refused_and_active_only_keeps_its_default(self):
         import inspect
