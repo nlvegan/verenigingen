@@ -173,6 +173,7 @@ describe('account_creation_dashboard.js', () => {
 
 describe('donor.js show_anbi_report', () => {
 	const SRC = fs.readFileSync(path.join(ROOT, 'verenigingen/doctype/donor/donor.js'), 'utf8');
+	const HELPERS_SRC = fs.readFileSync(path.join(ROOT, 'public/js/utils/operation-result-helpers.js'), 'utf8');
 	let ctx;
 	let shown;
 	let clicks;
@@ -196,7 +197,14 @@ describe('donor.js show_anbi_report', () => {
 			URL: { createObjectURL: () => 'blob:x' },
 			document: { createElement: () => ({ click() {} }) },
 			frappe: {
-				provide: () => ({}),
+				provide: (ns) => {
+					let obj = sandbox;
+					ns.split('.').forEach((part) => {
+						obj[part] = obj[part] || {};
+						obj = obj[part];
+					});
+					return obj;
+				},
 				ui: { form: { on: () => {} } },
 				utils: { escape_html: escapeHtmlStub },
 				datetime: { str_to_user: (s) => s },
@@ -216,6 +224,8 @@ describe('donor.js show_anbi_report', () => {
 		};
 		sandbox.globalThis = sandbox;
 		ctx = vm.createContext(sandbox);
+		// the shared CSV cell helper donor.js calls (loaded globally in the desk)
+		vm.runInContext(HELPERS_SRC, ctx);
 		vm.runInContext(SRC, ctx);
 	}
 
@@ -268,5 +278,84 @@ describe('donor.js show_anbi_report', () => {
 		};
 		clicks[0].fn();
 		expect(created).toContain(ANBI_BREAKOUT);
+	});
+	// Minimal RFC 4180 parser: quoted fields, "" as an escaped quote.
+	function parseCsv(text) {
+		const rows = [];
+		let row = [];
+		let field = '';
+		let quoted = false;
+		for (let i = 0; i < text.length; i++) {
+			const c = text[i];
+			if (quoted) {
+				if (c === '"' && text[i + 1] === '"') {
+					field += '"';
+					i++;
+				} else if (c === '"') {
+					quoted = false;
+				} else {
+					field += c;
+				}
+			} else if (c === '"') {
+				quoted = true;
+			} else if (c === ',') {
+				row.push(field);
+				field = '';
+			} else if (c === '\n') {
+				row.push(field);
+				rows.push(row);
+				row = [];
+				field = '';
+			} else {
+				field += c;
+			}
+		}
+		return rows;
+	}
+
+	function downloadedRows(rep) {
+		let created;
+		ctx.Blob = function Blob(parts) {
+			created = parts[0];
+		};
+		ctx.show_anbi_report(rep);
+		clicks[0].fn();
+		return parseCsv(created);
+	}
+
+	describe('CSV body', () => {
+		const donorCell = (rows) => rows[1][3];
+
+		test('a formula-looking donor name is neutralised', () => {
+			const rows = downloadedRows(report('=HYPERLINK("http://x","y")'));
+			expect(rows[1]).toHaveLength(8);
+			expect(donorCell(rows)).toBe('\'=HYPERLINK("http://x","y")');
+		});
+
+		test.each(['+1+1', '-2+3', '@SUM(A1)', '\tx', '\rx'])('leading %j is neutralised', (name) => {
+			const rows = downloadedRows(report(name));
+			expect(donorCell(rows)).toBe(`'${name}`);
+		});
+
+		test('an embedded quote cannot break the column structure', () => {
+			const rows = downloadedRows(report('Jan "de Man", Jr'));
+			expect(rows[1]).toHaveLength(8);
+			expect(donorCell(rows)).toBe('Jan "de Man", Jr');
+			expect(rows[1][7]).toBe('x');
+		});
+
+		test('an ordinary name is unchanged (control)', () => {
+			const rows = downloadedRows(report('Jan de Man'));
+			expect(rows[1]).toEqual(['D-1', '2026-02-02', '10', 'Jan de Man', 'Individual', '', '', 'x']);
+		});
+
+		test('the tax id column is neutralised too', () => {
+			const rep = report('Jan');
+			rep.summary.includes_tax_ids = true;
+			rep.donations[0].bsn = '=1+1';
+			const rows = downloadedRows(rep);
+			expect(rows[1]).toHaveLength(9);
+			expect(rows[1][8]).toBe("'=1+1");
+		});
 	});
 });
