@@ -418,7 +418,9 @@ class TestPaymentProcessingAPIIntegration(EnhancedTestCase):
         # execute_bulk_payment_action is @critical_api-decorated, which flattens
         # the OperationResult into a flat dict envelope: {"success", "count", ...}.
         self.assertTrue(result["success"])
-        self.assertGreaterEqual(result["count"], 0)  # Processed count
+        # Scoped to member2 (round 2), so exactly one member is processed and mailed.
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["sent"], 1)
 
         # Verify real emails were generated for members found
         # Note: mock_smtp.call_count depends on how many overdue records exist
