@@ -7,7 +7,8 @@ and a token minted for another application must be refused the same way on every
 Probe shortcuts, stated: the rows are inserted and then moved to a status with a db write
 (update_modified=False), standing in for the confirm / review flow; `review_notes` is written by hand,
 or by the same helper the reject endpoint uses, to stand in for a reviewer. The real reject flow is
-covered in test_application_record_approval (test_rejected_application_status_page_shows_only_the_reason).
+covered in test_application_record_approval (test_rejected_application_status_page_shows_no_review_notes).
+`review_date` / `confirmed_on` / `creation` are back-dated by hand to stand in for an old decision (#1205).
 The oracle comparison runs through the real WSGI app in a subprocess (rule 21 of dispatch/README.md):
 frappe.app.application destroys frappe.local per request, which would pull the running test's
 transaction out from under it.
@@ -20,14 +21,14 @@ import sys
 import textwrap
 
 import frappe
-from frappe.utils import get_bench_path, now_datetime
+from frappe.utils import add_days, get_bench_path, now_datetime
 from frappe.website.serve import get_response_content
 
 from verenigingen.api.membership_application_review import _rejection_review_notes
 from verenigingen.services.member.application.application_record import build_status_url
 from verenigingen.templates.pages.application_status import (
     APPLICATION_STATUS_TOKEN_PURPOSE,
-    applicant_visible_reason,
+    STATUS_LINK_DAYS_AFTER_DECISION,
     get_context,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -95,7 +96,6 @@ class TestStatusPageReadsTheApplication(StatusPageCase):
         self.assertEqual(ctx.application.status, "Pending Review")
         self.assertEqual(ctx.application.application_id, row.application_id)
         self.assertTrue(ctx.application.applied_on)
-        self.assertEqual(ctx.application.reason, "")
 
     def test_the_link_the_confirmation_hands_out_opens_the_page(self):
         """The minted link and the page agree on the purpose, the parameter names and the identifier."""
@@ -152,28 +152,9 @@ class TestStatusPageReadsTheApplication(StatusPageCase):
 
 
 class TestStatusPageDisclosure(StatusPageCase):
-    def test_review_notes_are_shown_only_when_rejected(self):
-        notes = _rejection_review_notes(
-            {
-                "rejection_category": "Other",
-                "reason": "Wij zoeken geen leden buiten Nederland",
-                "internal_notes": STAFF_ONLY,
-                "email_template": None,
-            }
-        )
-        for status in ("Unconfirmed", "Pending Review", "Approved", "Superseded", "Expired"):
-            row = self._make_status_row(status, review_notes=notes)  # hand-set: probe shortcut
-            page = self._page_as_guest(row.name, _status_token(row.name))
-            self.assertNotIn("buiten Nederland", page, status)
-            # the context carries nothing either, so a template change cannot start showing it
-            self.assertEqual(self._context_as_guest(row.name, _status_token(row.name)).application.reason, "", status)
-        rejected = self._make_status_row("Rejected", review_notes=notes)
-
-        page = self._page_as_guest(rejected.name, _status_token(rejected.name))
-
-        self.assertIn("Wij zoeken geen leden buiten Nederland", page)
-
-    def test_internal_notes_category_and_reviewer_are_never_shown(self):
+    def test_review_notes_and_reviewer_are_never_shown_for_any_status(self):
+        """#1205: neither the rendered page nor the context carries review_notes (not even the applicant-facing
+        reason) or the reviewing staff member's name, whatever the status."""
         reviewer = self.create_test_user_with_roles(
             email=f"reviewer.{frappe.generate_hash(length=6)}@example.com",
             roles=["Verenigingen Administrator"],
@@ -183,54 +164,47 @@ class TestStatusPageDisclosure(StatusPageCase):
         notes = _rejection_review_notes(
             {
                 "rejection_category": "Fraudulent-looking",
-                "reason": "Niet in ons werkgebied",
+                "reason": "Wij zoeken geen leden buiten Nederland",
                 "internal_notes": STAFF_ONLY,
                 "email_template": "Some Template",
             }
         )
-        row = self._make_status_row(
-            "Rejected",
-            review_notes=notes,
-            reviewed_by=reviewer.email,
-            review_date=now_datetime(),
-            rejection_category="Fraudulent-looking",
-        )
-
-        page = self._page_as_guest(row.name, _status_token(row.name))
-
-        self.assertIn("Niet in ons werkgebied", page)
-        for secret in (STAFF_ONLY, "Fraudulent-looking", "Some Template", reviewer.email, "Beoordelaar"):
-            self.assertNotIn(secret, page)
-        ctx = self._context_as_guest(row.name, _status_token(row.name))
-        self.assertEqual(set(ctx.application), {"status", "application_id", "applied_on", "reason"})
-
-    def test_the_reason_is_cut_at_the_labels_the_reject_helper_writes(self):
-        """Tied to _rejection_review_notes, so a change to its format reddens here, not on the page."""
-
-        def notes(reason, internal=None):
-            return _rejection_review_notes(
-                {"rejection_category": "Other", "reason": reason, "internal_notes": internal, "email_template": None}
+        for status in ("Unconfirmed", "Pending Review", "Approved", "Rejected", "Superseded", "Expired"):
+            row = self._make_status_row(
+                status,
+                review_notes=notes,
+                reviewed_by=reviewer.email,
+                review_date=now_datetime(),
+                rejection_category="Fraudulent-looking",
             )
+            token = _status_token(row.name)
 
-        self.assertEqual(applicant_visible_reason(notes("Reden")), "Reden")
-        self.assertEqual(applicant_visible_reason(notes("Reden", STAFF_ONLY)), "Reden")
-        self.assertEqual(applicant_visible_reason(notes("Regel een\nregel twee", STAFF_ONLY)), "Regel een\nregel twee")
-        self.assertEqual(applicant_visible_reason("free text a reviewer typed"), "")
-        self.assertEqual(applicant_visible_reason(None), "")
+            page = self._page_as_guest(row.name, token)
+
+            self.assertIn(row.application_id, page, f"control: {status} is shown")
+            for secret in (
+                "buiten Nederland",
+                STAFF_ONLY,
+                "Fraudulent-looking",
+                "Some Template",
+                reviewer.email,
+                "Beoordelaar",
+                "Zeldzame",
+            ):
+                self.assertNotIn(secret, page, f"{status}: {secret}")
+            ctx = self._context_as_guest(row.name, token)
+            self.assertEqual(set(ctx.application), {"status", "application_id", "applied_on"}, status)
 
     def test_every_printed_value_is_escaped(self):
         """Jinja autoescape is off here: a value the template prints without `|e` lands as markup."""
         row = self._make_status_row(
             "Rejected",
             application_id='"><img src=x onerror=alert(1)>',
-            review_notes="Rejection Category: x\nReason: <script>alert(2)</script>\nEmail Template Used: Default",
         )
 
         page = self._page_as_guest(row.name, _status_token(row.name))
 
         self.assertNotIn("<img src=x", page)
-        self.assertNotIn("<script>alert(2)", page)
-        self.assertIn("&lt;script&gt;alert(2)&lt;/script&gt;", page)
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
 
     def test_a_logged_in_member_needs_the_token_too(self):
@@ -248,6 +222,85 @@ class TestStatusPageDisclosure(StatusPageCase):
         self.assertIsNone(ctx.application)
 
 
+class TestStatusTokenExpiry(StatusPageCase):
+    """#1205: the link stops working STATUS_LINK_DAYS_AFTER_DECISION days after a final decision (Approved or
+    Rejected), counted from `review_date`; a pending application keeps working. An expired link is refused
+    exactly like an unknown one. The rows are back-dated by hand (probe shortcut, stated in the module doc)."""
+
+    def _decided_days_ago(self, status, days, **fields):
+        return self._make_status_row(status, review_date=add_days(now_datetime(), -days), **fields)
+
+    def test_a_decided_application_past_the_expiry_is_refused(self):
+        for status in ("Approved", "Rejected"):
+            row = self._decided_days_ago(status, STATUS_LINK_DAYS_AFTER_DECISION + 1)
+
+            ctx = self._context_as_guest(row.name, _status_token(row.name))
+
+            self.assertIsNone(ctx.application, status)
+            self.assertNotIn(row.application_id, self._page_as_guest(row.name, _status_token(row.name)))
+
+    def test_a_recent_decision_is_still_viewable(self):
+        """Control, with real rows: the same statuses one day inside the window are shown."""
+        for status in ("Approved", "Rejected"):
+            row = self._decided_days_ago(status, STATUS_LINK_DAYS_AFTER_DECISION - 1)
+
+            ctx = self._context_as_guest(row.name, _status_token(row.name))
+
+            self.assertEqual(ctx.application.status, status)
+
+    def test_a_pending_application_keeps_working_however_old(self):
+        for status in ("Unconfirmed", "Pending Review"):
+            old = add_days(now_datetime(), -(STATUS_LINK_DAYS_AFTER_DECISION * 3))
+            row = self._make_status_row(status, confirmed_on=old, creation=old, modified=old)
+
+            ctx = self._context_as_guest(row.name, _status_token(row.name))
+
+            self.assertEqual(ctx.application.status, status)
+
+    def test_the_expiry_counts_from_the_decision_not_from_the_application(self):
+        old = add_days(now_datetime(), -(STATUS_LINK_DAYS_AFTER_DECISION * 3))
+        # applied long ago, decided just now: shown
+        late = self._make_status_row("Approved", confirmed_on=old, creation=old, review_date=now_datetime())
+        self.assertEqual(self._context_as_guest(late.name, _status_token(late.name)).application.status, "Approved")
+        # applied just now, "decided" long ago: refused
+        early = self._decided_days_ago("Rejected", STATUS_LINK_DAYS_AFTER_DECISION + 1, confirmed_on=now_datetime())
+        self.assertIsNone(self._context_as_guest(early.name, _status_token(early.name)).application)
+
+    def test_an_expired_link_is_refused_like_an_unknown_one_on_every_channel(self):
+        """Page, message_log, Error Log and query count of an expired (valid-token) request equal those of an
+        unknown name with a valid token, which is the refusal that already exists for a guess."""
+        expired = self._decided_days_ago("Rejected", STATUS_LINK_DAYS_AFTER_DECISION + 1)
+        unknown = f"no-such-{frappe.generate_hash(length=8)}"
+
+        def observe(name):
+            queries = []
+            orig_sql = frappe.db.__class__.sql
+
+            def counting_sql(*args, **kwargs):
+                queries.append(args[0])
+                return orig_sql(*args, **kwargs)
+
+            frappe.local.message_log = []
+            errors_before = frappe.db.count("Error Log")
+            frappe.db.__class__.sql = counting_sql
+            try:
+                ctx = self._context_as_guest(name, _status_token(name))
+            finally:
+                frappe.db.__class__.sql = orig_sql
+            return (
+                ctx.application,
+                list(frappe.local.message_log),
+                frappe.db.count("Error Log") - errors_before,
+                len(queries),
+                self._page_as_guest(name, _status_token(name)),
+            )
+
+        expired_seen, unknown_seen = observe(expired.name), observe(unknown)
+
+        self.assertEqual(expired_seen, unknown_seen)
+        self.assertIsNone(expired_seen[0])
+
+
 class TestStatusPageOverWsgi(StatusPageCase):
     """The oracle comparison through the real request path, read back on fresh connections."""
 
@@ -257,7 +310,7 @@ class TestStatusPageOverWsgi(StatusPageCase):
             f"""
             import json, re, uuid
             import frappe
-            from frappe.utils import now_datetime
+            from frappe.utils import add_days, now_datetime
 
             SITE = {site!r}
             SUBMISSION = {SUBMISSION!r}
@@ -276,13 +329,16 @@ class TestStatusPageOverWsgi(StatusPageCase):
             try:
                 pending, pending_id = make("Pending Review")
                 other, _ = make("Pending Review")
-                rejected, rejected_id = make("Rejected",
-                    review_notes="Rejection Category: x\\nReason: zichtbare reden\\nInternal Notes: {STAFF_ONLY}\\nEmail Template Used: Default")
+                notes = "Rejection Category: x\\nReason: zichtbare reden\\nInternal Notes: {STAFF_ONLY}\\nEmail Template Used: Default"
+                rejected, rejected_id = make("Rejected", review_notes=notes, review_date=now_datetime())
+                stale, stale_id = make("Rejected", review_notes=notes,
+                    review_date=add_days(now_datetime(), -({STATUS_LINK_DAYS_AFTER_DECISION} + 1)))
                 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token as gen
                 purpose = {APPLICATION_STATUS_TOKEN_PURPOSE!r}
                 tok = lambda n: gen(purpose, n)
                 unknown = "no-such-" + uuid.uuid4().hex[:10]
-                tokens = dict(pending=tok(pending), other=tok(other), rejected=tok(rejected), unknown=tok(unknown))
+                tokens = dict(pending=tok(pending), other=tok(other), rejected=tok(rejected), unknown=tok(unknown),
+                              stale=tok(stale))
                 errors_before = frappe.db.count("Error Log")
                 frappe.db.commit()
                 frappe.destroy()
@@ -305,9 +361,10 @@ class TestStatusPageOverWsgi(StatusPageCase):
                     foreign_token=get(pending, tokens["other"]),
                     unknown_name=get(unknown, tokens["unknown"]),
                     no_token=get(pending, ""),
+                    expired=get(stale, tokens["stale"]),
                     pending_ok=get(pending, tokens["pending"]),
                     rejected_ok=get(rejected, tokens["rejected"]),
-                    ids=dict(pending=pending_id, rejected=rejected_id),
+                    ids=dict(pending=pending_id, rejected=rejected_id, stale=stale_id),
                 )
 
                 frappe.init(site=SITE)
@@ -319,7 +376,7 @@ class TestStatusPageOverWsgi(StatusPageCase):
                     frappe.init(site=SITE)
                 if not getattr(frappe.local, "db", None):
                     frappe.connect()
-                for name in [n for n in (locals().get("pending"), locals().get("other"), locals().get("rejected")) if n]:
+                for name in [n for n in (locals().get("pending"), locals().get("other"), locals().get("rejected"), locals().get("stale")) if n]:
                     frappe.db.delete(SUBMISSION, {{"name": name}})
                 frappe.db.commit()
                 frappe.destroy()
@@ -335,7 +392,7 @@ class TestStatusPageOverWsgi(StatusPageCase):
         self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
         out = json.loads(next(l for l in result.stdout.splitlines() if l.startswith("RESULT"))[len("RESULT") :])
 
-        refusals = [out[k] for k in ("wrong_token", "foreign_token", "unknown_name", "no_token")]
+        refusals = [out[k] for k in ("wrong_token", "foreign_token", "unknown_name", "no_token", "expired")]
         for refusal in refusals:
             self.assertEqual(refusal, refusals[0])
         self.assertEqual(refusals[0]["status"], 200)
@@ -344,6 +401,8 @@ class TestStatusPageOverWsgi(StatusPageCase):
         # Controls: the right token on the same rows is not that page, and shows the application.
         self.assertIn(out["ids"]["pending"], out["pending_ok"]["body"])
         self.assertNotIn(out["ids"]["pending"], refusals[0]["body"])
-        self.assertIn("zichtbare reden", out["rejected_ok"]["body"])
+        self.assertIn(out["ids"]["rejected"], out["rejected_ok"]["body"])
+        self.assertNotIn("zichtbare reden", out["rejected_ok"]["body"])
         self.assertNotIn(STAFF_ONLY, out["rejected_ok"]["body"])
+        self.assertNotIn(out["ids"]["stale"], refusals[0]["body"])
         self.assertEqual(frappe.db.count(SUBMISSION, {"application_id": out["ids"]["pending"]}), 0)

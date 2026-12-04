@@ -55,9 +55,6 @@
                             <div class="alert alert-danger">
                                 <h5><i class="fa fa-times-circle"></i> {{ _("Application Rejected") }}</h5>
                                 <p>{{ _("Unfortunately, your application was not approved.") }}</p>
-                                {% if application.reason %}
-                                <p><strong>{{ _("Reason") }}:</strong> {{ application.reason | e }}</p>
-                                {% endif %}
                             </div>
                             {% elif application.status == "Superseded" %}
                             <div class="alert alert-info">

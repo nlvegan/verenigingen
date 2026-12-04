@@ -668,9 +668,9 @@ class TestRejectApplication(ApprovalCase):
     submit_application as Guest -> confirm link -> reject_application as staff. No probe shortcuts except
     the Approved state in test_approved_application_cannot_be_rejected, which is reached by the real approve."""
 
-    def test_rejected_application_status_page_shows_only_the_reason(self):
-        """Through the real reject endpoint: review_notes also holds the category, the template name and the
-        reviewer's internal notes, and only the reason may reach the applicant's status page."""
+    def test_rejected_application_status_page_shows_no_review_notes(self):
+        """Through the real reject endpoint (#1205): review_notes holds the reason, the category, the template
+        name and the reviewer's internal notes, and none of it reaches the applicant's status page."""
         from verenigingen.templates.pages.application_status import (
             APPLICATION_STATUS_TOKEN_PURPOSE,
             _application_for,
@@ -687,7 +687,8 @@ class TestRejectApplication(ApprovalCase):
         application = _application_for(name, token)
 
         self.assertEqual(application.status, "Rejected")
-        self.assertEqual(application.reason, "Buiten ons werkgebied")
+        self.assertEqual(set(application), {"status", "application_id", "applied_on"})
+        self.assertNotIn("Buiten ons werkgebied", str(application))
 
     def test_reject_new_applicant_creates_nothing(self):
         name = self._stage_and_confirm()
