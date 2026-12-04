@@ -23,6 +23,8 @@ Scope, so nobody reads this as more than it is:
   ones) get no cover.
 """
 
+from unittest import mock
+
 import frappe
 
 # The values CI's .github/helper/db/mariadb.json uses.
@@ -64,3 +66,47 @@ def _restore_mail_config(previous: dict) -> None:
     # find_outgoing caches a config-derived account on frappe.local; drop it so a later
     # class that expects "no account" does not inherit this one's.
     frappe.local.outgoing_email_account = {}
+
+
+def deliver_to_reserved_test_domains(test_class) -> None:
+    """Queue mail for ``@*.invalid`` recipients for ``test_class``'s tests; undo it afterwards (#3823).
+
+    The factory, and about 800 literals in the tests, address people at ``@test.invalid`` so that
+    nothing can reach a real inbox. Since frappe f387e07ca4 (version-16, 2026-11-18)
+    ``QueueBuilder.get_unsubscribed_user_emails`` also counts every ``.invalid`` address as
+    unsubscribed ("reserved and never delivers"), so ``frappe.sendmail`` to one builds no Email
+    Queue row, and a test that asserts the row (or that injects a fault into its INSERT) finds
+    nothing. A test never delivers either way (no SMTP unless ``now=True``), so this restores the
+    earlier rule for the test process: an address is dropped only when it really is in Email
+    Unsubscribe, globally or for the mail's own reference. Without the ``.invalid`` rule (an older
+    frappe) it changes nothing, because the original list then holds no ``.invalid`` address.
+    """
+    from frappe.email.doctype.email_queue.email_queue import QueueBuilder
+
+    original = QueueBuilder.get_unsubscribed_user_emails
+
+    def get_unsubscribed_user_emails(self):
+        if self._unsubscribed_user_emails is None:
+            original(self)
+            self._unsubscribed_user_emails = [
+                address
+                for address in self._unsubscribed_user_emails
+                if not address.lower().endswith(".invalid") or _is_unsubscribed(self, address)
+            ]
+        return self._unsubscribed_user_emails
+
+    patcher = mock.patch.object(QueueBuilder, "get_unsubscribed_user_emails", get_unsubscribed_user_emails)
+    patcher.start()
+    test_class.addClassCleanup(patcher.stop)
+
+
+def _is_unsubscribed(builder, address) -> bool:
+    own_reference = {
+        "email": address,
+        "reference_doctype": builder.reference_doctype,
+        "reference_name": builder.reference_name,
+    }
+    return bool(
+        frappe.db.exists("Email Unsubscribe", {"email": address, "global_unsubscribe": 1})
+        or frappe.db.exists("Email Unsubscribe", own_reference)
+    )

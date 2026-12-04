@@ -80,9 +80,21 @@ class TestNoAdministratorRecipients(EnhancedTestCase):
         self.assertIn(self.staff, self._logged_for(subject))
         self.assertNotIn("Administrator", self._logged_for(subject))
 
+    def _share_staff_email_with_administrator_1960(self):
+        """Give Administrator the staff user's email: legacy data, not creatable on frappe version-16.
+
+        version-16 d27c529430 made User.email unique, so the shared-email state these two tests
+        cover cannot exist there (its migration patch refuses such a site), and the set_value would
+        hit the unique index (#3823). Where the field is not unique the state is still reachable
+        and tested.
+        """
+        if frappe.get_meta("User").get_field("email").unique:
+            self.skipTest("User.email is unique (frappe v16): Administrator cannot share the staff user's email")
+        frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
+
     def test_shared_email_staff_user_still_receives_it(self):
         """Administrator's email is the staff user's: the staff user is reached, Administrator is not."""
-        frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
+        self._share_staff_email_with_administrator_1960()
         self.assertEqual(self.service.get_recipients_for_notification(KEY).count(self.staff), 1)
         subject = f"1960 shared {frappe.generate_hash(length=6)}"
         # exclude_users=["Administrator"] is what the Ponto alert and 15 siblings pass.
@@ -93,7 +105,7 @@ class TestNoAdministratorRecipients(EnhancedTestCase):
         self.assertNotIn("Administrator", self._logged_for(subject))
 
     def test_shared_email_resolver_keeps_the_staff_address(self):
-        frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
+        self._share_staff_email_with_administrator_1960()
         recipients = resolve_admin_recipients(notification_key=KEY, exclude_users=["Administrator"])
         self.assertIn(self.staff, recipients)
 
