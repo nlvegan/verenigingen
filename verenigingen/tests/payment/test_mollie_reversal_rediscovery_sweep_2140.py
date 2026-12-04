@@ -441,13 +441,58 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
 
     def test_a_chargeback_created_beyond_the_scan_window_is_not_listed(self):
         """The bound: older than the scan window is out of reach, by design (documented on the constant)."""
-        chargeback = self._booked_old_chargeback_3468(reversal_rediscovery_sweep._CHARGEBACK_SCAN_DAYS + 10)
+        self.assertEqual(
+            reversal_rediscovery_sweep._CHARGEBACK_SCAN_DAYS, 180, "changing the scan window must be deliberate"
+        )
+        chargeback = self._booked_old_chargeback_3468(190)  # hardcoded: must not move with the constant
         reversed_cb = {**chargeback, "reversedAt": _iso_days_ago()}
 
         summary = self._sweep(chargebacks=[reversed_cb])
 
         self.assertEqual(summary["payments_checked"], 0, summary)
         self.assertEqual(self._counters_3422(chargeback), [])
+
+    def test_an_old_chargeback_reversed_now_but_never_booked_is_not_countered(self):
+        """Control for what #3468 newly opens: old createdAt, recent reversedAt, forward never booked."""
+        old = self._chargeback(days_ago=reversal_rediscovery_sweep._LOOKBACK_DAYS + 20)
+        reversed_cb = {**old, "reversedAt": _iso_days_ago()}
+
+        summary = self._sweep(chargebacks=[reversed_cb])
+
+        self.assertEqual(summary["errors"], [], summary)
+        self.assertEqual(summary["reversals_booked"], 0, summary)
+        self.assertEqual(self._counters_3422(old), [])
+        self.assertEqual(self._journal_entries_for(old["id"], "chargeback"), [])
+        self.assertEqual(self._outstanding(), 0.0)
+
+    def test_hitting_the_page_cap_is_reported_once_per_run(self):
+        """Stub client (not the SDK) with endless pages; the sweep's own walk and logging are real."""
+
+        class _Endless(list):
+            def has_next(self):
+                return True
+
+        class _Client:
+            def list_resource_page(self, resource, limit):
+                return _Endless([])
+
+            def get_next_payments_page(self, page):
+                return _Endless([])
+
+        title = "Mollie reversal rediscovery sweep: page cap hit"
+        self.expectErrorLog(title)
+        before = frappe.db.count("Error Log", {"method": title})
+        with patch.object(reversal_rediscovery_sweep, "_MAX_PAGES", 2), patch.object(
+            reversal_rediscovery_sweep, "MollieClient", _Client
+        ):
+            summary = sweep_missed_reversals()
+
+        self.assertEqual(summary["page_cap_hit"], ["refunds", "chargebacks"], summary)
+        self.assertEqual(frappe.db.count("Error Log", {"method": title}) - before, 1, "one row per run")
+
+    def test_a_walk_that_ends_before_the_cap_is_not_reported(self):
+        summary = self._sweep(chargebacks=[self._chargeback()])
+        self.assertEqual(summary["page_cap_hit"], [], summary)
 
     def test_the_page_cap_bounds_a_long_chargeback_window(self):
         """Probe shortcut, stated: a stub client (not the SDK) counts page requests; the walk is the real one."""
