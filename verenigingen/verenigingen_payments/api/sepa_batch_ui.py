@@ -41,6 +41,48 @@ def require_batch_read_permission(batch_name):
         frappe.throw(_("You do not have permission to access this batch."), frappe.PermissionError)
 
 
+def open_for_batching_filters():
+    """Base Sales Invoice filters for "can still be offered for batching".
+
+    Shared by `load_unpaid_invoices` and `require_invoice_mandate_access` so the picker
+    and the mandate endpoints agree on what an open invoice is (#1090). The EUR rule is
+    #1218 (SEPA Direct Debit is EUR-only); the "not already in an open batch" half lives
+    in `get_open_batch_invoice_names`.
+    """
+    return {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1, "currency": "EUR"}
+
+
+def require_invoice_mandate_access(invoice, batch_name=None):
+    """Gate for the invoice-keyed mandate endpoints (#1090, invoice half).
+
+    1. Direct Debit Batch READ. With a `batch_name` (a saved batch) it is checked on that
+       batch; without one (the form passes none for an unsaved new batch, which has no
+       real name yet) it is the DocType-level read. An unknown batch and a forbidden one
+       are refused alike (`permission_allowed_without_oracle`).
+    2. The invoice must be bound to the batch flow: a row of `batch_name` itself, or open
+       for batching (Unpaid/Overdue EUR, not spoken for by another open batch). Otherwise
+       a reader of ANY batch could look up the IBAN of ANY member's invoice.
+
+    An unknown invoice and an existing-but-unavailable one run the same queries and are
+    refused with the same exception and message, so this is not an existence oracle.
+    """
+    require_batch_read_permission(batch_name) if batch_name else _require_batch_doctype_read()
+
+    in_batch = bool(
+        batch_name
+        and frappe.db.exists("Direct Debit Batch Invoice", {"parent": batch_name, "invoice": invoice})
+    )
+    is_open = bool(frappe.get_all("Sales Invoice", filters={**open_for_batching_filters(), "name": invoice}))
+    spoken_for = invoice in get_open_batch_invoice_names()
+    if not (in_batch or (is_open and not spoken_for)):
+        frappe.throw(_("This invoice is not available for batching."), frappe.PermissionError)
+
+
+def _require_batch_doctype_read():
+    if not permission_allowed_without_oracle("Direct Debit Batch", "read", None):
+        frappe.throw(_("You do not have permission to access this batch."), frappe.PermissionError)
+
+
 def get_open_batch_invoice_names():
     """Sales Invoice names already spoken for by an open Direct Debit Batch (#1217).
 
@@ -147,7 +189,8 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
     if date_range not in valid_date_ranges:
         raise SEPAError(_(f'Invalid date_range. Valid options: {", ".join(valid_date_ranges)}'))
 
-    filters = {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1}
+    # Unpaid/Overdue, submitted, EUR (#1218; see below) -- shared with the mandate endpoints (#1090).
+    filters = open_for_batching_filters()
 
     # SEPA Direct Debit is EUR-only (#1218) -- the same rule
     # `create_sepa_batch_validated` already enforces per-invoice below. Reject
@@ -156,7 +199,6 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
     # site's Unpaid/Overdue non-EUR invoices are also unrelated to any
     # membership (no dues-schedule link, no member) -- excluding them here
     # drops zero real dues invoices.
-    filters["currency"] = "EUR"
 
     # Require SOME link to a member or dues schedule (#1218): a donation
     # invoice or a general sale carries neither, and was otherwise
@@ -384,12 +426,17 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def get_invoice_mandate_info(invoice: str):
+def get_invoice_mandate_info(invoice: str, batch_name: str | None = None):
     """Get mandate information for an invoice.
 
     The invoice/member half is one query; the mandate is resolved separately so an
     ambiguous pick can be REFUSED rather than ordered by recency (#584).
+
+    Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090);
+    `batch_name` is the saved batch the form is editing, omitted for an unsaved one.
     """
+
+    require_invoice_mandate_access(invoice, batch_name)
 
     # Single query to get invoice, membership dues schedule, member, and mandate data.
     #
@@ -490,12 +537,28 @@ def resolve_batch_row_bank_data(member: str, invoice_row: dict):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def validate_invoice_mandate(invoice: str, member: str):
-    """Validate mandate for a specific invoice - optimized single query"""
+def validate_invoice_mandate(invoice: str, member: str | None = None, batch_name: str | None = None):
+    """Validate the mandate of the member an invoice belongs to.
 
+    Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090). The
+    member is DERIVED from the invoice; `member` is accepted only so older callers do not
+    break and is ignored -- honouring it returned any member's full IBAN.
+    """
+
+    require_invoice_mandate_access(invoice, batch_name)
     try:
-        if not frappe.db.exists("Member", member):
-            return {"valid": False, "error": _("Member not found")}
+        member = frappe.db.sql(
+            """
+            SELECT mds.member
+            FROM `tabSales Invoice` si
+            JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
+            WHERE si.name = %s
+            """,
+            invoice,
+        )
+        member = member[0][0] if member else None
+        if not member:
+            return {"valid": False, "error": _("No active SEPA mandate")}
 
         # Same defect as `get_invoice_mandate_info` and, until #584, the same file:
         # the member is given BY NAME, so `ORDER BY sm.creation DESC LIMIT 1` was

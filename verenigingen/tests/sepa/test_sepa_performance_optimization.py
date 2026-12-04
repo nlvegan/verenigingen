@@ -94,31 +94,25 @@ class TestSEPAPerformanceOptimization(EnhancedTestCase):
                 for field in required_fields:
                     self.assertIn(field, invoice, f"Missing field: {field}")
 
-    def test_get_invoice_mandate_info_single_query(self):
-        """Test that get_invoice_mandate_info uses single optimized query"""
-        
-        # Should use exactly 1 query with joins
-        with self.assertQueryCount(1):
-            result = _unwrap(get_invoice_mandate_info)("DUMMY-INVOICE-001")
-        
-        # Result should be None for non-existent invoice
-        self.assertIsNone(result, "Should return None for non-existent invoice")
+    def test_get_invoice_mandate_info_refuses_unknown_invoice(self):
+        """#1090: an invoice that is not open for batching is refused, not answered with None.
 
-    def test_validate_invoice_mandate_single_query(self):
-        """Test that validate_invoice_mandate uses single optimized query"""
-        
+        This used to assert the single-query budget for the unknown-invoice path; the
+        endpoint now runs the Direct Debit Batch / open-invoice gate first, so the
+        query count is no longer the contract here. Refusal is.
+        """
+        with self.assertRaises(frappe.PermissionError):
+            _unwrap(get_invoice_mandate_info)("DUMMY-INVOICE-001")
+
+    def test_validate_invoice_mandate_refuses_unknown_invoice(self):
+        """#1090: validate_invoice_mandate derives the member from the invoice (the
+        `member` argument is ignored), so a dummy invoice is refused whatever member is passed."""
+
         if not self.members:
             self.skipTest("No test members available")
-        
-        member_name = self.members[0].name
-        
-        # Should use at most 2 queries: 1 for member/mandate data + 1 for IBAN validation
-        with self.assertQueryCount(2):
-            result = _unwrap(validate_invoice_mandate)("DUMMY-INVOICE", member_name)
-        
-        # Verify result structure
-        self.assertIsInstance(result, dict, "Should return dictionary")
-        self.assertIn('valid', result, "Should have 'valid' field")
+
+        with self.assertRaises(frappe.PermissionError):
+            _unwrap(validate_invoice_mandate)("DUMMY-INVOICE", self.members[0].name)
 
     def tearDown(self):
         """Clean up test data"""

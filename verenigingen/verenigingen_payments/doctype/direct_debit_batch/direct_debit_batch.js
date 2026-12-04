@@ -303,7 +303,7 @@ frappe.ui.form.on('Direct Debit Batch Invoice', {
 		if (row.invoice) {
 			frappe.call({
 				method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
-				args: { invoice: row.invoice },
+				args: { invoice: row.invoice, batch_name: frm.is_new() ? undefined : frm.doc.name },
 				callback(r) {
 					// Unwrap OperationResult format
 					const data = unwrapOperationResult(r.message);
@@ -674,7 +674,9 @@ function validate_mandates(frm) {
 			method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.validate_invoice_mandate',
 			args: {
 				invoice: inv.invoice,
-				member: inv.member
+				// The server derives the member from the invoice (#1090); batch_name is
+				// omitted for an unsaved batch, which has no real name yet.
+				batch_name: frm.is_new() ? undefined : frm.doc.name
 			},
 			callback(r) {
 				processed++;
