@@ -24,6 +24,10 @@
   "section_questions",
   "hidden_questions",
   "preset_referral_source",
+  "section_access",
+  "access_codes",
+  "access_code_label",
+  "access_code_help",
   "section_legacy",
   "monthly_dues_template",
   "annual_dues_template",
@@ -148,6 +152,29 @@
    "fieldtype": "Link",
    "label": "Preset Referral Source",
    "options": "Membership Referral Source"
+  },
+  {
+   "description": "Only people given a code may use this door. Any row (enabled or not) makes the form ask for a code; a disabled row is refused. To rotate a code, disable its row and add a new one.",
+   "fieldname": "section_access",
+   "fieldtype": "Section Break",
+   "label": "Access codes"
+  },
+  {
+   "fieldname": "access_codes",
+   "fieldtype": "Table",
+   "label": "Access Codes",
+   "options": "Membership Application Door Code"
+  },
+  {
+   "description": "Label of the access code field on the form. Empty: \"Access code\".",
+   "fieldname": "access_code_label",
+   "fieldtype": "Data",
+   "label": "Access Code Field Label"
+  },
+  {
+   "fieldname": "access_code_help",
+   "fieldtype": "Small Text",
+   "label": "Access Code Help Text"
   },
   {
    "description": "Deprecated: replaced by the payment plans above, read only by the #2127 migration patch.",

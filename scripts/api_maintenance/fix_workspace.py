@@ -46,6 +46,11 @@ def install_eboekhouden_workspace(force_enable=False):
             frappe.delete_doc("Workspace", workspace_name, force=True)
 
         # Create new workspace
+        # Security: critical_api(OperationType.ADMIN) admits only the CRITICAL-tier role
+        # profiles (Verenigingen System Administrator, Verenigingen Administrator
+        # (Roles.VERENIGINGEN_ADMIN), Treasurer, National Board Member) and the literal
+        # Administrator user (break-glass); the Workspace comes from the app's own
+        # e_boekhouden.json, not from caller input.
         workspace_doc = frappe.get_doc(workspace_data)
         workspace_doc.insert(ignore_permissions=True)
 
