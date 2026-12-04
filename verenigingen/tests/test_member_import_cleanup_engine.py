@@ -963,6 +963,49 @@ class TestCleanupAbortsOnALostTransaction(EnhancedTestCase):
         self.assertIn("Successfully", results["summary"])
         self.assertTrue(frappe.db.exists("Sales Invoice", failed[0]))
 
+    # -- #1287: a schedule a surviving invoice still names must not be deleted ----------
+
+    def _valid_invoice_naming_schedule_1287(self, schedule_name):
+        """A valid invoice (real customer, no member) whose only tie is the schedule link.
+
+        Committed via db_insert so it is a real row. The cleanup's invoice query does NOT
+        select it, because its own member/customer chain is intact.
+        """
+        customer = self._create_committed_row(
+            {
+                "doctype": "Customer",
+                "customer_name": f"TEST-1287-{frappe.generate_hash(length=6)}",
+                "customer_type": "Individual",
+            }
+        )
+        return self._create_committed_row(
+            {
+                "doctype": "Sales Invoice",
+                "customer": customer,
+                "is_membership_invoice": 1,
+                "membership_dues_schedule_display": schedule_name,
+                "docstatus": 0,
+                "posting_date": frappe.utils.today(),
+            }
+        )
+
+    def test_force_cleanup_keeps_a_schedule_a_surviving_invoice_names_1287(self):
+        referenced, unreferenced = self._orphan_schedules(2)
+        invoice = self._valid_invoice_naming_schedule_1287(referenced)
+
+        results = cleanup.force_cleanup_orphaned_schedules_and_invoices(dry_run=False)
+
+        self.assertTrue(frappe.db.exists("Membership Dues Schedule", referenced))
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", invoice, "membership_dues_schedule_display"), referenced
+        )
+        # Control: an orphaned schedule nothing references is still deleted.
+        self.assertFalse(frappe.db.exists("Membership Dues Schedule", unreferenced))
+        # The skipped schedule is reported, not silently dropped.
+        self.assertIn(referenced, results["orphaned_schedules"]["skipped_referenced"])
+        self.assertIn(referenced, results["summary"])
+        self.assertFalse(results["orphaned_schedules"]["errors"])
+
     # -- cleanup_orphaned_addresses_and_contacts --------------------------------------
 
     def _orphan_contacts(self, count):
