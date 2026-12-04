@@ -45,6 +45,7 @@ from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_
 from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import (
     build_reversal_key,
     find_booked_payment,
+    find_booked_reversal,
 )
 from verenigingen.verenigingen_payments.services.payment import payment_entry_service
 
@@ -205,6 +206,250 @@ class TestStrandedDuesReversalDraft(_DuesReversalFixture):
         self.assertEqual(frappe.db.get_value("Journal Entry", drafts[0], "docstatus"), 1)
         self.assertEqual(self._journal_entries_for(reversal_id), drafts, "a second entry was created")
         self.assertEqual(self._outstanding(), self.INVOICE_AMOUNT, "the invoice outstanding was not restored")
+
+    def test_a_finished_stranded_draft_gets_its_reconciled_bank_line_2608(self):
+        """#2608: the redelivery that finishes the draft must leave the SAME bank line the normal path does."""
+        from unittest.mock import patch
+
+        from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
+
+        reversal_id = f"re_dues_{frappe.generate_hash(length=8)}"
+        self.expectErrorLog(
+            "Secure Operation Failed", "Mollie Journal Entry", "financial_entry_error", "Mollie Reversal Booking Failed"
+        )
+        with patch.object(JournalEntry, "before_submit", side_effect=frappe.ValidationError("period refused")):
+            self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "precondition: no live bank line")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        je = self._journal_entries_for(reversal_id)
+        self.assertEqual(len(je), 1)
+        bts = self._bank_transactions_for(reversal_id)
+        self.assertEqual(len(bts), 1, f"expected exactly one live withdrawal, got {bts}")
+        bt = frappe.get_doc("Bank Transaction", bts[0])
+        self.assertEqual(flt(bt.withdrawal), self.INVOICE_AMOUNT)
+        self.assertEqual(flt(bt.withdrawal), flt(frappe.db.get_value("Journal Entry", je[0], "total_debit")))
+        self.assertEqual(flt(bt.deposit), 0)
+        self.assertIn(("Journal Entry", je[0]), [(r.payment_document, r.payment_entry) for r in bt.payment_entries])
+        self.assertEqual(bt.status, "Reconciled")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        self.assertEqual(self._bank_transactions_for(reversal_id), bts, "a third delivery rebuilt the bank line")
+        self.assertEqual(self._journal_entries_for(reversal_id), je)
+
+    def _strand_a_reversal_draft_2608(self):
+        """First delivery with Journal Entry submit refused: leaves a draft entry and a withdrawn bank line."""
+        from unittest.mock import patch
+
+        from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
+
+        reversal_id = f"re_dues_{frappe.generate_hash(length=8)}"
+        self.expectErrorLog(
+            "Secure Operation Failed", "Mollie Journal Entry", "financial_entry_error", "Mollie Reversal Booking Failed"
+        )
+        with patch.object(JournalEntry, "before_submit", side_effect=frappe.ValidationError("period refused")):
+            self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "precondition: no live bank line")
+        return reversal_id, build_reversal_key(self.payment_id, "refund", reversal_id)
+
+    def _ensure_a_treasurer_2608(self):
+        from verenigingen.utils.constants import Roles
+
+        if not frappe.db.exists("Role", Roles.TREASURER):
+            frappe.get_doc({"doctype": "Role", "role_name": Roles.TREASURER}).insert(ignore_permissions=True)
+        frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"treasurer2608-{frappe.generate_hash(length=6)}@example.com",
+                "first_name": "Treasurer2608",
+                "send_welcome_email": 0,
+                "user_type": "System User",
+                "roles": [{"role": Roles.TREASURER}],
+            }
+        ).insert(ignore_permissions=True)
+
+    def _todos_for_key_2608(self, key):
+        return frappe.get_all("ToDo", filters={"description": ["like", f"%{key}%"]}, pluck="name")
+
+    def test_a_failed_bank_line_rebuild_raises_a_todo_and_leaves_no_bank_line_2608(self):
+        """The finished entry is posted but its bank line could not be rebuilt: staff get a ToDo naming
+        the entry and the reversal key, plus the Error Log row, and no partial bank line is left.
+
+        Fault injected: ``BankTransactionCreator.create_from_dict`` returns None (its failure shape).
+        """
+        from unittest.mock import patch
+
+        from verenigingen.utils.constants import Roles
+        from verenigingen.verenigingen_payments.mollie.utils.held_reversals import treasurer_users
+        from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
+
+        self._ensure_a_treasurer_2608()
+        reversal_id, key = self._strand_a_reversal_draft_2608()
+        self.expectErrorLog("Mollie Reversal Bank Transaction Rebuild Failed")
+        failures_before = frappe.db.count(
+            "Error Log", {"method": "Mollie Reversal Bank Transaction Rebuild Failed"}
+        )
+        with patch.object(BankTransactionCreator, "create_from_dict", return_value=None):
+            self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        (je,) = self._journal_entries_for(reversal_id)
+        self.assertEqual(frappe.db.get_value("Journal Entry", je, "docstatus"), 1, "precondition: entry posted")
+        self.assertEqual(
+            frappe.db.count("Error Log", {"method": "Mollie Reversal Bank Transaction Rebuild Failed"}),
+            failures_before + 1,
+        )
+        todos = frappe.get_all("ToDo", filters={"description": ["like", f"%{key}%"]}, fields=["description", "allocated_to"])
+        self.assertEqual(sorted(t.allocated_to for t in todos), sorted(treasurer_users()), Roles.TREASURER)
+        self.assertTrue(todos)
+        for todo in todos:
+            self.assertIn(je, todo.description)
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "a partial bank line was left")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)  # redelivery: not retried, no second alert
+        self.assertEqual(len(self._todos_for_key_2608(key)), len(todos))
+        self.assertEqual(self._bank_transactions_for(reversal_id), [])
+
+    def test_an_unbalanced_ledger_on_a_finished_entry_raises_a_todo_and_is_not_reconciled_2608(self):
+        """Event case, but the posted entry's ledger is one-sided: no bank line, a ToDo instead.
+
+        SHORTCUT: the half-posted ledger is made by deleting one GL Entry row right after the
+        real resubmit succeeds (no creator flow leaves one deterministically).
+        """
+        from unittest.mock import patch
+
+        from verenigingen.verenigingen_payments.services import journal_entry_booking_support as support
+
+        self._ensure_a_treasurer_2608()
+        reversal_id, key = self._strand_a_reversal_draft_2608()
+        real_resubmit = support._resubmit_stranded_draft
+
+        def resubmit_then_lose_a_ledger_row(name, reference):
+            real_resubmit(name, reference)
+            row = frappe.get_all(
+                "GL Entry", filters={"voucher_no": name, "credit": [">", 0]}, pluck="name", limit=1
+            )
+            frappe.db.delete("GL Entry", {"name": row[0]})
+
+        with patch.object(support, "_resubmit_stranded_draft", resubmit_then_lose_a_ledger_row):
+            self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        (je,) = self._journal_entries_for(reversal_id)
+        self.assertEqual(frappe.db.get_value("Journal Entry", je, "docstatus"), 1)
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "a one-sided ledger was reconciled")
+        todos = frappe.get_all("ToDo", filters={"description": ["like", f"%{key}%"]}, pluck="description")
+        self.assertTrue(todos)
+        self.assertIn(je, todos[0])
+
+    def test_unreconcile_then_redelivery_leaves_the_bank_line_alone_2608(self):
+        """Staff unreconciled the line (and then cancelled it): redelivery must neither re-link nor rebuild."""
+        from erpnext.accounts.doctype.bank_transaction.bank_transaction import unreconcile_transaction
+
+        reversal_id, _result = self._reverse(self.INVOICE_AMOUNT)
+        (bt_name,) = self._bank_transactions_for(reversal_id)
+        unreconcile_transaction(bt_name)
+        before = frappe.get_doc("Bank Transaction", bt_name)
+        self.assertEqual(before.payment_entries, [], "precondition: staff unreconciled the line")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        self.assertEqual(self._bank_transactions_for(reversal_id), [bt_name])
+        after = frappe.get_doc("Bank Transaction", bt_name)
+        self.assertEqual(after.payment_entries, [], "redelivery re-linked a line staff unreconciled")
+        self.assertEqual(after.status, before.status)
+
+        after.cancel()
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "redelivery rebuilt a cancelled line")
+        all_rows = frappe.get_all(
+            "Bank Transaction",
+            filters={"reference_number": build_reversal_key(self.payment_id, "refund", reversal_id)},
+        )
+        self.assertEqual(len(all_rows), 1, "a second Bank Transaction row exists")
+
+    def test_an_unlinked_manual_bank_line_is_not_doubled_by_redelivery_2608(self):
+        """Staff unreconciled and cancelled the system line (so no Bank Transaction links the entry any
+        more) and booked the withdrawal by hand under another reference."""
+        from erpnext.accounts.doctype.bank_transaction.bank_transaction import unreconcile_transaction
+
+        reversal_id, _result = self._reverse(self.INVOICE_AMOUNT)
+        (system_bt,) = self._bank_transactions_for(reversal_id)
+        unreconcile_transaction(system_bt)
+        system = frappe.get_doc("Bank Transaction", system_bt)
+        manual = frappe.get_doc(
+            {
+                "doctype": "Bank Transaction",
+                "date": system.date,
+                "bank_account": system.bank_account,
+                "company": system.company,
+                "currency": system.currency,
+                "withdrawal": self.INVOICE_AMOUNT,
+                "reference_number": f"MANUAL-{frappe.generate_hash(length=6)}",
+                "description": "booked by hand",
+            }
+        )
+        manual.insert()
+        manual.submit()
+        system.reload()
+        system.cancel()
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        live = frappe.get_all(
+            "Bank Transaction",
+            filters={"bank_account": system.bank_account, "docstatus": 1, "withdrawal": self.INVOICE_AMOUNT,
+                     "date": system.date, "name": ["in", [manual.name] + self._bank_transactions_for(reversal_id)]},
+            pluck="name",
+        )
+        self.assertEqual(live, [manual.name], "redelivery booked a second live withdrawal")
+        self.assertEqual(self._bank_transactions_for(reversal_id), [])
+
+    def test_a_deadlock_while_rebuilding_the_bank_line_propagates_2608(self):
+        """1213 must fail the delivery so Mollie redelivers (#3002), not be reported as a rebuild failure."""
+        from unittest.mock import patch
+
+        from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
+
+        reversal_id, key = self._strand_a_reversal_draft_2608()
+        with patch.object(BankTransactionCreator, "create_from_dict", side_effect=frappe.QueryDeadlockError):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                find_booked_reversal(key, self.INVOICE_AMOUNT)
+
+    def test_a_reversed_chargeback_counter_entry_gets_no_bank_line_2608(self):
+        """The counter-entry (#638) books no bank line; the helper must skip its key.
+
+        Control is the main test: the same helper on the real key does build the line. Here the
+        entry is live and unlinked, so only the key stops the rebuild.
+        """
+        from unittest.mock import patch
+
+        from verenigingen.verenigingen_payments.services import journal_entry_booking_support as support
+
+        reversal_id, key = self._strand_a_reversal_draft_2608()
+        with patch.object(support, "ensure_reversal_bank_transaction"):
+            find_booked_reversal(key, self.INVOICE_AMOUNT)  # finish the draft without building the line
+        (je,) = self._journal_entries_for(reversal_id)
+        counter_key = build_reversal_key(self.payment_id, "chargeback", "chb_x_reversed")
+
+        support.ensure_reversal_bank_transaction(je, counter_key)
+
+        self.assertEqual(frappe.get_all("Bank Transaction", filters={"reference_number": counter_key}), [])
+
+    def test_discovery_does_not_rebuild_the_bank_line_of_an_already_posted_reversal_2608(self):
+        """Control: only a draft finished BY discovery gets a bank line; a posted reversal whose line staff cancelled does not.
+
+        Scope pin. A wrong fix that rebuilds whenever discovery sees a live entry would put a
+        fresh unreconciled line back beside staff's deliberate cancel.
+        """
+        reversal_id = f"re_dues_{frappe.generate_hash(length=8)}"
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+        (bt_name,) = self._bank_transactions_for(reversal_id)
+        frappe.get_doc("Bank Transaction", bt_name).cancel()
+        self.assertEqual(self._bank_transactions_for(reversal_id), [], "precondition: staff cancelled the line")
+
+        self._reverse(self.INVOICE_AMOUNT, reversal_id=reversal_id)
+
+        self.assertEqual(self._bank_transactions_for(reversal_id), [])
 
 
 class TestDuesReversalBooksAgainstTheInvoice(_DuesReversalFixture):

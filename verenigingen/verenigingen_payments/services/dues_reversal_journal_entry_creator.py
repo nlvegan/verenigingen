@@ -48,6 +48,7 @@ import frappe
 from frappe.utils import flt
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
     discard_unposted_journal_entry,
     reconcile_bank_transaction_with_journal_entry,
@@ -350,6 +351,9 @@ class DuesReversalJournalEntryCreator:
 
             return je.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # The reconcile helper re-raises a lock error (#3741); it must reach the webhook, not become None.
+            raise
         except Exception as e:  # swallow-ok: caller-checks
             # None is the contract, not a shrug: the caller wrote a Bank Transaction
             # before calling this and withdraws it on exactly this return value, so
