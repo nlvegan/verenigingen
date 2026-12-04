@@ -111,6 +111,7 @@
   "housemate_of_name",
   "application_consent_at",
   "application_consent_version",
+  "application_access_code_label",
   "selected_membership_type",
   "application_dues_schedule",
   "is_aspirant",
@@ -387,6 +388,13 @@
    "fieldname": "application_consent_version",
    "fieldtype": "Data",
    "label": "Application consent version",
+   "read_only": 1
+  },
+  {
+   "description": "Label of the access code the applicant used on a door that asks for one.",
+   "fieldname": "application_access_code_label",
+   "fieldtype": "Data",
+   "label": "Application access code label",
    "read_only": 1
   },
   {

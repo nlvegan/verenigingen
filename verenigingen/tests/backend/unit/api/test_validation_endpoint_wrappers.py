@@ -126,8 +126,8 @@ class TestValidateBirthDate(FrappeTestCase):
     def test_under_minimum_age_returns_failure(self):
         """The pre-check must apply the same minimum age the save path applies.
 
-        Regression: this endpoint backs the application form's birth-date field
-        (public/js/services/validation-service.js). It used to accept any age
+        Regression: this endpoint backs the application form's birth-date field.
+        It used to accept any age
         >= 0, so the form green-lit an under-16 applicant and only the later
         Member save rejected them with "Member must be at least 16 years old".
         """

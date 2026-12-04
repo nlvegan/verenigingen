@@ -1071,6 +1071,8 @@ def create_issue_from_alert(alert):
 """
     issue.priority = "High" if alert.get("severity") == "Disaster" else "Medium"
     issue.issue_type = "System Alert"
+    # Security: only called from zabbix_webhook_receiver, after validate_webhook_signature()
+    # (HMAC, fails closed without a configured secret); the guest session cannot insert an Issue.
     issue.insert(ignore_permissions=True)
 
     # Send email notification via EmailService for central control
@@ -1110,6 +1112,8 @@ def log_alert(alert):
             log.alert_type = "Zabbix Alert"
             log.severity = alert.get("severity", "Info")
             log.details = json.dumps(alert)
+            # Security: only called from zabbix_webhook_receiver, after validate_webhook_signature()
+            # (HMAC, fails closed without a configured secret); the guest session cannot insert a log.
             log.insert(ignore_permissions=True)
             return {"action": "logged_alert", "reference": log.name}
     except:

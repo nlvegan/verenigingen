@@ -32,51 +32,180 @@ function memberFieldnames() {
 	return new Set([...meta.fields.map((f) => f.fieldname), ...STANDARD_DOC_KEYS]);
 }
 
-// Returns the text between the braces that open at `openIdx` (a '{').
-function balancedBlock(src, openIdx) {
-	let depth = 0;
-	for (let i = openIdx; i < src.length; i++) {
-		if (src[i] === '{') depth++;
-		else if (src[i] === '}' && --depth === 0) return src.slice(openIdx + 1, i);
+// @babel/parser is not a direct devDependency; it is the parser of the
+// declared @babel/core, so it is always installed next to it.
+const { parse } = require('@babel/parser');
+
+// Last name of a receiver chain: `a.b.mockForm` -> 'mockForm', `f()` -> null.
+function terminalName(node) {
+	if (node.type === 'Identifier') return node.name;
+	if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier') {
+		return node.property.name;
 	}
-	return src.slice(openIdx + 1);
+	return null;
 }
 
-// Top-level `key:` names of an object-literal body (nested objects skipped).
-function topLevelKeys(body) {
-	const keys = [];
-	let depth = 0;
-	body.split('\n').forEach((line) => {
-		const m = depth === 0 && line.match(/^\s*(\w+)\s*:/);
-		if (m) keys.push(m[1]);
-		for (const ch of line) {
-			if ('{[('.includes(ch)) depth++;
-			else if ('}])'.includes(ch)) depth--;
-		}
-	});
-	return keys;
+const FORM_NAMES = new Set(['frm', 'mockForm']);
+
+const isFormExpr = (n) => FORM_NAMES.has(terminalName(n));
+
+// `<form>.doc`, or a variable that was assigned one.
+function isDocExpr(n, aliases) {
+	if (n.type === 'Identifier') return aliases.has(n.name);
+	return n.type === 'MemberExpression' && !n.computed && terminalName(n) === 'doc' && isFormExpr(n.object);
 }
 
-function lineOf(src, idx) {
-	return src.slice(0, idx).split('\n').length;
+// Static name of a property key / computed access: `x`, `'x'`, `["x"]`; else null.
+function staticKey(node, computed) {
+	if (!computed && node.type === 'Identifier') return node.name;
+	if (node.type === 'StringLiteral') return node.value;
+	return null;
+}
+
+function objectKeys(obj) {
+	return obj.properties
+		.filter((p) => p.type === 'ObjectProperty' || p.type === 'ObjectMethod')
+		.map((p) => ({ key: staticKey(p.key, p.computed), node: p }))
+		.filter((k) => k.key);
+}
+
+function walk(node, visit) {
+	if (!node || typeof node.type !== 'string') return;
+	visit(node);
+	for (const key of Object.keys(node)) {
+		if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments') continue;
+		const child = node[key];
+		if (Array.isArray(child)) child.forEach((c) => walk(c, visit));
+		else if (child && typeof child === 'object') walk(child, visit);
+	}
+}
+
+function parseSource(src) {
+	return parse(src, { sourceType: 'unambiguous', errorRecovery: true, allowReturnOutsideFunction: true });
+}
+
+// Names bound to a form's doc: `const d = frm.doc`, `d = frm.doc`, repeated to
+// a fixed point so `const e = d` is followed too.
+function collectDocAliases(ast) {
+	const aliases = new Set();
+	let grew = true;
+	while (grew) {
+		grew = false;
+		walk(ast, (n) => {
+			const [target, value] =
+				n.type === 'VariableDeclarator'
+					? [n.id, n.init]
+					: n.type === 'AssignmentExpression'
+						? [n.left, n.right]
+						: [];
+			if (
+				target &&
+				value &&
+				target.type === 'Identifier' &&
+				isDocExpr(value, aliases) &&
+				!aliases.has(target.name)
+			) {
+				aliases.add(target.name);
+				grew = true;
+			}
+		});
+	}
+	return aliases;
 }
 
 /** Field names a test source puts on a Member doc: [{field, line, via}] */
 function memberDocFieldRefs(src) {
+	const ast = parseSource(src);
+	const aliases = collectDocAliases(ast);
 	const refs = [];
-	const add = (field, idx, via) => refs.push({ field, line: lineOf(src, idx), via });
+	const add = (field, node, via) => refs.push({ field, line: node.loc.start.line, via });
+	const addKeys = (obj, via) => objectKeys(obj).forEach((k) => add(k.key, k.node, via));
 
-	for (const m of src.matchAll(/\b(?:frm|mockForm)\.doc\.(\w+)/g)) add(m[1], m.index, 'doc.<field>');
-	for (const m of src.matchAll(/\bfill_frappe_field\(\s*['"](\w+)['"]/g)) add(m[1], m.index, 'fill_frappe_field');
-	for (const m of src.matchAll(/\b(?:doc|defaultDoc)\s*:\s*\{/g)) {
-		const open = m.index + m[0].length - 1;
-		topLevelKeys(balancedBlock(src, open)).forEach((k) => add(k, open, 'doc literal'));
-	}
+	walk(ast, (n) => {
+		if (n.type === 'MemberExpression') {
+			const key = staticKey(n.property, n.computed);
+			if (key && isDocExpr(n.object, aliases)) add(key, n, 'doc.<field>');
+			// frm.fields_dict.x / frm.fields_dict['x']
+			else if (key && n.object.type === 'MemberExpression' && terminalName(n.object) === 'fields_dict') {
+				add(key, n, 'fields_dict.<field>');
+			}
+		} else if (
+			n.type === 'VariableDeclarator' &&
+			n.init &&
+			n.id.type === 'ObjectPattern' &&
+			isDocExpr(n.init, aliases)
+		) {
+			n.id.properties.forEach((p) => {
+				const key = p.type === 'ObjectProperty' && staticKey(p.key, p.computed);
+				if (key) add(key, p, 'doc destructure');
+			});
+		} else if (n.type === 'CallExpression') {
+			callRefs(n, add, addKeys, aliases);
+		} else if (n.type === 'ObjectProperty' && !n.computed && n.value.type === 'ObjectExpression') {
+			const name = staticKey(n.key, false);
+			if (name === 'doc' || name === 'defaultDoc') addKeys(n.value, 'doc literal');
+			else if (name === 'fields_dict') addKeys(n.value, 'fields_dict literal');
+		}
+	});
 	return refs;
+}
+
+function callRefs(call, add, addKeys, aliases) {
+	const callee = call.callee;
+	const first = call.arguments[0];
+	const isMember = callee.type === 'MemberExpression' && !callee.computed;
+	const method = isMember ? callee.property.name : callee.name;
+
+	if (method === 'fill_frappe_field' && first && first.type === 'StringLiteral') {
+		add(first.value, first, 'fill_frappe_field');
+	} else if (method === 'set_value' && isMember && isFormExpr(callee.object) && first) {
+		if (first.type === 'StringLiteral') add(first.value, first, 'set_value');
+		else if (first.type === 'ObjectExpression') addKeys(first, 'set_value');
+	} else if (method === 'assign' && isMember && terminalName(callee.object) === 'Object') {
+		if (first && isDocExpr(first, aliases)) {
+			call.arguments.slice(1).forEach((a) => a.type === 'ObjectExpression' && addKeys(a, 'Object.assign'));
+		}
+	}
 }
 
 function phantomMemberFields(src, fieldnames = memberFieldnames()) {
 	return memberDocFieldRefs(src).filter((r) => !fieldnames.has(r.field));
 }
 
-module.exports = { REPO_ROOT, memberFieldnames, memberDocFieldRefs, phantomMemberFields };
+// Member-bound = a jest test that loads the Member controller, i.e. names
+// `doctype/member/member.js`. Discovered rather than listed so a new Member
+// test is guarded the day it is written. Sources that do not name the path
+// (Cypress specs, the dead frontend/unit specs) are listed in EXTRA_MEMBER_FILES.
+const DISCOVERY_ROOT = 'verenigingen/tests/unit';
+const MEMBER_CONTROLLER_PATH = 'doctype/member/member.js';
+const EXTRA_MEMBER_FILES = [
+	'cypress/integration/member-controller.spec.js',
+	'verenigingen/tests/frontend/unit/member-form.spec.js',
+	'verenigingen/tests/frontend/unit/member-lifecycle.spec.js'
+];
+
+function jsFilesUnder(dir) {
+	return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+		const full = path.join(dir, e.name);
+		if (e.isDirectory()) return jsFilesUnder(full);
+		return e.name.endsWith('.js') ? [full] : [];
+	});
+}
+
+/** Repo-relative paths of every Member-bound test source (discovered + extras). */
+function memberBoundFiles() {
+	const discovered = jsFilesUnder(path.join(REPO_ROOT, DISCOVERY_ROOT))
+		.filter((f) => !f.endsWith('test_member_mock_schema_guard.test.js'))
+		.filter((f) => fs.readFileSync(f, 'utf8').includes(MEMBER_CONTROLLER_PATH))
+		.map((f) => path.relative(REPO_ROOT, f));
+	return [...new Set([...discovered, ...EXTRA_MEMBER_FILES])].sort();
+}
+
+module.exports = {
+	REPO_ROOT,
+	EXTRA_MEMBER_FILES,
+	memberFieldnames,
+	memberDocFieldRefs,
+	phantomMemberFields,
+	memberBoundFiles
+};
