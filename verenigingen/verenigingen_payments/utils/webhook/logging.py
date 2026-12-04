@@ -136,17 +136,19 @@ def create_webhook_log(
             return None
         if existing:
             # db.set_value, not save(): the webhook user's role may create but not write this
-            # doctype, and this is our own bookkeeping row, not caller-supplied data.
-            frappe.db.set_value(
-                "Webhook Processing Log",
-                existing,
-                {
-                    "status": status,
-                    "processed_at": now_datetime(),
-                    "processing_result": processing_result,
-                    "error_details": None,
-                },
-            )
+            # doctype, and this is our own bookkeeping row, not caller-supplied data. Run inside
+            # the same switch so modified_by is the service user, not Guest.
+            with _acting_as_log_writer():
+                frappe.db.set_value(
+                    "Webhook Processing Log",
+                    existing,
+                    {
+                        "status": status,
+                        "processed_at": now_datetime(),
+                        "processing_result": processing_result,
+                        "error_details": None,
+                    },
+                )
             if auto_commit:
                 frappe.db.commit()
             return existing
