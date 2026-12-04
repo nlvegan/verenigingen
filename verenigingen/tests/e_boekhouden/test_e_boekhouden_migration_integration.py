@@ -707,13 +707,17 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
         """
         if frappe.db.exists("Bank Account", {"account": gl_account, "company": company}):
             return
+        # `gl_account` is a fresh per-test account, but Bank Account autonames to
+        # account_name + " - " + bank (no GL component). A fixed account_name collided on
+        # insert with any same-named row left on an earlier test's GL account (#875), so
+        # the name carries the GL account that makes it unique.
         bank_name = "TEST-Migration-Integration Bank"
         if not frappe.db.exists("Bank", bank_name):
             frappe.get_doc({"doctype": "Bank", "bank_name": bank_name}).insert(ignore_permissions=True)
         frappe.get_doc(
             {
                 "doctype": "Bank Account",
-                "account_name": "TEST Triodos Bank Account",
+                "account_name": f"TEST Triodos Bank Account {gl_account}",
                 "bank": bank_name,
                 "account": gl_account,
                 "company": company,
@@ -745,6 +749,26 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
             mapping.erpnext_account = frappe.db.get_value("Company", self.test_company, "default_receivable_account")
             mapping.insert()
             
+    def test_bank_account_master_for_a_second_gl_account_does_not_collide(self):
+        """setUp already built the Bank Account master for `self.triodos_account`. Building
+        one for ANOTHER GL account (what a later test does when an earlier test's row
+        survived) used to die on insert: the fixed account_name autonamed to the same
+        Bank Account name regardless of GL account (#875)."""
+        first = frappe.db.get_value(
+            "Bank Account", {"account": self.triodos_account, "company": self.test_company}, "name"
+        )
+        self.assertTrue(first, "setUp built no Bank Account master; the control would prove nothing")
+        second_gl = self._create_test_account(f"10441 - Second Bank {self.uid}", "Bank")
+
+        self._ensure_bank_account_master(self.test_company, second_gl)
+
+        second = frappe.db.get_value("Bank Account", {"account": second_gl, "company": self.test_company})
+        self.assertTrue(second)
+        self.assertNotEqual(second, first)
+        # control: calling again for the same GL account reuses the row, no duplicate
+        self._ensure_bank_account_master(self.test_company, second_gl)
+        self.assertEqual(frappe.db.count("Bank Account", {"account": second_gl}), 1)
+
     def test_customer_payment_processing_single_invoice(self):
         """Test processing customer payment for single invoice"""
         # Use unique mutation ID to avoid duplicate detection

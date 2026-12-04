@@ -154,9 +154,18 @@ class _PayProcBase(EnhancedTestCase):
 
         # Bank Account linked to the bank GL account; convert_gl_account_to_bank_account
         # resolves this from {account, company}.
-        existing = frappe.db.get_value("Bank Account", {"account": cls.bank, "company": COMPANY}, "name")
-        if existing:
-            cls.bank_account = existing
+        # Guard on the key the insert autonames to (account_name + " - " + bank, no company
+        # component), not on {account, company}: a row of that name on another GL account
+        # passed the old guard and then died on insert (#875, #308). A same-named row that
+        # is not on OUR bank GL account is refused, never adopted.
+        own_name = f"EBPS Main - {bank_name}"
+        if frappe.db.exists("Bank Account", own_name):
+            foreign_gl = frappe.db.get_value("Bank Account", own_name, "account")
+            if foreign_gl != cls.bank:
+                raise AssertionError(
+                    f"Bank Account {own_name} exists on {foreign_gl}, not on this class's {cls.bank}"
+                )
+            cls.bank_account = own_name
             return
         ba = frappe.new_doc("Bank Account")
         ba.account_name = "EBPS Main"
@@ -238,6 +247,28 @@ class _PayProcBase(EnhancedTestCase):
 # ---------------------------------------------------------------------------
 # _process_money_transfer  (end-to-end, real JE + real Bank Transaction)
 # ---------------------------------------------------------------------------
+class TestBankAccountBootstrapOwnsItsRow(_PayProcBase):
+    """`_ensure_bank_account` keys on the autoname of the row it owns (#875, #308)."""
+
+    def test_second_call_reuses_the_row_it_created(self):
+        before = frappe.db.count("Bank Account", {"account_name": "EBPS Main"})
+        self._ensure_bank_account()
+        self.assertEqual(self.bank_account, "EBPS Main - EBPS Test Bank")
+        self.assertEqual(frappe.db.count("Bank Account", {"account_name": "EBPS Main"}), before)
+        self.assertEqual(frappe.db.get_value("Bank Account", self.bank_account, "account"), self.bank)
+
+    def test_same_named_row_on_a_foreign_gl_account_is_refused_not_adopted(self):
+        """PROBE SHORTCUT: the foreign state is made by repointing the existing row's
+        `account` with db.set_value (uncommitted; rolled back by tearDown), standing in
+        for a leftover row of this name on another GL account."""
+        foreign_gl = self._make_account(f"EBPS Foreign Bank {self.uid}", "Bank", "Asset")
+        self.created_records.append(("Account", foreign_gl))
+        frappe.db.set_value("Bank Account", "EBPS Main - EBPS Test Bank", "account", foreign_gl)
+        with self.assertRaises(AssertionError) as ctx:
+            self._ensure_bank_account()
+        self.assertIn(foreign_gl, str(ctx.exception))
+
+
 class TestProcessMoneyTransfer(_PayProcBase):
     def _bt_for(self, mutation_id):
         return frappe.db.get_value(
