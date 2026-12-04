@@ -412,6 +412,7 @@ COMMIT_EXEMPT tests/security/test_cor_rate_limiting.py::6  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_core_client_permission_oracle.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_csrf_ratelimit_cache_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_link_sanitizer.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/security/test_open_count_name_oracle_3296.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_permissions_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
