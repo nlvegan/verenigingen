@@ -153,7 +153,8 @@ class BaseIdempotencyManager:
         # Check for existing log
         existing_log = get_webhook_log_by_hash(event_id, payload)
 
-        if existing_log:
+        # only a success row is a duplicate (#1814): a failed delivery stays retryable
+        if existing_log and existing_log.get("status") == "success":
             self.logger.info(
                 f"[{self.psp_name}:idempotency] Duplicate detected: {event_id} "
                 f"(original: {existing_log.get('name')})"

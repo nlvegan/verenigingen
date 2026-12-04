@@ -19,6 +19,7 @@ Webhook Types:
 """
 
 import hashlib
+from contextlib import contextmanager
 from typing import Any, Dict, Optional
 
 import frappe
@@ -66,7 +67,11 @@ def is_duplicate_webhook(webhook_id: str, payload: str) -> bool:
         ...     return {"status": "duplicate", "message": "Already processed"}
     """
     webhook_hash = compute_webhook_hash(webhook_id, payload)
-    return bool(frappe.db.exists("Webhook Processing Log", {"webhook_hash": webhook_hash}))
+    # Only a SUCCESS row counts (#1814): a failed or ignored delivery must stay retryable, and the
+    # gateway's identical redelivery of it has to be processed again.
+    return bool(
+        frappe.db.exists("Webhook Processing Log", {"webhook_hash": webhook_hash, "status": "success"})
+    )
 
 
 def create_webhook_log(
@@ -120,10 +125,31 @@ def create_webhook_log(
             webhook_hash = compute_webhook_hash(webhook_id, raw_payload)
 
         # Check for duplicate (race condition protection)
-        existing = frappe.db.exists("Webhook Processing Log", {"webhook_hash": webhook_hash})
-        if existing:
+        if frappe.db.exists("Webhook Processing Log", {"webhook_hash": webhook_hash, "status": "success"}):
             frappe.logger().debug(f"Duplicate webhook detected: {webhook_id}")
             return None
+
+        # webhook_hash is unique, so a non-success row left by an earlier failed delivery is
+        # UPDATED when the retry succeeds (#1814); a second failure keeps the first row.
+        existing = frappe.db.get_value("Webhook Processing Log", {"webhook_hash": webhook_hash}, "name")
+        if existing and status != "success":
+            return None
+        if existing:
+            # db.set_value, not save(): the webhook user's role may create but not write this
+            # doctype, and this is our own bookkeeping row, not caller-supplied data.
+            frappe.db.set_value(
+                "Webhook Processing Log",
+                existing,
+                {
+                    "status": status,
+                    "processed_at": now_datetime(),
+                    "processing_result": processing_result,
+                    "error_details": None,
+                },
+            )
+            if auto_commit:
+                frappe.db.commit()
+            return existing
 
         # Create log document
         log = frappe.new_doc("Webhook Processing Log")
@@ -141,8 +167,8 @@ def create_webhook_log(
             # Text field limit in MariaDB
             log.error_details = _truncate_field(error_details, 65535)
 
-        # Webhook user has create permission on Webhook Processing Log
-        log.insert()
+        with _acting_as_log_writer():
+            log.insert()
 
         if auto_commit:
             frappe.db.commit()
@@ -152,6 +178,33 @@ def create_webhook_log(
     except Exception as e:
         frappe.logger().error(f"Failed to create webhook log for {webhook_id}: {e}")
         return None
+
+
+@contextmanager
+def _acting_as_log_writer():
+    """Write the log as the webhook service user when the request is an anonymous delivery.
+
+    The ING Checkout and Ponto webhooks are allow_guest, and Guest has no create right on
+    Webhook Processing Log, so the insert used to be refused and swallowed (#1814). Switching to
+    the configured webhook user (never Administrator, never ignore_permissions) keeps the
+    permission model: only a delivery that reaches this function gets the row, and the row is
+    owned by the service user. With no usable service user nothing is switched, the insert is
+    refused as before, and no row is written (fail closed).
+
+    ``frappe.set_user`` also wipes ``form_dict``, so it is put back for the rest of the handler.
+    """
+    if frappe.session.user != "Guest":
+        yield
+        return
+    from verenigingen.utils.service_user import acting_as_service_user, get_service_user
+
+    form_dict = frappe.local.form_dict
+    service_user = get_service_user("Verenigingen Payments Settings", "webhook_user", "Webhook log")
+    try:
+        with acting_as_service_user(service_user):
+            yield
+    finally:
+        frappe.local.form_dict = form_dict
 
 
 def update_webhook_log(
