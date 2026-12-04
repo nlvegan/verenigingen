@@ -74,6 +74,7 @@ def send_follow_up_reminders():
                     reference_doctype="Member Contact Request",
                     reference_name=request.name,
                     notification_key="contact_request_assigned",
+                    cooldown_scope=request.name,
                 )
 
                 # A skip (cooldown, disabled key, opt-out) or a failure reminded nobody: leave the

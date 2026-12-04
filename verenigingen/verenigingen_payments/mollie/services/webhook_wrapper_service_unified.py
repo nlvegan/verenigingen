@@ -807,7 +807,12 @@ class UnifiedWebhookWrapperService:
                 "payment_id": payment_id,
             }
 
-        outcomes = self.book_pending_reversals(payment_id, state)
+        from ..utils.reversal_idempotency import find_booked_payment
+
+        if forward_result.get("unbookable") and not find_booked_payment(payment_id):
+            outcomes = self._hold_unbookable_invoice_reversals(payment_id, forward_result, state)
+        else:
+            outcomes = self.book_pending_reversals(payment_id, state)
 
         failed = [o for o in outcomes if o.get("status") == "error"]
         forward_result["reversals"] = [o.get("status") for o in outcomes]
@@ -818,6 +823,30 @@ class UnifiedWebhookWrapperService:
                 f"{failed[0].get('message')}"
             )
         return forward_result
+
+    def _hold_unbookable_invoice_reversals(self, payment_id: str, forward_result, state) -> list:
+        """#3090: a refund/chargeback of a Sales Invoice payment that was refused (so never booked).
+
+        There is no Payment Entry to reverse, and answering 5xx only feeds Mollie's retry loop. Same
+        ruling as #2542 (hold, alert staff): acknowledge, book nothing, one ToDo per reversal key.
+        """
+        from ..utils.held_reversals import hold_unbookable_invoice_reversal
+
+        reversals = [("refund", r["refund_id"], r["amount"]) for r in state.pending_refunds] + [
+            ("chargeback", c["chargeback_id"], c["amount"]) for c in state.pending_chargebacks
+        ]
+        outcomes = []
+        for reversal_type, reversal_id, amount in reversals:
+            todo = hold_unbookable_invoice_reversal(
+                payment_id, reversal_type, reversal_id, amount, forward_result.get("invoice_name")
+            )
+            message = (
+                f"{reversal_type.capitalize()} {reversal_id} held: payment {payment_id} was never booked "
+                f"(Sales Invoice payment refused); staff alerted (ToDo {todo or 'none, no Treasurer user'})"
+            )
+            self.logger.warning(message)
+            outcomes.append({"status": "held", "message": message, "todo": todo})
+        return outcomes
 
     def book_pending_reversals(self, payment_id: str, state) -> list:
         """Book every refund/chargeback ``state`` (an idempotency check) found pending.
@@ -1961,12 +1990,12 @@ class UnifiedWebhookWrapperService:
         *before* its ``if not force:`` guard, so ``force=True`` cannot remove a
         submitted document anyway, and a cancelled row is auditable.
 
-        A leftover here is not harmless. ``BankTransactionCreator``'s existence check
-        does **not** filter ``docstatus``, so a surviving cancelled Bank Transaction
-        is returned on the next delivery, the Journal Entry is then reconciled
-        against a cancelled document, and that failure is swallowed one level down --
-        a booked reversal with no bank line and nothing said. So the outcome is
-        re-read and reported rather than assumed.
+        A leftover here is not harmless. A Bank Transaction that is still submitted
+        (the cancel failed) is returned by ``BankTransactionCreator``'s existence
+        check on the next delivery, and the Journal Entry is then reconciled against
+        an unwanted withdrawal. (A *cancelled* row is ignored by that check and frees
+        its reference key, #2626.) So the outcome is re-read and reported rather than
+        assumed.
         """
         try:
             bt = frappe.get_doc("Bank Transaction", bank_transaction_name)
@@ -1980,8 +2009,8 @@ class UnifiedWebhookWrapperService:
             message = (
                 f"Bank Transaction {bank_transaction_name} is at docstatus={docstatus} after its "
                 f"Journal Entry failed. It is an unreconciled withdrawal for money that was never "
-                f"booked out, and because the creator's existence check ignores docstatus it will "
-                f"be adopted by the next delivery of this reversal. Cancel it by hand."
+                f"booked out, and because it is still active the creator's existence check will "
+                f"adopt it on the next delivery of this reversal. Cancel it by hand."
             )
             self.logger.error(f"❌ {message}")
             frappe.log_error(title="Mollie Reversal Cleanup Failed", message=message)
