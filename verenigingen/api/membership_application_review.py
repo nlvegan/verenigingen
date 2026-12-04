@@ -1298,15 +1298,13 @@ def get_user_chapter_access(**kwargs):
 def send_approval_notification(member, invoice, membership_type):
     """Send the approval notification - MIGRATED to unified EmailService.
 
-    With an invoice the mail carries the payment link and amount. Without one (create_invoice=False, or
-    the invoice failed) it is still sent, with neither: the template omits the payment section when
-    ``payment_url`` is empty (#1900, maintainer ruling 2026-11-03).
+    The mail never carries a payment link (#2486, maintainer ruling 2026-12-04): the old
+    /payment/membership/<member>/<invoice> URL is served by nothing, and a just-approved member may have
+    no portal account. The member pays from the invoice mail or later via the portal. The template omits
+    its payment section when ``payment_url`` is empty (#1900), so it is left unset here.
     """
     payment_url = None
     payment_amount = None
-    if invoice:
-        payment_url = frappe.utils.get_url(f"/payment/membership/{member.name}/{invoice.name}")
-        payment_amount = frappe.format_value(invoice.grand_total, {"fieldtype": "Currency"})
 
     # MIGRATED: Use unified EmailService instead of direct frappe.sendmail
     from verenigingen.services.communication.compatibility import send_member_notification
