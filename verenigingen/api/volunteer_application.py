@@ -8,8 +8,10 @@ from typing import Any, Dict
 
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import getdate, now_datetime, today
 
+from verenigingen.utils.error_handling import handle_api_error
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, public_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -121,17 +123,20 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
                 # Inactive / Retired -> reactivate the existing record in place.
                 is_reactivation = True
 
-        # Check if they're already a member (link volunteer to existing member)
-        member_link = None
-        if data.get("become_member") or frappe.session.user != "Guest":
-            # Check for existing member by email or current user
-            filters = {"email": data.get("email")}
-            if frappe.session.user != "Guest":
-                filters = {"user": frappe.session.user}
+        # A Guest naming a dormant volunteer's email has not proven they own it, and the reactivation
+        # runs as the system user (#3067): park the application, mail a one-time link to the STORED
+        # address, and write nothing to the volunteer until it is followed. The answer below is the one
+        # a brand-new applicant gets, so it does not say whether the email is known; the #3026 refusal
+        # and the reactivation wait for the link.
+        defer_reactivation = is_reactivation and frappe.session.user == "Guest"
+        parked_request = None
+        if defer_reactivation:
+            from verenigingen.services.volunteer.volunteer_reapplication_service import stage_reapplication
 
-            existing_member = frappe.db.get_value("Member", filters, "name")
-            if existing_member:
-                member_link = existing_member
+            parked_request = stage_reapplication(existing_volunteer.name, data.get("email"), data)
+
+        # Check if they're already a member (link volunteer to existing member)
+        member_link = member_for_applicant(data)
 
         # A dormant Volunteer linked to ANOTHER Member must not be repointed to this
         # applicant's Member (#3026, as #2784): the reactivation runs as the system user,
@@ -141,6 +146,7 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
         # Volunteer it is. (An applicant with no Member repoints nothing; unchanged.)
         if (
             is_reactivation
+            and not defer_reactivation
             and member_link
             and existing_volunteer.member
             and existing_volunteer.member != member_link
@@ -156,7 +162,9 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
 
         system_user = get_system_user_for_operation("volunteer_application_submission")
 
-        if is_reactivation:
+        if defer_reactivation:
+            volunteer_name = None  # nothing written yet; see above
+        elif is_reactivation:
             volunteer_name = _reactivate_volunteer(existing_volunteer.name, data, member_link, system_user)
         else:
             with secure_user_context(system_user, "Create volunteer record from public application form"):
@@ -192,13 +200,15 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
             # also discards the Volunteer written earlier in THIS request (a new row vanishes; a
             # reactivation reverts to its prior non-New status). Answering "received" over that would tell
             # the applicant something the database does not hold, so fail honestly instead.
-            if not membership_result["success"] and not frappe.db.exists(
-                "Volunteer", {"name": volunteer_name, "status": "New"}
+            # A deferred (#3067) reactivation parked a request instead of writing the Volunteer; the
+            # rollback is detected on whichever row this request wrote, so both answer alike.
+            if not membership_result["success"] and _written_row_was_rolled_back(
+                volunteer_name, parked_request
             ):
                 frappe.log_error(
                     title="Volunteer Application Error",
                     message=(
-                        f"Volunteer {volunteer_name} was rolled back by the membership step: "
+                        f"Volunteer {volunteer_name or existing_volunteer.name} was rolled back by the membership step: "
                         f"{membership_result['error']}"
                     ),
                 )
@@ -210,7 +220,7 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
         frappe.db.commit()
 
         # Log volunteer application for analytics
-        action = "reactivated" if is_reactivation else "submitted"
+        action = "reactivated" if is_reactivation and not defer_reactivation else "submitted"
         frappe.logger().info(f"Volunteer application {action}: {volunteer_name} - {data.get('email')}")
 
         # The volunteer record is always the primary outcome; the optional
@@ -226,9 +236,13 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
             else:
                 membership_error = membership_result["error"]
 
+        # A Guest is not told the record name: a dormant volunteer's reactivation is deferred (no new
+        # record to name), and a name for brand-new applicants only would tell the two apart (#3067).
+        # The form shows "Submitted" when there is no id.
+        is_guest = frappe.session.user == "Guest"
         result_data = {
-            "application_id": volunteer_name,
-            "volunteer_name": volunteer_name,
+            "application_id": None if is_guest else volunteer_name,
+            "volunteer_name": None if is_guest else volunteer_name,
             "member_name": member_name,
         }
 
@@ -244,7 +258,7 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
 
         success_message = (
             _("Welcome back! Your volunteer application has been received")
-            if is_reactivation
+            if is_reactivation and not defer_reactivation
             else _("Volunteer application submitted successfully")
         )
         return OperationResult.ok(result_data, message=success_message)
@@ -262,6 +276,34 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
         # token/secret/password/... pattern, so a "technical_details" key here
         # would reach this UNAUTHENTICATED caller verbatim (#674).
         return OperationResult.fail(error_msg, error_code="APPLICATION_SUBMISSION_ERROR")
+
+
+@frappe.whitelist(allow_guest=True)
+@rate_limit(limit=30, seconds=3600)
+@public_api(operation_type=OperationType.MEMBER_DATA)
+@handle_api_error
+def confirm_volunteer_reapplication(request: str, token: str) -> dict:
+    """Follow the emailed link of a dormant volunteer's re-application (#3067). POST only."""
+    from verenigingen.services.volunteer.volunteer_reapplication_service import confirm_reapplication
+
+    return confirm_reapplication(request, token)
+
+
+def _written_row_was_rolled_back(volunteer_name, parked_request) -> bool:
+    if volunteer_name:
+        return not frappe.db.exists("Volunteer", {"name": volunteer_name, "status": "New"})
+    return bool(parked_request) and not frappe.db.exists("Volunteer Reapplication Request", parked_request)
+
+
+def member_for_applicant(data):
+    """The Member this applicant is: the logged-in user's, else (Guest + become_member) the one
+    registered under the submitted email. None when there is none."""
+    if not (data.get("become_member") or frappe.session.user != "Guest"):
+        return None
+    filters = {"email": data.get("email")}
+    if frappe.session.user != "Guest":
+        filters = {"user": frappe.session.user}
+    return frappe.db.get_value("Member", filters, "name") or None
 
 
 def _reactivate_volunteer(volunteer_name, data, member_link, system_user):

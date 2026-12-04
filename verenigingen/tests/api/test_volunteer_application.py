@@ -29,6 +29,7 @@ from verenigingen.api.volunteer_application import (
     submit_volunteer_application,
 )
 from verenigingen.tests.support.verenigingen_settings import pinned_setting
+from verenigingen.tests.support.volunteer_reapplication_links import follow_link, links_mailed_to
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -66,7 +67,27 @@ class TestVolunteerApplication(VereningingenTestCase):
         These helpers read that dict so the tests exercise the real wire format.
         """
         with self.as_user("Guest"):
-            return submit_volunteer_application(**payload)
+            result = submit_volunteer_application(**payload)
+        return self._with_record_name(result, payload)
+
+    def _with_record_name(self, result, payload):
+        """A Guest is not told the record name (#3067: it would tell a known dormant email from an
+        unknown one). Tests that need the record read it back by email and say so here."""
+        data = result.get("data")
+        if result.get("success") and data is not None:
+            self.assertIsNone(data["volunteer_name"], "a Guest response must not carry a record name")
+            data["volunteer_name"] = frappe.db.get_value("Volunteer", {"email": payload["email"]}, "name")
+        return result
+
+    def _submit_as_guest_and_follow_link(self, payload):
+        """A dormant volunteer's re-application only takes effect once the mailed link is followed
+        (#3067). Returns the submission result after following that link."""
+        result = self._submit_as_guest(payload)
+        self.assertTrue(self._ok(result), result)
+        (link,) = links_mailed_to(payload["email"])
+        confirmation = follow_link(link)
+        self.assertTrue(confirmation.get("success"), confirmation)
+        return result
 
     @staticmethod
     def _ok(result):
@@ -396,7 +417,7 @@ class TestVolunteerApplication(VereningingenTestCase):
         existing = self._make_existing_volunteer(email, "Inactive")
 
         result = self._track_created_volunteer(
-            self._submit_as_guest(
+            self._submit_as_guest_and_follow_link(
                 self._valid_payload(
                     email=email,
                     first_name="Riana",
@@ -427,7 +448,7 @@ class TestVolunteerApplication(VereningingenTestCase):
         email = f"retired.{self._uniq}@example.com"
         existing = self._make_existing_volunteer(email, "Retired")
 
-        result = self._track_created_volunteer(self._submit_as_guest(self._valid_payload(email=email)))
+        result = self._track_created_volunteer(self._submit_as_guest_and_follow_link(self._valid_payload(email=email)))
         self.assertTrue(self._ok(result), f"Reapply should succeed: {self._error_message(result)}")
 
         self.assertEqual(self._data(result)["volunteer_name"], existing.name)
@@ -455,9 +476,14 @@ class TestVolunteerApplication(VereningingenTestCase):
         self.assertNotEqual(applicant.name, owner.name)
 
         result = self._submit_as_guest(self._valid_payload(email=email, become_member=1))
+        # The refusal moved from the submission to the mailed link (#3067): the submission answers like
+        # any other, so it cannot tell a known dormant email from an unknown one.
+        self.assertTrue(self._ok(result), self._error_message(result))
+        (link,) = links_mailed_to(email)
 
-        self.assertFalse(self._ok(result), "must refuse, not take over")
-        self.assertEqual(self._error_code(result), "VOLUNTEER_EMAIL_IN_USE")
+        refusal = follow_link(link)
+
+        self.assertFalse(refusal.get("success"), "must refuse, not take over")
         row = frappe.db.get_value("Volunteer", existing.name, ["member", "status"], as_dict=True)
         self.assertEqual(row.member, owner.name)
         self.assertEqual(row.status, "Inactive")
@@ -488,7 +514,7 @@ class TestVolunteerApplication(VereningingenTestCase):
         applicant = self.create_test_member(first_name="Or", last_name="Phan", email=email)
 
         result = self._track_created_volunteer(
-            self._submit_as_guest(self._valid_payload(email=email, become_member=1))
+            self._submit_as_guest_and_follow_link(self._valid_payload(email=email, become_member=1))
         )
 
         self.assertTrue(self._ok(result), self._error_message(result))
@@ -503,7 +529,7 @@ class TestVolunteerApplication(VereningingenTestCase):
         frappe.db.set_value("Volunteer", vol.name, {"email": email, "status": "Inactive"})
 
         result = self._track_created_volunteer(
-            self._submit_as_guest(self._valid_payload(email=email, become_member=1))
+            self._submit_as_guest_and_follow_link(self._valid_payload(email=email, become_member=1))
         )
 
         self.assertTrue(self._ok(result), self._error_message(result))
@@ -522,7 +548,7 @@ class TestVolunteerApplication(VereningingenTestCase):
         self._persist_volunteer_interest(existing.name, "Event Organization")
 
         result = self._track_created_volunteer(
-            self._submit_as_guest(self._valid_payload(email=email, interest_events=1))
+            self._submit_as_guest_and_follow_link(self._valid_payload(email=email, interest_events=1))
         )
         self.assertTrue(self._ok(result), self._error_message(result))
 

@@ -96,7 +96,9 @@ class TestVolunteerFormFailureSignal2653(VereningingenTestCase):
         payload = self._vol2653_payload()
         with self.as_user("Guest"):
             result = submit_volunteer_application(**payload)
-        name = result["data"]["volunteer_name"]
+        # A Guest is not told the record name (#3067), so it is read back by email.
+        self.assertIsNone(result["data"]["volunteer_name"])
+        name = frappe.db.get_value("Volunteer", {"email": payload["email"]}, "name")
         self.track_doc("Volunteer", name)
 
         self.assertTrue(result["success"], result)
