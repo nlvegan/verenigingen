@@ -9,7 +9,7 @@ Verenigingen API security framework.
 import json
 import time
 from collections import defaultdict, deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -69,6 +69,11 @@ class SecurityIncident:
     # (#2621): `timestamp` stays the first sighting, these track the rest.
     occurrence_count: int = 1
     last_seen: Optional[datetime] = None
+    # Every source IP seen on a merged logged-in-user incident (#2740), bounded by
+    # `SecurityMonitor.MAX_SOURCE_IPS`; `source_ips_dropped` counts the events from
+    # an IP that did not fit, so a rotating-IP flood cannot grow the row.
+    source_ips: List[str] = field(default_factory=list)
+    source_ips_dropped: int = 0
 
 
 @dataclass
@@ -112,6 +117,9 @@ class SecurityMonitor:
     # oldest-first: a cheap MEDIUM flood must not push out a CRITICAL. See
     # `_evict_one_active_threat` for the order.
     MAX_INCIDENTS = 10000
+
+    # Cap on the distinct source IPs stored on one merged incident (#2740).
+    MAX_SOURCE_IPS = 50
     MAX_ACTIVE_THREATS = 10000
 
     def __init__(self):
@@ -123,8 +131,9 @@ class SecurityMonitor:
         # Monotonic id source: `len(self.incidents)` stops growing once the history
         # is capped, which would make ids repeat within a second (#1305).
         self._incident_seq = 0
-        # (incident_type, user, source_ip) -> incident_id of the open MEDIUM
-        # incident for that source (#2621). Entries go stale (resolved, evicted,
+        # (incident_type, user[, endpoint]) -> incident_id of the open MEDIUM
+        # incident for a logged-in user; Guest keys on the source IP as well
+        # (#2621, #2740). Entries go stale (resolved, evicted,
         # aged out) and are validated on lookup.
         self._open_medium_index: Dict[tuple, str] = {}
 
@@ -198,7 +207,7 @@ class SecurityMonitor:
 
         elif event_type == MonitoringMetric.VALIDATION_ERRORS:
             self.sliding_windows["validation_errors"].append(event_data)
-            self._check_validation_threats(user, endpoint)
+            self._check_validation_threats(user, endpoint, ip_address)
 
         # Log security event - map to valid event type
         event_type_map = {
@@ -323,7 +332,7 @@ class SecurityMonitor:
                 {"failure_count": len(csrf_failures)},
             )
 
-    def _check_validation_threats(self, user: str, endpoint: str):
+    def _check_validation_threats(self, user: str, endpoint: str, ip_address: str = None):
         """Check for input validation attack patterns"""
         cutoff_time = get_datetime() - timedelta(minutes=1)
 
@@ -344,6 +353,7 @@ class SecurityMonitor:
                 user,
                 endpoint,
                 {"error_count": len(validation_errors)},
+                observed_ip=ip_address,
             )
 
         if len(endpoint_errors) >= 10:  # Many errors on single endpoint
@@ -355,6 +365,7 @@ class SecurityMonitor:
                 user,
                 endpoint,
                 {"error_count": len(endpoint_errors)},
+                observed_ip=ip_address,
             )
 
     def _check_performance_anomalies(self, endpoint: str, response_time: float):
@@ -388,11 +399,18 @@ class SecurityMonitor:
         user: str,
         endpoint: str,
         details: Dict[str, Any],
+        observed_ip: str = None,
     ):
-        """Create new security incident, or fold a MEDIUM repeat into the open one (#2621)"""
+        """Create new security incident, or fold a MEDIUM repeat into the open one (#2621)
+
+        `observed_ip` is the IP of the event that tripped the detector; it
+        differs from `source_ip` when a detector reports the first event of its
+        window (validation errors).
+        """
+        observed_ip = observed_ip or source_ip
         if threat_level == ThreatLevel.MEDIUM:
             merge_key = self._medium_merge_key(incident_type, user, source_ip, endpoint)
-            if self._merge_into_open_medium(merge_key, details):
+            if self._merge_into_open_medium(merge_key, details, observed_ip):
                 return
 
         incident_id = f"SEC_{int(time.time())}_{self._incident_seq}"
@@ -409,7 +427,10 @@ class SecurityMonitor:
             endpoint=endpoint,
             details=details,
             last_seen=get_datetime(),
+            source_ips=[source_ip] if source_ip else [],
         )
+        if observed_ip and observed_ip not in incident.source_ips:
+            self._add_source_ip(incident, observed_ip)
 
         self.incidents.append(incident)
         self.active_threats[incident_id] = incident
@@ -444,18 +465,25 @@ class SecurityMonitor:
 
     @staticmethod
     def _medium_merge_key(incident_type, user, source_ip, endpoint) -> tuple:
-        """(type, user, ip), plus the endpoint for `endpoint_probing` only.
+        """(type, user), plus the IP for Guest and the endpoint for `endpoint_probing`.
+
+        A logged-in user is one actor wherever the requests come from, so their
+        repeats merge across IPs and the incident lists them (#2740). Guest is
+        every anonymous visitor at once, so it keeps one incident per IP.
 
         Probing is about one endpoint, so two probed endpoints must stay two
         incidents. `input_fuzzing` counts a user's errors across ALL endpoints
         (its `endpoint` is just the triggering event's), and `rate_limit_abuse`
         carries a constant, so neither keys on it.
         """
+        key = (incident_type, user)
+        if user == "Guest":
+            key += (source_ip,)
         if incident_type == "endpoint_probing":
-            return (incident_type, user, source_ip, endpoint)
-        return (incident_type, user, source_ip)
+            key += (endpoint,)
+        return key
 
-    def _merge_into_open_medium(self, key, details) -> bool:
+    def _merge_into_open_medium(self, key, details, observed_ip=None) -> bool:
         """Count a repeat on the open MEDIUM incident for `key` (#2621).
 
         Only MEDIUM is ever merged: HIGH/CRITICAL each reach `audit_logger`, and
@@ -473,7 +501,16 @@ class SecurityMonitor:
         open_incident.occurrence_count += 1
         open_incident.last_seen = get_datetime()
         open_incident.details = details
+        if observed_ip and observed_ip not in open_incident.source_ips:
+            self._add_source_ip(open_incident, observed_ip)
         return True
+
+    def _add_source_ip(self, incident, ip):
+        """Record `ip` on the incident while there is room (cap: MAX_SOURCE_IPS)."""
+        if len(incident.source_ips) < self.MAX_SOURCE_IPS:
+            incident.source_ips.append(ip)
+        else:
+            incident.source_ips_dropped += 1
 
     def _enforce_incident_bounds(self):
         """Drop the oldest entries beyond the caps (#1305); dicts keep insertion order."""

@@ -107,3 +107,56 @@ class TestSecurityMonitorDedupe2621(VereningingenTestCase):
             _fire(self.monitor, RATE, self.threshold)
             self.assertEqual(len(self.monitor.incidents), 2)
             self.assertEqual(len(self.monitor.get_security_dashboard()["active_incidents"]), 1)
+
+
+class TestSecurityMonitorIpSet2740(VereningingenTestCase):
+    """#2740: a logged-in user's repeats merge across IPs; Guest stays per IP."""
+
+    def setUp(self):
+        super().setUp()
+        self.monitor = _make_isolated_monitor()
+        self.threshold = self.monitor.thresholds["rate_limit_violations_per_hour"]
+
+    def _rotate(self, user, ips, metric=RATE):
+        for ip in ips:
+            self.monitor.record_security_event(metric, user, "ep", ip_address=ip)
+
+    def test_rotating_ips_for_one_user_yield_one_incident_listing_all_ips(self):
+        ips = [f"10.1.0.{n}" for n in range(1, self.threshold + 6)]
+        self._rotate("rotator@example.com", ips)
+        found = _active(self.monitor, "rate_limit_abuse")
+        self.assertEqual(len(found), 1)
+        # events 1..threshold-1 fire nothing; the threshold-th event (IP #threshold)
+        # opens it, every later IP is merged in.
+        self.assertEqual(found[0].source_ips, ips[self.threshold - 1 :])
+        self.assertEqual(found[0].occurrence_count, 6)
+
+    def test_rotating_ips_for_one_user_merge_input_fuzzing_too(self):
+        ips = [f"10.2.0.{n}" for n in range(1, 26)]
+        self._rotate("fuzzer@example.com", ips, MonitoringMetric.VALIDATION_ERRORS)
+        fuzzing = _active(self.monitor, "input_fuzzing")
+        self.assertEqual(len(fuzzing), 1)
+        self.assertEqual(set(fuzzing[0].source_ips), set(ips[19:]) | {ips[0]})
+
+    def test_guest_rotating_ips_keep_one_incident_per_ip(self):
+        for ip in ("10.3.0.1", "10.3.0.2", "10.3.0.3"):
+            _fire(self.monitor, RATE, self.threshold, user="Guest", ip=ip)
+        found = _active(self.monitor, "rate_limit_abuse")
+        self.assertEqual(sorted(i.source_ip for i in found), ["10.3.0.1", "10.3.0.2", "10.3.0.3"])
+        self.assertTrue(all(i.source_ips == [i.source_ip] for i in found))
+
+    def test_two_logged_in_users_stay_two_incidents(self):
+        for user in ("a@example.com", "b@example.com"):
+            _fire(self.monitor, RATE, self.threshold + 1, user=user, ip="10.4.0.1")
+        self.assertEqual(len(_active(self.monitor, "rate_limit_abuse")), 2)
+
+    def test_stored_ip_set_is_capped_and_overflow_counted(self):
+        cap = self.monitor.MAX_SOURCE_IPS
+        extra = 7
+        ips = [f"10.5.{n // 250}.{n % 250 + 1}" for n in range(self.threshold - 1 + cap + extra)]
+        self._rotate("flood@example.com", ips)
+        (incident,) = _active(self.monitor, "rate_limit_abuse")
+        self.assertEqual(len(incident.source_ips), cap)
+        self.assertEqual(len(set(incident.source_ips)), cap)
+        self.assertEqual(incident.source_ips_dropped, extra)
+        self.assertEqual(incident.occurrence_count, cap + extra)
