@@ -33,7 +33,8 @@ def alert_if_door_unusable(door, plans, problems):
     frappe.local.flags.commit = True  # a Guest GET is otherwise rolled back, taking the alert with it
     try:
         result = notify_administrators(
-            subject=f"Application form {door.title or door.name} cannot be used right now",
+            # the subject is rendered unescaped (bell, mail body); the title is staff-typed free text (#2350)
+            subject=f"Application form {escape_html(door.title or door.name)} cannot be used right now",
             message=_alert_message(door, reason),
             notification_key=NOTIFICATION_KEY,  # literal: key discovery greps for it
             document_type=door.doctype,
