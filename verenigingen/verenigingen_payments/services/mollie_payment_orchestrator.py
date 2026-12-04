@@ -22,6 +22,7 @@ from frappe.utils import getdate
 
 from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, find_matching_invoice
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
+from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
@@ -823,7 +824,7 @@ class MolliePaymentOrchestrator:
         coverage_start, coverage_end = calculate_coverage_for_payment_date(member_name, payment_date)
 
         # Get customer
-        member = frappe.get_doc("Member", member_name)
+        member = get_member_values(member_name, ["customer"])  # #1748
         if not member.customer:
             result.actions_taken.append("Cannot create invoice: member has no customer")
             return None
