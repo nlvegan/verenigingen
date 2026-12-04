@@ -236,5 +236,62 @@ class RealTreeEBoekhoudenScopeTest(unittest.TestCase):
         )
 
 
+class DefaultScanRootsReportDeadCallTest(unittest.TestCase):
+    """#812 tail: doctype/page/report JS outside public/js and e_boekhouden was unscanned.
+
+    Drives main() with NO path arguments (the way CI and pre-commit run it) against a
+    temp tree, so the verdict comes from SCAN_ROOTS itself.
+    """
+
+    DEAD = "frappe.call({method: 'verenigingen.nope.gone.func'});\n"
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmpdir.name)
+        self._orig_root = resolver.REPO_ROOT
+        resolver.REPO_ROOT = self.root
+        self.baseline = self.root / "baseline.txt"
+        self.baseline.write_text("# empty\n", encoding="utf-8")
+
+    def tearDown(self):
+        resolver.REPO_ROOT = self._orig_root
+        self._tmpdir.cleanup()
+
+    def _reported(self, rel):
+        import contextlib
+        import io
+
+        _write(self.root, rel, self.DEAD)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = resolver.main(["prog", "--strict", "--baseline", str(self.baseline)])
+        return rc, buf.getvalue()
+
+    def test_control_dead_call_in_public_js_is_reported(self):
+        rc, out = self._reported("verenigingen/public/js/x.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen.nope.gone.func", out)
+
+    def test_dead_call_in_doctype_js_is_reported(self):
+        rc, out = self._reported("verenigingen/verenigingen/doctype/m/m.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen/verenigingen/doctype/m/m.js", out)
+
+    def test_dead_call_in_payments_doctype_js_is_reported(self):
+        rc, out = self._reported("verenigingen/verenigingen_payments/doctype/m/m.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen_payments/doctype/m/m.js", out)
+
+    def test_dead_call_in_mijnrood_sync_js_is_reported(self):
+        rc, out = self._reported("verenigingen/mijnrood_sync/doctype/m/m.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("mijnrood_sync/doctype/m/m.js", out)
+
+    def test_control_call_outside_every_scan_root_stays_unreported(self):
+        # tests/ is deliberately out of scope (Jest mock strings)
+        rc, _ = self._reported("verenigingen/tests/frontend/x.js")
+        self.assertEqual(rc, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
