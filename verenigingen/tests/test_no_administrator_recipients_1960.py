@@ -80,34 +80,21 @@ class TestNoAdministratorRecipients(EnhancedTestCase):
         self.assertIn(self.staff, self._logged_for(subject))
         self.assertNotIn("Administrator", self._logged_for(subject))
 
-    def _share_staff_email_with_administrator_1960(self):
-        """Give Administrator the staff user's email: legacy data, not creatable on frappe version-16.
+    # frappe version-16 (d27c529430) made User.email unique, so Administrator and a staff user can never
+    # share an address: the state the two tests that used to live here covered is now refused (#3823).
+    def test_administrator_cannot_take_the_staff_users_email(self):
+        administrator = frappe.get_doc("User", "Administrator")
+        administrator.email = self.staff
+        with self.assertRaises(frappe.UniqueValidationError):
+            administrator.save()
+        self.assertEqual(frappe.db.get_value("User", "Administrator", "email"), self.admin_email)
 
-        version-16 d27c529430 made User.email unique, so the shared-email state these two tests
-        cover cannot exist there (its migration patch refuses such a site), and the set_value would
-        hit the unique index (#3823). Where the field is not unique the state is still reachable
-        and tested.
-        """
-        if frappe.get_meta("User").get_field("email").unique:
-            self.skipTest("User.email is unique (frappe v16): Administrator cannot share the staff user's email")
-        frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
+    def test_a_direct_write_of_the_shared_email_hits_the_unique_index(self):
+        import MySQLdb
 
-    def test_shared_email_staff_user_still_receives_it(self):
-        """Administrator's email is the staff user's: the staff user is reached, Administrator is not."""
-        self._share_staff_email_with_administrator_1960()
-        self.assertEqual(self.service.get_recipients_for_notification(KEY).count(self.staff), 1)
-        subject = f"1960 shared {frappe.generate_hash(length=6)}"
-        # exclude_users=["Administrator"] is what the Ponto alert and 15 siblings pass.
-        notify_administrators(
-            subject=subject, message="x", notification_key=KEY, exclude_users=["Administrator"]
-        )
-        self.assertIn(self.staff, self._logged_for(subject))
-        self.assertNotIn("Administrator", self._logged_for(subject))
-
-    def test_shared_email_resolver_keeps_the_staff_address(self):
-        self._share_staff_email_with_administrator_1960()
-        recipients = resolve_admin_recipients(notification_key=KEY, exclude_users=["Administrator"])
-        self.assertIn(self.staff, recipients)
+        with self.assertRaises(MySQLdb.IntegrityError):
+            frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
+        self.assertEqual(frappe.db.get_value("User", "Administrator", "email"), self.admin_email)
 
     def test_control_administrator_only_email_is_still_excluded(self):
         """An excluded Administrator with its own email is dropped from a Fixed list by exclude_users."""
