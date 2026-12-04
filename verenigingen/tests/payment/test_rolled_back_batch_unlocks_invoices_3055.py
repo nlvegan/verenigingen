@@ -273,6 +273,9 @@ class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
         from verenigingen.verenigingen_payments.utils.sepa_mandate_service import SEPAMandateService
 
         self._make_payable3055()
+        # PROBE SHORTCUT (declared): the monthly selector keys on the member's payment method (#1465).
+        for batch in (self.rolled3055, self.live3055):
+            frappe.db.set_value("Member", batch.invoices[0].member, "payment_method", "SEPA Direct Debit")
         rows = SEPAMandateService().get_sepa_invoices_with_mandates(str(_collection_date3055()))
         offered = {r["name"] for r in rows}
         self.assertIn(self.rolled3055.invoices[0].invoice, offered)
