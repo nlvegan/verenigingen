@@ -965,7 +965,7 @@ class TestCleanupAbortsOnALostTransaction(EnhancedTestCase):
 
     # -- #1287: a schedule a surviving invoice still names must not be deleted ----------
 
-    def _valid_invoice_naming_schedule_1287(self, schedule_name):
+    def _valid_invoice_naming_schedule_1287(self, schedule_name, docstatus=0):
         """A valid invoice (real customer, no member) whose only tie is the schedule link.
 
         Committed via db_insert so it is a real row. The cleanup's invoice query does NOT
@@ -984,7 +984,7 @@ class TestCleanupAbortsOnALostTransaction(EnhancedTestCase):
                 "customer": customer,
                 "is_membership_invoice": 1,
                 "membership_dues_schedule_display": schedule_name,
-                "docstatus": 0,
+                "docstatus": docstatus,
                 "posting_date": frappe.utils.today(),
             }
         )
@@ -1005,6 +1005,48 @@ class TestCleanupAbortsOnALostTransaction(EnhancedTestCase):
         self.assertIn(referenced, results["orphaned_schedules"]["skipped_referenced"])
         self.assertIn(referenced, results["summary"])
         self.assertFalse(results["orphaned_schedules"]["errors"])
+
+    def test_force_cleanup_kept_schedule_leaves_no_error_dialog_1287(self):
+        # delete_doc's link check frappe.throw()s, which appends to message_log BEFORE
+        # raising; a kept schedule must not leave that red dialog behind on a success.
+        referenced, _unreferenced = self._orphan_schedules(2)
+        self._valid_invoice_naming_schedule_1287(referenced)
+        before = list(frappe.local.message_log)
+
+        results = cleanup.force_cleanup_orphaned_schedules_and_invoices(dry_run=False)
+
+        self.assertIn(referenced, results["orphaned_schedules"]["skipped_referenced"])
+        self.assertEqual(list(frappe.local.message_log), before)
+
+    def test_force_cleanup_keeps_a_schedule_a_submitted_invoice_names_1287(self):
+        (referenced,) = self._orphan_schedules(1)
+        self._valid_invoice_naming_schedule_1287(referenced, docstatus=1)
+
+        results = cleanup.force_cleanup_orphaned_schedules_and_invoices(dry_run=False)
+
+        self.assertTrue(frappe.db.exists("Membership Dues Schedule", referenced))
+        self.assertIn(referenced, results["orphaned_schedules"]["skipped_referenced"])
+
+    def test_force_cleanup_deletes_a_schedule_only_an_orphan_invoice_names_1287(self):
+        # Pins invoices-first ordering: the orphan invoice goes, so its schedule is free.
+        (schedule,) = self._orphan_schedules(1)
+        invoice = self._create_committed_row(
+            {
+                "doctype": "Sales Invoice",
+                "customer": f"GHOST-CUSTOMER-{frappe.generate_hash(length=6)}",
+                "member": f"GHOST-MEMBER-{frappe.generate_hash(length=6)}",
+                "is_membership_invoice": 1,
+                "membership_dues_schedule_display": schedule,
+                "docstatus": 0,
+                "posting_date": frappe.utils.today(),
+            }
+        )
+
+        results = cleanup.force_cleanup_orphaned_schedules_and_invoices(dry_run=False)
+
+        self.assertFalse(frappe.db.exists("Sales Invoice", invoice))
+        self.assertFalse(frappe.db.exists("Membership Dues Schedule", schedule))
+        self.assertNotIn(schedule, results["orphaned_schedules"]["skipped_referenced"])
 
     # -- cleanup_orphaned_addresses_and_contacts --------------------------------------
 
