@@ -275,13 +275,6 @@ class TestEmailService(EnhancedTestCase):
         self.assertEqual(result["data"]["recipients_count"], 1)
 ```
 
-### Integration Testing
-
-```python
-# Test script for validating email consolidation
-python scripts/test_email_consolidation.py
-```
-
 ## Migration Checklist
 
 When migrating existing email code:

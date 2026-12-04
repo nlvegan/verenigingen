@@ -14,7 +14,6 @@ scripts/admin/role_renamer.py::Role Profile Role::1
 scripts/debug/board/debug_board_console.py::Person::1
 scripts/maintenance/rename_roles_with_prefix.py::Role Profile Role::1
 scripts/monitoring/zabbix_integration.py::Volunteer Expense::1
-scripts/validation/features/test_member_portal_fix.py::Volunteer Expense::3
 verenigingen/email/automated_campaigns.py::Campaign Execution Log::1
 verenigingen/email/simplified_email_manager.py::Newsletter::2
 verenigingen/tests/backend/components/test_termination_impact.py::Verenigingen Chapter Board Member::2

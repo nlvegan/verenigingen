@@ -60,7 +60,6 @@
 ./scripts/setup/comprehensive_role_profile_validation.py
 ./scripts/setup/create_chapter_dashboard.py
 ./scripts/setup_monitoring.py
-./scripts/test_auto_submit.py
 ./scripts/validation/check_sepa_indexes.py
 ./scripts/validation/comparison_test.py
 ./scripts/validation/js_calls_analyzer.py
