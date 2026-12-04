@@ -304,7 +304,7 @@ def fix_existing_employee_user_links():
                 v.volunteer_name
             FROM `tabEmployee` e
             LEFT JOIN `tabVolunteer` v ON v.employee_id = e.name
-            WHERE e.user_id IS NULL OR e.user_id = ''
+            WHERE (e.user_id IS NULL OR e.user_id = '')
             AND v.name IS NOT NULL
         """,
             as_dict=True,

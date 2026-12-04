@@ -1,7 +1,10 @@
 """Short membership application: landing page (/word-lid) and per-door form (/word-lid/<door>)."""
 
+from html import unescape
+
 import frappe
 from frappe import _
+from frappe.utils import strip_html
 from frappe.utils.html_utils import sanitize_html
 
 from verenigingen.services.member.application.door_alerts import alert_if_door_unusable
@@ -55,6 +58,7 @@ def _load_door(context, door_slug):
     context.title = door.title
     context.intro_html = _editor_html(door.intro_text, FORM_CONTROL_TAGS)
     context.hidden = door.hidden()
+    context.access_code_help = _plain_text(door.access_code_help)
     context.plans, problems = diagnose_plans(door)
     alert_if_door_unusable(door, context.plans, problems)
     context.default_plan_id = _default_plan_id(context.plans)
@@ -66,6 +70,12 @@ def _load_door(context, door_slug):
 def _editor_html(value, disallowed_tags):
     """Text Editor content is HTML: render it, but only after stripping anything unsafe (ruling R16)."""
     return sanitize_html(value or "", always_sanitize=True, disallowed_tags=disallowed_tags)
+
+
+def _plain_text(value):
+    """Small Text is sanitised (and `&` escaped) when saved; the page escapes it once more, so show it as
+    plain text: no markup, and an ampersand reads as an ampersand."""
+    return unescape(strip_html(sanitize_html(value or "", always_sanitize=True))).strip()
 
 
 def _default_plan_id(plans):

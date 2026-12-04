@@ -276,8 +276,10 @@ class AdvancedSegmentationManager:
                     """
                     EXISTS (
                         SELECT 1 FROM `tabDonation` d
-                        WHERE d.donor = m.name
+                        INNER JOIN `tabDonor` dn ON d.donor = dn.name
+                        WHERE dn.member = m.name
                         AND d.docstatus < 2
+                        AND d.paid = 1
                     )
                 """
                 )
@@ -286,8 +288,10 @@ class AdvancedSegmentationManager:
                     """
                     NOT EXISTS (
                         SELECT 1 FROM `tabDonation` d
-                        WHERE d.donor = m.name
+                        INNER JOIN `tabDonor` dn ON d.donor = dn.name
+                        WHERE dn.member = m.name
                         AND d.docstatus < 2
+                        AND d.paid = 1
                     )
                 """
                 )
@@ -554,7 +558,7 @@ class AdvancedSegmentationManager:
                         COUNT(CASE WHEN m.creation >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) as new_members,
                         COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabVolunteer` v WHERE v.member = m.name AND v.status = 'Active') THEN 1 END) as volunteers,
                         COUNT(CASE WHEN m.birth_date IS NOT NULL AND m.birth_date > DATE_SUB(CURDATE(), INTERVAL 35 YEAR) THEN 1 END) as young_members,
-                        COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabDonation` d WHERE d.donor = m.name AND d.docstatus < 2) THEN 1 END) as donors
+                        COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabDonation` d INNER JOIN `tabDonor` dn ON d.donor = dn.name WHERE dn.member = m.name AND d.docstatus < 2 AND d.paid = 1) THEN 1 END) as donors
                     FROM `tabMember` m
                     INNER JOIN `tabChapter Member` cm ON cm.member = m.name
                     WHERE cm.parent = %(chapter)s
@@ -573,7 +577,7 @@ class AdvancedSegmentationManager:
                         COUNT(CASE WHEN m.creation >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) as new_members,
                         COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabVolunteer` v WHERE v.member = m.name AND v.status = 'Active') THEN 1 END) as volunteers,
                         COUNT(CASE WHEN m.birth_date IS NOT NULL AND m.birth_date > DATE_SUB(CURDATE(), INTERVAL 35 YEAR) THEN 1 END) as young_members,
-                        COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabDonation` d WHERE d.donor = m.name AND d.docstatus < 2) THEN 1 END) as donors
+                        COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabDonation` d INNER JOIN `tabDonor` dn ON d.donor = dn.name WHERE dn.member = m.name AND d.docstatus < 2 AND d.paid = 1) THEN 1 END) as donors
                     FROM `tabMember` m
                     WHERE m.status = 'Active'
                         AND m.accepts_optional_communications = 1

@@ -977,6 +977,11 @@ class BulkPaymentChecker:
 
         Returns:
             List of unprocessed payment IDs.
+
+        Raises:
+            frappe.ValidationError: when the Mollie bank account cannot be resolved. Fails
+            CLOSED (#3574, as #2698): the Bank Transaction lookup then answers ``{}``, which
+            would read as "nothing is booked" and offer every payment for ``bt_only_*``.
         """
         if not payment_ids_list:
             return []
@@ -999,7 +1004,13 @@ class BulkPaymentChecker:
             get_bank_transaction_creator,
         )
 
-        existing_bt = set(get_bank_transaction_creator().find_mollie_bank_transactions(payment_ids_list))
+        creator = get_bank_transaction_creator()
+        config = creator.get_mollie_bank_account_config()
+        if config.get("error"):
+            frappe.throw(
+                _("Mollie bank account configuration could not be resolved: {0}").format(config["error"])
+            )
+        existing_bt = set(creator.find_mollie_bank_transactions(payment_ids_list, config=config))
 
         frappe.logger().info(
             f"Batch check found {len(existing_pe)} Payment Entries, {len(existing_bt)} Bank Transactions"

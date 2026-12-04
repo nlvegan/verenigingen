@@ -71,17 +71,22 @@ class MembershipDuesSchedule(Document):
         that amount on another one (the short application's yearly choice billed monthly)."""
         if not self.is_template or self.is_new() or not self.has_value_changed("billing_frequency"):
             return
-        door = frappe.db.get_value(  # doctype-ok: new in #2127
+        plans = frappe.get_all(
             "Membership Application Door Plan",
-            {"dues_template": self.name, "parenttype": "Membership Application Door"},
-            "parent",
+            filters={"dues_template": self.name, "parenttype": "Membership Application Door"},
+            fields=["parent", "period_anchor"],
+            order_by="parent",
         )
-        if door:
-            frappe.throw(
-                frappe._(
-                    "Billing frequency cannot change while application door {0} offers this template."
-                ).format(door)
+        if plans:
+            doors = ", ".join(sorted({plan.parent for plan in plans}))
+            message = frappe._(
+                "Billing frequency cannot change while application door(s) {0} offer this template."
             )
+            if any(plan.period_anchor == "Fixed date" for plan in plans):
+                message += " " + frappe._(
+                    "A fixed-date plan needs an Annual template, so it must stay Annual."
+                )
+            frappe.throw(message.format(doors))
         applicant = frappe.db.get_value(
             "Member",
             {

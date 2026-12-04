@@ -39,6 +39,16 @@ def run_discovery(retrieval_mode="customer", days_back=7, max_members=None, date
             date_offset=date_offset,
         )
 
+        # The checker never raises out of discovery: it records the failure in result["error"] and
+        # returns the half-built (all-zero) result. Reporting that as success showed the operator a
+        # clean empty run (#3579). Keep the data for debugging; the page shows `error` on failure.
+        if result.get("error"):
+            return {
+                "success": False,
+                "error": result["error"],
+                "data": result,
+            }
+
         # Format result for frontend consumption
         return {
             "success": True,

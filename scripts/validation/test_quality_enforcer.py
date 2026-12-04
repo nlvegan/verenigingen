@@ -41,6 +41,9 @@ from collections import Counter, namedtuple
 from pathlib import Path
 from typing import Dict, Iterator, List, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
+from ast_dotted_name import dotted_name as _dotted_name  # noqa: E402  (#1557: shared; None, not "", for a non-chain)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_BASELINE = Path(__file__).with_name("test_quality_baseline.txt")
@@ -308,21 +311,6 @@ def _patch_targets(content: str) -> List[Tuple[int, str]]:
             out.append((node.lineno, target))
 
     return out
-
-
-def _dotted_name(node) -> str:
-    """Resolve a Name/Attribute chain to its dotted string, or "" if it isn't one.
-
-    `frappe.db.exists` (an ast.Attribute of an ast.Attribute of an ast.Name)
-    resolves to "frappe.db.exists"; a Subscript, Call result, or anything else
-    that isn't a plain dotted chain resolves to "".
-    """
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        base = _dotted_name(node.value)
-        return f"{base}.{node.attr}" if base else ""
-    return ""
 
 
 def _db_mock_justifications(content: str) -> dict:
