@@ -388,7 +388,7 @@ class TestPaymentProcessingAPIIntegration(EnhancedTestCase):
         )
         
         # Execute real bulk action
-        with self.assertQueryCount(800):  # Bulk operation baseline
+        with self.assertQueryCount(250):  # measured 188 (warm and cold cache, #1072) + ~33% margin; an N+1 over the 2000+ critical rules costs ~4450
             # Mock justified: External Service - SMTP delivery, not business logic
             with patch('frappe.sendmail') as mock_smtp:  # Mock only SMTP
                 result = execute_bulk_payment_action(
