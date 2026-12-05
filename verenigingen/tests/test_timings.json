@@ -158,8 +158,6 @@
  "verenigingen.tests.backend.components.test_staff_anbi_allocation": 1,
  "verenigingen.tests.backend.components.test_suspension_member_mixin_unit": 1,
  "verenigingen.tests.backend.components.test_team_assignment_history": 2,
- "verenigingen.tests.backend.components.test_termination_display": 1,
- "verenigingen.tests.backend.components.test_termination_impact": 1,
  "verenigingen.tests.backend.components.test_termination_system": 4,
  "verenigingen.tests.backend.components.test_volunteer_api": 10,
  "verenigingen.tests.backend.components.test_volunteer_assignment_event_driven": 8,

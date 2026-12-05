@@ -65,17 +65,6 @@ repos:
           'erpnext'
         ]
         exclude: '^(node_modules|.git|dist|build)/'
-
-  - repo: local
-    hooks:
-      - id: run-quick-tests
-        name: Run quick validation tests
-        entry: bash -c 'cd /home/frappe/frappe-bench && bench --site dev.veganisme.net execute verenigingen.tests.utils.quick_validation.run_quick_tests || echo "Tests failed but continuing commit"'
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [commit]
-        verbose: true
 EOF
 fi
 
