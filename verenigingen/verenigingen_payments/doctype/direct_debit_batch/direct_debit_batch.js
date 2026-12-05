@@ -333,9 +333,12 @@ function fill_row_mandate_from_invoice(frm, cdt, cdn, clear_on_refusal) {
 		if (!clear_on_refusal) {
 			return;
 		}
-		['iban', 'bic', 'mandate_reference', 'mandate_sign_date'].forEach((field) =>
-			frappe.model.set_value(cdt, cdn, field, '')
-		);
+		// Literal field names, not a loop: test_js_field_writes_match_schema refuses a
+		// variable field argument so every written field is checked against the schema.
+		frappe.model.set_value(cdt, cdn, 'iban', '');
+		frappe.model.set_value(cdt, cdn, 'bic', '');
+		frappe.model.set_value(cdt, cdn, 'mandate_reference', '');
+		frappe.model.set_value(cdt, cdn, 'mandate_sign_date', '');
 	};
 	frappe.call({
 		method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
