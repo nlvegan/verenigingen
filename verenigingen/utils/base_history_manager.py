@@ -33,6 +33,26 @@ class BaseHistoryManager:
     CHILD_TABLE: str = ""
     PERMISSION: str = ""
     RECURSION_FLAG: str = ""
+    # True when every callback touches ONLY CHILD_TABLE (reads its rows, appends/edits
+    # them) and never another field or table of the parent. Then _with_doc loads just
+    # that table instead of the whole parent with every child table (#1743).
+    CHILD_TABLE_ONLY: bool = False
+
+    @classmethod
+    def _load_parent(cls, doc_name: str) -> Document:
+        """Load the parent for a callback; only CHILD_TABLE when CHILD_TABLE_ONLY.
+
+        The partial doc is built from a dict, so it has the name and the one table and
+        nothing else. That is all update_child_table reads: it syncs that table and
+        never touches the parent row. Must run AFTER the row lock in _with_doc.
+        """
+        if not cls.CHILD_TABLE_ONLY:
+            return frappe.get_doc(cls.PARENT_DOCTYPE, doc_name)
+
+        doc = frappe.get_doc({"doctype": cls.PARENT_DOCTYPE, "name": doc_name})
+        child_doctype = doc.meta.get_field(cls.CHILD_TABLE).options
+        doc.set(cls.CHILD_TABLE, doc._load_child_table_from_db(cls.CHILD_TABLE, child_doctype) or [])
+        return doc
 
     @classmethod
     def _with_doc(
@@ -90,7 +110,7 @@ class BaseHistoryManager:
             # exhaustive. Add a path there before adding one here.
             frappe.db.get_value(cls.PARENT_DOCTYPE, doc_name, "name", for_update=True)
 
-            doc = frappe.get_doc(cls.PARENT_DOCTYPE, doc_name)
+            doc = cls._load_parent(doc_name)
 
             with recursion_guard(doc, cls.RECURSION_FLAG) as should_proceed:
                 if not should_proceed:
