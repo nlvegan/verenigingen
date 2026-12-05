@@ -201,13 +201,20 @@ def non_locking_batch_sql_condition(alias="ddb") -> str:
 # shortfall batch that kept "Partially Collected" through submission (#3797): process_batch
 # no longer overwrites that status and records the submission in `submitted_on` instead.
 # One definition, with an SQL twin and Python twin; every reader of "is this batch
-# submitted?" uses these rather than listing statuses itself.
+# submitted?" uses these rather than listing statuses itself. Two hand-written JS copies
+# cannot import them: direct_debit_batch.js (`sent_shortfall` ~:173, `is_generated` ~:979);
+# keep them in step by hand.
 SUBMITTED_BATCH_STATUSES = ("Submitted", "Processed")
 SHORTFALL_BATCH_STATUS = "Partially Collected"
 
 
 def batch_is_submitted(batch) -> bool:
-    """True when `batch` (a doc, frappe._dict or dict with status/submitted_on) was sent.
+    """Status-level "submitted": the batch is awaiting or has completed collection.
+
+    `batch` is a doc, frappe._dict or dict with status/submitted_on. This is NOT "was
+    this batch ever sent": a batch that was sent and then went Failed / Partially
+    Processed / Partially Failed returns False even with `submitted_on` set. For "ever
+    sent", read `submitted_on` / docstatus directly.
 
     Keep in step with `batch_submitted_sql_condition`, its SQL twin.
     """
