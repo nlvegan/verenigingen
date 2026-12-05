@@ -338,6 +338,8 @@ class TestDebugCustomer(MollieDebugReadTestBase):
             created_at="2026-01-01",
             mode="test",
         )
+        # Mandates are read through the paging wrapper (#3921).
+        fake_client.list_mandates.return_value = [mandate]
 
         result = service.debug_customer(customer_id)
 

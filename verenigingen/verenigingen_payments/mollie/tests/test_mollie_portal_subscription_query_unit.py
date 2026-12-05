@@ -24,6 +24,7 @@ db_set cleanup) runs for real. The endpoints are invoked as a logged-in plain
 member so the @self_service_api tier gate is exercised exactly as in production.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -32,6 +33,7 @@ from verenigingen.api import mollie_payment
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.portal_self_service_mixin import PortalSelfServiceTestMixin
 from verenigingen.utils.security.types import EnvironmentLevel
+from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 
 # Path where the endpoints import SubscriptionService at call time; patching here
 # swaps the class the endpoint instantiates (same seam as the sibling unit test).
@@ -50,6 +52,33 @@ def _mandate(status):
     m = MagicMock()
     m.status = status
     return m
+
+
+class _MandatePagePortal(list):
+    """One SDK page of mandates; ``get_next()`` is the following page or None."""
+
+    next_page = None
+
+    def get_next(self):
+        return self.next_page
+
+
+def _client_over_fake_sdk(mandates=(), list_raises=None, customers_get_raises=None):
+    """A REAL MollieClient whose SDK is faked at its boundary (customers.get -> mandates.list)."""
+
+    def _list():
+        if list_raises is not None:
+            raise list_raises
+        return _MandatePagePortal(mandates)
+
+    def _get(_customer_id):
+        if customers_get_raises is not None:
+            raise customers_get_raises
+        return SimpleNamespace(mandates=SimpleNamespace(list=_list))
+
+    client = MollieClient(api_key="test_dummy_key_for_tests")
+    client._mollie_client = SimpleNamespace(customers=SimpleNamespace(get=_get))
+    return client
 
 
 class TestMolliePortalSubscriptionQueryUnit(PortalSelfServiceTestMixin, EnhancedTestCase):
@@ -75,13 +104,13 @@ class TestMolliePortalSubscriptionQueryUnit(PortalSelfServiceTestMixin, Enhanced
             member.reload()
         return member, user
 
-    def _wire_customer(self, MockService, *, mandates=None):
-        """Return (service, customer_obj) with the customers.get(...).mandates.list()
-        seam wired. `mandates` is the list returned by mandate enumeration."""
+    def _wire_customer(self, MockService, *, mandates=None, **client_faults):
+        """Return (service, client) with service.client a real MollieClient over a fake SDK,
+        the seam _check_mandate_validity reads mandates through (``list_mandates``)."""
         service = MockService.return_value
-        customer_obj = service.client.sdk_client.customers.get.return_value
-        customer_obj.mandates.list.return_value = mandates if mandates is not None else []
-        return service, customer_obj
+        client = _client_over_fake_sdk(mandates if mandates is not None else [], **client_faults)
+        service.client = client
+        return service, client
 
     # ==================================================================
     # get_subscription_details
@@ -286,16 +315,18 @@ class TestMolliePortalSubscriptionQueryUnit(PortalSelfServiceTestMixin, Enhanced
         self.assertIn("last known status", result["message"])
 
     def test_mandate_enumeration_failure_yields_invalid_unknown(self):
-        """If customers.get(...).mandates.list() raises (no mandates found), mandate
-        validity degrades to (False, None) without aborting subscription shaping."""
+        """If the SDK's mandate page read raises, mandate validity degrades to
+        (False, None) without aborting subscription shaping. The failure is injected at
+        mandates.list(), the call list_mandates really makes (a customers.get stub is
+        never reached from here any more)."""
         _, user = self._member_with_mollie(
             mollie_customer_id="cst_aaaaaaaaaa",
             mollie_subscription_id="sub_aaaaaaaaaa",
         )
 
+        self.expectErrorLog("Mollie Client")
         with patch(_SUBSCRIPTION_SERVICE) as MockService:
-            service = MockService.return_value
-            service.client.sdk_client.customers.get.side_effect = Exception("no mandates")
+            service, _client = self._wire_customer(MockService, list_raises=Exception("no mandates"))
             service.list_subscriptions.return_value = {
                 "error": None,
                 "subscriptions": [{"id": "sub_aaaaaaaaaa", "status": "active", "amount_value": 5.0}],

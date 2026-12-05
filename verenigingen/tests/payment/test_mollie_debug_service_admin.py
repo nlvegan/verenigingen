@@ -170,6 +170,10 @@ class FakeMollieClient:
     def is_test_mode(self):
         return self._test_mode
 
+    def list_mandates(self, customer_id):
+        """Wrapper seam MollieDebugService now reads mandates through (#3921); the fake SDK has one page."""
+        return list(self.sdk_client.customers.get(customer_id).mandates.list())
+
     def get_webhook_url(self):
         return "https://example.com/mollie_payment_webhook"
 

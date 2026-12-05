@@ -454,7 +454,7 @@ class MollieClient:
             return mandates
         except Exception as e:
             error_msg = f"Failed to list mandates for customer {customer_id}: {e}"
-            frappe.log_error(error_msg, "Mollie Client")
+            frappe.log_error(title="Mollie Client", message=error_msg)
             raise MolliePaymentError(error_msg, original_error=e)
 
     def list_customer_payments(self, customer_id: str, limit: int = 50) -> Any:
