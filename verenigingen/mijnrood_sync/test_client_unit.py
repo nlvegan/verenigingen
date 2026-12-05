@@ -21,7 +21,10 @@ import unittest
 from decimal import Decimal
 from unittest.mock import MagicMock
 
+import frappe
+
 from verenigingen.mijnrood_sync.client import MijnRoodDatabaseClient
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
 class _FakeCursor:
@@ -325,13 +328,26 @@ class TestFetchRowsByIds(unittest.TestCase):
         rows = client.fetch_rows_by_ids("admin_division", [10])
         self.assertIsNone(rows[0]["email_id"])
 
-    def test_division_email_resolution_error_leaves_numeric(self):
-        """If the email-join query raises, the numeric email_id is left in place."""
+
+class TestDivisionEmailLookupFailure3430(EnhancedTestCase):
+    """#3430 (ruling 2026-11-28, option A): a failed email lookup skips the affected rows.
+
+    Before, the numeric email_id was left in place and the row was stored with the live checksum,
+    so the wrong value stuck. Now the rows with an email_id are withheld from the result (the
+    polling service writes no event and no Sync State for a row it was not handed, so the next
+    run retries) and one Error Log per day records the cause.
+    """
+
+    TITLE = "MijnRood division email lookup failed: admin_division"
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": self.TITLE}))
+        frappe.db.delete("Error Log", {"method": self.TITLE})
+
+    def _fetch_with_failing_join(self, div_rows, ids):
         client = _make_client()
         div_cols = [{"COLUMN_NAME": c} for c in ["id", "name", "email_id"]]
-        div_rows = [{"id": 10, "name": "Amsterdam", "email_id": 99}]
-
-        # Build a connection where the 3rd cursor (email join) raises on execute.
         conn = _FakeConnection([div_cols, div_rows])
 
         class _RaisingCursor(_FakeCursor):
@@ -343,15 +359,38 @@ class TestFetchRowsByIds(unittest.TestCase):
 
         def cursor_factory():
             calls["n"] += 1
-            if calls["n"] == 3:
-                return _RaisingCursor([])
-            return real_cursor()
+            # 1st = information_schema columns, 2nd = row fetch, 3rd = email join
+            return _RaisingCursor([]) if calls["n"] == 3 else real_cursor()
 
         conn.cursor = cursor_factory
         client._connection = conn
-        rows = client.fetch_rows_by_ids("admin_division", [10])
-        # Resolution failed → numeric FK left untouched
-        self.assertEqual(rows[0]["email_id"], 99)
+        return client.fetch_rows_by_ids("admin_division", ids)
+
+    def _logs(self):
+        return frappe.get_all("Error Log", filters={"method": self.TITLE}, fields=["error"])
+
+    def test_rows_with_an_email_id_are_skipped_when_the_lookup_fails(self):
+        rows = self._fetch_with_failing_join([{"id": 10, "name": "Amsterdam", "email_id": 99}], [10])
+        self.assertEqual(rows, [])
+
+    def test_rows_without_an_email_id_are_still_returned(self):
+        """Control: only the affected rows are withheld, an unaffected row still comes through."""
+        rows = self._fetch_with_failing_join(
+            [
+                {"id": 10, "name": "Amsterdam", "email_id": 99},
+                {"id": 11, "name": "Utrecht", "email_id": None},
+            ],
+            [10, 11],
+        )
+        self.assertEqual([r["id"] for r in rows], [11])
+
+    def test_the_failure_logs_its_cause_once_per_day(self):
+        div_rows = [{"id": 10, "name": "Amsterdam", "email_id": 99}]
+        for _ in range(2):
+            self._fetch_with_failing_join(list(div_rows), [10])
+        logs = self._logs()
+        self.assertEqual(len(logs), 1)
+        self.assertIn("join failed", logs[0].error)
 
 
 class TestFetchAllRows(unittest.TestCase):
