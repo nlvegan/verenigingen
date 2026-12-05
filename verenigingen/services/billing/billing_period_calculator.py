@@ -195,6 +195,48 @@ def calculate_next_invoice_date(
         return add_months(from_date, 1)
 
 
+def count_missed_running_periods(
+    next_invoice_date,
+    billing_frequency: str,
+    custom_frequency_number: int = None,
+    custom_frequency_unit: str = None,
+    as_of=None,
+) -> int:
+    """
+    Number of running periods that began before `as_of` (default today) and are still
+    uninvoiced, counting from `next_invoice_date`, the start of the first uncovered
+    period. Each period begins the day after the previous one ends
+    (calculate_coverage_end), never on a calendar boundary. 0 when nothing is overdue.
+    """
+    if not next_invoice_date:
+        return 0
+    as_of = getdate(as_of or today())
+    start = getdate(next_invoice_date)
+    missed = 0
+    while start < as_of:
+        missed += 1
+        start = add_days(
+            calculate_coverage_end(billing_frequency, start, custom_frequency_number, custom_frequency_unit),
+            1,
+        )
+    return missed
+
+
+def estimate_overdue_dues(
+    next_invoice_date,
+    billing_frequency: str,
+    dues_rate,
+    custom_frequency_number: int = None,
+    custom_frequency_unit: str = None,
+    as_of=None,
+) -> float:
+    """Overdue dues estimate: missed running periods x dues_rate (one invoice = one full period)."""
+    missed = count_missed_running_periods(
+        next_invoice_date, billing_frequency, custom_frequency_number, custom_frequency_unit, as_of
+    )
+    return missed * float(dues_rate or 0)
+
+
 def calculate_billing_period(
     billing_frequency: str,
     invoice_date,
