@@ -157,10 +157,31 @@ class TestMT940RemiShortForm(FrappeTestCase):
         self.assertEqual(svwz, "HUUR/januari 2024")
         self.assertEqual(eref, "E1")
 
-    def test_ustd_text_starting_with_cur_is_not_an_issuer(self):
-        """Control: the issuer is only dropped after STRD; USTD text 'CUR/x' stays."""
-        svwz, _, _, _ = self._svwz_eref("REMI/USTD//CUR/x/EREF/E1/")
+    def test_ustd_text_in_the_issuer_slot_is_not_an_issuer(self):
+        """Control: the issuer is only dropped after STRD. USTD with the text directly after the
+        code (no empty issuer) keeps 'CUR/x'; 'drop the issuer for every code' would give 'x'."""
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD/CUR/x/EREF/E1/")
         self.assertEqual(svwz, "CUR/x")
+
+    def test_strd_text_that_merely_starts_with_cur_is_not_an_issuer(self):
+        """#3855: the issuer must be a whole segment; 'CURRF1' is the reference."""
+        svwz, _, _, _ = self._svwz_eref("REMI/STRD/CURRF1/EREF/E1/")
+        self.assertEqual(svwz, "CURRF1")
+
+    def test_ustd_empty_text_before_any_other_86_subfield_is_empty(self):
+        for tail in (
+            "TRTP/SEPA OVERBOEKING/",
+            "ISDT/2024-01-01/",
+            "ADDR/x/",
+            "ID/123/",
+            "OCMT/EUR1/",
+        ):
+            svwz, _, _, _ = self._svwz_eref(f"REMI/USTD//{tail}")
+            self.assertEqual(svwz, "", tail)
+
+    def test_ustd_text_before_a_two_letter_id_tag_stops_there(self):
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD//Contributie/ID/123/")
+        self.assertEqual(svwz, "Contributie")
 
     def test_no_remi_tag_gives_no_remittance(self):
         """Control: an unstructured :86: has nothing to take a remittance from."""

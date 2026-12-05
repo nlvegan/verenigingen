@@ -217,21 +217,27 @@ def extract_salutation(name: str) -> Tuple[Optional[str], str]:
     return None, name
 
 
-_REMI_TAG_BOUNDARY = r"(?=/[A-Z]{4}/|//[A-Z]|\||\Z)"
+_REMI_TAG_BOUNDARY = r"(?=/(?:[A-Z]{4}|ID)/|//[A-Z]|\||\Z)"
 # ING MT940 tag 86 layout /REMI/<Code>/<Issuer>/<Remittance info>/ (#3855): the Code is
 # USTD (issuer empty: /REMI/USTD//text/) or STRD (issuer CUR or ISO: /REMI/STRD/CUR/<ref>/).
 # An empty code is tolerated for the legacy /REMI//text/ shape.
 _REMI_TYPED_HEAD_RE = re.compile(r"/REMI/(USTD|STRD)?/")
-_REMI_STRD_ISSUER_RE = re.compile(r"(?:CUR|ISO)?/*")
+_REMI_STRD_ISSUER_RE = re.compile(r"(?:(?:CUR|ISO)(?=/))?/*")
 _REMI_EMPTY_ISSUER_RE = re.compile(r"/*")
 _REMI_BODY_RE = re.compile(r"(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
 _REMI_FREE_TEXT_RE = re.compile(r"/REMI/(?!(?:USTD|STRD)/|/)(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
-# Tags that can follow an EMPTY remittance text. Only these (not any 4 capitals) end it,
-# so a text that happens to start with a word like HUUR/ stays text.
-_REMI_NEXT_TAG_RE = re.compile(
-    r"(?:RTRN|CREF|EREF|PREF|IREF|MARF|MREF|CSID|CNTP|PURP|ULTC|ULTD|EXCH|CHGS|ORDP|BENM|ABWA|TRCD|CRED"
-    r"|NAME|IBAN|BIC|SVWZ)/|\||\Z"
+# Tag names that can follow an EMPTY remittance text. Only these (not any 4 capitals) end
+# it, so a text that happens to start with a word like HUUR/ stays text. RTRN, CREF, EREF,
+# PREF, MARF, CSID, CNTP, PURP, ULTC, ULTD, EXCH, CHGS, OCMT, IREF, TRCD, NAME, IBAN and BIC
+# appear in ING's Format Description MT940/MT942 Structured V4 (tag 86 code words, plus
+# OCMT); TRTP, ISDT, ADDR and ID are the other SEPA :86: subfields banks emit (not in the
+# ING V4 PDF: not established for ING); MREF, CRED, ORDP, BENM, ABWA and SVWZ are
+# the legacy names this parser already reads.
+_SEPA_86_TAGS = (
+    "RTRN|CREF|EREF|PREF|IREF|MARF|MREF|CSID|CNTP|PURP|ULTC|ULTD|EXCH|CHGS|OCMT|ORDP|BENM|ABWA"
+    "|TRCD|CRED|NAME|IBAN|BIC|SVWZ|TRTP|ISDT|ADDR|ID"
 )
+_REMI_NEXT_TAG_RE = re.compile(r"(?:" + _SEPA_86_TAGS + r")/|\||\Z")
 
 
 def _parse_remittance(text: str) -> str:
