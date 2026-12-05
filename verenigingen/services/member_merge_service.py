@@ -605,6 +605,12 @@ class MemberMergeService(StatelessService):
             # members at start of merge, and contact belongs to target member
             contact.save(ignore_permissions=True)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3493: a 1213 has rolled the transaction back (target's merged fields
+            # included) and a 1205 left it half-applied; swallowing either let
+            # execute_merge delete the source Member and commit. execute_merge's
+            # wrapper (#561) re-raises it, but only if it gets here.
+            raise
         except Exception as e:
             self.logger.error(f"Failed to add secondary emails to Contact {contact_name}: {str(e)}")
 
