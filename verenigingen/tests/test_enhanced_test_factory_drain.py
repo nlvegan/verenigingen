@@ -1113,3 +1113,34 @@ class TestFactoryMemberAddressDomain(EnhancedTestCase):
             frappe.in_test = previous
         self.track_doc("User", user.name)
         self.assertTrue(frappe.db.exists("User", member.email))
+
+    def test_user_for_a_factory_volunteer_is_accepted_outside_in_test(self):
+        """create_volunteer rewrites any passed email's domain; that domain must be creatable."""
+        member = self.create_test_member(first_name="VolWorker", last_name="Account")
+        volunteer = self.create_test_volunteer(
+            member_name=member.name, volunteer_name="VolWorker Account", email="volprobe@test.invalid"
+        )
+        self.assertTrue(volunteer.email.endswith("@example.com"), volunteer.email)
+        user = frappe.new_doc("User")
+        user.email = volunteer.email
+        user.first_name = "VolWorker"
+        user.send_welcome_email = 0
+        previous = frappe.in_test
+        frappe.in_test = False  # what a bench RQ worker sees
+        try:
+            user.insert()
+        finally:
+            frappe.in_test = previous
+        self.track_doc("User", user.name)
+        self.assertTrue(frappe.db.exists("User", volunteer.email))
+
+    def test_scratch_role_user_is_accepted_outside_in_test(self):
+        previous = frappe.in_test
+        frappe.in_test = False  # what a bench RQ worker sees
+        try:
+            with self.as_role("System Manager"):
+                scratch_user = frappe.session.user
+        finally:
+            frappe.in_test = previous
+        self.assertTrue(scratch_user.endswith("@example.com"), scratch_user)
+        self.assertTrue(frappe.db.exists("User", scratch_user))
