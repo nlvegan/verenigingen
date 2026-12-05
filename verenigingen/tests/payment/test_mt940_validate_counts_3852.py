@@ -14,6 +14,10 @@ from verenigingen.verenigingen_payments.utils import mt940_import as M
 TWO_STATEMENTS_3852 = S.MULTI_TRANSACTION + "\n" + S.SEPA_INCOMING_CREDIT
 
 
+# Two statements reusing one :20: (a constant bank reference is common).
+SAME_REF_STATEMENTS_3852 = S.MULTI_TRANSACTION + "\n" + S.MULTI_TRANSACTION
+
+
 def _validate_3852(mt940_text):
     result = M.validate_mt940_file(S.as_base64(mt940_text))
     assert result["success"], result.get("message")
@@ -37,6 +41,14 @@ class TestMT940ValidateCounts3852(FrappeTestCase):
 
     def test_statements_count_is_statements_not_transactions(self):
         self.assertEqual(_validate_3852(S.MULTI_TRANSACTION)["statements_count"], 1)
+
+    def test_statements_sharing_a_20_reference_are_still_two(self):
+        result = _validate_3852(SAME_REF_STATEMENTS_3852)
+        self.assertEqual(result["transaction_count"], 6)
+        self.assertEqual(result["statements_count"], 2)
+
+    def test_iban_comes_from_the_statement_header(self):
+        self.assertEqual(_validate_3852(S.MULTI_TRANSACTION)["iban"], "NL02ABNA0123456789")
 
     def test_garbage_counts_zero(self):
         result = _validate_3852(S.GARBAGE_CONTENT)

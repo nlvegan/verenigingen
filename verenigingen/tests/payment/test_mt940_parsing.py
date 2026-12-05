@@ -187,12 +187,7 @@ class TestMT940ValidateFile(FrappeTestCase):
         result = M.validate_mt940_file(S.as_base64(S.MULTI_TRANSACTION))
         self.assertTrue(result["success"])
         self.assertEqual(result["transaction_count"], 3)
-        # NOTE: validate_mt940_file looks for "account_identification" in the
-        # Transaction .data, which the mt940 library does not populate at the
-        # transaction level, so the reported iban is "Unknown". This documents
-        # the current behaviour (the real import path reads the IBAN from the
-        # Bank Account record, not from this validator).
-        self.assertIn(result["iban"], ("Unknown", "NL02ABNA0123456789"))
+        self.assertEqual(result["iban"], "NL02ABNA0123456789")
 
     def test_garbage_content_reports_no_transactions(self):
         """Non-MT940 text must not crash; it should report zero transactions."""

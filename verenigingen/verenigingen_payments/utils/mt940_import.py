@@ -1351,17 +1351,12 @@ def validate_mt940_file(file_content):
             # Transaction's `.transactions` is the whole parent container, so summing
             # len(statement.transactions) per item counted N*N (#3852).
             total_transactions = len(transaction_list)
-            statement_iban = None
-            statement_refs = []
-
-            for statement in transaction_list:
-                if hasattr(statement, "data") and "account_identification" in statement.data:
-                    statement_iban = statement.data["account_identification"]
-                # Consecutive transactions of one statement share its :20: reference;
-                # len(transaction_list) is the transaction count, not the statement count.
-                ref = (getattr(statement, "data", None) or {}).get("transaction_reference")
-                if not statement_refs or statement_refs[-1] != ref:
-                    statement_refs.append(ref)
+            # Per-Transaction .data carries no account_identification; the container's
+            # does. With several accounts in one file it is the last statement's.
+            statement_iban = (getattr(transactions, "data", None) or {}).get("account_identification")
+            # The library exposes no per-statement boundary (container.data is merged),
+            # and statements may reuse one :20: reference, so count the :20: lines.
+            statements_count = len(re.findall(r"(?m)^:20:", mt940_content))
 
             return {
                 "success": True,
@@ -1369,7 +1364,7 @@ def validate_mt940_file(file_content):
                 "transaction_count": total_transactions,
                 "iban": statement_iban or "Unknown",
                 "file_size": len(mt940_content),
-                "statements_count": len(statement_refs),
+                "statements_count": statements_count,
             }
 
         finally:
