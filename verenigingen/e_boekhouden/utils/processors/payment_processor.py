@@ -1002,7 +1002,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                                         iban = parsed_desc.get("iban")
 
                                     party_name, created_new = parser.find_or_create_party(
-                                        extracted_name, expected_party_type, iban
+                                        extracted_name, expected_party_type, iban, exact_only=True
                                     )
 
                                     if created_new:
@@ -1036,6 +1036,12 @@ class PaymentProcessor(BaseTransactionProcessor):
                                             f"Bank Transaction will be created without party link "
                                             f"(auto-create disabled)"
                                         )
+                            except AmbiguousPartyMatch:
+                                # #3487: refused on purpose (logged by the matcher); BT stays party-less
+                                self.debug_info.append(
+                                    f"Name '{extracted_name}' matches several parties: "
+                                    "Bank Transaction created without party"
+                                )
                             except NON_RESUMABLE_DB_ERRORS:
                                 # #3061: re-raise whatever the auto-create setting says; with it
                                 # off the handler below used to log and create the BT party-less.
@@ -1253,7 +1259,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                     iban = parsed_desc.get("iban")
 
                 party_name, created_new = parser.find_or_create_party(
-                    extracted_name, expected_party_type, iban
+                    extracted_name, expected_party_type, iban, exact_only=True
                 )
 
                 if created_new:
@@ -1285,6 +1291,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                     f"Updated Bank Transaction {bank_transaction_name} with party: {party_type} - {party_name}"
                 )
 
+        except AmbiguousPartyMatch:
+            # #3487: refused on purpose (logged by the matcher); the Bank Transaction stays party-less
+            self.debug_info.append(f"Name '{extracted_name}' matches several parties: not linked")
         except NON_RESUMABLE_DB_ERRORS:
             raise  # #3061: this handler used to fall off the end after the party write
         except Exception as e:
