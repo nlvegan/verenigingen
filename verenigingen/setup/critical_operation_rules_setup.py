@@ -8,6 +8,17 @@ rate limits, required roles, etc.
 
 New rules can be added to fixture files and will be created if
 they don't exist, but existing rules won't be modified.
+
+Why migrate needs a guard of its own (#3782): leaving COR out of hooks.fixtures
+does NOT keep `bench migrate` away from the rows. frappe.utils.fixtures.sync_fixtures
+imports EVERY *.json under fixtures/ whatever hooks.fixtures declares, and import_doc
+deletes and re-inserts a row of the same name, so a tuned rate limit went back to the
+shipped value on each migrate. The before_migrate / after_migrate pair below takes a
+snapshot of every rule first and puts the snapshot back after sync_fixtures ran.
+Outcome per row: an existing row is kept exactly as the site had it (so a changed
+default or a fixed value in a newer shipped rule does NOT reach an existing row; use a
+patch for that, as the add_*_critical_operation_rule patches do); a row the site lacks
+is created from the shipped JSON by the same sync_fixtures import.
 """
 
 import json
@@ -100,3 +111,42 @@ def add_missing_critical_operation_rules():
             verenigingen.setup.critical_operation_rules_setup.add_missing_critical_operation_rules
     """
     return setup_critical_operation_rules()
+
+
+_SNAPSHOT_FLAG = "cor_pre_migrate_snapshot"
+
+
+def snapshot_critical_operation_rules():
+    """before_migrate: remember every rule as the site has it, before sync_fixtures."""
+    rows = frappe.get_all("Critical Operation Rule", fields=["*"], limit_page_length=0)
+    setattr(frappe.local.flags, _SNAPSHOT_FLAG, {row["name"]: row for row in rows})
+
+
+def restore_site_critical_operation_rules():
+    """after_migrate: undo what sync_fixtures did to rules that already existed.
+
+    A rule the snapshot does not know (new on this site) is left as the fixture made it.
+    Does nothing when no snapshot was taken (e.g. install-app, which has no before_migrate).
+    """
+    snapshot = getattr(frappe.local.flags, _SNAPSHOT_FLAG, None)
+    if not snapshot:
+        return 0
+    setattr(frappe.local.flags, _SNAPSHOT_FLAG, None)
+
+    restored = 0
+    current = {
+        r["name"]: r for r in frappe.get_all("Critical Operation Rule", fields=["*"], limit_page_length=0)
+    }
+    for name, before in snapshot.items():
+        after = current.get(name)
+        if after is None:
+            continue  # deleted on the site: sync_fixtures re-created it only if shipped
+        changed = {k: v for k, v in before.items() if k != "name" and after.get(k) != v}
+        if changed:
+            frappe.db.set_value("Critical Operation Rule", name, changed, update_modified=False)
+            restored += 1
+
+    if restored:
+        frappe.cache().delete_value("critical_operation_rules")
+        frappe.cache().delete_keys("critical_operation_rule:")
+    return restored

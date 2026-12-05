@@ -315,4 +315,7 @@ fixtures = [
     # NOTE: Critical Operation Rules are NOT included here.
     # They are created once during app install via setup.critical_operation_rules_setup
     # to prevent migrations from overwriting user customizations to rate limits, roles, etc.
+    # Omitting them here is NOT enough: sync_fixtures imports every *.json in fixtures/ anyway,
+    # so before_migrate/after_migrate (setup.critical_operation_rules_setup) snapshot and
+    # restore the rows around it (#3782).
 ]
