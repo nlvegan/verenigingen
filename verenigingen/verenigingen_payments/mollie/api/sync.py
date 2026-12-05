@@ -476,7 +476,10 @@ def _handle_subscription_status_change(member, old_status, new_status, subscript
 def _notify_subscription_status_change(member, old_status, new_status, subscription_status):
     """Send notification email for subscription status changes."""
     try:
-        from verenigingen.services.communication.email_service import get_email_service
+        from verenigingen.services.communication.email_service import (
+            get_email_service,
+            get_member_mail_language,
+        )
 
         # Determine appropriate template
         template_name = None
@@ -519,6 +522,7 @@ def _notify_subscription_status_change(member, old_status, new_status, subscript
             reference_doctype="Member",
             reference_name=member.name,
             notification_key=notification_key,
+            language=get_member_mail_language(member),
         )
 
         # send_templated_email returns an OperationResult dataclass (which has no

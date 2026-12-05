@@ -8,6 +8,7 @@ consistent service with proper error handling, logging, and security.
 import time
 import warnings
 from collections import OrderedDict
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
@@ -81,6 +82,26 @@ class BoundedLRUCache:
         return len(self._cache)
 
 
+@contextmanager
+def _rendering_language(language: Optional[str]):
+    """Render under ``language`` and always restore ``frappe.local.lang`` (even on error)."""
+    previous = frappe.local.lang
+    if language:
+        frappe.local.lang = language
+    try:
+        yield
+    finally:
+        frappe.local.lang = previous
+
+
+def get_member_mail_language(member) -> str:
+    """Language a member's mail renders in (#3757 ruling): the linked User's language,
+    else the site default (System Settings language), else English."""
+    user = member.get("user") if member else None
+    language = frappe.db.get_value("User", user, "language") if user else None
+    return language or frappe.get_system_settings("language") or "en"
+
+
 class EmailService(StatelessService):
     """
     Centralized email service that replaces scattered email implementations.
@@ -109,6 +130,7 @@ class EmailService(StatelessService):
         reference_name: str = None,
         create_communication: bool = True,
         notification_key: str = None,
+        language: str = None,
         **options,
     ) -> OperationResult:
         """
@@ -124,6 +146,8 @@ class EmailService(StatelessService):
             create_communication: Whether to create Communication record
             notification_key: Optional key for Verenigingen Email Configuration lookup.
                              Enables per-notification settings and cooldown tracking.
+            language: Optional language code; subject and body render under it
+                      (see get_member_mail_language). None keeps the current language.
             **options: Additional email options
 
         Returns:
@@ -168,7 +192,8 @@ class EmailService(StatelessService):
             email_context.update(self._get_default_context())
 
             # Render template
-            rendered_content = self._render_template(template, email_context)
+            with _rendering_language(language):
+                rendered_content = self._render_template(template, email_context)
             subject = subject_override or rendered_content.get(
                 "subject", f"Message from {self.settings.get('organization_name') or 'Your Organization'}"
             )
