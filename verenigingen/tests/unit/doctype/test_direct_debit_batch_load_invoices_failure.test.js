@@ -216,6 +216,16 @@ describe('Direct Debit Batch: Load Unpaid Invoices failure vs empty (#1220)', ()
 			expect(global.frappe.msgprint).not.toHaveBeenCalled();
 		});
 
+		it('sends the saved batch name, and none for an unsaved batch (#1090)', () => {
+			frm.is_new = () => false;
+			addRowWith({});
+			expect(global.frappe.call.mock.calls[0][0].args).toEqual({ invoice: 'SINV-1', batch_name: 'DD-BATCH-1' });
+
+			frm.is_new = () => true;
+			addRowWith({});
+			expect(global.frappe.call.mock.calls[0][0].args).toEqual({ invoice: 'SINV-1', batch_name: undefined });
+		});
+
 		it('does nothing for a missing record (200 with no message at all)', () => {
 			addRowWith({});
 
