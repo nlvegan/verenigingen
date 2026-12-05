@@ -1,0 +1,70 @@
+"""pain.008 DtOfSgntr and DbtrAgt come from the row's ACTIVE mandate, not the row (#3486, ruling #3048).
+
+Real adapter + generator on a real Direct Debit Batch with a real SEPA Mandate. The
+row copies (`mandate_sign_date`, `bic`) are set to values that differ from the
+mandate's, and the generated XML is parsed.
+"""
+
+import xml.etree.ElementTree as ET
+
+import frappe
+from frappe.utils import getdate
+
+from verenigingen.tests.sepa.test_sepa_sequence_type_compliance import _q, _SEPASeqBase
+from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
+
+MANDATE_SIGN_DATE = "2025-03-04"
+MANDATE_BIC = "INGBNL2A"
+ROW_SIGN_DATE = "1999-12-31"
+ROW_BIC = "RABONL2U"
+
+
+def _fields(xml_string):
+    root = ET.fromstring(xml_string)
+    sign = [e.text for e in root.findall(f".//{_q('DtOfSgntr')}")]
+    bic = [e.text for e in root.findall(f".//{_q('DbtrAgt')}//{_q('BIC')}")]
+    return sign, bic
+
+
+class TestMandateFieldsFromActiveMandate3486(_SEPASeqBase):
+    def _batch(self, row_sign_date, row_bic):
+        batch = self._sepa.create_test_direct_debit_batch(invoice_count=1)
+        self._track("Direct Debit Batch", batch.name)
+        row = batch.invoices[0]
+        self._set_mandate(row, {"sign_date": MANDATE_SIGN_DATE, "bic": MANDATE_BIC})
+        row.mandate_sign_date = row_sign_date
+        row.bic = row_bic
+        return batch
+
+    @staticmethod
+    def _set_mandate(row, values):
+        frappe.db.set_value("SEPA Mandate", {"mandate_id": row.mandate_reference, "status": "Active"}, values)
+
+    @staticmethod
+    def _xml(batch):
+        # Deliberately no clear_cache(): the adapter is a process singleton.
+        return _fields(
+            get_sepa_xml_adapter().generate_xml_for_batch(
+                batch_doc=batch, message_id="MSG-3486", payment_info_id="PMT-3486"
+            )
+        )
+
+    def _assert_mandate_values(self, sign, bic, expected_sign=MANDATE_SIGN_DATE):
+        self.assertEqual([str(getdate(s)) for s in sign], [expected_sign])
+        self.assertEqual(bic, [MANDATE_BIC])
+
+    def test_a_differing_row_sign_date_and_bic_lose_to_the_mandate(self):
+        self._assert_mandate_values(*self._xml(self._batch(ROW_SIGN_DATE, ROW_BIC)))
+
+    def test_control_row_matching_the_mandate_is_unchanged(self):
+        self._assert_mandate_values(*self._xml(self._batch(MANDATE_SIGN_DATE, MANDATE_BIC)))
+
+    def test_blank_row_values_still_read_the_mandate(self):
+        self._assert_mandate_values(*self._xml(self._batch(None, None)))
+
+    def test_a_corrected_mandate_date_is_read_on_the_next_generation(self):
+        """A stale singleton cache would send the old date for the second batch."""
+        first = self._batch(None, None)
+        self._xml(first)
+        self._set_mandate(first.invoices[0], {"sign_date": "2025-06-07"})
+        self._assert_mandate_values(*self._xml(first), expected_sign="2025-06-07")
