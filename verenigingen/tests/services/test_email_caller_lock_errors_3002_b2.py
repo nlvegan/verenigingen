@@ -39,6 +39,8 @@ EMAIL_SEND_NAMES_B2 = {"send_templated_email", "send_simple_email", "send_notifi
 
 @contextmanager
 def _driver_error_on_3002_b2(fragment, code):
+    from verenigingen.services.communication.email_service import BoundedLRUCache, get_email_service
+
     cursor = frappe.db._cursor
     real_execute = cursor.execute
     state = {"hits": 0}
@@ -49,8 +51,11 @@ def _driver_error_on_3002_b2(fragment, code):
             raise frappe.db.OperationalError(code, f"injected {code}")
         return real_execute(query, *args, **kwargs)
 
-    with mock.patch.object(cursor, "execute", execute):
-        yield state
+    # The EmailService singleton caches templates in memory, so a template an earlier test in the
+    # shard sent would skip the template SELECT entirely. Start every injection with an empty cache.
+    with mock.patch.object(get_email_service(), "template_cache", BoundedLRUCache(max_size=50)):
+        with mock.patch.object(cursor, "execute", execute):
+            yield state
 
 
 class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
@@ -127,6 +132,20 @@ class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
 
     def test_plan_request_still_swallows_an_ordinary_error(self):
         self._assert_ordinary_swallowed(self._plan_request_call(), TEMPLATE_SELECT_B2)
+
+    def test_the_template_injection_still_fires_after_an_earlier_test_warmed_the_template_cache(self):
+        """EmailService is a process-wide singleton with an in-memory template cache. In a CI shard an
+        earlier test that sent ``payment_notification`` leaves it cached, so the template SELECT never
+        runs and the injection cannot fire (merge-queue runs 47482955543 / 47486169200: hits == 0)."""
+        from verenigingen.services.communication.email_service import get_email_service
+
+        call = self._plan_request_call()
+        service = get_email_service()
+        service._get_template("payment_notification")
+        self.assertIsNotNone(
+            service.template_cache.get("payment_notification"), "precondition: the template is cached"
+        )
+        self._assert_ordinary_swallowed(call, TEMPLATE_SELECT_B2)
 
     # --- audit alert notification (simple send, single outer handler) --------------------
 
