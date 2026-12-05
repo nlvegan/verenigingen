@@ -8,6 +8,7 @@ import traceback
 import frappe
 from frappe.utils import getdate, today
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
@@ -692,6 +693,18 @@ def extract_sepa_data_enhanced(mt940_transaction):
     }
 
 
+def get_mt940_transaction_reference(sepa_data, transaction_data):
+    """Per-transaction reference: the SEPA EREF, else the :61: bank reference, else "".
+
+    Never ``transaction_reference`` (the :20: statement reference, identical for every
+    transaction of a statement). Shared by the import path and the CSV converter (#3839).
+    """
+    reference = sepa_data["eref"]
+    if not reference or reference == "NONREF":
+        reference = transaction_data.get("bank_reference", "")
+    return reference if reference and reference != "NONREF" else ""
+
+
 def get_enhanced_transaction_type(mt940_transaction):
     """
     Enhanced transaction type classification using Banking app approach.
@@ -1154,11 +1167,7 @@ def create_enhanced_bank_transaction_from_mt940(
 
         # Enhanced reference using SEPA EREF, then bank_reference as fallback
         # Avoid using transaction_reference as it may be the statement reference
-        reference = sepa_data["eref"]
-        if not reference or reference == "NONREF":
-            # Use bank_reference from :61: field as fallback
-            reference = transaction_data.get("bank_reference", "")
-        bt.reference_number = reference if reference and reference != "NONREF" else ""
+        bt.reference_number = get_mt940_transaction_reference(sepa_data, transaction_data)
         bt.transaction_id = transaction_id
 
         # Enhanced party information using SEPA ABWA field
@@ -1426,45 +1435,43 @@ def convert_mt940_to_csv(file_content, bank_account):
                 ]
             )
 
-            # Write transaction rows
-            for statement in transactions:
-                statement_transactions = []
-                if hasattr(statement, "transactions"):
-                    statement_transactions = statement.transactions
-                elif hasattr(statement, "__iter__"):
-                    try:
-                        statement_transactions = list(statement)
-                    except Exception:
-                        statement_transactions = [statement]
-                else:
-                    statement_transactions = [statement]
+            # Write transaction rows. Iterate the parsed container directly: it already
+            # yields each Transaction once. Each yielded Transaction's `.transactions` is
+            # the whole parent container, so descending into it re-emitted every row N
+            # times (#3839).
+            for transaction in transactions:
+                transaction_data = transaction.data
+                # mt940 exposes parsed fields via .data, not as attributes
+                # (transaction.amount / transaction.date raise AttributeError
+                # on a real Transaction object).
+                amount_obj = transaction_data.get("amount")
+                amount = float(getattr(amount_obj, "amount", 0) or 0)
+                trans_date = transaction_data.get("date")
+                date_str = (
+                    trans_date.strftime("%Y-%m-%d")
+                    if hasattr(trans_date, "strftime")
+                    else str(trans_date or "")
+                )
 
-                for transaction in statement_transactions:
-                    transaction_data = transaction.data
-                    # mt940 exposes parsed fields via .data, not as attributes
-                    # (transaction.amount / transaction.date raise AttributeError
-                    # on a real Transaction object).
-                    amount_obj = transaction_data.get("amount")
-                    amount = float(getattr(amount_obj, "amount", 0) or 0)
-                    trans_date = transaction_data.get("date")
-                    date_str = (
-                        trans_date.strftime("%Y-%m-%d")
-                        if hasattr(trans_date, "strftime")
-                        else str(trans_date or "")
-                    )
+                # #3833: the library has no purpose/counterparty_* keys; the party and
+                # remittance text live in the structured :86: blob, which the main import
+                # path already parses. Reuse that parser; blank when :86: has no structure.
+                sepa_data = extract_sepa_data_enhanced(transaction)
 
-                    csv_writer.writerow(
-                        [
-                            date_str,
-                            transaction_data.get("purpose", "MT940 Transaction"),
-                            transaction_data.get("transaction_reference", ""),
-                            max(amount, 0),  # Deposit (positive amounts)
-                            abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
-                            bank_account,
-                            transaction_data.get("counterparty_name", ""),
-                            transaction_data.get("counterparty_account", ""),
-                        ]
-                    )
+                # Text cells come from the uploaded bank file (external source):
+                # neutralise formulas (#3831). Amounts stay numeric.
+                csv_writer.writerow(
+                    [
+                        date_str,
+                        neutralise_csv_cell(sepa_data["svwz"] or DEFAULT_TRANSACTION_DESCRIPTION),
+                        neutralise_csv_cell(get_mt940_transaction_reference(sepa_data, transaction_data)),
+                        max(amount, 0),  # Deposit (positive amounts)
+                        abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
+                        bank_account,  # a link name: an apostrophe would corrupt a re-import
+                        neutralise_csv_cell(sepa_data["counterparty"]),
+                        neutralise_csv_cell(sepa_data["counterparty_iban"]),
+                    ]
+                )
 
             csv_content = output.getvalue()
             output.close()
