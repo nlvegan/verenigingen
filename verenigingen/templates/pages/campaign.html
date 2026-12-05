@@ -138,17 +138,12 @@
                     </div>
                     {% endif %}
 
-                    <!-- ANBI Option -->
+                    <!-- Periodic donation agreement notice (#2287) -->
                     {% if anbi_enabled %}
-                    <div class="form-check mb-3">
-                        <input type="checkbox" class="form-check-input" id="create_periodic_agreement"
-                               name="create_periodic_agreement">
-                        <label class="form-check-label" for="create_periodic_agreement">
-                            {{ _("Create a periodic donation agreement (ANBI tax benefits)") }}
-                        </label>
-                        <small class="form-text text-muted">
-                            {{ _("Requires 5-year commitment for full tax deductibility") }}
-                        </small>
+                    <div class="alert alert-info mb-3" id="periodic-agreement-notice">
+                        {{ _("A periodic donation agreement gives you a tax advantage (ANBI). It is optional: a plain recurring donation needs no agreement.") }}
+                        <a href="/periodic-donation">{{ _("Set up a periodic donation agreement") }}</a>
+                        ({{ _("you need to sign in") }})
                     </div>
                     {% endif %}
 
@@ -268,8 +263,7 @@ frappe.ready(function() {
             donor_name: $('#donor_name').val(),
             donor_email: $('#donor_email').val(),
             anonymous: $('#anonymous').is(':checked') ? 1 : 0,
-            donation_message: $('#donation_message').val(),
-            create_periodic_agreement: $('#create_periodic_agreement').is(':checked') ? 1 : 0
+            donation_message: $('#donation_message').val()
         };
 
         // Validate amount
