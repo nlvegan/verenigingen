@@ -161,6 +161,32 @@ class TestMijnRoodSyncSettings(EnhancedTestCase):
         with self.assertRaises(frappe.ValidationError):
             self.settings.validate()
 
+    def _role_profile_row_3731(self, **overrides):
+        profile = frappe.get_all("Role Profile", limit=1, pluck="name")[0]
+        row = {
+            "mijnrood_role": "ROLE_ADMIN",
+            "label": "A",
+            "role_profile": profile,
+            "create_volunteer": 0,
+        }
+        row.update(overrides)
+        return row
+
+    def test_role_mapping_role_profile_without_create_volunteer_rejected_3731(self):
+        self.settings.append("role_mapping", self._role_profile_row_3731())
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            self.settings.validate()
+        self.assertIn("Rolprofiel", str(ctx.exception))
+
+    def test_role_mapping_role_profile_with_create_volunteer_passes_3731(self):
+        self.settings.append("role_mapping", self._role_profile_row_3731(create_volunteer=1))
+        self.settings.validate()
+
+    def test_role_mapping_no_role_profile_without_create_volunteer_passes_3731(self):
+        # control: the default division-contact shape (volunteer off, nothing to assign)
+        self.settings.append("role_mapping", self._role_profile_row_3731(role_profile=None))
+        self.settings.validate()
+
     def test_role_mapping_nonexistent_role_rejected(self):
         self.settings.append(
             "role_mapping",
