@@ -83,17 +83,37 @@ def setup_webhook_user():
         return {"success": False, "message": error_msg}
 
 
+def _settings_named_service_users():
+    """The users the settings name as webhook user and as creation / background service user (#3544).
+
+    Whatever their address: both are impersonated in-process only, so neither may hold a session.
+    An empty or dangling setting contributes nothing (fail safe: nobody is locked or errors).
+    Administrator and Guest are never returned, because Verenigingen Settings.creation_user
+    defaults to the installing session user, which can be Administrator.
+    """
+    named = {
+        frappe.db.get_single_value("Verenigingen Payments Settings", "webhook_user"),
+        frappe.db.get_single_value("Verenigingen Settings", "creation_user"),
+    }
+    return {user for user in named if user and user not in ("Administrator", "Guest")}
+
+
 def is_webhook_user(user):
-    """True for the account setup creates: it holds the webhook role AND has the address
-    `_canonical_webhook_email()` mints (`webhook-user[-N]@<domain>`) or is the background service
+    """True for a user the settings name as webhook / creation user (#3544, any address), and for
+    the accounts setup creates: those hold the webhook role AND have the address
+    `_canonical_webhook_email()` mints (`webhook-user[-N]@<domain>`) or are the background service
     user's fixed address (#3385).
 
-    Both are required, so a staff user who was granted the role, or who merely has a similar
-    address, is never locked out. Other roles are irrelevant on purpose: a webhook user that
-    gained a role (role-profile sync adds some) must still never log in. (Not keyed on
-    `Verenigingen Payments Settings.webhook_user`: that can name any real account.)
+    For the fixed addresses both are required, so a staff user who was granted the role, or who
+    merely has a similar address, is never locked out unless the settings name them. Other roles
+    are irrelevant on purpose: a webhook user that gained a role (role-profile sync adds some)
+    must still never log in.
     """
-    if not user or not _WEBHOOK_ADDRESS.match(user):
+    if not user:
+        return False
+    if user in _settings_named_service_users():
+        return True
+    if not _WEBHOOK_ADDRESS.match(user):
         return False
     return WEBHOOK_PROFILE in frappe.get_roles(user)
 
@@ -104,14 +124,15 @@ def harden_webhook_user():
     Sites set up before then hold an account with a password, and setup keeps the account.
     Reuses the creator's lock: it only deletes the stored password/API secret, the API key, a
     pending reset key and every live session, and leaves the account enabled with its roles.
+    Users the settings name (#3544) are locked too, if they exist.
     """
     from verenigingen.setup.public_document_creator_setup import lock_public_creator_credentials
 
     holders = frappe.get_all(
         "Has Role", filters={"role": WEBHOOK_PROFILE, "parenttype": "User"}, pluck="parent"
     )
-    for user in sorted(set(holders)):
-        if is_webhook_user(user):
+    for user in sorted(set(holders) | _settings_named_service_users()):
+        if frappe.db.exists("User", user) and is_webhook_user(user):
             lock_public_creator_credentials(user)
 
 
