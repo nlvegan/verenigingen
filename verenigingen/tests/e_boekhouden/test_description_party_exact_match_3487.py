@@ -12,6 +12,7 @@ import frappe
 from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
 from verenigingen.e_boekhouden.utils.party_extractor import EBoekhoudenPartyExtractor
 from verenigingen.e_boekhouden.utils.party_resolver import AmbiguousPartyMatch
+from verenigingen.tests.e_boekhouden import test_payment_processor_party_resolution as ppr_module
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 _SEQ3487 = itertools.count()
@@ -80,3 +81,55 @@ class TestDescriptionPartyExactMatch3487(EnhancedTestCase):
         self.expectErrorLog("ambiguous Customer match")
         with self.assertRaises(AmbiguousPartyMatch):
             BankTransactionParser().find_or_create_party(name, "Customer", exact_only=True)
+
+    def test_supplier_ambiguity_reached_by_renaming_a_second_supplier(self):
+        # Supplier name is its primary key, so twins only arise by editing a name afterwards
+        self._make3487("Supplier", f"{self.tag} ACME")
+        other = self._make3487("Supplier", f"{self.tag} Other")
+        frappe.db.set_value("Supplier", other, "supplier_name", f"{self.tag} Acme ")
+        self.expectErrorLog("ambiguous Supplier match")
+        with self.assertRaises(AmbiguousPartyMatch):
+            BankTransactionParser().find_or_create_party(f"{self.tag.lower()} acme", "Supplier", exact_only=True)
+
+
+class TestAutoCreateOffAmbiguity3487(ppr_module._PartyBase):
+    """With auto-create OFF the name lookup must not silently pick one of two same-name parties."""
+
+    def _twins3487(self):
+        name = f"PAC3487{frappe.generate_hash(length=6)} Twin BV"
+        for _ in range(2):
+            doc = frappe.new_doc("Customer")
+            doc.customer_name = name
+            doc.customer_type = "Company"
+            doc.customer_group = frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
+            doc.territory = frappe.db.get_value("Territory", {"is_group": 0}, "name")
+            doc.insert()
+        return name
+
+    def test_create_bt_for_je_leaves_party_empty_on_ambiguity(self):
+        self._set_auto_create(0)
+        name = self._twins3487()
+        self.expectErrorLog("ambiguous Customer match")
+        je = self._make_submitted_je(7487001)
+        bt_name = self._processor()._create_bank_transaction_for_journal_entry(
+            {"id": 7487001, "type": 5, "description": "ambiguity test"},
+            je,
+            self.bank,
+            self.bank_account,
+            {"party_type": "Customer", "party_name": name},
+        )
+        self.assertTrue(bt_name)
+        self.assertFalse(frappe.db.get_value("Bank Transaction", bt_name, "party"))
+
+    def test_update_bt_party_leaves_party_empty_on_ambiguity(self):
+        self._set_auto_create(0)
+        name = self._twins3487()
+        self.expectErrorLog("ambiguous Customer match")
+        je = self._make_submitted_je(7487002)
+        bt_name = self._processor()._create_bank_transaction_for_journal_entry(
+            {"id": 7487002, "type": 5, "description": "ambiguity test"}, je, self.bank, self.bank_account, {}
+        )
+        self._processor()._update_bank_transaction_party(
+            bt_name, {"party_type": "Customer", "party_name": name}
+        )
+        self.assertFalse(frappe.db.get_value("Bank Transaction", bt_name, "party"))

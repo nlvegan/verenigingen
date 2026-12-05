@@ -1016,13 +1016,13 @@ class PaymentProcessor(BaseTransactionProcessor):
                                     party_type = expected_party_type
                                 else:
                                     # Auto-create disabled - just try to match existing
-                                    field_name = (
-                                        "customer_name"
-                                        if expected_party_type == "Customer"
-                                        else "supplier_name"
+                                    # #3487: exact/case-insensitive match; several matches raise
+                                    from verenigingen.e_boekhouden.utils.bank_transaction_parser import (
+                                        BankTransactionParser,
                                     )
-                                    party_name = frappe.db.get_value(
-                                        expected_party_type, {field_name: extracted_name}, "name"
+
+                                    party_name = BankTransactionParser()._match_party_by_name_exactly(
+                                        extracted_name, expected_party_type
                                     )
 
                                     if party_name:
@@ -1273,8 +1273,12 @@ class PaymentProcessor(BaseTransactionProcessor):
                 party_type = expected_party_type
             else:
                 # Auto-create disabled - just try to match existing
-                field_name = "customer_name" if expected_party_type == "Customer" else "supplier_name"
-                party_name = frappe.db.get_value(expected_party_type, {field_name: extracted_name}, "name")
+                # #3487: exact/case-insensitive match; several matches raise AmbiguousPartyMatch
+                from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
+
+                party_name = BankTransactionParser()._match_party_by_name_exactly(
+                    extracted_name, expected_party_type
+                )
 
                 if party_name:
                     party_type = expected_party_type
