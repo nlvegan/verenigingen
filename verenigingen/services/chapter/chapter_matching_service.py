@@ -11,8 +11,8 @@ Extracted from chapter.py:
 - get_chapters_by_postal_code() - Lines 934-953 (20 LOC)
 - suggest_chapters_for_member() - Lines 958-1029 (72 LOC)
 - suggest_chapter_for_member() - Lines 1034-1036 (3 LOC, legacy wrapper)
-- is_chapter_management_enabled() - Lines 1039-1044 (6 LOC)
-Total extraction: ~101 LOC
+(is_chapter_management_enabled() now lives in utils/settings_utils.py, #3906)
+Total extraction: ~95 LOC
 
 Architecture:
 - Static methods for stateless operations

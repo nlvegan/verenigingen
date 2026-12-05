@@ -41,7 +41,6 @@ class ChapterManagementService(StatelessService):
     scattered across member.py and member_utils.py.
 
     Methods:
-        - is_chapter_management_enabled: Check if chapter system is enabled
         - get_board_memberships: Get active board positions for member
         - get_member_chapters: Get current chapter affiliations
         - get_chapter_names: Get simple list of chapter names
@@ -494,6 +493,6 @@ def get_chapter_management_service() -> ChapterManagementService:
 
     Example:
         >>> service = get_chapter_management_service()
-        >>> enabled = service.is_chapter_management_enabled()
+        >>> boards = service.get_board_memberships(member_name)
     """
     return ChapterManagementService()

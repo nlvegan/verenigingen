@@ -40,6 +40,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 def get_verenigingen_settings() -> Optional[Any]:
     """
@@ -399,7 +401,7 @@ def read_chapter_management_flag() -> Optional[bool]:
     """
     try:
         return bool(cint(frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management")))
-    except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+    except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception:  # swallow-ok: caller-checks (None = read failed; fail closed by ruling, #3906)
         frappe.log_error(

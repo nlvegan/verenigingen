@@ -104,7 +104,8 @@ class TestCallersFailClosed(_FlagOn):
         svc = ChapterManagementService()
         with self.assertRaises(frappe.ValidationError):  # control: enabled -> validates the member
             svc.get_board_memberships("NONEXISTENT-3906")
-        with flag_read_fails():
+        # a SQL error: the old service defaulted to ENABLED here
+        with flag_read_fails(frappe.db.ProgrammingError(1064, "You have an error in your SQL syntax")):
             self.assertEqual(svc.get_board_memberships("NONEXISTENT-3906"), [])
 
     def test_chapter_matching_service(self):
@@ -129,7 +130,7 @@ class TestCallersFailClosed(_FlagOn):
         from verenigingen.verenigingen.doctype.member import member_utils
 
         self.assertTrue(member_utils.is_chapter_management_enabled())  # control
-        with flag_read_fails():
+        with flag_read_fails(frappe.db.ProgrammingError(1064, "You have an error in your SQL syntax")):
             self.assertFalse(member_utils.is_chapter_management_enabled())
             result = member_utils.find_chapter_by_postal_code("1000AA")
         self.assertEqual(result, {"success": False, "message": "Chapter management is disabled"})
@@ -147,7 +148,22 @@ class TestCallersFailClosed(_FlagOn):
         self.assertTrue(viewer.can_view_member_payments(other.name))  # control: enabled
         with flag_read_fails():
             self.assertFalse(viewer.can_view_member_payments(other.name))  # payment_mixin
-            self.assertEqual(viewer.get_chapters(), [])  # chapter_mixin
+
+    def test_chapter_mixin_reads_fail_closed_for_a_real_chapter_member_and_board_member(self):
+        """The member really belongs to a chapter and holds a seat, so [] / False can only come
+        from the flag (an unaffiliated member would read [] either way)."""
+        chapter = self.create_test_chapter(published=1)
+        seat = self.create_test_board_member(chapter.name)
+        self.add_member_to_test_chapter(seat.member, chapter.name)
+        member = frappe.get_doc("Member", seat.member)
+
+        self.assertTrue(member.get_chapters())  # controls: enabled
+        self.assertTrue(member.is_board_member())
+        self.assertTrue(member.get_board_roles())
+        with flag_read_fails():
+            self.assertEqual(member.get_chapters(), [])
+            self.assertFalse(member.is_board_member())
+            self.assertEqual(member.get_board_roles(), [])
 
     def test_optimized_lookup_still_closed_and_not_cached(self):
         from verenigingen.services.chapter.optimized_chapter_lookup import OptimizedChapterLookup
