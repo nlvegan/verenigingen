@@ -336,7 +336,6 @@ These charts are deployed as fixtures and appear in the Verenigingen workspace:
 
 - Member Count by Chapter
 - Member Count Trends
-- Member Applications and Exits
 - Member Age Distribution
 - Member Pronoun Distribution
 - Members with Outstanding Invoices
