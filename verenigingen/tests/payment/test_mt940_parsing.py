@@ -71,6 +71,55 @@ class TestMT940SepaExtraction(FrappeTestCase):
         self.assertNotIn("Hr ", sd["counterparty"])
 
 
+class TestMT940RemiShortForm(FrappeTestCase):
+    """#3840: ING's /NAME/ layout carries /REMI/<text>/ with no USTD type segment.
+
+    Every case goes through the real mt940 library and extract_sepa_data_enhanced."""
+
+    def _svwz_eref(self, tail):
+        sd = M.extract_sepa_data_enhanced(S.parse_first(S.ing_name_layout_statement(tail)))
+        return sd["svwz"], sd["eref"], sd["counterparty"], sd["counterparty_iban"]
+
+    def test_short_remi_text_is_the_description_not_the_next_tag(self):
+        svwz, eref, name, iban = self._svwz_eref("REMI/Contributie/EREF/E1/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "E1")
+        self.assertEqual(name, "J Jansen")
+        self.assertEqual(iban, "NL91ABNA0417164300")
+
+    def test_short_remi_text_followed_by_other_tags(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/Contributie/CSID/NL98ZZZ123/MARF/M1/EREF/E1/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "E1")
+
+    def test_short_remi_text_is_last_tag(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/Contributie/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "")
+
+    def test_short_remi_free_text_with_slash_is_not_truncated(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/Betaling e/o contributie/EREF/E1/")
+        self.assertEqual(svwz, "Betaling e/o contributie")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_form_still_parses(self):
+        """Control: the typed form that already worked."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/USTD//Contributie/EREF/E1/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_with_no_text_does_not_report_the_type_as_text(self):
+        """Control: a typed REMI with an empty text must not turn 'USTD' into the description."""
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD/")
+        self.assertNotEqual(svwz, "USTD")
+
+    def test_no_remi_tag_gives_no_remittance(self):
+        """Control: an unstructured :86: has nothing to take a remittance from."""
+        sd = M.extract_sepa_data_enhanced(S.parse_first(S.ing_name_layout_statement("EREF/E1/")))
+        self.assertEqual(sd["parsed_sepa"]["remittance_info"], "")
+        self.assertEqual(sd["eref"], "E1")
+
+
 class TestMT940TransactionType(FrappeTestCase):
     """get_enhanced_transaction_type classification."""
 

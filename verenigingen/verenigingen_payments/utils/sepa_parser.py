@@ -217,6 +217,39 @@ def extract_salutation(name: str) -> Tuple[Optional[str], str]:
     return None, name
 
 
+_REMI_TAG_BOUNDARY = r"(?=/[A-Z]{4}/|//[A-Z]|\||\Z)"
+# Typed form: an empty type or a 4-letter code (USTD, STRD, ...) right after /REMI/.
+_REMI_TYPED_RE = re.compile(r"/REMI/(?=[A-Z]{4}/|/)([^/]*)/+(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+_REMI_FREE_TEXT_RE = re.compile(r"/REMI/(?![A-Z]{4}/|/)(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+
+
+def _parse_remittance(text: str) -> str:
+    """
+    Extract the remittance text from a normalized :86: string.
+
+    Two layouts exist after /REMI/ (#3840):
+    - typed: /REMI/USTD//text/ (empty or 4-letter type, then the text)
+    - short: /REMI/text/ (ING /NAME/ layout; no type segment, the text starts
+      immediately and runs to the next SEPA tag, e.g. /EREF/ or /CSID/)
+
+    The short form must not be read as type + text: that made the text itself the
+    "type" and handed back whatever followed (e.g. "EREF/E1").
+
+    Don't stop at "/" in text like "e/o" (Dutch "en/of"); only stop at "/" when
+    followed by a SEPA tag name (4 uppercase letters). Bounded repetition keeps
+    regex backtracking in check.
+    """
+    typed = _REMI_TYPED_RE.search(text)
+    if typed:
+        remi_type = typed.group(1).strip()
+        remi_text = typed.group(2).strip().rstrip("/")
+        return remi_text if remi_text else remi_type
+    free = _REMI_FREE_TEXT_RE.search(text)
+    if not free:
+        return ""
+    return free.group(1).strip().rstrip("/").strip()
+
+
 def parse_sepa_structured_data(text: str) -> Dict[str, str]:
     """
     Parse SEPA structured data from MT940 :86: field (description/extra_details).
@@ -288,18 +321,9 @@ def parse_sepa_structured_data(text: str) -> Dict[str, str]:
         result["counterparty_name"] = sanitize_party_name(clean_name)
         result["counterparty_salutation"] = salutation or ""
 
-    # Parse REMI (Remittance) - format: /REMI/type/text/ or /REMI/USTD//text/
-    # After normalization, text has no newlines, but may have // (double slash)
-    # IMPORTANT: Don't stop at "/" in text like "e/o" (Dutch "en/of" = and/or)
-    # Only stop at "/" when followed by a SEPA tag name (uppercase letters)
-    # Using bounded repetition {1,2000} to prevent catastrophic backtracking
-    remi_match = re.search(r"/REMI/([^/]*)/+(.{1,2000}?)(?=/[A-Z]{4}/|//[A-Z]|\||\Z)", text)
-    if remi_match:
-        remi_type = remi_match.group(1).strip()
-        remi_text = remi_match.group(2).strip()
-        # Clean up: remove trailing slashes that aren't part of the text
-        remi_text = remi_text.rstrip("/")
-        result["remittance_info"] = remi_text if remi_text else remi_type
+    remittance = _parse_remittance(text)
+    if remittance:
+        result["remittance_info"] = remittance
 
     # Parse EREF (End-to-end reference) - format: /EREF/reference/
     eref_match = re.search(r"/EREF/([^/|]+)", text)
