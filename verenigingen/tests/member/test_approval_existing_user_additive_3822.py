@@ -177,9 +177,9 @@ class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
         victim = self._existing_user_3822(roles=["System Manager", "Accounts User"])
         before = self._roles_3822(victim.name)
         self.assertNotIn("Verenigingen Member", before)  # control: there is something to grant
-        self.assertFalse(frappe.has_permission("User", "write", doc=victim.name, user=plain.name))  # control
-
         with self.as_user(plain.name):
+            # control, read after the switch (cache guard): no doc-level write on the victim
+            self.assertFalse(frappe.has_permission("User", "write", doc=victim.name, user=plain.name))
             result = MemberRoleService().add_member_roles_to_user(victim.name, linked_existing=True)
 
         self.assertIsNone(result)
@@ -191,9 +191,9 @@ class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
         # count, so self-linking outside the approval is refused too.
         plain = self._plain_member_3828()
         before = self._roles_3822(plain.name)
-        self.assertTrue(frappe.has_permission("User", "write", doc=plain.name, user=plain.name))  # control
-
         with self.as_user(plain.name):
+            # control, read after the switch (cache guard): their own doc IS writable to them
+            self.assertTrue(frappe.has_permission("User", "write", doc=plain.name, user=plain.name))
             result = MemberRoleService().add_member_roles_to_user(plain.name, linked_existing=True)
 
         self.assertIsNone(result)
@@ -217,16 +217,18 @@ class TestApprovalLinksExistingUserAdditively3822(ApprovalCase):
         admin = self.create_test_user(f"va-3828-{frappe.generate_hash(length=6)}@example.com")
         admin.append("role_profiles", {"role_profile": "Verenigingen National Board Member"})
         admin.save(ignore_permissions=True)
-        self.assertNotIn("System Manager", frappe.get_roles(admin.name))  # control
         tag = frappe.generate_hash(length=6)
         member = self.create_test_member(
             first_name="Crit", last_name=f"Tier{tag}", email=f"crit3828.{tag}@test.invalid", status="Active"
         )
         victim = self.create_test_user(member.email, roles=["Accounts User"])
-        self.assertFalse(frappe.has_permission("User", "write", doc=victim.name, user=admin.name))  # control
         self.assertNotIn("Verenigingen Member", self._roles_3822(victim.name))  # control
 
         with self.as_user(admin.name):
+            # controls, read after the switch (cache guard): critical tier without System Manager,
+            # and no doc-level write on the victim's User doc
+            self.assertNotIn("System Manager", frappe.get_roles(admin.name))
+            self.assertFalse(frappe.has_permission("User", "write", doc=victim.name, user=admin.name))
             name, action = MemberUserAccountService().create_user_for_member(member, silent=True)
 
         self.assertEqual((name, action), (victim.name, "linked_existing"))
