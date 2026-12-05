@@ -90,6 +90,16 @@ class TestMemberMailLanguage(VereningingenTestCase):
         out = self._send()
         self.assertEqual(out["subject"], "Cancelled")
 
+    def test_dutch_render_inside_a_background_job_first_translation(self):
+        # frappe's _() resolves the job user's language on the FIRST translation, which would
+        # overwrite the requested one
+        frappe.local.lang = "en"
+        frappe.local.job = frappe._dict(user="Administrator", lang_resolved=False)
+        self.addCleanup(lambda: setattr(frappe.local, "job", None))
+        out = self._send("nl")
+        self.assertEqual(out["subject"], "Geannuleerd")
+        self.assertEqual(frappe.local.lang, "en")
+
     def test_lang_restored_after_send(self):
         frappe.local.lang = "en"
         self._send("nl")

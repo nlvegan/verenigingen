@@ -8,11 +8,11 @@ consistent service with proper error handling, logging, and security.
 import time
 import warnings
 from collections import OrderedDict
-from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.translate import print_language
 from frappe.utils import get_datetime, get_formatted_email
 
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -82,21 +82,10 @@ class BoundedLRUCache:
         return len(self._cache)
 
 
-@contextmanager
-def _rendering_language(language: Optional[str]):
-    """Render under ``language`` and always restore ``frappe.local.lang`` (even on error)."""
-    previous = frappe.local.lang
-    if language:
-        frappe.local.lang = language
-    try:
-        yield
-    finally:
-        frappe.local.lang = previous
-
-
 def get_member_mail_language(member) -> str:
     """Language a member's mail renders in (#3757 ruling): the linked User's language,
-    else the site default (System Settings language), else English."""
+    else the site default (System Settings language), else English. Deliberately skips
+    ``frappe.local.lang`` in the fallback: that is the acting user's language, not the member's."""
     user = member.get("user") if member else None
     language = frappe.db.get_value("User", user, "language") if user else None
     return language or frappe.get_system_settings("language") or "en"
@@ -192,7 +181,7 @@ class EmailService(StatelessService):
             email_context.update(self._get_default_context())
 
             # Render template
-            with _rendering_language(language):
+            with print_language(language):
                 rendered_content = self._render_template(template, email_context)
             subject = subject_override or rendered_content.get(
                 "subject", f"Message from {self.settings.get('organization_name') or 'Your Organization'}"
