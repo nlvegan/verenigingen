@@ -10,6 +10,11 @@ calculator used to disagree on this; both now read it from here.
 import frappe
 from frappe.utils import today
 
+# Join for raw-SQL seat readers keyed on a `cbm` alias of `tabChapter Board Member`: keeps only seats whose
+# Chapter Role is active. INNER, so a seat whose role row is gone is dropped too (fail closed, #3135).
+# The alias is `cr`; callers that already join Chapter Role replace that join with this one.
+ACTIVE_ROLE_SEAT_JOIN = "JOIN `tabChapter Role` cr ON cr.name = cbm.chapter_role AND cr.is_active = 1"
+
 
 def get_live_seats(filters: dict, fields: list = None, pluck: str = None, exclude_row: str = None) -> list:
     """Chapter Board Member rows matching ``filters`` that are live seats today."""
