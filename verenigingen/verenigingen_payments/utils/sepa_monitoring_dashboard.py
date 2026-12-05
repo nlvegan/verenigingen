@@ -546,7 +546,7 @@ class SEPAMonitoringDashboard:
                 """
             SELECT COUNT(*) as count
             FROM `tabDirect Debit Batch`
-            WHERE status IN ('Draft', 'Partially Collected')
+            WHERE (status = 'Draft' OR (status = 'Partially Collected' AND submitted_on IS NULL))
             AND creation < DATE_SUB(NOW(), INTERVAL 2 HOUR)
         """
             )[0][0]

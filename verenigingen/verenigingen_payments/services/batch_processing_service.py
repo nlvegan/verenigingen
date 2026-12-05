@@ -173,8 +173,14 @@ class BatchProcessingService:
         Only a Submitted or Processed batch is refreshed: any other status (Rolled Back,
         Partially Failed, ...) records a decision this recompute must not overwrite.
         """
-        persisted = frappe.db.get_value("Direct Debit Batch", batch_doc.name, "status")
-        if persisted not in ("Submitted", "Processed"):
+        persisted, submitted_on = frappe.db.get_value(
+            "Direct Debit Batch", batch_doc.name, ["status", "submitted_on"]
+        )
+        # #3797: a shortfall batch keeps "Partially Collected" after submission; submitted_on
+        # is what says it was sent.
+        if persisted not in ("Submitted", "Processed") and not (
+            persisted == "Partially Collected" and submitted_on
+        ):
             return
         collected = frappe.db.count(
             "Direct Debit Batch Invoice", {"parent": batch_doc.name, "status": "Successful"}

@@ -472,7 +472,10 @@ class PaymentReconciliationManager:
                 WHERE
                     ddi.amount = %(amount)s
                     AND (ddi.invoice = %(reference)s OR ddb.name LIKE %(batch_ref)s)
-                    AND ddb.status IN ('Submitted', 'Processed')
+                    AND (
+                        ddb.status IN ('Submitted', 'Processed')
+                        OR (ddb.status = 'Partially Collected' AND ddb.submitted_on IS NOT NULL)
+                    )
                     AND ddb.sepa_file_generated = 1
                     AND ddb.batch_date BETWEEN DATE_SUB(%(date)s, INTERVAL 7 DAY) AND DATE_ADD(%(date)s, INTERVAL 7 DAY)
                 ORDER BY ddb.batch_date DESC

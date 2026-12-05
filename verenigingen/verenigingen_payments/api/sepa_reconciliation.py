@@ -281,10 +281,13 @@ def find_matching_sepa_batches(bank_transaction):
         filters={
             "batch_date": ["between", [date_range_start, date_range_end]],
             "docstatus": 1,  # Submitted batches only
-            "status": ["in", ["Submitted", "Processed"]],
+            # #3797: a shortfall batch keeps "Partially Collected" once submitted;
+            # submitted_on says it was sent (filtered below).
+            "status": ["in", ["Submitted", "Processed", "Partially Collected"]],
         },
-        fields=["name", "batch_date", "total_amount", "status", "entry_count"],
+        fields=["name", "batch_date", "total_amount", "status", "entry_count", "submitted_on"],
     )
+    potential_batches = [b for b in potential_batches if b.status != "Partially Collected" or b.submitted_on]
 
     matches = []
     for batch in potential_batches:

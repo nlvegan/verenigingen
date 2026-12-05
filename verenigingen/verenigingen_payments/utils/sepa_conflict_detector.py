@@ -156,6 +156,7 @@ class SEPAConflictDetector:
                     ddi.invoice,
                     ddb.name as batch_name,
                     ddb.status as batch_status,
+                    ddb.submitted_on,
                     ddb.batch_date,
                     ddb.batch_type,
                     ddb.creation,
@@ -194,7 +195,20 @@ class SEPAConflictDetector:
                 # #2946: a "Failed" batch that reaches here is a DRAFT that failed validation
                 # (a submitted Failed batch is filtered out above); it still locks the
                 # invoice and is removed the same way a Draft is, so it is CRITICAL too.
-                if recent_assignment.batch_status in ["Draft", "Generated", "Partially Collected", "Failed"]:
+                # #3797: a shortfall batch already sent to the bank (submitted_on set) is
+                # being processed, not removable.
+                sent_shortfall = recent_assignment.batch_status == "Partially Collected" and bool(
+                    recent_assignment.submitted_on
+                )
+                if sent_shortfall:
+                    severity = ConflictSeverity.CRITICAL
+                    action = "Cannot include invoice - already being processed"
+                elif recent_assignment.batch_status in [
+                    "Draft",
+                    "Generated",
+                    "Partially Collected",
+                    "Failed",
+                ]:
                     severity = ConflictSeverity.CRITICAL
                     action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
                 elif recent_assignment.batch_status in ["Submitted", "Processing"]:

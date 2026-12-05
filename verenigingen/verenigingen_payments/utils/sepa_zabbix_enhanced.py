@@ -392,9 +392,17 @@ class SEPAZabbixIntegration:
             # requested, still unsubmitted) must count here the same as 'Draft'
             # -- otherwise a shortfall batch silently drops out of the
             # "SEPA Stuck Batches Detected" Zabbix trigger this metric feeds.
+            # #3797: only while not yet submitted to the bank (submitted_on unset).
             lambda: frappe.db.count(
+                "Direct Debit Batch", {"status": "Draft", "creation": ["<", stuck_threshold]}
+            )
+            + frappe.db.count(
                 "Direct Debit Batch",
-                {"status": ["in", ["Draft", "Partially Collected"]], "creation": ["<", stuck_threshold]},
+                {
+                    "status": "Partially Collected",
+                    "submitted_on": ["is", "not set"],
+                    "creation": ["<", stuck_threshold],
+                },
             ),
         )
 

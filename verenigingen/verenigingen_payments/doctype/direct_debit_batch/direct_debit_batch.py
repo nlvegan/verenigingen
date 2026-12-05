@@ -55,7 +55,7 @@ License: MIT
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import getdate, today
+from frappe.utils import getdate, now_datetime, today
 
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -598,9 +598,14 @@ class DirectDebitBatch(Document):
             if not self.sepa_file_generated:
                 frappe.throw(_("SEPA file must be generated before processing"))
 
-            # Set status to submitted
-            self.status = "Submitted"
-            self.db_set("status", self.status, update_modified=False)
+            # #3797 (maintainer ruling): a shortfall status stays visible; the submission is
+            # recorded in submitted_on instead. Only a batch without a shortfall becomes
+            # "Submitted".
+            if self.status != "Partially Collected":
+                self.status = "Submitted"
+                self.db_set("status", self.status, update_modified=False)
+            self.submitted_on = now_datetime()
+            self.db_set("submitted_on", self.submitted_on, update_modified=False)
             self.add_to_batch_log(_("Batch submitted for processing"))
             self.db_set("batch_log", self.batch_log, update_modified=False)
 
