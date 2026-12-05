@@ -13,7 +13,8 @@ from typing import Dict, List, Set, Optional, Tuple
 from dataclasses import dataclass
 
 # Import comprehensive DocType loader
-sys.path.insert(0, str(Path(__file__).parent))
+# doctype_loader lives in scripts/validation/, one level above framework/ (#3844)
+sys.path.insert(0, str(Path(__file__).parent.parent))
 from doctype_loader import DocTypeLoader, get_unified_doctype_loader, DocTypeMetadata, FieldMetadata
 
 @dataclass
@@ -1076,7 +1077,9 @@ def main():
     parser.add_argument("--pre-commit", action="store_true", help="Run in pre-commit mode")
     args = parser.parse_args()
     
-    app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/framework/ -> repo root); the old hardcoded
+    # bench path (a different user's home) exists on no bench here or in CI (#3844, #1062, #2955).
+    app_path = str(Path(__file__).resolve().parents[3])
     validator = SpecializedPatternValidator(app_path)
     
     success = validator.run_validation(pre_commit_mode=args.pre_commit)
