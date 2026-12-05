@@ -15,6 +15,7 @@ field that must NOT be reported.
 Run with:
     python -m unittest scripts.validation.tests.test_production_validators_resolve_own_app_1062
 """
+import importlib.util
 import re
 import subprocess
 import sys
@@ -109,6 +110,46 @@ class TestProductionValidatorsResolveOwnApp1062(unittest.TestCase):
         self.assertGreaterEqual(_doctypes_loaded_1062(self, out), _MIN_DOCTYPES, out[:500])
         self.assertIn(f"Field '{_BOGUS_REF}' in filter dictionary does not exist in 'Member'", out)
         self.assertNotIn("good_filter.py", out)
+
+    # The subprocess tests above cannot tell the checkout root from any other directory the
+    # loader happens to find DocTypes under (parents[2], i.e. scripts/, still loads 1204). These
+    # pin the resolved root EXACTLY, by capturing the app path each script hands on.
+    def _import_1062(self, script):
+        spec = importlib.util.spec_from_file_location(f"{script.stem}_1062", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_template_validator_hands_the_checkout_root_to_the_loader(self):
+        module = self._import_1062(_TEMPLATE)
+        seen = []
+        module.load_doctypes_simple = lambda path, verbose=False: seen.append(path) or {}
+        module.load_doctype_fields()
+        module.load_doctypes_from_app("ignored")
+        self.assertEqual([Path(p) for p in seen], [_REPO, _REPO])
+
+    def _captured_app_path_1062(self, script, class_name):
+        module = self._import_1062(script)
+
+        class _Stop(Exception):
+            pass
+
+        def _capture(app_path, *args, **kwargs):
+            raise _Stop(app_path)
+
+        setattr(module, class_name, _capture)
+        old_argv = sys.argv
+        sys.argv = [str(script)]
+        try:
+            with self.assertRaises(_Stop) as caught:
+                module.main()
+        finally:
+            sys.argv = old_argv
+        return Path(caught.exception.args[0])
+
+    def test_analyzer_and_reference_validator_build_on_the_checkout_root(self):
+        self.assertEqual(self._captured_app_path_1062(_ANALYZER, "DocTypeFieldAnalyzer"), _REPO)
+        self.assertEqual(self._captured_app_path_1062(_REFERENCE, "FieldReferenceValidator"), _REPO)
 
     def test_no_hardcoded_home_frappe_path_remains(self):
         for script in (_TEMPLATE, _ANALYZER, _REFERENCE):
