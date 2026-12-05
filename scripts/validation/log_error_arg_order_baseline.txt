@@ -199,7 +199,7 @@ verenigingen/services/billing/billing_date_service.py::BillingDateService.advanc
 verenigingen/services/billing/billing_period_calculator.py::derive_coverage_from_invoice_data::8
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._detect_coverage_gaps::2
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._process_parallel::1
-verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._process_sequential::4
+verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._process_sequential::3
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService.bulk_update_payment_history::3
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService.get_eligible_schedules::1
 verenigingen/services/billing/dues_schedule_auto_creator.py::auto_create_missing_dues_schedules_enhanced::1

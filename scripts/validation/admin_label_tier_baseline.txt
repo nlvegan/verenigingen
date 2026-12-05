@@ -81,8 +81,6 @@ verenigingen/utils/api_doc_generator.py::get_api_endpoints_summary::high_securit
 verenigingen/utils/deleted_document_cleanup.py::get_deleted_document_statistics::high_security_api(ADMIN)
 verenigingen/utils/department_hierarchy.py::setup_departments::high_security_api(ADMIN)
 verenigingen/utils/department_hierarchy.py::sync_approvers::high_security_api(ADMIN)
-verenigingen/utils/doctype/bank_integration_settings/bank_integration_settings.py::refresh_oauth_token::high_security_api(ADMIN)
-verenigingen/utils/doctype/bank_integration_settings/bank_integration_settings.py::test_bank_connection::high_security_api(ADMIN)
 verenigingen/utils/donation_history_manager.py::sync_all_donor_histories::high_security_api(ADMIN)
 verenigingen/utils/donation_history_manager.py::sync_donor_history::high_security_api(ADMIN)
 verenigingen/utils/dutch_name_utils.py::setup_dutch_name_fields::high_security_api(ADMIN)
