@@ -18,13 +18,18 @@ that is a bare ``except Exception: pass``). The static pin covers all of them.
 """
 
 import ast
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import frappe
 
+from verenigingen.tests.support.email_driver_faults import (
+    QUEUE_INSERT,
+    TEMPLATE_SELECT,
+    EmailCallerLockErrorAssertions,
+    driver_error_on,
+)
 from verenigingen.tests.support.non_resumable_ast import (
     catches_bare_exception,
     reraises_non_resumable,
@@ -32,33 +37,14 @@ from verenigingen.tests.support.non_resumable_ast import (
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
 
-TEMPLATE_SELECT_B2 = "from `tabemail template`"  # first query of send_templated_email
-QUEUE_INSERT_B2 = "into `tabemail queue`"  # send_simple_email
+TEMPLATE_SELECT_B2 = TEMPLATE_SELECT
+QUEUE_INSERT_B2 = QUEUE_INSERT
 EMAIL_SEND_NAMES_B2 = {"send_templated_email", "send_simple_email", "send_notification"}
 
 
-@contextmanager
-def _driver_error_on_3002_b2(fragment, code):
-    from verenigingen.services.communication.email_service import BoundedLRUCache, get_email_service
-
-    cursor = frappe.db._cursor
-    real_execute = cursor.execute
-    state = {"hits": 0}
-
-    def execute(query, *args, **kwargs):
-        if fragment in (str(query) + " " + str(args)).lower():
-            state["hits"] += 1
-            raise frappe.db.OperationalError(code, f"injected {code}")
-        return real_execute(query, *args, **kwargs)
-
-    # The EmailService singleton caches templates in memory, so a template an earlier test in the
-    # shard sent would skip the template SELECT entirely. Start every injection with an empty cache.
-    with mock.patch.object(get_email_service(), "template_cache", BoundedLRUCache(max_size=50)):
-        with mock.patch.object(cursor, "execute", execute):
-            yield state
 
 
-class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
+class TestEmailCallerLockErrors3002B2(EmailCallerLockErrorAssertions, VereningingenTestCase):
     def setUp(self):
         super().setUp()
         from verenigingen.services.communication.email_service import EmailService
@@ -69,34 +55,6 @@ class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
         self._commit = mock.patch.object(frappe.db, "commit")
         self.commit_mock = self._commit.start()
         self.addCleanup(self._commit.stop)
-
-    def _assert_deadlock_propagates(self, call, fragment):
-        with _driver_error_on_3002_b2(fragment, 1213) as state:
-            with self.assertRaises(frappe.QueryDeadlockError):
-                call()
-        self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
-        self.commit_mock.assert_not_called()
-
-    def _assert_lock_timeout_propagates(self, call, method):
-        """EmailService deliberately returns a failure for 1205 (#2996), so a 1205 can only reach the
-        caller's handler from the caller's own work inside its ``try``. Modelled by raising the mapped
-        QueryTimeoutError at the EmailService boundary (stub, stated)."""
-        from verenigingen.services.communication.email_service import EmailService
-
-        with mock.patch.object(EmailService, method, side_effect=frappe.QueryTimeoutError("1205")):
-            with self.assertRaises(frappe.QueryTimeoutError):
-                call()
-        self.commit_mock.assert_not_called()
-
-    def _assert_ordinary_swallowed(self, call, fragment):
-        with _driver_error_on_3002_b2(fragment, 1064) as state:
-            call()  # must not raise
-        self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
-
-    def _stub(self, target, **kwargs):
-        patcher = mock.patch(target, **kwargs)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     # --- payment plan request notification (templated send, single outer handler) -------
 
@@ -301,7 +259,7 @@ class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
         # and an ordinary mail error inside the cycle is still swallowed by the notifier: the escalation
         # action is still recorded (final status not asserted, see #3660:
         # AuditEventType.MONITORING_CHECK does not exist)
-        with _driver_error_on_3002_b2(QUEUE_INSERT_B2, 1064) as state:
+        with driver_error_on(QUEUE_INSERT_B2, 1064) as state:
             cycle = self._monitoring_cycle_call()()
         self.assertGreaterEqual(state["hits"], 1)
         self.assertEqual([a["type"] for a in cycle["actions_taken"]], ["emergency_escalation"])
@@ -333,7 +291,7 @@ class TestEmailCallerLockErrors3002B2(VereningingenTestCase):
 
     def test_request_payment_plan_entry_still_returns_a_failure_for_an_ordinary_error(self):
         call = self._request_plan_call()
-        with _driver_error_on_3002_b2(TEMPLATE_SELECT_B2, 1064) as state:
+        with driver_error_on(TEMPLATE_SELECT_B2, 1064) as state:
             result = call()
         self.assertGreaterEqual(state["hits"], 1)
         self.assertTrue(result.get("success"), "the plan was saved; a failed notification is swallowed by the helper")
