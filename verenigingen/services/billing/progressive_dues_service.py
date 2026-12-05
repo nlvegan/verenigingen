@@ -149,7 +149,7 @@ class ProgressiveDuesService(StatelessService):
                     "This is the national median income used as the 100% reference point."
                 )
 
-            if not lower_threshold or lower_threshold < 0:
+            if lower_threshold is None or lower_threshold < 0:
                 frappe.throw(
                     "Progressive mode requires a Lower Income Threshold to be set. "
                     "This is the income level below which minimum dues apply."

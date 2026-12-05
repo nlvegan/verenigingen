@@ -214,9 +214,6 @@ class MembershipDuesSchedule(Document):
 
         DELEGATES TO: ProgressiveDuesService.validate_progressive_configuration()
         """
-        if self.is_template:
-            return
-
         from verenigingen.services.billing.progressive_dues_service import (
             get_progressive_dues_service,
         )
