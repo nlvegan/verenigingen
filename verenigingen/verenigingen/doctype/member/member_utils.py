@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
     public_api,
     standard_api,
 )
+from verenigingen.utils.settings_utils import is_chapter_management_enabled as _is_chapter_management_enabled
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
@@ -53,29 +54,16 @@ def get_iban_bank_codes():
     }
 
 
-def _chapter_management_enabled():
-    """Plain (un-whitelisted) chapter-management setting check.
-
-    Use this for internal / server-side calls and from guest-accessible
-    endpoints. The whitelisted is_chapter_management_enabled() API delegates
-    here; calling the whitelisted wrapper internally would run its @standard_api
-    (MEDIUM) auth check against the current session and deny guest/portal paths.
-    """
-    try:
-        return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-    except (frappe.DoesNotExistError, frappe.ValidationError) as e:
-        frappe.log_error(f"Settings access error in chapter management check: {str(e)}", "Member Utils")
-        return True  # Default to enabled for backward compatibility
-    except DATABASE_ERROR as e:
-        frappe.log_error(f"Database error in chapter management check: {str(e)}", "Member Utils")
-        return True
-
-
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.PUBLIC)
 def is_chapter_management_enabled():
-    """Check if chapter management is enabled in settings (whitelisted API)."""
-    return _chapter_management_enabled()
+    """Check if chapter management is enabled in settings (whitelisted API).
+
+    Internal / guest-reachable callers use settings_utils.is_chapter_management_enabled
+    directly: calling this wrapper would run its @standard_api (MEDIUM) auth check
+    against the current session and deny guest/portal paths.
+    """
+    return _is_chapter_management_enabled()
 
 
 # get_board_memberships moved to ChapterManagementService
@@ -520,9 +508,9 @@ def find_chapter_by_postal_code(postal_code):
     # Read the setting directly rather than calling the whitelisted
     # is_chapter_management_enabled() API: that helper is @standard_api (MEDIUM),
     # so invoking it from this guest-accessible endpoint ran a MEDIUM auth check
-    # against the (Guest) session and denied the request. _chapter_management_enabled()
-    # is a plain, un-gated helper with the same default-enabled-on-error semantics.
-    if not _chapter_management_enabled():
+    # against the (Guest) session and denied the request. The settings_utils helper is plain
+    # and un-gated, and fails closed (#3906).
+    if not _is_chapter_management_enabled():
         return {"success": False, "message": "Chapter management is disabled"}
 
     if not postal_code:

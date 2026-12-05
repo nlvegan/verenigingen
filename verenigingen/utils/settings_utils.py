@@ -38,6 +38,7 @@ from typing import Any, Dict, Optional
 
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 
 def get_verenigingen_settings() -> Optional[Any]:
@@ -379,6 +380,38 @@ def is_e_boekhouden_enabled() -> bool:
     except Exception as e:
         frappe.logger().error(f"Error checking E-Boekhouden enabled state: {str(e)}")
         return False
+
+
+def read_chapter_management_flag() -> Optional[bool]:
+    """Read ``Verenigingen Settings.enable_chapter_management``; None when the read FAILED.
+
+    The one place this flag is read (#3906). Policy, ruled by the maintainer 2026-12-05 and
+    matching #733: a failed read means chapters are treated as DISABLED and an Error Log row is
+    written, so the caller can tell "off" (False) from "could not read" (None) and decline to
+    cache the latter. A deadlock or lock-wait timeout is re-raised with its own class: it has
+    already destroyed the caller's savepoints and must not be flattened into a settings answer
+    (#2711).
+
+    A read that SUCCEEDS but finds no stored value (a Single with no row, as on a site where the
+    setting was never saved) means disabled: frappe.db.get_single_value does not apply the field
+    default (1), it casts the missing Check value to 0. Every former copy treated it the same
+    way (`== 1` / cint).
+    """
+    try:
+        return bool(cint(frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management")))
+    except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+        raise
+    except Exception:  # swallow-ok: caller-checks (None = read failed; fail closed by ruling, #3906)
+        frappe.log_error(
+            title="Failed to check chapter management setting (treated as disabled)",
+            message=frappe.get_traceback(),
+        )
+        return None
+
+
+def is_chapter_management_enabled() -> bool:
+    """True when chapter management is on; False when off OR when the setting cannot be read."""
+    return bool(read_chapter_management_flag())
 
 
 def is_mollie_enabled(gateway_name: str = "Default") -> bool:

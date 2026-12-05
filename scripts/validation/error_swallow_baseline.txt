@@ -134,7 +134,6 @@ verenigingen/services/chapter/chapter_provisioning_service.py::ensure_chapter::1
 verenigingen/services/chapter/chapter_reference_manager.py::ChapterReferenceManager.cleanup_invalid_chapter_references::2
 verenigingen/services/chapter/chapter_reference_manager.py::cleanup_member_chapter_references::1
 verenigingen/services/chapter/chapter_utils.py::get_user_board_positions::1
-verenigingen/services/chapter/optimized_chapter_lookup.py::OptimizedChapterLookup.is_chapter_management_enabled::1
 verenigingen/services/communication/compatibility.py::get_segment_recipients::1
 verenigingen/services/communication/email_configuration_service.py::EmailConfigurationService.get_notification_config::1
 verenigingen/services/communication/email_service.py::EmailService._create_communication_record::1

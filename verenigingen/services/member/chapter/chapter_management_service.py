@@ -26,6 +26,7 @@ from frappe import _
 
 from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.utils.transaction_errors import DATABASE_ERROR
 
 
@@ -55,30 +56,6 @@ class ChapterManagementService(StatelessService):
     def __init__(self) -> None:
         """Initialize the chapter management service."""
         super().__init__(service_name="ChapterManagementService")
-
-    def is_chapter_management_enabled(self) -> bool:
-        """
-        Check if chapter management is enabled in Verenigingen Settings.
-
-        Returns:
-            bool: True if enabled, False otherwise. Defaults to True if settings not found.
-
-        Raises:
-            frappe.ValidationError: If settings cannot be accessed
-
-        Example:
-            >>> if ChapterManagementService.is_chapter_management_enabled():
-            >>>     chapters = ChapterManagementService.get_member_chapters(member_name)
-        """
-        try:
-            return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        except (frappe.DoesNotExistError, frappe.ValidationError) as e:
-            self.logger.warning(f"Settings access error in chapter management check: {str(e)}")
-            # Default to enabled for backward compatibility
-            return True
-        except DATABASE_ERROR as e:
-            self.logger.error(f"Database error in chapter management check: {str(e)}")
-            return True
 
     def _validate_member_exists(self, member_name: str) -> None:
         """Raise if member does not exist in the database."""
@@ -112,7 +89,7 @@ class ChapterManagementService(StatelessService):
             >>> for membership in memberships:
             >>>     print(f"{membership['role']} at {membership['chapter']}")
         """
-        if not self.is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return []
 
         # Validate input
