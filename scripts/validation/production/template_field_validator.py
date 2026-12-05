@@ -296,17 +296,28 @@ def blank_js_comments(text: str) -> str:
 
     Newlines survive so line numbers stay valid. Jinja in a comment is documentation (#3849);
     Jinja in code or a string is the real hazard, so quoted text, including "//" inside a
-    URL string, is left intact. A ' or " string cannot span lines, so a stray apostrophe
+    URL string, is left intact. After a lone "/" (regex or division) the rest of the line is left
+    untouched: a false positive is cheaper than hiding real Jinja behind a regex literal. A ' or " string cannot span lines, so a stray apostrophe
     (e.g. in a regex literal) is dropped at the newline rather than hiding the rest of the file.
     (js_python_parameter_validator_enhanced has a similar stripper, but it drops block-comment
     newlines, which would shift every reported line number.)
     """
+    if "{{" not in text:
+        return text
     out = []
     quote = None
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
         pair = text[i:i + 2]
+        if ch == "/" and not quote and pair not in ("//", "/*"):
+            # A regex literal or a division: without a real JS tokenizer a regex such as
+            # /\// or /[//]/ would be misread as a comment and hide Jinja after it, so
+            # fail safe and leave the rest of this line untouched.
+            while i < n and text[i] != "\n":
+                out.append(text[i])
+                i += 1
+            continue
         if quote:
             out.append(ch)
             if ch == "\\" and i + 1 < n:

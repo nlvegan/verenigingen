@@ -25,6 +25,12 @@ _CASES = {
     "code": "var a = {{ title|upper }};\n",
     "string": "var a = '{{ _(\"x\") }}';\n",
     "slashes_in_string": "var u = 'http://x'; var t = '{{ _(\"x\") }}';\n",
+    # a regex literal must never make the blanker hide real Jinja (fail safe)
+    "regex_split": "var p = s.split(/\\//); x = {{ frappe.session.user }};\n",
+    "regex_replace": "s.replace(/\\/\\//g, '{{ frappe.session.user }}');\n",
+    "regex_class": "s.match(/[//]/); x = {{ y }};\n",
+    "stray_backtick": "var r = /`/;\nvar t = `{{ frappe.session.user }}`;\n",
+    "stray_quote": "var r = /'/;\nvar a = {{ title|upper }};\n",
     "after_block_on_line": "/* c */ var t = '{{ _(\"x\") }}';\n",
 }
 
@@ -60,6 +66,17 @@ class TestTemplateValidatorJinjaInJsComments3849(unittest.TestCase):
 
     def test_jinja_after_a_closed_block_comment_on_the_same_line_is_flagged(self):
         self.assertIn(_MSG, self.out["after_block_on_line"])
+
+    def test_jinja_after_a_regex_literal_is_flagged(self):
+        for name in ("regex_split", "regex_replace", "regex_class"):
+            with self.subTest(name):
+                self.assertIn(_MSG, self.out[name])
+
+    def test_a_stray_backtick_in_a_regex_does_not_hide_a_later_template_literal(self):
+        self.assertIn("Line 2: " + _MSG, self.out["stray_backtick"])
+
+    def test_a_stray_quote_in_a_regex_is_reset_at_the_newline(self):
+        self.assertIn("Line 2: " + _MSG, self.out["stray_quote"])
 
     def test_flagged_line_number_survives_a_preceding_block_comment(self):
         # block comment spans lines 1-3; the finding must still say line 5
