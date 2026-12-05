@@ -291,6 +291,50 @@ def scan_html_file(file_path: str, doctypes: Dict[str, Set[str]]) -> List[Dict]:
     return scan_single_file(file_path)  # Use existing logic for HTML
 
 
+def blank_js_comments(text: str) -> str:
+    """Replace // and /* */ comment text with spaces, keeping newlines and string literals.
+
+    Newlines survive so line numbers stay valid. Jinja in a comment is documentation (#3849);
+    Jinja in code or a string is the real hazard, so quoted text, including "//" inside a
+    URL string, is left intact. A ' or " string cannot span lines, so a stray apostrophe
+    (e.g. in a regex literal) is dropped at the newline rather than hiding the rest of the file.
+    (js_python_parameter_validator_enhanced has a similar stripper, but it drops block-comment
+    newlines, which would shift every reported line number.)
+    """
+    out = []
+    quote = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        pair = text[i:i + 2]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote or (ch == "\n" and quote != "`"):
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+            out.append(ch)
+        elif pair == "//":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        elif pair == "/*":
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            out.extend(c if c == "\n" else " " for c in text[i:end])
+            i = end
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def scan_js_file(file_path: str, doctypes: Dict[str, Set[str]]) -> List[Dict]:
     """Scan a JavaScript file for field reference issues and problematic Jinja2 usage"""
     issues = []
@@ -307,18 +351,21 @@ def scan_js_file(file_path: str, doctypes: Dict[str, Set[str]]) -> List[Dict]:
             "severity": "error"
         }]
     
+    code_lines = blank_js_comments(content).split('\n')
+
     # Check each line for issues
     for line_num, line in enumerate(lines, 1):
         # Check for field references in API calls
         issues.extend(check_field_references(line, line_num, content, doctypes))
+        code_line = code_lines[line_num - 1]
         
         # Check for problematic Jinja2 in standalone JS files
         # Only flag files in the app directory, not node_modules or third-party libraries
         is_app_file = 'verenigingen/' in file_path and 'node_modules' not in file_path
         
-        if is_app_file and '{{' in line and '}}' in line:
+        if is_app_file and '{{' in code_line and '}}' in code_line:
             # Check if it's actual Jinja2 syntax (not Vue templates, regex, etc.)
-            if is_likely_jinja2_syntax(line):
+            if is_likely_jinja2_syntax(code_line):
                 issues.append({
                     "line": line_num,
                     "type": "jinja_in_js_file",
