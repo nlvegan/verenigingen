@@ -573,11 +573,10 @@ class TestMemberManager(VereningingenTestCase):
         self.assertTrue(any(second.full_name in m for m in mails))
 
     def test_rejoin_request_also_mails_the_board(self):
-        """The rejoin call site (an Inactive, still enabled row) notifies the board too.
+        """The rejoin call site (an existing Inactive row) notifies the board too.
 
-        Real writers only: add_member records a Suspended member Inactive/disabled, then
-        the row is then flipped to enabled=1 by a direct db write (PROBE SHORTCUT: no production
-        writer produces enabled=1 + Inactive now that update_member_info is gone, #1565).
+        Real writers only: add_member records a Suspended member Inactive/disabled, which is
+        the state the rejoin branch takes (any existing row that is not enabled + Pending/Active).
         (Reject deletes the row, so it cannot produce this state.)
         """
         self._own_join_key_row()
@@ -586,11 +585,8 @@ class TestMemberManager(VereningingenTestCase):
         # #1582: the row is written, but the call reports added_disabled, not success.
         self.assertEqual(self.manager.add_member(member.name, notify=False)["action"], "added_disabled")
         self._reload_chapter()
-        suspended_row = self.manager._find_chapter_member(member.name)
-        frappe.db.set_value("Chapter Member", suspended_row.name, "enabled", 1)
-        self._reload_chapter()
         row = self.manager._find_chapter_member(member.name)
-        self.assertEqual((row.status, row.enabled), ("Inactive", 1), "control: the rejoin state")
+        self.assertEqual((row.status, row.enabled), ("Inactive", 0), "control: the rejoin state")
         # #2021: only an Active member may request. Reinstatement is a db_set shortcut here (the
         # row state above is the part driven through real writers).
         member.db_set("status", "Active")
