@@ -112,7 +112,6 @@ ESCALATION_ALLOWED_ROLES = frozenset(
     [
         Roles.SYSTEM_MANAGER,
         Roles.VERENIGINGEN_ADMIN,
-        "Verenigingen System Administrator",
         Roles.VERENIGINGEN_STAFF,
         "Verenigingen Treasurer",
     ]
@@ -124,7 +123,6 @@ ESCALATION_ALLOWED_ROLES = frozenset(
 BYPASS_VALIDATION_ALLOWED_ROLES = frozenset(
     [
         Roles.SYSTEM_MANAGER,
-        "Verenigingen System Administrator",
     ]
 )
 
