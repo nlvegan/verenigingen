@@ -609,42 +609,59 @@ function generate_anbi_report(frm) {
 }
 
 function show_anbi_report(report_data) {
+	const esc = frappe.utils.escape_html;
 	// Create a detailed report dialog
 	const report_html = `
-		<h4>ANBI Report - ${frappe.datetime.str_to_user(report_data.report_date)}</h4>
-		<p><strong>Period:</strong> ${frappe.datetime.str_to_user(report_data.period.from)} to ${frappe.datetime.str_to_user(report_data.period.to)}</p>
-		<p><strong>Total Donations:</strong> ${report_data.summary.total_donations}</p>
-		<p><strong>Total Amount:</strong> €${report_data.summary.total_amount.toFixed(2)}</p>
+		<h4>ANBI Report - ${esc(frappe.datetime.str_to_user(report_data.report_date))}</h4>
+		<p><strong>Period:</strong> ${esc(frappe.datetime.str_to_user(report_data.period.from))} to ${esc(frappe.datetime.str_to_user(report_data.period.to))}</p>
+		<p><strong>Total Donations:</strong> ${esc(report_data.summary.total_donations)}</p>
+		<p><strong>Total Amount:</strong> €${esc(report_data.summary.total_amount.toFixed(2))}</p>
 		<p><strong>Includes Tax IDs:</strong> ${report_data.summary.includes_tax_ids ? 'Yes' : 'No'}</p>
 		<hr>
-		<button class="btn btn-primary btn-sm" onclick="download_anbi_report('${encodeURIComponent(JSON.stringify(report_data))}')">
+		<button class="btn btn-primary btn-sm anbi-report-download">
 			<i class="fa fa-download"></i> Download as Excel
 		</button>
 	`;
 
-	frappe.msgprint({
+	const dialog = frappe.msgprint({
 		title: __('ANBI Report Generated'),
 		message: report_html,
 		wide: true
 	});
+
+	// The report (donor names included) is handed to the handler through this closure. It used to
+	// be JSON in an inline onclick="...('${encodeURIComponent(...)}')": encodeURIComponent leaves
+	// ' unescaped, so a donor name containing ' broke out of the string and ran as script (#2586).
+	dialog.$wrapper.find('.anbi-report-download').on('click', () => {
+		window.download_anbi_report(report_data);
+	});
 }
 
-window.download_anbi_report = function (report_data_encoded) {
-	const report_data = JSON.parse(decodeURIComponent(report_data_encoded));
-
+window.download_anbi_report = function (report_data) {
 	// Convert to CSV format for Excel
+	const cell = verenigingen.utils.csvCell;
+	const include_tax_ids = report_data.summary.includes_tax_ids;
 	let csv = 'Donation ID,Date,Amount,Donor Name,Donor Type,ANBI Agreement Number,ANBI Agreement Date,Purpose';
-	if (report_data.summary.includes_tax_ids) {
+	if (include_tax_ids) {
 		csv += ',BSN/RSIN';
 	}
 	csv += '\n';
 
 	report_data.donations.forEach((donation) => {
-		csv += `"${donation.donation_id}","${donation.date}",${donation.amount},"${donation.donor_name}","${donation.donor_type}","${donation.anbi_agreement_number || ''}","${donation.anbi_agreement_date || ''}","${donation.purpose}"`;
-		if (report_data.summary.includes_tax_ids) {
-			csv += `,"${donation.bsn || donation.rsin || ''}"`;
+		const cells = [
+			cell(donation.donation_id),
+			cell(donation.date),
+			donation.amount,
+			cell(donation.donor_name),
+			cell(donation.donor_type),
+			cell(donation.anbi_agreement_number),
+			cell(donation.anbi_agreement_date),
+			cell(donation.purpose)
+		];
+		if (include_tax_ids) {
+			cells.push(cell(donation.bsn || donation.rsin));
 		}
-		csv += '\n';
+		csv += `${cells.join(',')}\n`;
 	});
 
 	// Download CSV file
