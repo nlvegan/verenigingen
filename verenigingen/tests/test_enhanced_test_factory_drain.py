@@ -1074,3 +1074,42 @@ class TestVereningingenTestCaseMijnroodAlertIsolation3478(VereningingenTestCase)
         self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
         self.doCleanups()
         self.assertEqual(orchestrator._pending_alerts, [], "the cleanup registered in setUp must drop it")
+
+
+class TestFactoryMemberAddressDomain(EnhancedTestCase):
+    """#3846: factory addresses are RFC 2606 ``@example.com``, which frappe's User accepts.
+
+    frappe d27c529430 makes ``User.validate_email_domain`` throw InvalidEmailAddressError for
+    ``.invalid`` outside ``frappe.in_test``, so a bench worker creating a User for a factory
+    member (member -> user account) failed on the old ``@test.invalid`` default.
+    """
+
+    def test_generated_member_address_is_example_com(self):
+        member = self.create_test_member(first_name="DomainProbe", last_name="Three")
+        self.assertTrue(member.email.endswith("@example.com"), member.email)
+
+    def test_generated_addresses_are_example_com_with_and_without_faker(self):
+        for use_faker in (True, False):
+            with patch.object(self.factory, "use_faker", use_faker):
+                address = self.factory.generate_test_email("member")
+            self.assertTrue(address.endswith("@example.com"), (use_faker, address))
+
+    def test_generated_addresses_stay_unique(self):
+        addresses = [self.factory.generate_test_email("member") for _ in range(200)]
+        addresses += [self.factory.core._generate_email("member") for _ in range(200)]
+        self.assertEqual(len(set(addresses)), len(addresses))
+
+    def test_user_for_a_factory_member_is_accepted_outside_in_test(self):
+        member = self.create_test_member(first_name="WorkerUser", last_name="Account")
+        user = frappe.new_doc("User")
+        user.email = member.email
+        user.first_name = "WorkerUser"
+        user.send_welcome_email = 0
+        previous = frappe.in_test
+        frappe.in_test = False  # what a bench RQ worker sees
+        try:
+            user.insert()
+        finally:
+            frappe.in_test = previous
+        self.track_doc("User", user.name)
+        self.assertTrue(frappe.db.exists("User", member.email))

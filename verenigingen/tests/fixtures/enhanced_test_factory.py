@@ -615,10 +615,10 @@ class EnhancedTestDataFactory:
             username, domain = base_email.split("@")
             # Combine seq + timestamp + deterministic_id for absolute uniqueness
             return (
-                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@test.invalid"
+                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@example.com"
             )
         else:
-            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@test.invalid"
+            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@example.com"
 
     def generate_test_name(self, type_name: str = "Person") -> str:
         """Generate clearly marked test name with guaranteed uniqueness"""
