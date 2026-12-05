@@ -17,6 +17,7 @@ from frappe.utils import getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -726,13 +727,14 @@ def export_subscriptions_from_customers(customer_ids_csv: str) -> Dict:
                 # Build output row matching recreation CSV format with CSV injection protection
                 output_rows.append(
                     {
-                        "customer_id": customer_id,
-                        "subscription_id": sub["id"],
+                        # customer_id comes from the uploaded CSV, the ids from Mollie (#3831)
+                        "customer_id": neutralise_csv_cell(customer_id),
+                        "subscription_id": neutralise_csv_cell(sub["id"]),
                         "amount": f"{amount:.2f}",
                         "interval": sanitize_csv_field(sub["interval"]),
                         "description": sanitize_csv_field(sub["description"]),
                         "next_payment_date": sub.get("next_payment_date", ""),
-                        "mandate_id": sub.get("mandate_id", ""),
+                        "mandate_id": neutralise_csv_cell(sub.get("mandate_id", "")),
                     }
                 )
 
