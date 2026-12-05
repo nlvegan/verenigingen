@@ -278,9 +278,10 @@ class MemberUserAccountService(StatelessService):
             member_doc.flags.ignore_mandatory = False
             member_doc.save()
 
-            # Add member roles to existing user
-            get_member_role_service().add_member_roles_to_user(user.name)
+            # Add member roles to existing user (on top of what it holds, #1294)
+            get_member_role_service().add_member_roles_to_user(user.name, linked_existing=True)
 
+            self._warn_linked_user_disabled(user.name)
             if not silent:
                 frappe.msgprint(_("Linked to existing user {0}").format(user.name))
             return user.name, "linked_existing"
@@ -346,6 +347,17 @@ class MemberUserAccountService(StatelessService):
             frappe.msgprint(_("User {0} created successfully").format(user.name))
         return user.name, "created_new"
 
+    @staticmethod
+    def _warn_linked_user_disabled(user_name: str) -> None:
+        """Tell staff a linked existing account is disabled; linking never re-enables it (#1294)."""
+        if not frappe.db.get_value("User", user_name, "enabled"):
+            frappe.msgprint(
+                _(
+                    "The linked account {0} is disabled and stays disabled. Enable it by hand if the member needs access."
+                ).format(user_name),
+                indicator="orange",
+            )
+
     def create_organization_user_for_member(
         self,
         member_doc: "Document",
@@ -383,7 +395,8 @@ class MemberUserAccountService(StatelessService):
             member_doc.user = existing_user.name
             member_doc.flags.ignore_validate_update_after_submit = True
             member_doc.save()
-            get_member_role_service().add_member_roles_to_user(existing_user.name)
+            get_member_role_service().add_member_roles_to_user(existing_user.name, linked_existing=True)
+            self._warn_linked_user_disabled(existing_user.name)
             frappe.msgprint(_("Linked to existing user {0}").format(existing_user.name))
             return existing_user.name, "linked_existing"
 
