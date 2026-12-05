@@ -63,7 +63,7 @@ def validate_short_application(door, data: dict) -> dict:
     # Snapshot: confirm creates the Member with the type the applicant saw, even if the door changes.
     cleaned["membership_type"] = door.membership_type
     _check_email_field(cleaned)
-    cleaned.update(_clean_optional_questions(data, hidden, cleaned))
+    cleaned.update(_clean_optional_questions(data, hidden, cleaned, door))
     _apply_preset_referral_source(door, cleaned)
     postal = _clean_delivery(door, data, hidden, cleaned)
     if door.form_shape == "Housemate":
@@ -127,7 +127,7 @@ def _check_email_field(cleaned):
         frappe.throw(_("Enter a valid email address."))
 
 
-def _clean_optional_questions(data, hidden, cleaned) -> dict:
+def _clean_optional_questions(data, hidden, cleaned, door) -> dict:
     """Optional block. Hidden questions are dropped, not validated."""
     result = {}
     for question, keys in QUESTION_FIELDS.items():
@@ -142,7 +142,9 @@ def _clean_optional_questions(data, hidden, cleaned) -> dict:
         result["join_reasons"] = _clean_join_reasons(data.get("join_reasons"))
     if "referral_source" not in hidden:
         source = _text(data, "referral_source")
-        if source and not frappe.db.get_value("Membership Referral Source", {"name": source, "enabled": 1}):
+        if door.preset_referral_source:
+            source = ""  # the preset overwrites it; a stale or forged value is dropped, not refused (#3465)
+        elif source and not frappe.db.get_value("Membership Referral Source", {"name": source, "enabled": 1}):
             frappe.throw(_("Unknown referral source."))
         result["referral_source"] = source
     return result
