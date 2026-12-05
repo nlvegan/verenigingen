@@ -30,7 +30,14 @@ class TestVolunteerReapplicationVerification3067(VereningingenTestCase):
     # -- helpers -------------------------------------------------------------------------------
     def _dormant(self, status="Inactive", email=None):
         email = email or f"dormant.{self._uniq}@example.com"
-        vol = self.create_test_volunteer()
+        # The factory's default member carries an @test.invalid address; the volunteer's account-creation
+        # request then dies in frappe's User email validation (InvalidEmailAddressError, outside
+        # frappe.in_test) and writes Error Log rows the unknown-email path never does. Give the member a
+        # deliverable address so the oracle compares only what the endpoint itself does.
+        member = self.create_test_member(
+            first_name="Dor", last_name="Mant", email=f"m.{self._uniq}.{status.lower()}@example.com"
+        )
+        vol = self.create_test_volunteer(member_name=member.name)
         frappe.db.set_value("Volunteer", vol.name, {"email": email, "status": status})
         return email, frappe.get_doc("Volunteer", vol.name)
 
