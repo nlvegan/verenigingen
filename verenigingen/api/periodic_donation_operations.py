@@ -162,6 +162,18 @@ def create_periodic_agreement(
 _LINK_SAVEPOINT = "link_donation_to_agreement"
 
 
+def _require_write_on_both_sides(donation, agreement):
+    """Throw one generic refusal for an unknown or write-forbidden donation or agreement."""
+    permitted = all(
+        frappe.db.exists(doctype, name) and frappe.has_permission(doctype, "write", doc=name)
+        for doctype, name in (("Donation", donation), ("Periodic Donation Agreement", agreement))
+    )
+    if not permitted:
+        frappe.throw(
+            _("You are not permitted to link this donation to this agreement"), frappe.PermissionError
+        )
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def link_donation_to_agreement(donation, agreement) -> OperationResult[Dict[str, Any]]:
@@ -181,6 +193,12 @@ def link_donation_to_agreement(donation, agreement) -> OperationResult[Dict[str,
     # pointing at an agreement that does not list it (#2281).
     frappe.db.savepoint(_LINK_SAVEPOINT)
     try:
+        # #2300: refuse a caller without write on both sides BEFORE anything is written, and
+        # refuse an unknown id with the same message, so a missing record is not distinguishable
+        # from a forbidden one. Verenigingen Staff would otherwise write the Donation as the
+        # system user through secure_document_operation's escalation.
+        _require_write_on_both_sides(donation, agreement)
+
         # Validate donation and agreement
         donation_doc = frappe.get_doc("Donation", donation)
         agreement_doc = frappe.get_doc("Periodic Donation Agreement", agreement)
@@ -205,6 +223,7 @@ def link_donation_to_agreement(donation, agreement) -> OperationResult[Dict[str,
             doc=donation_doc,
             justification=f"Link donation {donation} to periodic donation agreement {agreement}",
             required_permissions=["Donation:write"],
+            allow_system_user=False,  # #2300: no escalation to the system user for a Donation link
         )
 
         if not donation_result.success:
