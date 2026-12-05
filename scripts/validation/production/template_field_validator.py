@@ -33,7 +33,9 @@ from doctype_loader import load_doctypes_simple
 def load_doctype_fields() -> Dict[str, Set[str]]:
     """Load all valid fields for each doctype using unified loader"""
     # Use current app path to derive the unified loader
-    current_app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root); the old
+    # hardcoded bench path (a different user's home) exists on no bench here or in CI (#1062, #2955).
+    current_app_path = str(Path(__file__).resolve().parents[3])
     return load_doctypes_simple(current_app_path, verbose=False)
 
 
@@ -42,15 +44,28 @@ def load_doctypes_from_app(app_path: str) -> Dict[str, Set[str]]:
     """Load doctypes from a specific app (legacy compatibility)"""
     # This now uses the unified loader but filters to specific app if needed
     # For now, return full multi-app results since most validators expect this
-    current_app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root); the old
+    # hardcoded bench path (a different user's home) exists on no bench here or in CI (#1062, #2955).
+    current_app_path = str(Path(__file__).resolve().parents[3])
     return load_doctypes_simple(current_app_path, verbose=False)
+
+
+# The pre-commit hook's `exclude:` (.pre-commit-config.yaml, template-field-validator), so a
+# no-argument run scans the set pre-commit would feed it (#3843).
+_PRECOMMIT_EXCLUDE = re.compile(
+    r'(\.test\.js$)|^(tests/|test_|.*_test\.(html|js)|debug_|.*_debug\.(html|js)|scripts/testing/'
+    r'|scripts/debug/|frontend_tests/|node_modules/)'
+)
 
 
 def _walk_scannable_files(base_path: str):
     for root, dirs, files in os.walk(base_path):
+        dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
         for file in files:
-            if file.endswith(('.html', '.js')):
-                yield os.path.join(root, file)
+            file_path = os.path.join(root, file)
+            rel = os.path.relpath(file_path, base_path)
+            if file.endswith(('.html', '.js')) and not _PRECOMMIT_EXCLUDE.search(rel):
+                yield file_path
 
 
 def scan_all_files(base_path: str, doctypes: Dict[str, Set[str]],
@@ -276,6 +291,61 @@ def scan_html_file(file_path: str, doctypes: Dict[str, Set[str]]) -> List[Dict]:
     return scan_single_file(file_path)  # Use existing logic for HTML
 
 
+def blank_js_comments(text: str) -> str:
+    """Replace // and /* */ comment text with spaces, keeping newlines and string literals.
+
+    Newlines survive so line numbers stay valid. Jinja in a comment is documentation (#3849);
+    Jinja in code or a string is the real hazard, so quoted text, including "//" inside a
+    URL string, is left intact. After a lone "/" (regex or division) the rest of the line is left
+    untouched: a false positive is cheaper than hiding real Jinja behind a regex literal. A ' or " string cannot span lines, so a stray apostrophe
+    (e.g. in a regex literal) is dropped at the newline rather than hiding the rest of the file.
+    (js_python_parameter_validator_enhanced has a similar stripper, but it drops block-comment
+    newlines, which would shift every reported line number.)
+    """
+    if "{{" not in text:
+        return text
+    out = []
+    quote = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        pair = text[i:i + 2]
+        if ch == "/" and not quote and pair not in ("//", "/*"):
+            # A regex literal or a division: without a real JS tokenizer a regex such as
+            # /\// or /[//]/ would be misread as a comment and hide Jinja after it, so
+            # fail safe and leave the rest of this line untouched.
+            while i < n and text[i] != "\n":
+                out.append(text[i])
+                i += 1
+            continue
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote or (ch == "\n" and quote != "`"):
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+            out.append(ch)
+        elif pair == "//":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        elif pair == "/*":
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            out.extend(c if c == "\n" else " " for c in text[i:end])
+            i = end
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def scan_js_file(file_path: str, doctypes: Dict[str, Set[str]]) -> List[Dict]:
     """Scan a JavaScript file for field reference issues and problematic Jinja2 usage"""
     issues = []
@@ -292,18 +362,21 @@ def scan_js_file(file_path: str, doctypes: Dict[str, Set[str]]) -> List[Dict]:
             "severity": "error"
         }]
     
+    code_lines = blank_js_comments(content).split('\n')
+
     # Check each line for issues
     for line_num, line in enumerate(lines, 1):
         # Check for field references in API calls
         issues.extend(check_field_references(line, line_num, content, doctypes))
+        code_line = code_lines[line_num - 1]
         
         # Check for problematic Jinja2 in standalone JS files
         # Only flag files in the app directory, not node_modules or third-party libraries
         is_app_file = 'verenigingen/' in file_path and 'node_modules' not in file_path
         
-        if is_app_file and '{{' in line and '}}' in line:
+        if is_app_file and '{{' in code_line and '}}' in code_line:
             # Check if it's actual Jinja2 syntax (not Vue templates, regex, etc.)
-            if is_likely_jinja2_syntax(line):
+            if is_likely_jinja2_syntax(code_line):
                 issues.append({
                     "line": line_num,
                     "type": "jinja_in_js_file",
@@ -577,9 +650,9 @@ def generate_report(results: Dict) -> str:
 def main():
     """Main JavaScript validation function"""
     
-    # Determine the base directory
-    current_dir = Path(__file__).parent
-    base_dir = current_dir.parent.parent
+    # The app root (scripts/validation/production/ -> repo root); the old parent.parent was
+    # scripts/validation, so a no-argument run scanned 2 files (#3843).
+    base_dir = Path(__file__).resolve().parents[3]
     
     print("🔍 Loading doctype definitions...")
     doctypes = load_doctype_fields()
