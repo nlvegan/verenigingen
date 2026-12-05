@@ -164,14 +164,23 @@ _LINK_SAVEPOINT = "link_donation_to_agreement"
 
 def _require_write_on_both_sides(donation, agreement):
     """Throw one generic refusal for an unknown or write-forbidden donation or agreement."""
-    permitted = all(
-        frappe.db.exists(doctype, name) and frappe.has_permission(doctype, "write", doc=name)
-        for doctype, name in (("Donation", donation), ("Periodic Donation Agreement", agreement))
-    )
-    if not permitted:
+    # Both sides are evaluated unconditionally (no short-circuit) so the work done, and
+    # therefore the query count, does not reveal which side or which reason refused.
+    donation_ok = _exists_and_writable("Donation", donation)
+    agreement_ok = _exists_and_writable("Periodic Donation Agreement", agreement)
+    if not (donation_ok and agreement_ok):
         frappe.throw(
             _("You are not permitted to link this donation to this agreement"), frappe.PermissionError
         )
+
+
+def _exists_and_writable(doctype, name):
+    # One row read for both outcomes. An unknown name is evaluated against a blank document of
+    # the same name, so it runs the same permission path as a real row rather than skipping it.
+    row = frappe.db.get_value(doctype, name, "*", as_dict=True)
+    doc = frappe.get_doc({**(row or {}), "doctype": doctype, "name": name})
+    writable = bool(frappe.has_permission(doctype, "write", doc=doc))
+    return bool(row) and writable
 
 
 @frappe.whitelist()
