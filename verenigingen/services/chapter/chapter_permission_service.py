@@ -411,6 +411,30 @@ def get_chapter_permission_service() -> ChapterPermissionService:
     return ChapterPermissionService()
 
 
+def has_active_board_seat(volunteer: Optional[str], chapter: str) -> bool:
+    """True when the volunteer holds an active seat on an ACTIVE Chapter Role of the chapter.
+
+    A seat on a deactivated Chapter Role is not board membership (#3135, #3315, #2958). The
+    inner join also drops a seat whose role row no longer exists (fail closed).
+    """
+    if not volunteer:
+        return False
+
+    return bool(
+        frappe.db.sql(
+            """
+            SELECT cbm.name
+            FROM `tabChapter Board Member` cbm
+            JOIN `tabChapter Role` cr ON cr.name = cbm.chapter_role
+            WHERE cbm.parent = %s AND cbm.volunteer = %s
+                AND cbm.is_active = 1 AND cr.is_active = 1
+            LIMIT 1
+            """,
+            (chapter, volunteer),
+        )
+    )
+
+
 def get_user_board_chapters(user: Optional[str] = None) -> List[dict]:
     """Chapters a user may act on in board-facing portal pages, with region and role.
 
