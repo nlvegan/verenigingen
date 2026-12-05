@@ -19,6 +19,9 @@ Outcome per row: an existing row is kept exactly as the site had it (so a change
 default or a fixed value in a newer shipped rule does NOT reach an existing row; use a
 patch for that, as the add_*_critical_operation_rule patches do); a row the site lacks
 is created from the shipped JSON by the same sync_fixtures import.
+Also worth knowing: migrate rewrites all ~2100 shipped rows on every run and the restore
+then repairs the tuned ones (cheap: one query before, one after); and deleting a shipped
+rule does NOT disable it, migrate re-creates it from the JSON, so set enabled=0 instead.
 """
 
 import json

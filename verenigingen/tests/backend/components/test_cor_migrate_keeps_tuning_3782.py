@@ -68,11 +68,10 @@ class TestMigrateKeepsCorTuning(FrappeTestCase):
     def setUp(self):
         super().setUp()
         cor_setup.setup_critical_operation_rules()
-        self.shipped = {
-            r["name"]: r["rate_limit_calls"]
-            for _f, r in _load_all_fixture_rules()
-            if r.get("name") in (PROBE, SIBLING)
+        self.shipped_rows = {
+            r["name"]: r for _f, r in _load_all_fixture_rules() if r.get("name") in (PROBE, SIBLING)
         }
+        self.shipped = {n: r["rate_limit_calls"] for n, r in self.shipped_rows.items()}
         self.assertEqual(sorted(self.shipped), sorted([PROBE, SIBLING]))
         self.assertNotEqual(self.shipped[PROBE], TUNED)
         self.assertNotEqual(self.shipped[SIBLING], TUNED)
@@ -81,16 +80,34 @@ class TestMigrateKeepsCorTuning(FrappeTestCase):
     def _restore(self):
         cor_setup.setup_critical_operation_rules()
         for name, value in self.shipped.items():
-            frappe.db.set_value("Critical Operation Rule", name, "rate_limit_calls", value)
+            row = self.shipped_rows[name]
+            frappe.db.set_value(
+                "Critical Operation Rule",
+                name,
+                {"rate_limit_calls": value, "enabled": row["enabled"], "description": row["description"]},
+            )
 
     def test_a_tuned_value_survives_migrate(self):
+        # Three field types, so a keep-step that handles one field only cannot pass:
+        # Int (rate limit), Check (enabled) and Text (description). Targets are derived
+        # from the shipped row so each one really differs from what the import writes.
+        tuned = {}
         for name in (PROBE, SIBLING):
-            frappe.db.set_value("Critical Operation Rule", name, "rate_limit_calls", TUNED)
+            shipped = self.shipped_rows[name]
+            tuned[name] = {
+                "rate_limit_calls": TUNED,
+                "enabled": 0 if shipped["enabled"] else 1,
+                "description": (shipped["description"] or "") + " (tuned by an admin)",
+            }
+            frappe.db.set_value("Critical Operation Rule", name, dict(tuned[name]))  # copy: set_value adds modified keys
 
         _migrate_cor_path()
 
         for name in (PROBE, SIBLING):
-            self.assertEqual(_calls(name), TUNED, f"{name}: migrate overwrote a tuned rate limit")
+            got = frappe.db.get_value(
+                "Critical Operation Rule", name, ["rate_limit_calls", "enabled", "description"], as_dict=True
+            )
+            self.assertEqual(dict(got), tuned[name], f"{name}: migrate overwrote an admin-tuned field")
 
     def test_an_untouched_row_keeps_its_shipped_value(self):
         # control: the keep-step must not invent values on rows nobody tuned
