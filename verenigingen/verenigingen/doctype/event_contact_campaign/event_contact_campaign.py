@@ -398,9 +398,9 @@ def _get_user_volunteer(user: str):
 
 def _is_chapter_board_member(volunteer: str, chapter: str) -> bool:
     """Check if a volunteer is an active board member of a chapter."""
-    from verenigingen.services.chapter.chapter_permission_service import has_active_board_seat
+    from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
 
-    return has_active_board_seat(volunteer, chapter)
+    return volunteer_has_active_board_seat(volunteer, chapter)
 
 
 def _is_team_member(volunteer: str, team: str) -> bool:

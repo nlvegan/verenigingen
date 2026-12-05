@@ -89,3 +89,25 @@ class TestSeatReadersInactiveRole3135(EnhancedTestCase):
                 self.assertFalse(reader(self.dead_seat.volunteer, self.chapter.name))
         with self.subTest(reader="chapter_query_service"):
             self.assertFalse(self._query_service_says(self.dead_seat))
+
+    def test_seat_whose_role_row_is_gone_is_not_a_board_member(self):
+        """Fail closed: an inner join drops a seat with no Chapter Role row (a LEFT JOIN would admit it)."""
+        orphan = self.create_test_board_member(
+            self.chapter.name, role_name=f"Seat 3135 gone {frappe.generate_hash(length=6)}", first_name="Gone"
+        )
+        role_name = self.dead_role_name(orphan)
+        frappe.delete_doc("Chapter Role", role_name, force=True, ignore_permissions=True)
+        self.assertFalse(frappe.db.exists("Chapter Role", role_name))
+        self.assertEqual(
+            frappe.db.get_value(
+                "Chapter Board Member",
+                {"parent": self.chapter.name, "volunteer": orphan.volunteer},
+                "is_active",
+            ),
+            1,
+        )
+        for name, reader in self._readers().items():
+            with self.subTest(reader=name):
+                self.assertFalse(reader(orphan.volunteer, self.chapter.name))
+        with self.subTest(reader="chapter_query_service"):
+            self.assertFalse(self._query_service_says(orphan))

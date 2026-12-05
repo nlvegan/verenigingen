@@ -291,9 +291,9 @@ class DocumentPortalService(StatelessService):
         if not volunteer_name:
             return False
 
-        from verenigingen.services.chapter.chapter_permission_service import has_active_board_seat
+        from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
 
-        return has_active_board_seat(volunteer_name, chapter_name)
+        return volunteer_has_active_board_seat(volunteer_name, chapter_name)
 
     def _is_team_member(self, volunteer_name: str, team_name: str) -> bool:
         """Check if volunteer is an active member of the team"""

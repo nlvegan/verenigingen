@@ -411,10 +411,12 @@ def get_chapter_permission_service() -> ChapterPermissionService:
     return ChapterPermissionService()
 
 
-def has_active_board_seat(volunteer: Optional[str], chapter: str) -> bool:
+def volunteer_has_active_board_seat(volunteer: Optional[str], chapter: str) -> bool:
     """True when the volunteer holds an active seat on an ACTIVE Chapter Role of the chapter.
 
-    A seat on a deactivated Chapter Role is not board membership (#3135, #3315, #2958). The
+    A seat on a deactivated Chapter Role is not board membership (#3135, #3315, #2958). Keyed by VOLUNTEER; a member-keyed counterpart
+    (`has_active_board_seat(member_name, chapter_name)`, chapter_utils) is coming in #3317 and the two are to
+    be consolidated later. The
     inner join also drops a seat whose role row no longer exists (fail closed).
     """
     if not volunteer:
