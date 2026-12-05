@@ -863,64 +863,6 @@ class MemberManager(BaseManager):
             self.log_action("Failed to remove member", {"member": member_id, "error": str(e)}, "error")
             raise
 
-    def update_member_info(
-        self, member_id: str, introduction: str = None, website_url: str = None, enabled: bool = None
-    ) -> Dict:
-        """
-        Update member information in the chapter
-
-        Args:
-            member_id: Member ID
-            introduction: New introduction
-            website_url: New website URL
-            enabled: New enabled status
-
-        Returns:
-            Dict with operation result
-        """
-        self.validate_chapter_doc()
-
-        try:
-            member_row = self._find_chapter_member(member_id)
-            if not member_row:
-                frappe.throw(_("Member is not in this chapter"))
-
-            # Track changes
-            changes = []
-
-            if enabled is not None and member_row.enabled != enabled:
-                member_row.enabled = enabled
-                if not enabled and not member_row.leave_reason:
-                    member_row.leave_reason = _("Disabled on {0}").format(today())
-                elif enabled:
-                    member_row.leave_reason = None
-                changes.append("enabled status")
-
-            if not changes:
-                return {"success": True, "message": _("No changes to update"), "action": "no_changes"}
-
-            # Save chapter
-            self.chapter_doc.save()
-
-            # Create audit comment
-            self.create_comment(
-                "Info",
-                _("Updated member {0}: {1}").format(self._get_member_name(member_id), ", ".join(changes)),
-            )
-
-            self.log_action("Member info updated", {"member": member_id, "changes": changes})
-
-            return {
-                "success": True,
-                "message": _("Member information updated"),
-                "changes": changes,
-                "action": "updated",
-            }
-
-        except Exception as e:
-            self.log_action("Failed to update member info", {"member": member_id, "error": str(e)}, "error")
-            raise
-
     def bulk_add_members(self, member_data_list: List[Dict]) -> Dict:
         """
         Bulk add members to chapter

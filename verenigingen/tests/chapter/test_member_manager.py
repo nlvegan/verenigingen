@@ -576,7 +576,8 @@ class TestMemberManager(VereningingenTestCase):
         """The rejoin call site (an Inactive, still enabled row) notifies the board too.
 
         Real writers only: add_member records a Suspended member Inactive/disabled, then
-        update_member_info(enabled=True) re-enables the row, leaving enabled=1 + Inactive.
+        the row is then flipped to enabled=1 by a direct db write (PROBE SHORTCUT: no production
+        writer produces enabled=1 + Inactive now that update_member_info is gone, #1565).
         (Reject deletes the row, so it cannot produce this state.)
         """
         self._own_join_key_row()
@@ -585,7 +586,8 @@ class TestMemberManager(VereningingenTestCase):
         # #1582: the row is written, but the call reports added_disabled, not success.
         self.assertEqual(self.manager.add_member(member.name, notify=False)["action"], "added_disabled")
         self._reload_chapter()
-        self.assertTrue(self.manager.update_member_info(member.name, enabled=True)["success"])
+        suspended_row = self.manager._find_chapter_member(member.name)
+        frappe.db.set_value("Chapter Member", suspended_row.name, "enabled", 1)
         self._reload_chapter()
         row = self.manager._find_chapter_member(member.name)
         self.assertEqual((row.status, row.enabled), ("Inactive", 1), "control: the rejoin state")
@@ -864,52 +866,13 @@ class TestMemberManager(VereningingenTestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["action"], "not_found")
 
-    # ------------------------------------------------------------------ update_member_info
-
-    def test_update_member_info_disable_then_reenable(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-
-        # Disable via update -> leave_reason auto-populated.
-        result = self.manager.update_member_info(self.member.name, enabled=False)
-        self.assertTrue(result["success"])
-        self.assertEqual(result["action"], "updated")
-        self.assertIn("enabled status", result["changes"])
-
-        self._reload_chapter()
-        row = self.manager._find_chapter_member(self.member.name)
-        self.assertFalse(row.enabled)
-        self.assertTrue(row.leave_reason)
-
-        # Re-enable via update -> leave_reason cleared.
-        result = self.manager.update_member_info(self.member.name, enabled=True)
-        self.assertTrue(result["success"])
-        self._reload_chapter()
-        row = self.manager._find_chapter_member(self.member.name)
-        self.assertTrue(row.enabled)
-        self.assertIsNone(row.leave_reason)
-
-    def test_update_member_info_no_changes(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        # Member is already enabled; setting enabled=True is a no-op.
-        result = self.manager.update_member_info(self.member.name, enabled=True)
-        self.assertTrue(result["success"])
-        self.assertEqual(result["action"], "no_changes")
-
-    def test_update_member_info_not_in_chapter_throws(self):
-        with self.assertRaises(frappe.ValidationError):
-            self.manager.update_member_info(self.member.name, enabled=False)
-
     # ------------------------------------------------------------------ get_members
 
     def test_get_members_excludes_disabled_by_default(self):
         self.manager.add_member(self.member.name, notify=False)
         disabled = self._make_member(first="Disabled")
         self._reload_chapter()
-        self.manager.add_member(disabled.name, notify=False)
-        self._reload_chapter()
-        self.manager.update_member_info(disabled.name, enabled=False)
+        self.manager.add_member(disabled.name, enabled=False, notify=False)
         self._reload_chapter()
 
         members = self.manager.get_members()
@@ -921,9 +884,7 @@ class TestMemberManager(VereningingenTestCase):
         self.manager.add_member(self.member.name, notify=False)
         disabled = self._make_member(first="Disabled2")
         self._reload_chapter()
-        self.manager.add_member(disabled.name, notify=False)
-        self._reload_chapter()
-        self.manager.update_member_info(disabled.name, enabled=False)
+        self.manager.add_member(disabled.name, enabled=False, notify=False)
         self._reload_chapter()
 
         members = self.manager.get_members(include_disabled=True)
@@ -996,9 +957,7 @@ class TestMemberManager(VereningingenTestCase):
         self.manager.add_member(self.member.name, notify=False)
         disabled = self._make_member(first="StatDisabled")
         self._reload_chapter()
-        self.manager.add_member(disabled.name, notify=False)
-        self._reload_chapter()
-        self.manager.update_member_info(disabled.name, enabled=False)
+        self.manager.add_member(disabled.name, enabled=False, notify=False)
         self._reload_chapter()
 
         stats = self.manager.get_member_statistics()
