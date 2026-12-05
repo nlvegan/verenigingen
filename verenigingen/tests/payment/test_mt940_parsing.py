@@ -186,7 +186,7 @@ class TestMT940ValidateFile(FrappeTestCase):
     def test_valid_statement_reports_success(self):
         result = M.validate_mt940_file(S.as_base64(S.MULTI_TRANSACTION))
         self.assertTrue(result["success"])
-        self.assertGreaterEqual(result["transaction_count"], 1)
+        self.assertEqual(result["transaction_count"], 3)
         # NOTE: validate_mt940_file looks for "account_identification" in the
         # Transaction .data, which the mt940 library does not populate at the
         # transaction level, so the reported iban is "Unknown". This documents

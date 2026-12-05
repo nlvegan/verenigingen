@@ -1347,24 +1347,21 @@ def validate_mt940_file(file_content):
             transactions = mt940.parse(temp_file_path)
             transaction_list = list(transactions)
 
-            # Count total transactions
-            total_transactions = 0
+            # The parsed container yields each Transaction once. Every yielded
+            # Transaction's `.transactions` is the whole parent container, so summing
+            # len(statement.transactions) per item counted N*N (#3852).
+            total_transactions = len(transaction_list)
             statement_iban = None
+            statement_refs = []
 
             for statement in transaction_list:
                 if hasattr(statement, "data") and "account_identification" in statement.data:
                     statement_iban = statement.data["account_identification"]
-
-                # Count transactions in statement
-                if hasattr(statement, "transactions"):
-                    total_transactions += len(statement.transactions)
-                elif hasattr(statement, "__iter__"):
-                    try:
-                        total_transactions += len(list(statement))
-                    except Exception:
-                        total_transactions += 1
-                else:
-                    total_transactions += 1
+                # Consecutive transactions of one statement share its :20: reference;
+                # len(transaction_list) is the transaction count, not the statement count.
+                ref = (getattr(statement, "data", None) or {}).get("transaction_reference")
+                if not statement_refs or statement_refs[-1] != ref:
+                    statement_refs.append(ref)
 
             return {
                 "success": True,
@@ -1372,7 +1369,7 @@ def validate_mt940_file(file_content):
                 "transaction_count": total_transactions,
                 "iban": statement_iban or "Unknown",
                 "file_size": len(mt940_content),
-                "statements_count": len(transaction_list),
+                "statements_count": len(statement_refs),
             }
 
         finally:
