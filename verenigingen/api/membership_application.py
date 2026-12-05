@@ -886,7 +886,7 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
     """Suggest chapters based on postal code.
 
     Delegates to private helpers:
-    - _match_chapter_postal_codes: postal range matching
+    - _match_chapter_postal_codes: postal pattern matching (the chapter validator's matcher)
     - _match_chapter_region_heuristic: regional fallback matching
 
     Args:
@@ -917,7 +917,8 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
         )
 
     try:
-        postal_numeric = int(postal_code[:4])
+        postal_digits = postal_code[:4]
+        postal_numeric = int(postal_digits)
 
         chapters = frappe.get_all(
             "Chapter",
@@ -926,13 +927,18 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
         )
 
         suggestions = []
+        from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
+            PostalCodeValidator,
+        )
+
+        validator = PostalCodeValidator()
 
         for chapter in chapters:
             score, match_type = 0, None
 
             if chapter.postal_codes:
                 score, match_type = _match_chapter_postal_codes(
-                    chapter.postal_codes, postal_numeric, postal_code
+                    chapter.postal_codes, postal_digits, validator
                 )
 
             if score == 0:
@@ -982,34 +988,24 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
         )
 
 
-def _match_chapter_postal_codes(chapter_postal_codes, postal_numeric, postal_code):
-    """Parse postal_codes field (comma-separated ranges) and check for match.
+def _match_chapter_postal_codes(chapter_postal_codes, postal_digits, validator=None):
+    """Check a chapter's postal_codes text against the applicant's 4 postcode digits.
 
-    Pure function — no database access, no side effects.
+    Delegates to the chapter validator's matcher (#3591), the same one Chapter matching uses,
+    so ``*``, ``N*`` and ``N*-M*`` work for applicants. Chapter patterns are 4-digit
+    (``PostalCodeValidator`` rejects 6-character NL patterns), so the digits are matched,
+    not the full code: a string compare of ``1099AB`` against ``1000-1099`` would miss.
+
+    Pure function: no database access, no side effects.
 
     Returns (relevance_score, match_type).
     """
-    postal_ranges = chapter_postal_codes.replace(" ", "").split(",")
+    from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
+        chapter_postal_codes_match,
+    )
 
-    for range_str in postal_ranges:
-        if "-" in range_str:
-            try:
-                start, end = range_str.split("-")
-                start_num = int(start)
-                end_num = int(end)
-                if start_num <= postal_numeric <= end_num:
-                    return 100, "postal_range"
-            except ValueError:
-                continue
-        else:
-            try:
-                if range_str == postal_code[:4]:
-                    return 90, "postal_prefix"
-                if range_str == postal_code:
-                    return 100, "postal_exact"
-            except ValueError:
-                continue
-
+    if chapter_postal_codes_match(chapter_postal_codes, postal_digits, validator):
+        return 100, "postal_match"
     return 0, None
 
 
