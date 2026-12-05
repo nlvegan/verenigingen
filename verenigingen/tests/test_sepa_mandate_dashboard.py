@@ -374,3 +374,18 @@ class TestSepaMandateDashboard(EnhancedTestCase):
         method = frappe.get_attr(get_data()["method"])
         with self.assertRaises(frappe.PermissionError):
             method("Member", "anything", [])
+
+    def test_caller_who_cannot_read_the_mandate_is_refused_before_any_dues_lookup(self):
+        """A Verenigingen Member may read Membership Dues Schedule at doctype level but has no
+        read on this mandate: the call must raise PermissionError and return no schedule names.
+        The refusal comes from the #2889 delegation, so the dues lookup must run after it."""
+        mandate, schedule, _other, _agreement = self._mandate_for_member_with_schedule()
+        email = f"mandate-dash-{frappe.generate_hash(length=8)}@example.com"
+        self.create_test_user_with_roles(email=email, roles=["Verenigingen Member"])
+        self._switch_to_dashboard_viewer(email)
+        self.assertTrue(frappe.has_permission("Membership Dues Schedule", "read"))
+        self.assertFalse(frappe.has_permission("SEPA Mandate", "read", doc=mandate.name))
+
+        method = frappe.get_attr(get_data()["method"])
+        with self.assertRaises(frappe.PermissionError):
+            method("SEPA Mandate", mandate.name, ["Membership Dues Schedule"])
