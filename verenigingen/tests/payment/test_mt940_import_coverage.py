@@ -357,8 +357,10 @@ class TestMT940FindPartyTiers(EnhancedTestCase):
         _, customer, member_iban = self._make_member_with_customer(_iban("4444444444"))
         preloaded = M.batch_preload_party_lookups([member_iban])
         # The preload must have found the member -> customer.
-        self.assertIn(member_iban, preloaded["member_by_iban"])
-        self.assertEqual(preloaded["member_by_iban"][member_iban]["customer"], customer.name)
+        # keyed by the compact form (#3919): a statement never carries the grouped stored form
+        compact = member_iban.replace(" ", "")
+        self.assertIn(compact, preloaded["member_by_iban"])
+        self.assertEqual(preloaded["member_by_iban"][compact]["customer"], customer.name)
 
         result = M.find_party_by_iban_or_name(
             iban=member_iban,
@@ -375,7 +377,7 @@ class TestMT940FindPartyTiers(EnhancedTestCase):
         mandate_iban = self._make_mandate(member.name, _iban("6666666666"))
 
         preloaded = M.batch_preload_party_lookups([mandate_iban])
-        self.assertIn(mandate_iban, preloaded["mandate_by_iban"])
+        self.assertIn(mandate_iban.replace(" ", ""), preloaded["mandate_by_iban"])  # compact key (#3919)
 
         result = M.find_party_by_iban_or_name(
             iban=mandate_iban,
@@ -464,7 +466,7 @@ class TestMT940BatchPreload(EnhancedTestCase):
         self.created_records.append(("Bank Account", ba.name))
 
         result = M.batch_preload_party_lookups([member_iban, ba_iban])
-        self.assertEqual(result["member_by_iban"][member_iban]["customer"], customer.name)
+        self.assertEqual(result["member_by_iban"][member_iban.replace(" ", "")]["customer"], customer.name)  # compact key (#3919)
         self.assertEqual(result["bank_account_by_iban"][ba_iban]["party"], ba_party.name)
 
     def test_bank_account_no_only_party_is_indexed(self):
