@@ -139,7 +139,7 @@
                     {% endif %}
 
                     <!-- Periodic donation agreement notice (#2287) -->
-                    {% if anbi_enabled %}
+                    {% if periodic_agreement_form_available %}
                     <div class="alert alert-info mb-3" id="periodic-agreement-notice">
                         {{ _("A periodic donation agreement gives you a tax advantage (ANBI). It is optional: a plain recurring donation needs no agreement.") }}
                         <a href="/periodic-donation">{{ _("Set up a periodic donation agreement") }}</a>

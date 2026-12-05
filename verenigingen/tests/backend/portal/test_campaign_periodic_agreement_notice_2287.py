@@ -15,6 +15,7 @@ from frappe.website.serve import get_response_content
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 NOTICE_ID = 'id="periodic-agreement-notice"'
+FORM_NAME = "periodic-donation-agreement-form"
 FORM_LINK = 'href="/periodic-donation"'
 
 
@@ -23,6 +24,7 @@ class TestCampaignPeriodicAgreementNotice2287(EnhancedTestCase):
         super().setUp()
         self._form_dict_before = frappe.form_dict
         self._anbi_before = frappe.db.get_single_value("Verenigingen Settings", "enable_anbi_functionality")
+        self._form_published_before = frappe.db.get_value("Web Form", FORM_NAME, "published")
         doc = frappe.get_doc(
             {
                 "doctype": "Donation Campaign",
@@ -40,10 +42,13 @@ class TestCampaignPeriodicAgreementNotice2287(EnhancedTestCase):
 
     def tearDown(self):
         frappe.db.set_single_value("Verenigingen Settings", "enable_anbi_functionality", self._anbi_before)
+        frappe.db.set_value("Web Form", FORM_NAME, "published", self._form_published_before)
         frappe.form_dict = self._form_dict_before
         super().tearDown()
 
-    def _render_campaign_page_2287(self, anbi_enabled):
+    def _render_campaign_page_2287(self, anbi_enabled, form_published=1):
+        # Probe shortcut: published is set directly on the Web Form row (rolled back/restored).
+        frappe.db.set_value("Web Form", FORM_NAME, "published", form_published)
         frappe.db.set_single_value("Verenigingen Settings", "enable_anbi_functionality", anbi_enabled)
         frappe.form_dict = frappe._dict({"name": self.campaign_2287.name})
         return get_response_content("campaign")
@@ -59,6 +64,12 @@ class TestCampaignPeriodicAgreementNotice2287(EnhancedTestCase):
         self.assertFalse(NOTICE_ID in html, f"unexpected: {NOTICE_ID}")
         self.assertFalse(FORM_LINK in html, f"unexpected: {FORM_LINK}")
         self.assertFalse("create_periodic_agreement" in html, "the dead checkbox/param is still rendered")
+
+    def test_anbi_enabled_but_form_unpublished_shows_no_notice(self):
+        # The link would 404 (Web Form.raise_if_unpublished), so no notice.
+        html = self._render_campaign_page_2287(1, form_published=0)
+        self.assertFalse(NOTICE_ID in html, "notice shown although the form is unpublished")
+        self.assertFalse(FORM_LINK in html, "link shown although the form is unpublished")
 
     def test_control_page_still_renders_the_donation_form_either_way(self):
         # Control: the assertions above are not satisfied by an empty/error page.
