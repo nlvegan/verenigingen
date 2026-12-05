@@ -126,3 +126,41 @@ class TestHistoryRowDoesNotLoadFullMember1743(VereningingenTestCase):
             len(after),
             "the duplicate check no longer sees existing rows",
         )
+
+    def test_the_partial_doc_carries_no_parent_fields(self):
+        """Documents the contract: a callback reading a parent field would see None."""
+        member = self.create_test_member()
+        real_status = frappe.db.get_value("Member", member.name, "status")
+        self.assertTrue(real_status, "control: the real row must have a status")
+        seen = {}
+
+        def callback(doc):
+            seen["status"] = doc.get("status")
+            seen["rows"] = len(doc.get(ChapterMembershipHistoryManager.CHILD_TABLE))
+            return True
+
+        ChapterMembershipHistoryManager._with_doc(member.name, "probe", callback)
+        self.assertIsNone(seen["status"])
+        self.assertEqual(
+            seen["rows"],
+            frappe.db.count("Chapter Membership History", {"parent": member.name}),
+        )
+
+    def test_with_the_flag_off_the_full_member_is_still_loaded(self):
+        member = self.create_test_member()
+        seen = {}
+
+        def callback(doc):
+            seen["status"] = doc.get("status")
+            return True
+
+        original = ChapterMembershipHistoryManager.CHILD_TABLE_ONLY
+        ChapterMembershipHistoryManager.CHILD_TABLE_ONLY = False
+        try:
+            _, loads, _ = self._count_member_loads(
+                lambda: ChapterMembershipHistoryManager._with_doc(member.name, "probe", callback)
+            )
+        finally:
+            ChapterMembershipHistoryManager.CHILD_TABLE_ONLY = original
+        self.assertEqual(loads, 1)
+        self.assertEqual(seen["status"], frappe.db.get_value("Member", member.name, "status"))

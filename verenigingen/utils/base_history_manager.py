@@ -45,13 +45,24 @@ class BaseHistoryManager:
         The partial doc is built from a dict, so it has the name and the one table and
         nothing else. That is all update_child_table reads: it syncs that table and
         never touches the parent row. Must run AFTER the row lock in _with_doc.
+
+        CAUTION: the partial doc carries NO parent fields -- ``doc.get("status")`` is
+        None even when the row has one. A callback that reads a parent field would
+        silently see None, so only set CHILD_TABLE_ONLY when no callback does (pinned
+        by test_history_row_no_full_member_load_1743).
         """
         if not cls.CHILD_TABLE_ONLY:
             return frappe.get_doc(cls.PARENT_DOCTYPE, doc_name)
 
         doc = frappe.get_doc({"doctype": cls.PARENT_DOCTYPE, "name": doc_name})
         child_doctype = doc.meta.get_field(cls.CHILD_TABLE).options
-        doc.set(cls.CHILD_TABLE, doc._load_child_table_from_db(cls.CHILD_TABLE, child_doctype) or [])
+        rows = frappe.get_all(
+            child_doctype,
+            filters={"parent": doc_name, "parenttype": cls.PARENT_DOCTYPE, "parentfield": cls.CHILD_TABLE},
+            fields=["*"],
+            order_by="idx asc",
+        )
+        doc.set(cls.CHILD_TABLE, rows)
         return doc
 
     @classmethod
