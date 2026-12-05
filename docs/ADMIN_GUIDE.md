@@ -348,7 +348,6 @@ These charts are deployed as fixtures and appear in the Verenigingen workspace:
 
 ### Dashboards (Fixtures)
 
-- **Member Analytics**: Member statistics and demographic analysis
 - **Member payment development**: Payment collection trends
 
 ### Reports (Fixtures)
@@ -473,7 +472,7 @@ The following data is deployed via fixtures during migration (defined in `hooks/
 - **Custom Fields**: BTW (VAT) fields, e-Boekhouden grootboek nummer field
 - **Workspaces**: E-Boekhouden, Verenigingen, Verenigingen Payments
 - **Dashboard Charts**: 11 charts covering membership and financial metrics
-- **Dashboards**: Member Analytics, Member payment development
+- **Dashboards**: Member payment development
 - **Vereinigingen Settings**: Singleton configuration document
 - **Background Service User**: `background.service@verenigingen.local` with Webhook User role
 
