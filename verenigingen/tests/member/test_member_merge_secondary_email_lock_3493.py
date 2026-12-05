@@ -118,5 +118,7 @@ class TestMergeSecondaryEmailLock3493(VereningingenTestCase):
     def test_control_ordinary_db_error_is_still_logged_and_merge_continues(self):
         self._control(lambda: frappe.db.OperationalError(2013, f"{MARKER} 2013"))
 
+    # Pins CURRENT behaviour, not a decision: the secondary email is lost here. That is
+    # tracked as #3893 (product call pending); change this test when #3893 is ruled.
     def test_control_non_db_error_is_still_logged_and_merge_continues(self):
         self._control(lambda: frappe.ValidationError(MARKER))
