@@ -86,7 +86,8 @@ class TestExpulsionMemberQuery3824(VereningingenTestCase):
             }
         ).insert()
         self.track_doc("Membership Termination Request", request.name)
-        request.submit()
+        # Not submitted: Membership Termination Request is not submittable (is_submittable=0), and
+        # TerminationExecutionService.execute() does not read docstatus.
         # execute() commits; same patching as test_termination_execution_service
         with patch("frappe.db.begin"), patch("frappe.db.commit"), patch("frappe.db.rollback"):
             TerminationExecutionService().execute(request)
