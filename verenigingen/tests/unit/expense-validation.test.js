@@ -2,7 +2,7 @@ const {
 	validateExpenseAmount,
 	validateExpenseDate,
 	calculateExpenseTotals
-} = require('../../verenigingen/public/js/expense_validation');
+} = require('../../public/js/expense_validation');
 
 describe('Expense Validation', () => {
 	let mockFrappe;

@@ -657,6 +657,21 @@ def _count_shared_parents_with_dead_links(dead_members):
 # branches were redundant and are gone.
 # ---------------------------------------------------------------------------
 
+# Every child table of Member (Member's Table fields), for the raw-SQL PHASE 8 delete.
+MEMBER_CHILD_DOCTYPES = frozenset(
+    {
+        "Member Volunteer Expenses",
+        "Member Payment History",
+        "Member IBAN History",
+        "Member SEPA Mandate Link",
+        "Chapter Membership History",
+        "Member Fee Change History",
+        "Member Join Reason",
+        "Membership Type History Entry",
+        "Procurios Member Data",
+    }
+)
+
 # Reserved / factory-only email domains, matched as SUFFIXES on the whole
 # address rather than as '%@example.%'. Multi-label test hosts really occur
 # (perf@performance.example.com) and the '@'-anchored form misses them.
@@ -1554,15 +1569,12 @@ def _run_cleanup_phases(sets, results, dry_run):
     _step(results, "users", "User", "name", users, dry_run)
 
     # --- PHASE 8: members last ------------------------------------------------
-    from verenigingen.services.member.lifecycle.member_cleanup_service import MemberCleanupService
-
-    # Not every entry in VALID_CHILD_TABLES is a true child table: Member Contact
-    # Request is a standalone doctype carrying a `member` Link, so it has no
-    # `parent` column to match on.
+    # Raw SQL bypasses delete_doc, so every child table of Member is listed here (#3351). A test
+    # pins MEMBER_CHILD_DOCTYPES to Member's Table fields. Member Contact Request is not a child
+    # table: it is a standalone doctype carrying a `member` Link, so it has no `parent` column.
     standalone_member_tables = {"Member Contact Request"}
     child_table_buckets = {"Member Payment History": "payment_history"}
-    for table in sorted(MemberCleanupService.VALID_CHILD_TABLES):
-        doctype = table[3:] if table.startswith("tab") else table
+    for doctype in sorted(MEMBER_CHILD_DOCTYPES | standalone_member_tables):
         _step(
             results,
             child_table_buckets.get(doctype, "member_child_rows"),

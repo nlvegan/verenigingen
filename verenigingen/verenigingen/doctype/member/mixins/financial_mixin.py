@@ -2,6 +2,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 class FinancialMixin:
     """Mixin for financial-related functionality"""
@@ -20,6 +22,10 @@ class FinancialMixin:
             try:
                 self.load_payment_history()
                 results["payment_history"] = True
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                # result would let the caller carry on against that (#2969, rule from #2700).
+                raise
             except Exception as e:
                 results["errors"].append(f"Payment history: {str(e)}")
 
@@ -27,6 +33,10 @@ class FinancialMixin:
             try:
                 self.refresh_dues_schedule_history()
                 results["dues_schedule_history"] = True
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                # result would let the caller carry on against that (#2969, rule from #2700).
+                raise
             except Exception as e:
                 results["errors"].append(f"Dues schedule history: {str(e)}")
 
@@ -34,6 +44,10 @@ class FinancialMixin:
             try:
                 sepa_result = self.refresh_sepa_mandates_table()
                 results["sepa_mandates"] = sepa_result.get("success", False)
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                # result would let the caller carry on against that (#2969, rule from #2700).
+                raise
             except Exception as e:
                 results["errors"].append(f"SEPA mandates: {str(e)}")
 
@@ -43,6 +57,10 @@ class FinancialMixin:
                 "message": f"Refreshed financial data ({'with errors' if results['errors'] else 'successfully'})",
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+            # result would let the caller carry on against that (#2969, rule from #2700).
+            raise
         except Exception as e:
             frappe.log_error(f"Error refreshing financial data for member {self.name}: {str(e)}")
             return {"success": False, "error": str(e)}
