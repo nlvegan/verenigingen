@@ -125,6 +125,43 @@ class TestMT940RemiShortForm(FrappeTestCase):
         svwz, _, _, _ = self._svwz_eref("REMI/USTD/")
         self.assertNotEqual(svwz, "USTD")
 
+    def test_strd_cur_reference_drops_the_issuer(self):
+        """#3855: /REMI/STRD/CUR/<ref>/ -> the reference, not 'CUR/<ref>'."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/STRD/CUR/RF18539007547034/EREF/E1/")
+        self.assertEqual(svwz, "RF18539007547034")
+        self.assertEqual(eref, "E1")
+
+    def test_strd_iso_reference_drops_the_issuer(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/STRD/ISO/RF18539007547034/EREF/E1/")
+        self.assertEqual(svwz, "RF18539007547034")
+        self.assertEqual(eref, "E1")
+
+    def test_strd_reference_as_last_tag(self):
+        svwz, _, _, _ = self._svwz_eref("REMI/STRD/CUR/0123456789012345/")
+        self.assertEqual(svwz, "0123456789012345")
+
+    def test_ustd_with_empty_text_then_next_tag_is_empty(self):
+        """#3855: /REMI/USTD//EREF/E1/ has no text; the next tag must not become the description."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/USTD//EREF/E1/")
+        self.assertEqual(svwz, "")
+        self.assertEqual(eref, "E1")
+
+    def test_strd_with_empty_reference_then_next_tag_is_empty(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/STRD/CUR//EREF/E1/")
+        self.assertEqual(svwz, "")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_text_that_starts_like_a_tag_name_is_still_text(self):
+        """Control: only real SEPA tag names end an empty text; 'HUUR/januari' is text."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/USTD//HUUR/januari 2024/EREF/E1/")
+        self.assertEqual(svwz, "HUUR/januari 2024")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_text_starting_with_cur_is_not_an_issuer(self):
+        """Control: the issuer is only dropped after STRD; USTD text 'CUR/x' stays."""
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD//CUR/x/EREF/E1/")
+        self.assertEqual(svwz, "CUR/x")
+
     def test_no_remi_tag_gives_no_remittance(self):
         """Control: an unstructured :86: has nothing to take a remittance from."""
         sd = M.extract_sepa_data_enhanced(S.parse_first(S.ing_name_layout_statement("EREF/E1/")))

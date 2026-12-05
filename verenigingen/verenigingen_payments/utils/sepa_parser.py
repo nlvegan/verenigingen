@@ -218,32 +218,46 @@ def extract_salutation(name: str) -> Tuple[Optional[str], str]:
 
 
 _REMI_TAG_BOUNDARY = r"(?=/[A-Z]{4}/|//[A-Z]|\||\Z)"
-# Typed form: an empty type, USTD or STRD right after /REMI/ (the only codes ING defines).
-_REMI_TYPED_RE = re.compile(r"/REMI/(?=(?:USTD|STRD)/|/)([^/]*)/+(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+# ING MT940 tag 86 layout /REMI/<Code>/<Issuer>/<Remittance info>/ (#3855): the Code is
+# USTD (issuer empty: /REMI/USTD//text/) or STRD (issuer CUR or ISO: /REMI/STRD/CUR/<ref>/).
+# An empty code is tolerated for the legacy /REMI//text/ shape.
+_REMI_TYPED_HEAD_RE = re.compile(r"/REMI/(USTD|STRD)?/")
+_REMI_STRD_ISSUER_RE = re.compile(r"(?:CUR|ISO)?/*")
+_REMI_EMPTY_ISSUER_RE = re.compile(r"/*")
+_REMI_BODY_RE = re.compile(r"(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
 _REMI_FREE_TEXT_RE = re.compile(r"/REMI/(?!(?:USTD|STRD)/|/)(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+# Tags that can follow an EMPTY remittance text. Only these (not any 4 capitals) end it,
+# so a text that happens to start with a word like HUUR/ stays text.
+_REMI_NEXT_TAG_RE = re.compile(
+    r"(?:RTRN|CREF|EREF|PREF|IREF|MARF|MREF|CSID|CNTP|PURP|ULTC|ULTD|EXCH|CHGS|ORDP|BENM|ABWA|TRCD|CRED"
+    r"|NAME|IBAN|BIC|SVWZ)/|\||\Z"
+)
 
 
 def _parse_remittance(text: str) -> str:
     """
     Extract the remittance text from a normalized :86: string.
 
-    Two layouts exist after /REMI/ (#3840):
-    - typed: /REMI/USTD//text/ (empty type, USTD or STRD, then the text)
+    Two layouts exist after /REMI/ (#3840, #3855):
+    - typed: /REMI/USTD//text/ or /REMI/STRD/CUR/<reference>/ (ING tag 86 spec:
+      code, issuer, remittance info). The issuer (CUR/ISO) is not part of the
+      reference, and an empty text followed by another tag is an empty remittance.
     - short: /REMI/text/ (ING /NAME/ layout; no type segment, the text starts
       immediately and runs to the next SEPA tag, e.g. /EREF/ or /CSID/)
-
-    The short form must not be read as type + text: that made the text itself the
-    "type" and handed back whatever followed (e.g. "EREF/E1").
 
     Don't stop at "/" in text like "e/o" (Dutch "en/of"); only stop at "/" when
     followed by a SEPA tag name (4 uppercase letters). Bounded repetition keeps
     regex backtracking in check.
     """
-    typed = _REMI_TYPED_RE.search(text)
-    if typed:
-        remi_type = typed.group(1).strip()
-        remi_text = typed.group(2).strip().rstrip("/")
-        return remi_text if remi_text else remi_type
+    head = _REMI_TYPED_HEAD_RE.search(text)
+    if head:
+        rest = text[head.end() :]
+        skip = _REMI_STRD_ISSUER_RE if head.group(1) == "STRD" else _REMI_EMPTY_ISSUER_RE
+        rest = rest[skip.match(rest).end() :]
+        if _REMI_NEXT_TAG_RE.match(rest):
+            return ""
+        body = _REMI_BODY_RE.match(rest)
+        return body.group(1).strip().rstrip("/").strip() if body else ""
     free = _REMI_FREE_TEXT_RE.search(text)
     if not free:
         return ""
