@@ -71,6 +71,125 @@ class TestMT940SepaExtraction(FrappeTestCase):
         self.assertNotIn("Hr ", sd["counterparty"])
 
 
+class TestMT940RemiShortForm(FrappeTestCase):
+    """#3840: ING's /NAME/ layout carries /REMI/<text>/ with no USTD type segment.
+
+    Every case goes through the real mt940 library and extract_sepa_data_enhanced."""
+
+    def _svwz_eref(self, tail):
+        sd = M.extract_sepa_data_enhanced(S.parse_first(S.ing_name_layout_statement(tail)))
+        return sd["svwz"], sd["eref"], sd["counterparty"], sd["counterparty_iban"]
+
+    def test_short_remi_text_is_the_description_not_the_next_tag(self):
+        svwz, eref, name, iban = self._svwz_eref("REMI/Contributie/EREF/E1/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "E1")
+        self.assertEqual(name, "J Jansen")
+        self.assertEqual(iban, "NL91ABNA0417164300")
+
+    def test_short_remi_text_followed_by_other_tags(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/Contributie/CSID/NL98ZZZ123/MARF/M1/EREF/E1/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "E1")
+
+    def test_short_remi_one_word_uppercase_text_is_not_a_type_code(self):
+        """ING's structured spec defines only USTD and STRD; a 4-letter word is text."""
+        for word in ("HUUR", "GIFT"):
+            svwz, eref, _, _ = self._svwz_eref(f"REMI/{word}/EREF/E1/")
+            self.assertEqual(svwz, word)
+            self.assertEqual(eref, "E1")
+
+    def test_short_remi_uppercase_word_then_more_text_keeps_both(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/HUUR/januari 2024/EREF/E1/")
+        self.assertEqual(svwz, "HUUR/januari 2024")
+        self.assertEqual(eref, "E1")
+
+    def test_short_remi_text_is_last_tag(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/Contributie/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "")
+
+    def test_short_remi_free_text_with_slash_is_not_truncated(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/Betaling e/o contributie/EREF/E1/")
+        self.assertEqual(svwz, "Betaling e/o contributie")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_form_still_parses(self):
+        """Control: the typed form that already worked."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/USTD//Contributie/EREF/E1/")
+        self.assertEqual(svwz, "Contributie")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_with_no_text_does_not_report_the_type_as_text(self):
+        """Control: a typed REMI with an empty text must not turn 'USTD' into the description."""
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD/")
+        self.assertNotEqual(svwz, "USTD")
+
+    def test_strd_cur_reference_drops_the_issuer(self):
+        """#3855: /REMI/STRD/CUR/<ref>/ -> the reference, not 'CUR/<ref>'."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/STRD/CUR/RF18539007547034/EREF/E1/")
+        self.assertEqual(svwz, "RF18539007547034")
+        self.assertEqual(eref, "E1")
+
+    def test_strd_iso_reference_drops_the_issuer(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/STRD/ISO/RF18539007547034/EREF/E1/")
+        self.assertEqual(svwz, "RF18539007547034")
+        self.assertEqual(eref, "E1")
+
+    def test_strd_reference_as_last_tag(self):
+        svwz, _, _, _ = self._svwz_eref("REMI/STRD/CUR/0123456789012345/")
+        self.assertEqual(svwz, "0123456789012345")
+
+    def test_ustd_with_empty_text_then_next_tag_is_empty(self):
+        """#3855: /REMI/USTD//EREF/E1/ has no text; the next tag must not become the description."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/USTD//EREF/E1/")
+        self.assertEqual(svwz, "")
+        self.assertEqual(eref, "E1")
+
+    def test_strd_with_empty_reference_then_next_tag_is_empty(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/STRD/CUR//EREF/E1/")
+        self.assertEqual(svwz, "")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_text_that_starts_like_a_tag_name_is_still_text(self):
+        """Control: only real SEPA tag names end an empty text; 'HUUR/januari' is text."""
+        svwz, eref, _, _ = self._svwz_eref("REMI/USTD//HUUR/januari 2024/EREF/E1/")
+        self.assertEqual(svwz, "HUUR/januari 2024")
+        self.assertEqual(eref, "E1")
+
+    def test_ustd_text_in_the_issuer_slot_is_not_an_issuer(self):
+        """Control: the issuer is only dropped after STRD. USTD with the text directly after the
+        code (no empty issuer) keeps 'CUR/x'; 'drop the issuer for every code' would give 'x'."""
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD/CUR/x/EREF/E1/")
+        self.assertEqual(svwz, "CUR/x")
+
+    def test_strd_text_that_merely_starts_with_cur_is_not_an_issuer(self):
+        """#3855: the issuer must be a whole segment; 'CURRF1' is the reference."""
+        svwz, _, _, _ = self._svwz_eref("REMI/STRD/CURRF1/EREF/E1/")
+        self.assertEqual(svwz, "CURRF1")
+
+    def test_ustd_empty_text_before_any_other_86_subfield_is_empty(self):
+        for tail in (
+            "TRTP/SEPA OVERBOEKING/",
+            "ISDT/2024-01-01/",
+            "ADDR/x/",
+            "ID/123/",
+            "OCMT/EUR1/",
+        ):
+            svwz, _, _, _ = self._svwz_eref(f"REMI/USTD//{tail}")
+            self.assertEqual(svwz, "", tail)
+
+    def test_ustd_text_before_a_two_letter_id_tag_stops_there(self):
+        svwz, _, _, _ = self._svwz_eref("REMI/USTD//Contributie/ID/123/")
+        self.assertEqual(svwz, "Contributie")
+
+    def test_no_remi_tag_gives_no_remittance(self):
+        """Control: an unstructured :86: has nothing to take a remittance from."""
+        sd = M.extract_sepa_data_enhanced(S.parse_first(S.ing_name_layout_statement("EREF/E1/")))
+        self.assertEqual(sd["parsed_sepa"]["remittance_info"], "")
+        self.assertEqual(sd["eref"], "E1")
+
+
 class TestMT940TransactionType(FrappeTestCase):
     """get_enhanced_transaction_type classification."""
 
