@@ -1454,18 +1454,23 @@ def convert_mt940_to_csv(file_content, bank_account):
                         else str(trans_date or "")
                     )
 
+                    # #3833: the library has no purpose/counterparty_* keys; the party and
+                    # remittance text live in the structured :86: blob, which the main import
+                    # path already parses. Reuse that parser; blank when :86: has no structure.
+                    sepa_data = extract_sepa_data_enhanced(transaction)
+
                     # Text cells come from the uploaded bank file (external source):
                     # neutralise formulas (#3831). Amounts stay numeric.
                     csv_writer.writerow(
                         [
                             date_str,
-                            neutralise_csv_cell(transaction_data.get("purpose", "MT940 Transaction")),
+                            neutralise_csv_cell(sepa_data["svwz"] or DEFAULT_TRANSACTION_DESCRIPTION),
                             neutralise_csv_cell(transaction_data.get("transaction_reference", "")),
                             max(amount, 0),  # Deposit (positive amounts)
                             abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
                             bank_account,  # a link name: an apostrophe would corrupt a re-import
-                            neutralise_csv_cell(transaction_data.get("counterparty_name", "")),
-                            neutralise_csv_cell(transaction_data.get("counterparty_account", "")),
+                            neutralise_csv_cell(sepa_data["counterparty"]),
+                            neutralise_csv_cell(sepa_data["counterparty_iban"]),
                         ]
                     )
 
