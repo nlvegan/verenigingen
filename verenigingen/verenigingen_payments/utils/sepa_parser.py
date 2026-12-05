@@ -218,9 +218,9 @@ def extract_salutation(name: str) -> Tuple[Optional[str], str]:
 
 
 _REMI_TAG_BOUNDARY = r"(?=/[A-Z]{4}/|//[A-Z]|\||\Z)"
-# Typed form: an empty type or a 4-letter code (USTD, STRD, ...) right after /REMI/.
-_REMI_TYPED_RE = re.compile(r"/REMI/(?=[A-Z]{4}/|/)([^/]*)/+(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
-_REMI_FREE_TEXT_RE = re.compile(r"/REMI/(?![A-Z]{4}/|/)(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+# Typed form: an empty type, USTD or STRD right after /REMI/ (the only codes ING defines).
+_REMI_TYPED_RE = re.compile(r"/REMI/(?=(?:USTD|STRD)/|/)([^/]*)/+(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+_REMI_FREE_TEXT_RE = re.compile(r"/REMI/(?!(?:USTD|STRD)/|/)(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
 
 
 def _parse_remittance(text: str) -> str:
@@ -228,7 +228,7 @@ def _parse_remittance(text: str) -> str:
     Extract the remittance text from a normalized :86: string.
 
     Two layouts exist after /REMI/ (#3840):
-    - typed: /REMI/USTD//text/ (empty or 4-letter type, then the text)
+    - typed: /REMI/USTD//text/ (empty type, USTD or STRD, then the text)
     - short: /REMI/text/ (ING /NAME/ layout; no type segment, the text starts
       immediately and runs to the next SEPA tag, e.g. /EREF/ or /CSID/)
 

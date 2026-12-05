@@ -92,6 +92,18 @@ class TestMT940RemiShortForm(FrappeTestCase):
         self.assertEqual(svwz, "Contributie")
         self.assertEqual(eref, "E1")
 
+    def test_short_remi_one_word_uppercase_text_is_not_a_type_code(self):
+        """ING's structured spec defines only USTD and STRD; a 4-letter word is text."""
+        for word in ("HUUR", "GIFT"):
+            svwz, eref, _, _ = self._svwz_eref(f"REMI/{word}/EREF/E1/")
+            self.assertEqual(svwz, word)
+            self.assertEqual(eref, "E1")
+
+    def test_short_remi_uppercase_word_then_more_text_keeps_both(self):
+        svwz, eref, _, _ = self._svwz_eref("REMI/HUUR/januari 2024/EREF/E1/")
+        self.assertEqual(svwz, "HUUR/januari 2024")
+        self.assertEqual(eref, "E1")
+
     def test_short_remi_text_is_last_tag(self):
         svwz, eref, _, _ = self._svwz_eref("REMI/Contributie/")
         self.assertEqual(svwz, "Contributie")
