@@ -45,7 +45,7 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         frappe.db.commit()
         super().tearDown()
 
-    def _make_user_3544(self, email, password=PASSWORD_3544):
+    def _make_user_3544(self, email, password=PASSWORD_3544, roles=()):
         self._created_3544.append(email)
         user = frappe.get_doc(
             {
@@ -55,6 +55,7 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
                 "user_type": "Website User",
                 "enabled": 1,
                 "send_welcome_email": 0,
+                "roles": [{"role": r} for r in roles],
             }
         ).insert(ignore_permissions=True)
         if password:
@@ -150,3 +151,39 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         self._name_3544(webhook="Guest", creation="Administrator")
         self.assertFalse(w.is_webhook_user("Administrator"))
         self.assertFalse(w.is_webhook_user("Guest"))
+
+    # ---- a human admin is never locked by being named ----------------------------------
+
+    def _settings_doc_3544(self, doctype, **values):
+        doc = frappe.get_doc(doctype)
+        doc.update(values)
+        return doc
+
+    def test_saving_a_system_manager_as_creation_user_is_refused(self):
+        admin = self._make_user_3544(NAMED_CREATION_3544, roles=["System Manager"])
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            self._settings_doc_3544(MAIN, creation_user=admin).validate_creation_user()
+        self.assertIn("System Manager", str(ctx.exception))
+
+    def test_saving_a_system_manager_as_webhook_user_is_refused(self):
+        admin = self._make_user_3544(NAMED_WEBHOOK_3544, roles=["System Manager", w.WEBHOOK_PROFILE])
+        with self.assertRaises(frappe.ValidationError):
+            self._settings_doc_3544(PAYMENTS, webhook_user=admin)._validate_webhook_user()
+
+    def test_a_non_admin_service_user_still_saves_as_either_setting(self):
+        creation = self._make_user_3544(NAMED_CREATION_3544)
+        webhook = self._make_user_3544(NAMED_WEBHOOK_3544, roles=[w.WEBHOOK_PROFILE])
+        self._settings_doc_3544(MAIN, creation_user=creation).validate_creation_user()
+        self._settings_doc_3544(PAYMENTS, webhook_user=webhook)._validate_webhook_user()
+
+    def test_administrator_can_still_be_the_creation_user(self):
+        self._settings_doc_3544(MAIN, creation_user="Administrator").validate_creation_user()
+
+    def test_a_pre_existing_system_manager_row_is_not_locked(self):
+        admin = self._make_user_3544(NAMED_CREATION_3544, roles=["System Manager"])
+        self._name_3544(webhook=admin, creation=admin)  # saved before the validation existed
+        self.assertFalse(w.is_webhook_user(admin))
+        self.assertEqual(self._login_3544(admin), admin)
+        w.harden_webhook_user()
+        rows = frappe.db.sql("select 1 from __Auth where doctype='User' and name=%s", admin)
+        self.assertTrue(rows, "harden leaves the admin's password alone")

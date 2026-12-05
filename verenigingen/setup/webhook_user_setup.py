@@ -83,19 +83,32 @@ def setup_webhook_user():
         return {"success": False, "message": error_msg}
 
 
+def holds_system_manager(user):
+    """True when the User row itself holds System Manager (a human admin, not a service account)."""
+    return bool(
+        frappe.db.exists("Has Role", {"parent": user, "parenttype": "User", "role": "System Manager"})
+    )
+
+
 def _settings_named_service_users():
     """The users the settings name as webhook user and as creation / background service user (#3544).
 
     Whatever their address: both are impersonated in-process only, so neither may hold a session.
     An empty or dangling setting contributes nothing (fail safe: nobody is locked or errors).
-    Administrator and Guest are never returned, because Verenigingen Settings.creation_user
-    defaults to the installing session user, which can be Administrator.
+    Never returned: Administrator and Guest, and any named user holding System Manager. The
+    settings controllers refuse to SAVE such a user (a human admin must never be locked out by
+    being named), so a System Manager here is a row saved before that validation existed; it is
+    skipped, not locked.
     """
     named = {
         frappe.db.get_single_value("Verenigingen Payments Settings", "webhook_user"),
         frappe.db.get_single_value("Verenigingen Settings", "creation_user"),
     }
-    return {user for user in named if user and user not in ("Administrator", "Guest")}
+    return {
+        user
+        for user in named
+        if user and user not in ("Administrator", "Guest") and not holds_system_manager(user)
+    }
 
 
 def is_webhook_user(user):
@@ -109,7 +122,7 @@ def is_webhook_user(user):
     are irrelevant on purpose: a webhook user that gained a role (role-profile sync adds some)
     must still never log in.
     """
-    if not user:
+    if not user or user in ("Administrator", "Guest"):
         return False
     if user in _settings_named_service_users():
         return True
