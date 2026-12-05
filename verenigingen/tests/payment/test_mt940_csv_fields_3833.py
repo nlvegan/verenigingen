@@ -57,15 +57,13 @@ class TestMT940CsvFields3833(FrappeTestCase):
 
     def test_each_row_gets_its_own_party(self):
         rows = _csv_rows_3833(S.MULTI_TRANSACTION)
-        # A set, not a list: the converter also emits every row once per transaction
-        # (separate defect, tracked in its own issue), which is not this test's subject.
         self.assertEqual(
-            {(r["Bank Party Name"], r["Bank Party IBAN"]) for r in rows},
-            {
+            [(r["Bank Party Name"], r["Bank Party IBAN"]) for r in rows],
+            [
                 ("Donor One", "NL44RABO0123456789"),
                 ("Donor Two", "NL20INGB0001234567"),
                 ("Supplier Three", "NL80RABO0999888777"),
-            },
+            ],
         )
 
     def test_unstructured_86_invents_no_party(self):
