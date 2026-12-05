@@ -195,3 +195,35 @@ def non_locking_batch_sql_condition(alias="ddb") -> str:
         f"({alias}.status IN ({statuses}) "
         f"OR ({alias}.status = '{FAILED_BATCH_STATUS}' AND {alias}.docstatus = 2))"
     )
+
+
+# A batch counts as SUBMITTED (sent to the bank) when its status says so, or when it is a
+# shortfall batch that kept "Partially Collected" through submission (#3797): process_batch
+# no longer overwrites that status and records the submission in `submitted_on` instead.
+# One definition, with an SQL twin and Python twin; every reader of "is this batch
+# submitted?" uses these rather than listing statuses itself.
+SUBMITTED_BATCH_STATUSES = ("Submitted", "Processed")
+SHORTFALL_BATCH_STATUS = "Partially Collected"
+
+
+def batch_is_submitted(batch) -> bool:
+    """True when `batch` (a doc, frappe._dict or dict with status/submitted_on) was sent.
+
+    Keep in step with `batch_submitted_sql_condition`, its SQL twin.
+    """
+    getter = batch.get if hasattr(batch, "get") else lambda key: getattr(batch, key, None)
+    status = getter("status")
+    if status in SUBMITTED_BATCH_STATUSES:
+        return True
+    return status == SHORTFALL_BATCH_STATUS and bool(getter("submitted_on"))
+
+
+def batch_submitted_sql_condition(alias="ddb") -> str:
+    """SQL boolean fragment, TRUE when the batch `alias` is submitted. SQL twin of
+    `batch_is_submitted`. Constants only."""
+    statuses = ", ".join(f"'{status}'" for status in SUBMITTED_BATCH_STATUSES)
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"({prefix}status IN ({statuses}) "
+        f"OR ({prefix}status = '{SHORTFALL_BATCH_STATUS}' AND {prefix}submitted_on IS NOT NULL))"
+    )

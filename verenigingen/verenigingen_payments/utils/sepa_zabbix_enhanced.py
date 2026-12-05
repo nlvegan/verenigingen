@@ -24,6 +24,7 @@ from verenigingen.utils.error_handling import log_error
 from verenigingen.utils.performance_dashboard import _performance_dashboard
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
 from verenigingen.utils.security.security_monitoring import get_security_monitor
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.sepa_memory_optimizer import SEPAMemoryMonitor
 from verenigingen.verenigingen_payments.utils.sepa_monitoring_dashboard import get_dashboard_instance
 
@@ -393,17 +394,7 @@ class SEPAZabbixIntegration:
             # -- otherwise a shortfall batch silently drops out of the
             # "SEPA Stuck Batches Detected" Zabbix trigger this metric feeds.
             # #3797: only while not yet submitted to the bank (submitted_on unset).
-            lambda: frappe.db.count(
-                "Direct Debit Batch", {"status": "Draft", "creation": ["<", stuck_threshold]}
-            )
-            + frappe.db.count(
-                "Direct Debit Batch",
-                {
-                    "status": "Partially Collected",
-                    "submitted_on": ["is", "not set"],
-                    "creation": ["<", stuck_threshold],
-                },
-            ),
+            lambda: self._stuck_batch_count(stuck_threshold),
         )
 
         # Placeholder - implement actual timing. Cannot fail, so it is not collected.
@@ -490,6 +481,18 @@ class SEPAZabbixIntegration:
             # Final fallback - log error and return 0
             frappe.logger().error(f"Python fallback calculation failed for total batch amount: {str(e)}")
             return 0.0
+
+    def _stuck_batch_count(self, stuck_threshold) -> int:
+        """Draft, or shortfall-and-not-yet-submitted, batches created before the threshold."""
+        return frappe.db.sql(
+            f"""
+            SELECT COUNT(*) FROM `tabDirect Debit Batch`
+            WHERE (status = 'Draft'
+                   OR (status = 'Partially Collected' AND NOT {batch_submitted_sql_condition("")}))
+            AND creation < %s
+            """,
+            (stuck_threshold,),
+        )[0][0]
 
     def _calculate_daily_batch_amount_optimized(self, cutoff_date) -> float:
         """

@@ -45,6 +45,25 @@ class TestShortfallStatusKeptOnSubmission3797(_SubmittedBatchBase):
         self.assertEqual(self._get(batch, "status"), "Partially Collected")
         self.assertTrue(self._get(batch, "submitted_on"), "the submission must be recorded separately")
 
+    def test_resubmission_keeps_first_submitted_on_and_logs_it(self):
+        batch = self._batch("Partially Collected")
+        process_batch(batch.name)
+        first = add_to_date(now_datetime(), days=-2).replace(microsecond=0)
+        frappe.db.set_value("Direct Debit Batch", batch.name, "submitted_on", first, update_modified=False)
+
+        self.assertTrue(process_batch(batch.name))
+
+        self.assertEqual(self._get(batch, "submitted_on"), first, "the first submission is the fact")
+        self.assertIn("re-submitted", self._get(batch, "batch_log"))
+
+    def test_first_submission_logs_no_resubmission(self):
+        """Control: the first submission is not logged as a re-submission."""
+        batch = self._batch("Partially Collected")
+
+        process_batch(batch.name)
+
+        self.assertNotIn("re-submitted", self._get(batch, "batch_log"))
+
     def test_clean_batch_becomes_submitted_and_records_submission(self):
         batch = self._batch("Generated")
 

@@ -12,7 +12,10 @@ from frappe import _
 
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    row_left_out_of_file,
+)
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
@@ -173,14 +176,10 @@ class BatchProcessingService:
         Only a Submitted or Processed batch is refreshed: any other status (Rolled Back,
         Partially Failed, ...) records a decision this recompute must not overwrite.
         """
-        persisted, submitted_on = frappe.db.get_value(
-            "Direct Debit Batch", batch_doc.name, ["status", "submitted_on"]
+        persisted = frappe.db.get_value(
+            "Direct Debit Batch", batch_doc.name, ["status", "submitted_on"], as_dict=True
         )
-        # #3797: a shortfall batch keeps "Partially Collected" after submission; submitted_on
-        # is what says it was sent.
-        if persisted not in ("Submitted", "Processed") and not (
-            persisted == "Partially Collected" and submitted_on
-        ):
+        if not batch_is_submitted(persisted):
             return
         collected = frappe.db.count(
             "Direct Debit Batch Invoice", {"parent": batch_doc.name, "status": "Successful"}

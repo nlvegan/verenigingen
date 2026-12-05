@@ -604,8 +604,15 @@ class DirectDebitBatch(Document):
             if self.status != "Partially Collected":
                 self.status = "Submitted"
                 self.db_set("status", self.status, update_modified=False)
-            self.submitted_on = now_datetime()
-            self.db_set("submitted_on", self.submitted_on, update_modified=False)
+            # The FIRST submission is the fact recorded; a re-submission (retry route) only
+            # leaves a batch_log line.
+            if self.submitted_on:
+                self.add_to_batch_log(
+                    _("Batch re-submitted for processing (first submitted on {0})").format(self.submitted_on)
+                )
+            else:
+                self.submitted_on = now_datetime()
+                self.db_set("submitted_on", self.submitted_on, update_modified=False)
             self.add_to_batch_log(_("Batch submitted for processing"))
             self.db_set("batch_log", self.batch_log, update_modified=False)
 

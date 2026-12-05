@@ -99,7 +99,10 @@ from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    row_left_out_of_file,
+)
 
 # ========================
 # PHASE 1: CONSERVATIVE APPROACH
@@ -287,7 +290,7 @@ def find_matching_sepa_batches(bank_transaction):
         },
         fields=["name", "batch_date", "total_amount", "status", "entry_count", "submitted_on"],
     )
-    potential_batches = [b for b in potential_batches if b.status != "Partially Collected" or b.submitted_on]
+    potential_batches = [b for b in potential_batches if batch_is_submitted(b)]
 
     matches = []
     for batch in potential_batches:
@@ -1367,8 +1370,9 @@ def find_original_sepa_batch_for_return(return_transaction):
             # taken to a bank, so it must not be offered as a return's
             # origin. Filtering on this Check field -- not a status
             # allowlist -- is deliberate: the sibling
-            # find_matching_sepa_batches() filters
-            # status in ("Submitted", "Processed") for FORWARD matching
+            # find_matching_sepa_batches() keeps only batches for which
+            # sepa_constants.batch_is_submitted() holds (status Submitted or
+            # Processed, or a shortfall batch with submitted_on set) for FORWARD matching
             # (which batch produced a successful deposit), but a return
             # correlates most plausibly to a batch that WAS sent and then
             # came back "Failed"/"Partially Failed" -- copying that allowlist
