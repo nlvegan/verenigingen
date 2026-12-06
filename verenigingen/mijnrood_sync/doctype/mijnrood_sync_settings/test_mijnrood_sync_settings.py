@@ -203,6 +203,42 @@ class TestMijnRoodSyncSettings(EnhancedTestCase):
         with self.assertRaises(frappe.ValidationError):
             self.settings.validate()
 
+    def _board_row(self, **overrides):
+        chapter_role = frappe.get_doc(
+            {
+                "doctype": "Chapter Role",
+                "role_name": f"T2511 {frappe.generate_hash(length=6)}",
+                "is_active": 1,
+            }
+        ).insert()
+        row = {
+            "mijnrood_role": "ROLE_DIVISION_CONTACT",
+            "label": "A",
+            "add_to_chapter_board": 1,
+            "chapter_role": chapter_role.name,
+            "create_volunteer": 0,
+        }
+        row.update(overrides)
+        return row
+
+    def test_role_mapping_board_without_create_volunteer_rejected(self):
+        """#2511 (maintainer ruling 2026-12-02): a board add needs a Volunteer, as team and role do."""
+        self.settings.append("role_mapping", self._board_row(create_volunteer=0))
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            self.settings.validate()
+        self.assertIn("Toevoegen aan Afdelingsbestuur", str(ctx.exception), "refused for the board flag")
+        self.assertIn("Maak Vrijwilliger Aan", str(ctx.exception))
+
+    def test_role_mapping_board_with_create_volunteer_passes(self):
+        """Control: the same row with create_volunteer=1 is accepted (the refusal is not unconditional)."""
+        self.settings.append("role_mapping", self._board_row(create_volunteer=1))
+        self.settings.validate()
+
+    def test_role_mapping_create_volunteer_without_board_still_passes(self):
+        """Control: create_volunteer=0 without any flag needing a Volunteer is untouched."""
+        self.settings.append("role_mapping", self._board_row(add_to_chapter_board=0, chapter_role=""))
+        self.settings.validate()
+
     def test_role_mapping_valid_team_assignment_passes(self):
         team = self.create_test_team()
         self.settings.append(
