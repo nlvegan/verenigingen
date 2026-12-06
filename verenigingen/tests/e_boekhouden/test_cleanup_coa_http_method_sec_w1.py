@@ -3,7 +3,7 @@ Security investigation W1: cleanup_chart_of_accounts must not be reachable by GE
 
 Both whitelisted entry points (cleanup_utils and the E-Boekhouden Migration wrapper) are
 bare ``@frappe.whitelist()`` (default methods include GET, no CSRF check on GET) and run
-``frappe.db.commit()``. A GET issued by a user holding Account delete permission therefore
+a database commit. A GET issued by a user holding Account delete permission therefore
 deletes GL Entries and Accounts. The request is dispatched through ``frappe.handler.execute_cmd``
 with ``frappe.local.request.method`` set, which is the same gate real HTTP requests use.
 
@@ -40,7 +40,6 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         cls.manager = cls._ensure_secw1_user(MANAGER_EMAIL, ["Accounts Manager"])
         cls.sysmgr = cls._ensure_secw1_user(SYSMGR_EMAIL, ["System Manager", "Accounts Manager"])
         cls.plain = cls._ensure_secw1_user(PLAIN_EMAIL, [])
-        frappe.db.commit()
 
     @classmethod
     def _ensure_secw1_user(cls, email, roles):
@@ -93,7 +92,6 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         gle.voucher_no = f"SECW1-VOUCHER-{suffix}"
         gle.name = self.unique_seed_name("GLE")
         gle.db_insert()
-        frappe.db.commit()
         return acct.name, gle.name
 
     def _dispatch_secw1(self, cmd, http_method, user, **form):
@@ -128,7 +126,6 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         account, gle = self._seed_leaf_with_gl("02")
         # safe mode skips GL-bearing accounts, so drop the GL row to make the leaf deletable
         frappe.db.delete("GL Entry", {"name": gle})
-        frappe.db.commit()
         self._dispatch_outcome(WRAPPER, "GET", self.sysmgr, company=self.company, delete_all_accounts="0")
         self._restore_admin_session()
         self.assertTrue(frappe.db.exists("Account", account), "Account was deleted by a GET")
