@@ -429,7 +429,7 @@ class CoreTestDataFactory:
         if chapter:
             chapter_name = chapter.name if hasattr(chapter, "name") else chapter
             try:
-                from verenigingen.utils.chapter_membership_manager import ChapterMembershipManager
+                from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
                 ChapterMembershipManager.assign_member_to_chapter(
                     member_id=member.name,
                     chapter_name=chapter_name,

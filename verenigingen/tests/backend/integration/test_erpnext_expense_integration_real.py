@@ -29,7 +29,7 @@ from verenigingen.templates.pages.volunteer.expenses import (
     submit_expense,
 )
 from verenigingen.utils.cost_center_resolver import get_organization_cost_center_from_dict
-from verenigingen.utils.volunteer_expense_setup import (
+from verenigingen.services.volunteer.volunteer_expense_setup import (
     get_or_create_expense_type,
     get_organization_cost_center,
     get_fallback_cost_center,

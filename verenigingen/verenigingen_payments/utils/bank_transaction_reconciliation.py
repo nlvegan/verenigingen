@@ -120,6 +120,8 @@ class PaymentReconciliationManager:
     # #2520: the Comment left when a description names a draft/cancelled invoice.
     NON_SUBMITTED_INVOICE_COMMENT_MARKER = "names a Sales Invoice that is not submitted"
     DESCRIPTION_INVOICE_PATTERN = r"INVOICE\s+([A-Z0-9-]+)"
+    # #2086: the Comment left when a description names a partly paid invoice (held for staff).
+    PARTLY_PAID_HOLD_COMMENT_MARKER = "names a partly paid Sales Invoice"
 
     # Every DocType a Mollie settlement books. The settlement is refused unless the
     # acting user can SUBMIT all of them -- see `_require_submit_permission`.
@@ -266,6 +268,10 @@ class PaymentReconciliationManager:
         if self._refuse_non_submitted_invoice(transaction):
             return False
 
+        # #2086: a description naming an invoice that already has a payment is held for staff.
+        if self._hold_partly_paid_invoice(transaction):
+            return False
+
         # Try different matching strategies
         matches = []
 
@@ -320,6 +326,80 @@ class PaymentReconciliationManager:
             return False
         self._comment_non_submitted_invoice(transaction, invoice, docstatus)
         return True
+
+    def _hold_partly_paid_invoice(self, transaction):
+        """True (after leaving a Comment) when the description names a submitted Sales Invoice
+        that already has a PARTIAL payment (0 < outstanding < grand total), so the line is NOT
+        auto-reconciled (#2086, maintainer ruling 2026-12-02: hold for review).
+
+        From the data alone, a deposit against a partly paid invoice is indistinguishable
+        from money already booked elsewhere and never linked to this line (the #2083
+        mirror), so the pool must not guess. Like #2520 the whole line is held rather than
+        just the 0.9 description match, and it stays Pending (retryable). A fully unpaid
+        invoice still auto-books. Mollie payment lines are exempt (see `_is_flagged_mollie_line`). Compared at the field's own precision, and against
+        grand_total (not paid_amount, which a credit note or write-off would not move).
+        """
+        match = re.search(self.DESCRIPTION_INVOICE_PATTERN, (transaction.get("description") or "").upper())
+        if not match:
+            return False
+        invoice = match.group(1)
+        row = frappe.db.get_value(
+            "Sales Invoice",
+            {"name": invoice, "docstatus": 1},
+            ["grand_total", "outstanding_amount"],
+            as_dict=True,
+        )
+        if not row:
+            return False
+        if self._is_flagged_mollie_line(transaction):
+            return False
+        precision = frappe.get_precision("Sales Invoice", "outstanding_amount") or 2
+        outstanding = flt(row.outstanding_amount, precision)
+        # A fully paid invoice (outstanding 0) is left to the existing `deposit > outstanding`
+        # refusal in create_payment_entry_from_transaction, which marks the line terminally.
+        if outstanding <= 0 or outstanding >= flt(row.grand_total, precision):
+            return False
+        self._comment_partly_paid_invoice(transaction, invoice, row)
+        return True
+
+    def _is_flagged_mollie_line(self, transaction):
+        """The ruling (#2086) covers NON-Mollie deposits only. A Mollie payment draft is
+        exempt because its distinct payment id gives a distinct idempotency key, so a second
+        instalment books and a mirror is refused by the key. Uses `_is_mollie_payment_line`
+        (writer's system-issued flag AND Mollie id shape), never a bare `tr_` prefix: a payer
+        can type one (#1349)."""
+        name = transaction.get("name")
+        if not name:
+            return False
+        row = frappe.db.get_value(
+            "Bank Transaction",
+            name,
+            ["reference_number", bank_transaction_reference_key.SYSTEM_ISSUED_FIELDNAME],
+            as_dict=True,
+        )
+        return bool(row) and self._is_mollie_payment_line(row)
+
+    def _comment_partly_paid_invoice(self, transaction, invoice, row):
+        """Comment once per distinct content: the daily pool revisits every Pending line."""
+        name = transaction.get("name")
+        if not name:
+            return
+        content = (
+            f"Not auto-reconciled: the description {self.PARTLY_PAID_HOLD_COMMENT_MARKER}: "
+            f"{invoice} (outstanding {row.outstanding_amount} of {row.grand_total}). It may be a "
+            f"second instalment or money already booked elsewhere; reconcile this transaction manually."
+        )
+        try:
+            if self._near_miss_already_recorded(name, content):
+                return
+            bank_trans = frappe.get_doc("Bank Transaction", name)
+        except Exception as e:
+            _log_error_with_traceback(
+                "Bank Transaction Comment",
+                f"Could not read comment history for {name}: {str(e)}. Content was: {content}",
+            )
+            return
+        self._add_comment_without_failing(bank_trans, content)
 
     def _comment_non_submitted_invoice(self, transaction, invoice, docstatus):
         """Comment once per distinct content: the daily pool revisits every Pending line."""
@@ -2841,10 +2921,8 @@ INVOICE_REFERENCE_PATTERNS = (
 def resolve_invoice_from_reference(reference):
     """Resolve a Sales Invoice name from a free-text bank reference string.
 
-    Shared invoice-matching helper used by both this module and
-    ``bank_integration.BankStatementImporter._find_matching_invoice`` so the
-    ``SINV-``/``ACC-SINV-``/``INV-`` reference-to-invoice logic lives in one
-    place.
+    Its only production caller was ``bank_integration.BankStatementImporter``,
+    deleted in #2881; only tests call it now (#3700).
 
     Resolution order:
     1. A direct match where the whole reference is itself a Sales Invoice name.
