@@ -431,3 +431,81 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
         state = self._plan_state_w4(plan.name)
         self.assertEqual(state.total_amount, 90.0)
         self.assertNotEqual(state.status, "Completed")
+
+    # ----- combined-branch review ----------------------------------------
+
+    def _owned_plan_w4(self, member):
+        plan = frappe.get_doc(
+            {
+                "doctype": "Payment Plan",
+                "member": member.name,
+                "plan_type": "Equal Installments",
+                "total_amount": 90.0,
+                "installment_amount": 30.0,
+                "number_of_installments": 3,
+                "frequency": "Monthly",
+                "start_date": today(),
+                "status": "Active",
+            }
+        ).insert()
+        self.track_doc("Payment Plan", plan.name)
+        return plan
+
+    def test_board_tier_owner_cannot_book_own_payment_via_run_doc_method(self):
+        """process_payment carries the booking mark that skips both plan guards; a browser must not reach it."""
+        import json
+
+        from frappe.handler import run_doc_method
+
+        user, member = self._board_member_linked_user("W4Book")
+        plan = self._owned_plan_w4(member)
+        from types import SimpleNamespace
+
+        request = SimpleNamespace(  # Mock justified: Infrastructure (the security decorator reads it)
+            method="POST",
+            path="/api/method/run_doc_method",
+            headers={},
+            remote_addr="127.0.0.1",
+            environ={},
+            args={},
+            form={},
+            get_data=lambda *a, **k: b"{}",
+            content_length=2,
+        )
+        previous_request = getattr(frappe.local, "request", None)
+        previous_response = frappe.local.response
+        frappe.local.request = request  # Mock justified: Infrastructure
+        frappe.local.response = frappe._dict(docs=[])
+        self.addCleanup(setattr, frappe.local, "request", previous_request)
+        self.addCleanup(setattr, frappe.local, "response", previous_response)
+        with self.set_user(user):
+            self.assertTrue(frappe.has_permission("Payment Plan", "read", plan.name))  # control: read access
+            with self.assertRaises(frappe.PermissionError):
+                run_doc_method(
+                    method="process_payment",
+                    dt="Payment Plan",
+                    dn=plan.name,
+                    args=json.dumps({"installment_number": 1, "payment_amount": 30.0}),
+                )
+        frappe.clear_document_cache("Payment Plan", plan.name)
+        statuses = frappe.get_all("Payment Plan Installment", {"parent": plan.name}, pluck="status")
+        self.assertNotIn("Paid", statuses)
+        self.assertEqual(self._plan_state_w4(plan.name).status, "Active")
+
+    def test_member_cannot_replace_installment_rows(self):
+        user, member = self._member_user_w4()
+        name = self._request_plan_w4(user, member)
+        self.track_doc("Payment Plan", name)
+        with self.set_user(user):
+            doc = frappe.get_doc("Payment Plan", name)
+            replaced = doc.installments[1]
+            doc.remove(replaced)
+            doc.append(
+                "installments",
+                {"installment_number": 2, "due_date": add_days(today(), 3650), "amount": 0.01, "status": "Pending"},
+            )
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+        amounts = frappe.get_all("Payment Plan Installment", {"parent": name}, pluck="amount")
+        self.assertNotIn(0.01, [float(a) for a in amounts])
+        self.assertEqual(len(amounts), 3)

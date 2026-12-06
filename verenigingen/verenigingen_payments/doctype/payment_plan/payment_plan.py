@@ -92,6 +92,8 @@ class PaymentPlan(Document):
             return
         changed = any(before.get(f) != self.get(f) for f in PAYMENT_PLAN_REQUEST_FIELDS)
         old_rows = {r.name: (flt(r.amount), str(r.due_date)) for r in before.installments}
+        changed = changed or {r.name for r in self.installments} != set(old_rows)
+        changed = changed or len(self.installments) != len(old_rows)
         changed = changed or any(
             r.name in old_rows and old_rows[r.name] != (flt(r.amount), str(r.due_date))
             for r in self.installments
@@ -357,7 +359,8 @@ class PaymentPlan(Document):
         except Exception as e:
             frappe.log_error(f"Error updating dues schedule: {str(e)}")
 
-    @frappe.whitelist()
+    # Not whitelisted: its booking mark skips the plan guards, and its only caller is internal
+    # (payment_plan_finalization). Whitelisted, run_doc_method let any reader book a payment.
     @high_security_api(operation_type=OperationType.FINANCIAL)
     def process_payment(
         self,

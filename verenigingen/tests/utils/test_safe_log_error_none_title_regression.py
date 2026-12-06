@@ -28,14 +28,13 @@ CI hit this for real via ``employee_user_link.safe_log_error`` in
 ``verenigingen/tests/integration/test_employee_user_link_security.py``
 (``test_create_user_for_volunteer_without_permissions_is_refused``,
 shard 8/12) -- a genuine caller that omits the title. This test exercises
-the whole CLASS of 5 clones directly, at the narrowest possible layer, so a
+the whole CLASS of 4 clones directly, at the narrowest possible layer, so a
 future edit to any of them is caught here rather than by a real code path
 that happens to omit a title.
 """
 
 import frappe
 
-from verenigingen.api.admin_membership_operations import _safe_log_error as _admin_membership_operations_log
 from verenigingen.services.member.approval.application_helpers import (
     safe_log_error as _application_helpers_log,
 )
@@ -53,7 +52,6 @@ _SAFE_LOG_ERROR_CLONES = {
     "account_creation_request.safe_log_error": _account_creation_request_log,
     "volunteer.safe_log_error": _volunteer_log,
     "employee_user_link.safe_log_error": _employee_user_link_log,
-    "admin_membership_operations._safe_log_error": _admin_membership_operations_log,
 }
 
 

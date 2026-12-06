@@ -12,17 +12,6 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import standard_api
 
 
-def _safe_log_error(message, title=None):
-    """Helper to log errors; the message is kept in full (#1138), the title is never empty."""
-    # frappe.log_error(title=None, message=<truthy>) raises TypeError inside
-    # frappe's own swap-detection heuristic (`"\n" in title`) -- title must
-    # never be None/empty here (#1121 follow-up). Fall back to the message's
-    # own first line so the fallback itself can never look like a multi-line
-    # traceback and re-trigger that same heuristic.
-    safe_title = title or message.split("\n")[0][:140]
-    frappe.log_error(title=safe_title, message=message)
-
-
 @frappe.whitelist()
 @standard_api()  # Application statistics - read-only
 def get_application_stats():
