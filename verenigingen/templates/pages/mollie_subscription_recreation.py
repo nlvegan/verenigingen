@@ -24,6 +24,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.settings_utils import populate_mollie_context
 from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 
 # Configuration constants
 MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads
@@ -60,15 +61,7 @@ def get_context(context):
 def has_admin_access():
     """Check if current user has access to subscription recreation tool"""
     # Match mollie_payments_debug permissions for consistency
-    allowed_roles = [
-        Roles.SYSTEM_MANAGER,
-        "Administrator",
-        Roles.VERENIGINGEN_ADMIN,
-        Roles.VERENIGINGEN_STAFF,
-        "Treasurer",
-    ]
-    user_roles = frappe.get_roles(frappe.session.user)
-    return any(role in allowed_roles for role in user_roles)
+    return user_has_any_role(Roles.ADMIN_ROLES)
 
 
 def poll_subscription_cancellation(
