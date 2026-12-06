@@ -411,6 +411,7 @@ COMMIT_EXEMPT tests/security/test_cor_rate_limiting.py::6  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_core_client_permission_oracle.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_csrf_ratelimit_cache_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_link_sanitizer.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/security/test_open_count_name_oracle_3296.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_permissions_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
@@ -512,7 +513,6 @@ REUSE tests/member/test_donor_auto_creation_management.py::1  # order-dependence
 REUSE tests/member/test_dutch_business_logic_integration.py::2  # order-dependence
 REUSE tests/member/test_secure_member_list_performance.py::1  # order-dependence
 REUSE tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dependence
-REUSE tests/payment/test_bank_integration.py::1  # order-dependence
 REUSE tests/payment/test_mt940_import_coverage.py::4  # order-dependence
 REUSE tests/payment/test_mt940_import_integration.py::2  # order-dependence
 REUSE tests/payment/test_payment_api_mutations.py::1  # order-dependence

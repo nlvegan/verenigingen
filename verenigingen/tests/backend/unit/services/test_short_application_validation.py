@@ -18,6 +18,7 @@ class TestShortApplicationValidation(ApplicationDoorMixin, VereningingenUnitTest
     def setUp(self):
         super().setUp()
         self.membership_type = self.create_test_membership_type()
+        self.set_home_country()
         template = frappe.db.get_value(
             "Membership Dues Schedule",
             {"is_template": 1, "membership_type": self.membership_type.name},
@@ -150,6 +151,42 @@ class TestShortApplicationValidation(ApplicationDoorMixin, VereningingenUnitTest
             )
         cleaned = sav.validate_short_application(self.door, self._validation_data(country="Belgium"))
         self.assertEqual(cleaned["country"], "Belgium")
+
+    def test_paper_delivery_follows_the_home_country_setting_3438(self):
+        self.set_home_country("Belgium")
+        cleaned = sav.validate_short_application(
+            self.door, self._validation_data(country="Belgium", magazine_delivery="Papier")
+        )
+        self.assertEqual(cleaned["magazine_delivery"], "Papier")
+        # Control: the former hardcoded country is now abroad, and refused.
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(
+                self.door, self._validation_data(country="Netherlands", magazine_delivery="Papier")
+            )
+
+    def test_paper_delivery_in_netherlands_unchanged_when_it_is_the_home_country_3438(self):
+        self.set_home_country("Netherlands")
+        cleaned = sav.validate_short_application(
+            self.door, self._validation_data(country="Netherlands", starter_guide_delivery="Beide")
+        )
+        self.assertEqual(cleaned["starter_guide_delivery"], "Beide")
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(
+                self.door, self._validation_data(country="Belgium", starter_guide_delivery="Beide")
+            )
+
+    def test_paper_delivery_refused_everywhere_without_a_home_country_3438(self):
+        self.set_home_country("")
+        for country in ("Netherlands", "Belgium"):
+            with self.subTest(country=country):
+                with self.assertRaises(frappe.ValidationError) as ctx:
+                    sav.validate_short_application(
+                        self.door, self._validation_data(country=country, magazine_delivery="Papier")
+                    )
+                self.assertIn("home country", str(ctx.exception))
+        # Control: digital delivery needs no home country.
+        cleaned = sav.validate_short_application(self.door, self._validation_data(country="Belgium"))
+        self.assertEqual(cleaned["magazine_delivery"], "Digitaal")
 
     def test_unanswered_delivery_question_refused(self):
         # #1968: a missing answer used to become "Geen", and approval wrote it over a reapplying Member's

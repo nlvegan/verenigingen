@@ -34,7 +34,9 @@ from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_mana
 )
 
 
-def _booked(forward=("donation", "Payment Entry", "PE-FORWARD-001"), reversal=None, amounts=None):
+def _booked(
+    forward=("donation", "Payment Entry", "PE-FORWARD-001"), reversal=None, amounts=None, forward_amount=100.0
+):
     """Patch what the reversal path asks about existing bookings.
 
     `process_reversal_webhook` no longer asks the idempotency manager whether a
@@ -63,6 +65,8 @@ def _booked(forward=("donation", "Payment Entry", "PE-FORWARD-001"), reversal=No
         ri,
         find_booked_payment=lambda payment_id: forward,
         find_booked_reversal=_find_booked_reversal,
+        # The stubbed forward artefact does not exist; its amount is the #3419 over-reversal cap.
+        forward_payment_amount=lambda doctype, name: forward_amount,
     )
 
 
@@ -238,6 +242,31 @@ class TestProcessReversalWebhookSuccess(FrappeTestCase):
         self.assertEqual(float(rev_rows[0].amount), -10.0)
         self.assertEqual(rev_rows[0].payment_status, "Refunded")
         self.assertEqual(len(history_saves), 1, "the appended history row must be saved")
+
+    def test_a_reversal_above_the_forward_amount_still_books_but_is_flagged(self):
+        """#3419 control: with the stubbed forward amount BELOW the reversal the result is still
+        success (booked as reported) AND the over-payment Error Log is written; with the default 100
+        (the tests around this one) it is not. So the check going away turns this red."""
+        donation_doc = frappe.get_doc("Donation", self.donation_name)
+        self._stub_history_save(donation_doc)
+
+        with (
+            _booked(forward_amount=5.0),
+            patch(
+                "verenigingen.verenigingen_payments.mollie.utils.webhook_utilities.get_donation_by_payment_id",
+                return_value=donation_doc,
+            ),
+            patch(
+                "verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator.create_unified_payment_entry",
+                return_value=SimpleNamespace(name="PE-REV-OVER"),
+            ),
+            patch.object(wws.frappe, "log_error") as log_error,
+        ):
+            result = self.svc.process_reversal_webhook("tr_rev_success", "re_over", 10.0, "refund")
+
+        self.assertEqual(result["status"], "success", result)
+        titles = [call.kwargs.get("title") for call in log_error.call_args_list]
+        self.assertEqual(titles.count("Mollie Reversal Over Payment"), 1, titles)
 
     def test_chargeback_marks_chargeback_processed(self):
         donation_doc = frappe.get_doc("Donation", self.donation_name)
