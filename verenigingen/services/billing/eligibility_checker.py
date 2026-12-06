@@ -151,7 +151,8 @@ class EligibilityChecker(StatelessService):
 
         Expensive checks (Redis/SQL):
         10. Concurrency lock (Redis)
-        11. Duplicate detection (SQL)
+        11. Pending End-of-Period cancellation (#3598)
+        12. Duplicate detection (SQL)
 
         Deliberately NOT checked here: when to generate. That is decided by
         BulkInvoiceGenerationService.should_generate_for_cutoff_period(), which compares
@@ -233,6 +234,11 @@ class EligibilityChecker(StatelessService):
             concurrency_result = self.check_concurrency_lock()
             if not concurrency_result.can_generate:
                 return concurrency_result
+
+        # A period that starts after a pending End-of-Period cancellation has ended (#3598)
+        cancellation_result = self.check_pending_end_of_period_cancellation()
+        if not cancellation_result.can_generate:
+            return cancellation_result
 
         # Duplicate detection (most expensive - SQL query)
         duplicate_result = self.check_for_duplicates()
@@ -419,6 +425,54 @@ class EligibilityChecker(StatelessService):
             # Pre-generation safety checks (missing invoice checks) provide additional safety
             self.logger.error(f"Redis lock check error for {self.schedule_name}: {str(e)}")
             return EligibilityResult(False, f"Concurrency check system error: {str(e)}", "system")
+
+    def check_pending_end_of_period_cancellation(self) -> EligibilityResult:
+        """
+        Refuse a period that would start on or after the end of a pending End-of-Period cancellation (#3598).
+
+        cancel_membership(..., "End of Period") leaves the Membership and this schedule Active; the
+        membership's renewal_date is where it ends (the expiry job finishes the cancellation there) and
+        cancellation_date is only the day it was requested. A period that starts BEFORE renewal_date is still
+        owed, so the current period is billed as usual.
+
+        Returns:
+            EligibilityResult refusing a period that starts at or after the cancellation's end
+        """
+        if not self.member_name:
+            return EligibilityResult(True, "No member to cancel", "valid")
+
+        end_dates = frappe.get_all(
+            "Membership",
+            filters={
+                "member": self.member_name,
+                "status": "Active",
+                "docstatus": 1,
+                "cancellation_type": "End of Period",
+                "cancellation_date": ["is", "set"],
+            },
+            pluck="renewal_date",
+        )
+        end_dates = [getdate(d) for d in end_dates if d]
+        if not end_dates:
+            return EligibilityResult(True, "No pending End of Period cancellation", "valid")
+
+        try:
+            coverage_start = getdate(self._schedule_doc.calculate_next_coverage_period()[0])
+        except Exception as e:
+            # Fail closed like check_for_duplicates: better to block than bill past a cancellation
+            self.logger.error(f"Coverage calculation error for {self.schedule_name}: {str(e)}")
+            return EligibilityResult(False, f"Coverage calculation error: {str(e)}", "system")
+        cancellation_end = min(end_dates)
+        if coverage_start >= cancellation_end:
+            return EligibilityResult(
+                False,
+                f"Member {self.member_name} is not eligible for billing: the End of Period cancellation "
+                f"ends the membership on {cancellation_end}, before the period starting {coverage_start}",
+                "membership",
+                pending_cancellation_end=cancellation_end,
+            )
+
+        return EligibilityResult(True, "Period starts before the cancellation ends", "valid")
 
     def check_for_duplicates(self) -> EligibilityResult:
         """

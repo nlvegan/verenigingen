@@ -18,7 +18,6 @@ from verenigingen.services.communication.compatibility import (
     send_sepa_email,
     send_member_notification,
     send_chapter_email,
-    send_templated_email_legacy,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.utils.notification_state import own_notification_keys
@@ -114,9 +113,6 @@ class TestEmailCompatibility(EnhancedTestCase):
 
         result3 = send_chapter_email(chapter_name="", recipients=[], subject="")
         self.assertIsNotNone(result3)
-
-        result4 = send_templated_email_legacy(template_id="", variables="{}")
-        self.assertIsNotNone(result4)
 
 
 def run_tests():

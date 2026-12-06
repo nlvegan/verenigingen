@@ -785,7 +785,6 @@
  "verenigingen.tests.payment.test_balance_transaction_processing": 3,
  "verenigingen.tests.payment.test_balance_transaction_processor_coverage": 3,
  "verenigingen.tests.payment.test_balances_client": 1,
- "verenigingen.tests.payment.test_bank_integration": 4,
  "verenigingen.tests.payment.test_bank_reconciliation_matching": 3,
  "verenigingen.tests.payment.test_bank_transaction_reconciliation": 62,
  "verenigingen.tests.payment.test_batch_one_row_per_invoice": 6,

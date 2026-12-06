@@ -11,7 +11,7 @@ accidental production bank submissions.
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.utils.sepa_sandbox import SandboxCheckResult, SEPASandbox, get_sandbox
+from verenigingen.verenigingen_payments.utils.sepa_sandbox import SandboxCheckResult, SEPASandbox, get_sandbox
 
 
 class TestSEPASandbox(FrappeTestCase):
