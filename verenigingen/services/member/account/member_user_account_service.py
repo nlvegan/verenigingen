@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.account.member_role_service import get_member_role_service
@@ -278,9 +279,10 @@ class MemberUserAccountService(StatelessService):
             member_doc.flags.ignore_mandatory = False
             member_doc.save()
 
-            # Add member roles to existing user
-            get_member_role_service().add_member_roles_to_user(user.name)
+            # Add member roles to existing user (on top of what it holds, #1294)
+            self._add_member_roles_or_tell_staff(user.name, linked_existing=True)
 
+            self._warn_linked_user_disabled(user.name)
             if not silent:
                 frappe.msgprint(_("Linked to existing user {0}").format(user.name))
             return user.name, "linked_existing"
@@ -317,7 +319,7 @@ class MemberUserAccountService(StatelessService):
             frappe.throw(_("Failed to create user: {0}").format("; ".join(user_result.errors)))
 
         # Add member-specific roles after user is created
-        get_member_role_service().add_member_roles_to_user(user.name)
+        self._add_member_roles_or_tell_staff(user.name)
 
         # Set allowed modules for member users
         get_member_role_service().set_member_user_modules(user.name)
@@ -345,6 +347,67 @@ class MemberUserAccountService(StatelessService):
         if not silent:
             frappe.msgprint(_("User {0} created successfully").format(user.name))
         return user.name, "created_new"
+
+    @staticmethod
+    def _add_member_roles_or_tell_staff(user_name: str, linked_existing: bool = False) -> None:
+        """Add the member profile; when that is refused or fails, tell staff (#3827).
+
+        add_member_roles_to_user catches every error and answers None. The link or approval goes
+        ahead anyway (the member record is fine), so a None must never pass silently: staff get a
+        message now and ONE staff alert naming the account, to fix by hand (maintainer ruling
+        2026-12-04, same pattern as the disabled-account warning, #1294).
+
+        The msgprint reaches only an interactive session. In a background-job approval nobody sees
+        it, so the staff alert is the signal there. msgprint renders raw HTML, hence escape_html.
+        """
+        extra = {"linked_existing": True} if linked_existing else {}
+        result = get_member_role_service().add_member_roles_to_user(user_name, **extra)
+        if result is not None:
+            return
+        frappe.msgprint(
+            _(
+                "The member access could not be added to account {0}. The member is linked, but the account "
+                "may not reach the member portal. Staff have been alerted to fix it by hand."
+            ).format(escape_html(user_name)),
+            indicator="red",
+        )
+        MemberUserAccountService._alert_staff_member_roles_missing(user_name)
+
+    @staticmethod
+    def _alert_staff_member_roles_missing(user_name: str) -> None:
+        """The staff alert for #3827. Best effort: the refusal is already in force and the link stands."""
+        from verenigingen.utils.notification_helpers import notify_administrators
+
+        try:
+            notify_administrators(
+                subject=f"Member access NOT added to account {escape_html(user_name)}",
+                message=(
+                    f"<p>A member was linked to the account <b>{escape_html(user_name)}</b>, but adding the "
+                    "member profile to it failed or was refused.</p>"
+                    "<p>Action required: check the account's roles and add the Verenigingen Member profile "
+                    "by hand. The Error Log has the cause.</p>"
+                ),
+                notification_key="system_alert",
+                document_type="User",
+                document_name=user_name,
+                # staff alerts never go to Administrator (ruling 2026-11-01)
+                exclude_users=["Administrator"],
+                staff_alert=True,
+                requires_action=True,
+            )
+        except Exception:
+            frappe.log_error(title="Member roles staff alert failed", message=frappe.get_traceback())
+
+    @staticmethod
+    def _warn_linked_user_disabled(user_name: str) -> None:
+        """Tell staff a linked existing account is disabled; linking never re-enables it (#1294)."""
+        if not frappe.db.get_value("User", user_name, "enabled"):
+            frappe.msgprint(
+                _(
+                    "The linked account {0} is disabled and stays disabled. Enable it by hand if the member needs access."
+                ).format(escape_html(user_name)),
+                indicator="orange",
+            )
 
     def create_organization_user_for_member(
         self,
@@ -383,7 +446,8 @@ class MemberUserAccountService(StatelessService):
             member_doc.user = existing_user.name
             member_doc.flags.ignore_validate_update_after_submit = True
             member_doc.save()
-            get_member_role_service().add_member_roles_to_user(existing_user.name)
+            self._add_member_roles_or_tell_staff(existing_user.name, linked_existing=True)
+            self._warn_linked_user_disabled(existing_user.name)
             frappe.msgprint(_("Linked to existing user {0}").format(existing_user.name))
             return existing_user.name, "linked_existing"
 
@@ -404,7 +468,7 @@ class MemberUserAccountService(StatelessService):
         if not user_result.success:
             frappe.throw(_("Failed to create user: {0}").format("; ".join(user_result.errors)))
 
-        get_member_role_service().add_member_roles_to_user(user.name)
+        self._add_member_roles_or_tell_staff(user.name)
         get_member_role_service().set_member_user_modules(user.name)
 
         # Transfer ownership so the member record is editable by the new account
@@ -918,6 +982,11 @@ def create_secure_user_account_for_member(member, activate_as_volunteer=False):
                     user=None,
                     action="link_failed",
                 ).to_dict()
+
+            # Approval (#3822, ruling 2026-12-04, same rule as #1294): the existing user gets the
+            # member profile ON TOP of its roles/profiles, so the new member can reach the portal.
+            MemberUserAccountService._add_member_roles_or_tell_staff(member.email, linked_existing=True)
+            MemberUserAccountService._warn_linked_user_disabled(member.email)
 
             return OperationResult.ok(
                 member.email,
