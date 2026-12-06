@@ -22,7 +22,7 @@ Architecture:
 ERROR HANDLING PATTERN: OperationResult Pattern
 ===============================================
 Public API methods return OperationResult[Dict[str, Any]] with type-safe error handling.
-Never throw exceptions - all errors returned as OperationResult.fail().
+Ordinary errors are returned as OperationResult.fail(); non-resumable DB errors (deadlock, lock-wait timeout) re-raise so the transaction owner can roll back (#2700, #2969).
 
 Public API Methods:
 - incremental_update_history_tables: Returns OperationResult[Dict] (history update summary)
