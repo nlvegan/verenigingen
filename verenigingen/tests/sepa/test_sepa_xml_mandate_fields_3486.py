@@ -12,6 +12,7 @@ from frappe.utils import getdate
 
 from verenigingen.tests.sepa.test_sepa_sequence_type_compliance import _q, _SEPASeqBase
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
+from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import derive_bic_from_iban
 
 MANDATE_SIGN_DATE = "2025-03-04"
 MANDATE_BIC = "INGBNL2A"
@@ -68,3 +69,35 @@ class TestMandateFieldsFromActiveMandate3486(_SEPASeqBase):
         self._xml(first)
         self._set_mandate(first.invoices[0], {"sign_date": "2025-06-07"})
         self._assert_mandate_values(*self._xml(first), expected_sign="2025-06-07")
+
+    def test_a_row_sign_date_is_not_a_fallback_when_the_mandate_is_not_active(self):
+        """Wrong fix: 'mandate date first, row date when the mandate is missing'. A row
+        whose mandate is no longer Active must be refused under strict mode, not shipped
+        with the row's own date."""
+        batch = self._batch("2024-02-02", None)
+        row = batch.invoices[0]
+        self._set_mandate(row, {"status": "Cancelled"})
+        original = frappe.db.get_single_value("Verenigingen Settings", "sepa_strict_mandate_validation")
+        frappe.db.set_single_value("Verenigingen Settings", "sepa_strict_mandate_validation", 1)
+        self.addCleanup(
+            frappe.db.set_single_value,
+            "Verenigingen Settings",
+            "sepa_strict_mandate_validation",
+            original or 0,
+        )
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            self._xml(batch)
+        self.assertIn(row.mandate_reference, str(ctx.exception))
+
+    def test_a_mandate_without_a_bic_does_not_borrow_the_rows(self):
+        """Wrong fix: 'mandate BIC, else row BIC'. The mandate has none, so the BIC is
+        derived from the IBAN as for any blank BIC, never the row's."""
+        batch = self._batch(MANDATE_SIGN_DATE, None)
+        row = batch.invoices[0]
+        derived = derive_bic_from_iban(row.iban)
+        self.assertTrue(derived, "premise: the fixture IBAN yields a derived BIC")
+        row.bic = "TRIONL2U" if derived != "TRIONL2U" else "RABONL2U"
+        self._set_mandate(row, {"bic": None})
+        _, bic = self._xml(batch)
+        self.assertEqual(bic, [derived])
+        self.assertNotEqual(bic, [row.bic])
