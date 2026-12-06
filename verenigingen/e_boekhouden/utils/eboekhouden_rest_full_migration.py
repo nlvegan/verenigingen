@@ -2385,17 +2385,11 @@ def _create_payment_entry(mutation, company, cost_center, debug_info):
     - Multi-invoice payment support
     - Automatic payment reconciliation
     """
-    # Use enhanced payment handler (single code path)
-    from verenigingen.e_boekhouden.utils.eboekhouden_payment_import import create_payment_entry
+    # Single code path (#3904): the consolidated entry point raises on failure, and lets a
+    # 1213/1205 through as its own class (#958).
+    from verenigingen.e_boekhouden.utils.consolidated.payment_entry_creation import create_payment_entry
 
-    payment_name = create_payment_entry(mutation, company, cost_center, debug_info)
-    if payment_name:
-        return frappe.get_doc("Payment Entry", payment_name)
-    else:
-        # Enhanced handler failed - this is a critical error that should be investigated
-        error_msg = f"Enhanced payment handler failed for mutation {mutation.get('id')}. Check debug logs for details."
-        debug_info.append(f"ERROR: {error_msg}")
-        raise frappe.ValidationError(error_msg)
+    return create_payment_entry(mutation, company, cost_center, debug_info)
 
 
 def _create_import_log_entry(mutation, company, debug_info):

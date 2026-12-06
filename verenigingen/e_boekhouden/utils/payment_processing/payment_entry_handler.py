@@ -100,12 +100,12 @@ class PaymentEntryHandler:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 error_str = str(e)
 
-                # Check if this is a database lock timeout that we should retry
-                is_lock_timeout = "Lock wait timeout exceeded" in error_str or "1205" in error_str
-                is_deadlock = "Deadlock found" in error_str or "1213" in error_str
-                should_retry = (is_lock_timeout or is_deadlock) and attempt < max_retries - 1
+                # Match on the exception CLASS: frappe's dispatch turns 1213/1205 into these. The
+                # old substring test ('1205' in message) also retried any ordinary error whose
+                # text happened to contain those digits.
+                is_lock_error = isinstance(e, NON_RESUMABLE_DB_ERRORS)
 
-                if should_retry:
+                if is_lock_error and attempt < max_retries - 1:
                     import time
 
                     wait_time = retry_delay * (attempt + 1)  # Exponential backoff
@@ -121,6 +121,11 @@ class PaymentEntryHandler:
                     title="E-Boekhouden Payment Import",
                     message=f"Payment mutation processing failed: {error_str}\\nMutation: {json.dumps(mutation, indent=2)}\\n\\nTraceback:\\n{frappe.get_traceback()}",
                 )
+                if is_lock_error:
+                    # #958/#3904: the retries are spent. Returning None here made every
+                    # `except NON_RESUMABLE_DB_ERRORS: raise` guard above this loop unreachable
+                    # and let the caller treat a rolled-back 1213 as an ordinary failure.
+                    raise
                 return None
 
         # Should never reach here, but return None as safety
