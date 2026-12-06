@@ -39,6 +39,7 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
         self.chapter_w4 = self.create_test_chapter()
         self.board_w4 = self.create_test_board_member(self.chapter_w4.name)
         self.staff_w4 = self._staff_user("W4Staff", role="Verenigingen Staff")
+        self.admin_w4 = self._staff_user("W4Admin")
         self.norole_w4 = self.create_test_user(
             f"w4.norole.{frappe.generate_hash(length=6)}@example.com", roles=["Verenigingen Member"]
         ).name
@@ -78,7 +79,9 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
         member = self._member_in_chapter_w4(status="Active")
         with self.set_user(self.board_w4.user):
             doc = self._termination_w4(member, "Executed")
-            with self.assertRaises(frappe.ValidationError, msg="Executed inserted by a board member"):
+            with self.assertRaises(
+                (frappe.ValidationError, frappe.PermissionError), msg="Executed inserted by a board member"
+            ):
                 doc.insert()
         self.assertFalse(
             frappe.db.exists("Membership Termination Request", {"member": member.name, "status": "Executed"})
@@ -90,7 +93,7 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
         with self.set_user(self.board_w4.user):
             try:
                 self._termination_w4(member, "Executed").insert()
-            except frappe.ValidationError:
+            except (frappe.ValidationError, frappe.PermissionError):
                 pass
         frappe.get_doc("Member", member.name).save()  # an ordinary later save (job, edit)
         self.assertEqual(self._status_of_w4(member).status, "Active")
@@ -256,3 +259,98 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
             with self.assertRaises(frappe.PermissionError):
                 doc.save()
         self.assertEqual(self._amendment_state_w4(amendment.name).status, "Pending Approval")
+
+    # ----- Payment Plan ---------------------------------------------------
+
+    def _member_user_w4(self):
+        user, member = self._plain_member_linked_user("W4Plan")
+        return user, member
+
+    def _request_plan_w4(self, user, member):
+        from verenigingen.api import payment_plan_management as ppm
+
+        with self.set_user(user):
+            result = ppm.request_payment_plan(member=member.name, total_amount=120.0, preferred_installments=3)
+        self.assertTrue(result["success"], msg=result)
+        return result["data"]["payment_plan_id"]
+
+    def _plan_state_w4(self, name):
+        frappe.clear_document_cache("Payment Plan", name)
+        return frappe.db.get_value("Payment Plan", name, ["status", "total_amount"], as_dict=True)
+
+    def test_control_request_flow_creates_plan_in_initial_status(self):
+        user, member = self._member_user_w4()
+        name = self._request_plan_w4(user, member)
+        self.track_doc("Payment Plan", name)
+        self.assertEqual(self._plan_state_w4(name).status, "Draft")
+
+    def test_member_cannot_self_activate_plan(self):
+        user, member = self._member_user_w4()
+        name = self._request_plan_w4(user, member)
+        self.track_doc("Payment Plan", name)
+        with self.set_user(user):
+            doc = frappe.get_doc("Payment Plan", name)
+            doc.status = "Active"
+            with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
+                doc.save()
+        self.assertEqual(self._plan_state_w4(name).status, "Draft")
+
+    def test_member_cannot_edit_plan_amounts(self):
+        user, member = self._member_user_w4()
+        name = self._request_plan_w4(user, member)
+        self.track_doc("Payment Plan", name)
+        with self.set_user(user):
+            doc = frappe.get_doc("Payment Plan", name)
+            doc.total_amount = 1.0
+            with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
+                doc.save()
+        self.assertEqual(self._plan_state_w4(name).total_amount, 120.0)
+
+    def test_member_cannot_insert_plan_outside_request_flow(self):
+        user, member = self._member_user_w4()
+        with self.set_user(user):
+            doc = frappe.get_doc(
+                {
+                    "doctype": "Payment Plan",
+                    "member": member.name,
+                    "plan_type": "Equal Installments",
+                    "total_amount": 1.0,
+                    "number_of_installments": 2,
+                    "frequency": "Monthly",
+                    "start_date": today(),
+                    "status": "Draft",
+                }
+            )
+            with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
+                doc.insert()
+
+    def test_control_application_plan_starts_pending_and_approve_flow_activates_it(self):
+        from verenigingen.verenigingen_payments.doctype.payment_plan import payment_plan as ppm
+
+        user, member = self._member_user_w4()
+        with self.set_user(self.admin_w4):
+            name = ppm.create_payment_plan_from_application(member.name, 120.0, 3, "Monthly")
+        self.track_doc("Payment Plan", name)
+        self.assertEqual(self._plan_state_w4(name).status, "Pending Approval")
+        with self.set_user(self.admin_w4):
+            ppm.approve_payment_plan(name)
+        self.assertEqual(self._plan_state_w4(name).status, "Active")
+
+    def test_control_activate_flow_moves_draft_plan_to_active_for_staff(self):
+        user, member = self._member_user_w4()
+        name = self._request_plan_w4(user, member)
+        self.track_doc("Payment Plan", name)
+        with self.set_user(self.staff_w4):
+            self.assertTrue(frappe.get_doc("Payment Plan", name).activate_plan())
+        self.assertEqual(self._plan_state_w4(name).status, "Active")
+
+    def test_staff_cannot_hand_set_plan_status(self):
+        user, member = self._member_user_w4()
+        name = self._request_plan_w4(user, member)
+        self.track_doc("Payment Plan", name)
+        with self.set_user(self.staff_w4):
+            doc = frappe.get_doc("Payment Plan", name)
+            doc.status = "Active"
+            with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
+                doc.save()
+        self.assertEqual(self._plan_state_w4(name).status, "Draft")

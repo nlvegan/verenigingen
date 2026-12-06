@@ -14,6 +14,7 @@ from frappe.utils import now
 
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
@@ -110,6 +111,7 @@ class TerminationApprovalService(StatefulService):
                 frappe.throw(_("Secondary approver is required for this termination type"))
         else:
             # For simple terminations, go directly to approved
+            mark_doc_in_status_flow(self.request, "termination_approval")
             self.request.status = "Approved"
             self.request.approved_by = frappe.session.user
             self.request.approval_date = now()
@@ -173,6 +175,7 @@ class TerminationApprovalService(StatefulService):
             # rights (the expulsion report entry is a system operation, #3281).
             self.validate_approver_permissions(frappe.session.user)
 
+        mark_doc_in_status_flow(self.request, "termination_approval")
         self.request.status = "Approved"
         self.request.approved_by = frappe.session.user
         self.request.approval_date = now()

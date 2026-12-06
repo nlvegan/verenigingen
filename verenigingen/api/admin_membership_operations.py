@@ -12,6 +12,7 @@ from frappe.utils import add_days, today
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import critical_api, standard_api
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 
 
 def _safe_log_error(message, title=None):
@@ -27,6 +28,7 @@ def _safe_log_error(message, title=None):
 
 @frappe.whitelist()
 @critical_api()  # Administrative member status synchronization
+@owned_by_status_flow("member_admin_operations")
 def sync_member_statuses():
     """Sync member application and status fields to ensure consistency"""
     try:
@@ -77,6 +79,7 @@ def sync_member_statuses():
 
 @frappe.whitelist()
 @critical_api()  # Administrative member status correction
+@owned_by_status_flow("member_admin_operations")
 def fix_backend_member_statuses():
     """One-time fix for backend-created members showing as Pending"""
     try:
@@ -111,6 +114,7 @@ def fix_backend_member_statuses():
 
 @frappe.whitelist()
 @critical_api()  # Administrative data migration
+@owned_by_status_flow("member_admin_operations")
 def migrate_active_application_status():
     """Migrate members with 'Active' application_status to 'Approved'"""
     try:

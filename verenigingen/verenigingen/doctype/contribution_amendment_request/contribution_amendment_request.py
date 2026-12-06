@@ -16,6 +16,12 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
     standard_api,
 )
+from verenigingen.utils.status_transition_guard import (
+    AMENDMENT_FLOW,
+    AMENDMENT_PROTECTED,
+    mark_doc_in_status_flow,
+    refuse_unowned_status_change,
+)
 from verenigingen.utils.validation_utilities import DateRangeValidator, DocumentExistenceValidator
 
 # Configuration Constants
@@ -51,6 +57,7 @@ def format_error_for_logging(error, context=""):
 class ContributionAmendmentRequest(Document):
     def validate(self):
         """Validate amendment request"""
+        refuse_unowned_status_change(self, "status", AMENDMENT_PROTECTED, AMENDMENT_FLOW)
         self.validate_replacement_billing_frequency()
         # For existing documents, only run essential validations
         # New documents get full validation in before_insert()
@@ -784,6 +791,7 @@ def process_pending_amendments():
                     )
                 else:
                     error_count += 1
+                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
                     amendment.status = "Failed"
                     amendment.internal_notes = (
                         amendment.internal_notes or ""
@@ -800,6 +808,7 @@ def process_pending_amendments():
                 error_count += 1
                 try:
                     amendment = frappe.get_doc("Contribution Amendment Request", amendment_data.name)
+                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
                     amendment.status = "Failed"
                     amendment.internal_notes = (
                         amendment.internal_notes or ""

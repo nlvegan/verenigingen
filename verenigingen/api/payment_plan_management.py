@@ -69,6 +69,7 @@ def request_payment_plan(
         payment_plan.start_date = today()
         payment_plan.status = "Draft"  # Will be submitted after approval
         payment_plan.approval_required = 1
+        payment_plan.flags.payment_plan_request = True
         payment_plan.reason = reason or "Member requested payment plan via portal"
 
         # Set payment method from member's active SEPA mandate

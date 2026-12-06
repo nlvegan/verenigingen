@@ -65,6 +65,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 
 # Migrated from old security_decorators to new api_security_framework
+from verenigingen.utils.status_transition_guard import refuse_unowned_member_status_change
 from verenigingen.verenigingen.doctype.member.mixins.chapter_mixin import ChapterMixin
 from verenigingen.verenigingen.doctype.member.mixins.expense_mixin import ExpenseMixin
 from verenigingen.verenigingen.doctype.member.mixins.financial_mixin import FinancialMixin
@@ -430,6 +431,7 @@ class Member(
             get_member_validation_service,
         )
 
+        refuse_unowned_member_status_change(self)
         get_member_validation_service().execute_validation(self)
 
     def on_update(self):

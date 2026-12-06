@@ -24,6 +24,7 @@ from verenigingen.utils.safe_error_logging import safe_log_error
 from verenigingen.utils.secure_operations import authorised_follow_on_steps
 from verenigingen.utils.security.api_security_framework import high_security_api, standard_api
 from verenigingen.utils.security.audit_logging import log_security_event
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.api_validators import APIValidator
 
@@ -726,6 +727,7 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
     return response
 
 
+@owned_by_status_flow("member_application_approval")
 def _approve_membership_application_locked(
     member_name,
     membership_type,
