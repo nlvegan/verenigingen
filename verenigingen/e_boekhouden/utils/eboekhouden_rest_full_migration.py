@@ -931,17 +931,39 @@ def _build_opening_balance_je(
     }
 
 
+def _existing_opening_balance_after_stale_draft_cleanup(company, debug_info, dry_run=False):
+    """Return the name of an opening-balance JE that really was booked, else None (#3548).
+
+    A DRAFT (docstatus 0) opening entry is what an earlier failed run stranded; it booked
+    nothing (a draft has no GL entries), so it must not count as "already imported". It is
+    REPLACED, not reused: the rerun rebuilds from the current eBoekhouden data, so a reused
+    draft could carry stale amounts, and the global unique index on
+    ``eboekhouden_mutation_nr`` forbids a second row beside it. Only a submitted or cancelled
+    entry still answers "already imported". A dry run deletes nothing.
+    """
+    filters = {
+        "company": company,
+        "eboekhouden_mutation_nr": "OPENING_BALANCE",
+        "voucher_type": "Opening Entry",
+    }
+    booked = frappe.db.exists("Journal Entry", {**filters, "docstatus": ["!=", 0]})
+    if booked:
+        return booked
+    for draft in frappe.get_all("Journal Entry", filters={**filters, "docstatus": 0}, pluck="name"):
+        if dry_run:
+            debug_info.append(f"Dry run: stale draft opening Journal Entry {draft} would be replaced")
+            continue
+        frappe.delete_doc("Journal Entry", draft, force=True)
+        debug_info.append(f"Deleted stale draft opening Journal Entry {draft} left by an earlier failed run")
+    return None
+
+
 def _import_opening_balances(company, cost_center, debug_info, dry_run=False, force=False):
     """Import opening balances from eBoekhouden using REST API"""
     try:
-        # Check if opening balances have already been imported
-        existing_opening_balance = frappe.db.exists(
-            "Journal Entry",
-            {
-                "company": company,
-                "eboekhouden_mutation_nr": "OPENING_BALANCE",
-                "voucher_type": "Opening Entry",
-            },
+        # Check if opening balances have already been imported (#3548: a stale draft is not an import)
+        existing_opening_balance = _existing_opening_balance_after_stale_draft_cleanup(
+            company, debug_info, dry_run=dry_run
         )
 
         if existing_opening_balance:
@@ -1116,14 +1138,9 @@ def _import_opening_balances_from_data(mutations_data, company, cost_center, deb
     Delegates to _build_opening_balance_je() for shared processing logic.
     """
     try:
-        # Check if opening balances have already been imported
-        existing_opening_balance = frappe.db.exists(
-            "Journal Entry",
-            {
-                "company": company,
-                "eboekhouden_mutation_nr": "OPENING_BALANCE",
-                "voucher_type": "Opening Entry",
-            },
+        # Check if opening balances have already been imported (#3548: a stale draft is not an import)
+        existing_opening_balance = _existing_opening_balance_after_stale_draft_cleanup(
+            company, debug_info, dry_run=dry_run
         )
 
         if existing_opening_balance:
