@@ -14,9 +14,9 @@ from verenigingen.utils.member_utils import (
     get_current_user_member_name_required,
     validate_member_ownership,
 )
-from verenigingen.utils.mollie_data_validator import parse_mollie_customer_ids
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import mollie_signature_date
+from verenigingen.verenigingen_payments.utils.mollie_data_validator import parse_mollie_customer_ids
 
 
 @frappe.whitelist(allow_guest=False)
