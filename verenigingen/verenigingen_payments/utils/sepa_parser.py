@@ -217,6 +217,59 @@ def extract_salutation(name: str) -> Tuple[Optional[str], str]:
     return None, name
 
 
+_REMI_TAG_BOUNDARY = r"(?=/(?:[A-Z]{4}|ID)/|//[A-Z]|\||\Z)"
+# ING MT940 tag 86 layout /REMI/<Code>/<Issuer>/<Remittance info>/ (#3855): the Code is
+# USTD (issuer empty: /REMI/USTD//text/) or STRD (issuer CUR or ISO: /REMI/STRD/CUR/<ref>/).
+# An empty code is tolerated for the legacy /REMI//text/ shape.
+_REMI_TYPED_HEAD_RE = re.compile(r"/REMI/(USTD|STRD)?/")
+_REMI_STRD_ISSUER_RE = re.compile(r"(?:(?:CUR|ISO)(?=/))?/*")
+_REMI_EMPTY_ISSUER_RE = re.compile(r"/*")
+_REMI_BODY_RE = re.compile(r"(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+_REMI_FREE_TEXT_RE = re.compile(r"/REMI/(?!(?:USTD|STRD)/|/)(.{1,2000}?)" + _REMI_TAG_BOUNDARY)
+# Tag names that can follow an EMPTY remittance text. Only these (not any 4 capitals) end
+# it, so a text that happens to start with a word like HUUR/ stays text. RTRN, CREF, EREF,
+# PREF, MARF, CSID, CNTP, PURP, ULTC, ULTD, EXCH, CHGS, OCMT, IREF, TRCD, NAME, IBAN and BIC
+# appear in ING's Format Description MT940/MT942 Structured V4 (tag 86 code words, plus
+# OCMT); TRTP, ISDT, ADDR and ID are the other SEPA :86: subfields banks emit (not in the
+# ING V4 PDF: not established for ING); MREF, CRED, ORDP, BENM, ABWA and SVWZ are
+# the legacy names this parser already reads.
+_SEPA_86_TAGS = (
+    "RTRN|CREF|EREF|PREF|IREF|MARF|MREF|CSID|CNTP|PURP|ULTC|ULTD|EXCH|CHGS|OCMT|ORDP|BENM|ABWA"
+    "|TRCD|CRED|NAME|IBAN|BIC|SVWZ|TRTP|ISDT|ADDR|ID"
+)
+_REMI_NEXT_TAG_RE = re.compile(r"(?:" + _SEPA_86_TAGS + r")/|\||\Z")
+
+
+def _parse_remittance(text: str) -> str:
+    """
+    Extract the remittance text from a normalized :86: string.
+
+    Two layouts exist after /REMI/ (#3840, #3855):
+    - typed: /REMI/USTD//text/ or /REMI/STRD/CUR/<reference>/ (ING tag 86 spec:
+      code, issuer, remittance info). The issuer (CUR/ISO) is not part of the
+      reference, and an empty text followed by another tag is an empty remittance.
+    - short: /REMI/text/ (ING /NAME/ layout; no type segment, the text starts
+      immediately and runs to the next SEPA tag, e.g. /EREF/ or /CSID/)
+
+    Don't stop at "/" in text like "e/o" (Dutch "en/of"); only stop at "/" when
+    followed by a SEPA tag name (4 uppercase letters). Bounded repetition keeps
+    regex backtracking in check.
+    """
+    head = _REMI_TYPED_HEAD_RE.search(text)
+    if head:
+        rest = text[head.end() :]
+        skip = _REMI_STRD_ISSUER_RE if head.group(1) == "STRD" else _REMI_EMPTY_ISSUER_RE
+        rest = rest[skip.match(rest).end() :]
+        if _REMI_NEXT_TAG_RE.match(rest):
+            return ""
+        body = _REMI_BODY_RE.match(rest)
+        return body.group(1).strip().rstrip("/").strip() if body else ""
+    free = _REMI_FREE_TEXT_RE.search(text)
+    if not free:
+        return ""
+    return free.group(1).strip().rstrip("/").strip()
+
+
 def parse_sepa_structured_data(text: str) -> Dict[str, str]:
     """
     Parse SEPA structured data from MT940 :86: field (description/extra_details).
@@ -288,18 +341,9 @@ def parse_sepa_structured_data(text: str) -> Dict[str, str]:
         result["counterparty_name"] = sanitize_party_name(clean_name)
         result["counterparty_salutation"] = salutation or ""
 
-    # Parse REMI (Remittance) - format: /REMI/type/text/ or /REMI/USTD//text/
-    # After normalization, text has no newlines, but may have // (double slash)
-    # IMPORTANT: Don't stop at "/" in text like "e/o" (Dutch "en/of" = and/or)
-    # Only stop at "/" when followed by a SEPA tag name (uppercase letters)
-    # Using bounded repetition {1,2000} to prevent catastrophic backtracking
-    remi_match = re.search(r"/REMI/([^/]*)/+(.{1,2000}?)(?=/[A-Z]{4}/|//[A-Z]|\||\Z)", text)
-    if remi_match:
-        remi_type = remi_match.group(1).strip()
-        remi_text = remi_match.group(2).strip()
-        # Clean up: remove trailing slashes that aren't part of the text
-        remi_text = remi_text.rstrip("/")
-        result["remittance_info"] = remi_text if remi_text else remi_type
+    remittance = _parse_remittance(text)
+    if remittance:
+        result["remittance_info"] = remittance
 
     # Parse EREF (End-to-end reference) - format: /EREF/reference/
     eref_match = re.search(r"/EREF/([^/|]+)", text)
