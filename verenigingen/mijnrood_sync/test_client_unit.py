@@ -366,7 +366,7 @@ class TestDivisionEmailLookupFailure3430(EnhancedTestCase):
         client._connection = conn
         return client.fetch_rows_by_ids("admin_division", ids)
 
-    def _logs(self):
+    def _division_error_logs_3430(self):
         return frappe.get_all("Error Log", filters={"method": self.TITLE}, fields=["error"])
 
     def test_rows_with_an_email_id_are_skipped_when_the_lookup_fails(self):
@@ -388,7 +388,7 @@ class TestDivisionEmailLookupFailure3430(EnhancedTestCase):
         div_rows = [{"id": 10, "name": "Amsterdam", "email_id": 99}]
         for _ in range(2):
             self._fetch_with_failing_join(list(div_rows), [10])
-        logs = self._logs()
+        logs = self._division_error_logs_3430()
         self.assertEqual(len(logs), 1)
         self.assertIn("join failed", logs[0].error)
 
