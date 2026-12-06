@@ -179,22 +179,54 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
                 self._assert_propagates(error, member.refresh_financial_data, "sepa_mandate_manager.py")
 
     def test_refresh_financial_data_propagates_from_the_other_steps(self):
-        for step in ("load_payment_history", "refresh_dues_schedule_history"):
-            for error in LOCK_ERRORS:
-                with self.subTest(step=step, error=error.__name__):
-                    member = frappe.get_doc("Member", self.member.name)
+        for error in LOCK_ERRORS:
+            with self.subTest(step="load_payment_history", error=error.__name__):
+                member = frappe.get_doc("Member", self.member.name)
 
-                    def boom(*args, _error=error, **kwargs):
-                        raise _error("injected in the step")
+                def boom(*args, _error=error, **kwargs):
+                    raise _error("injected in the step")
 
-                    # Mock justified: fault injection at the step's DB work
-                    # (refresh_dues_schedule_history is not defined on Member at all today; create=True)
-                    with patch.object(type(member), step, boom, create=True):
-                        self._assert_propagates(
-                            error,
-                            member.refresh_financial_data,
-                            "test_sepa_mandate_manager_check_discrepancies_lock_errors_2969.py",
-                        )
+                # Mock justified: fault injection at the step's DB work
+                with patch.object(type(member), "load_payment_history", boom):
+                    self._assert_propagates(
+                        error,
+                        member.refresh_financial_data,
+                        "test_sepa_mandate_manager_check_discrepancies_lock_errors_2969.py",
+                    )
+
+    def test_refresh_financial_data_propagates_from_the_fee_history_service(self):
+        """The history step runs MemberHistoryUpdateService.refresh_fee_change_history (#3606).
+
+        The lock error is injected INSIDE the service (after its ``for_update`` read), not at
+        the service boundary, so the service's own ``except Exception`` -> OperationResult.fail
+        is on the path: a fail result there would reach the mixin as an ordinary error entry.
+        The traceback must carry the service frame, which also proves the injection was reached.
+        """
+        for error in LOCK_ERRORS:
+            with self.subTest(error=error.__name__):
+                member = frappe.get_doc("Member", self.member.name)
+                with self._fee_history_cleanup_raising_2969(error):
+                    self._assert_propagates(
+                        error, member.refresh_financial_data, "member_history_update_service.py"
+                    )
+
+    def test_ordinary_error_in_the_fee_history_service_keeps_the_refresh_contract(self):
+        """Control for the above: an ordinary error still becomes an ``errors`` entry with its cause."""
+        member = frappe.get_doc("Member", self.member.name)
+        with self._fee_history_cleanup_raising_2969(frappe.ValidationError):
+            result = member.refresh_financial_data()
+        self.assertFalse(result["results"]["dues_schedule_history"])
+        self.assertEqual(
+            [e for e in result["results"]["errors"] if e.startswith("Dues schedule history")],
+            ["Dues schedule history: Error: injected in the fee history cleanup"],
+        )
+
+    def _fee_history_cleanup_raising_2969(self, error):
+        def cleanup(*args, **kwargs):
+            raise error("injected in the fee history cleanup")
+
+        # Mock justified: fault injection at the service's first DB work after its locking read
+        return patch("verenigingen.utils.member_history_integrity.cleanup_member_history", cleanup)
 
     def test_bulk_fix_aborts_on_a_lock_error_for_the_second_member(self):
         """The whitelisted bulk endpoint must abort, not count a failure and go on.

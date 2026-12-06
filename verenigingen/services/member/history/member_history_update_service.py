@@ -54,6 +54,7 @@ import frappe
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.error_codes import log_operation_error
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -392,7 +393,8 @@ class MemberHistoryUpdateService(StatelessService):
                 dues_schedules_found, removed_entries, cleanup_details, method, reload_doc.
 
         Note:
-            Never throws exceptions — all errors returned as OperationResult.fail().
+            Never throws exceptions — all errors returned as OperationResult.fail(),
+            except NON_RESUMABLE_DB_ERRORS (1213/1205), which propagate (#2969).
         """
         try:
             from verenigingen.utils.member_history_integrity import cleanup_member_history
@@ -510,6 +512,10 @@ class MemberHistoryUpdateService(StatelessService):
                 ),
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a fail result
+            # would let refresh_financial_data carry on into its SEPA step (#2969, #3606).
+            raise
         except Exception as e:
             log_operation_error("HIST_006", f"member {member_name}", e)
             error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)
