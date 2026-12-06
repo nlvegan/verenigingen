@@ -7,6 +7,7 @@ from frappe.model.document import Document
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 # Every field _build_config reads; get_all_rules selects exactly these.
@@ -517,6 +518,9 @@ def send_security_policy_change_digest():
             f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger("critical_operation_rule").warning(f"Could not send security policy digest: {str(e)}")
 
