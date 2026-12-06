@@ -981,7 +981,6 @@ class TestStaleDraftOpeningEntry3548(TestImportOpeningBalances):
                 },
             )
         je.save()
-        frappe.db.commit()
         self.assertEqual(je.docstatus, 0)
         return je.name
 
