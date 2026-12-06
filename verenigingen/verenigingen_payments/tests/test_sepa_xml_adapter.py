@@ -874,6 +874,9 @@ class TestAdapterNeverGuessesASequenceType(FrappeTestCase):
         )
         batch = self._s2839_batch(["FRST", ""])
         batch.invoices[1].mandate_sign_date = None
+        # Since #3486 the sign date comes from the Active mandate, not the row: remove it so this
+        # row really has no sign date and the refuse-before-sign-date ordering is still tested.
+        frappe.db.delete("SEPA Mandate", {"mandate_id": "MAND-S2839-1"})
         self.assertEqual(self._s2839_seqtps(self._s2839_generate(batch)), ["FRST"])
         self.assertEqual(self.adapter._validation_summary.missing_mandate_dates, 0)
 
