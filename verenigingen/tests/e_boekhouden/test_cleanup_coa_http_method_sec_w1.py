@@ -37,13 +37,13 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         super().setUpClass()
         cls.company = make_disposable_company("TEST SEC W1 Cleanup Co", "TSW1")
         cls.abbr = frappe.db.get_value("Company", cls.company, "abbr")
-        cls.manager = cls._ensure_user(MANAGER_EMAIL, ["Accounts Manager"])
-        cls.sysmgr = cls._ensure_user(SYSMGR_EMAIL, ["System Manager", "Accounts Manager"])
-        cls.plain = cls._ensure_user(PLAIN_EMAIL, [])
+        cls.manager = cls._ensure_secw1_user(MANAGER_EMAIL, ["Accounts Manager"])
+        cls.sysmgr = cls._ensure_secw1_user(SYSMGR_EMAIL, ["System Manager", "Accounts Manager"])
+        cls.plain = cls._ensure_secw1_user(PLAIN_EMAIL, [])
         frappe.db.commit()
 
     @classmethod
-    def _ensure_user(cls, email, roles):
+    def _ensure_secw1_user(cls, email, roles):
         if not frappe.db.exists("User", email):
             user = frappe.new_doc("User")
             user.email = email
@@ -96,7 +96,7 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         frappe.db.commit()
         return acct.name, gle.name
 
-    def _dispatch(self, cmd, http_method, user, **form):
+    def _dispatch_secw1(self, cmd, http_method, user, **form):
         frappe.set_user(user)
         frappe.local.request = frappe._dict(method=http_method)
         frappe.local.form_dict = frappe._dict(form)
@@ -108,7 +108,7 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
     def _dispatch_outcome(self, cmd, http_method, user, **form):
         """Dispatch; return (result, refusal). A refusal is the frappe.PermissionError, else None."""
         try:
-            return self._dispatch(cmd, http_method, user, **form), None
+            return self._dispatch_secw1(cmd, http_method, user, **form), None
         except frappe.PermissionError as refusal:
             return None, refusal
 
@@ -135,7 +135,7 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
 
     def test_control_post_by_system_manager_still_works(self):
         account, gle = self._seed_leaf_with_gl("03")
-        result = self._dispatch(
+        result = self._dispatch_secw1(
             IMPL, "POST", self.sysmgr, company=self.company, delete_all_accounts="0", force_delete="1"
         )
         self._restore_admin_session()
