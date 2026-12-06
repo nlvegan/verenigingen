@@ -46,6 +46,7 @@ class MemberFinancialHistoryManager:
         max_entries: int = 30,
         date_field: Optional[str] = None,
         id_field: str = "invoice",
+        sort_newest_first: bool = False,
     ):
         """
         Initialize the financial history manager.
@@ -61,12 +62,16 @@ class MemberFinancialHistoryManager:
                 keeps the newest `max_entries` rows by this date (#3240); when
                 None the trim keeps the first `max_entries` rows of the list.
             id_field: Column that names the row (tie-break for equal dates).
+            sort_newest_first: With a date_field, also rewrite the table newest
+                first on every trim (payment_history, #3240). When False the trim
+                only drops the oldest rows and the survivors keep their order.
         """
         self.doc = doc
         self.history_field = history_field_name
         self.max_entries = max_entries
         self.date_field = date_field
         self.id_field = id_field
+        self.sort_newest_first = sort_newest_first
 
     def add_or_update_entry(
         self, entry_id: str, entry_builder: Callable, id_field_name: str = "invoice"
@@ -395,12 +400,14 @@ class MemberFinancialHistoryManager:
     def _trim_history(self):
         """Trim history to max entries, keeping newest entries.
 
-        With a date_field the persisted order is also made deterministic:
-        newest first by (date, id), whatever order rows were drained in (#3240).
+        With a date_field and sort_newest_first the persisted order is also made
+        deterministic: newest first by (date, id), whatever order rows were
+        drained in (#3240). Without sort_newest_first rows are left in place
+        until the cap is exceeded, and then only the oldest are dropped (#3437).
         """
         history_list = getattr(self.doc, self.history_field, [])
 
-        if self.date_field or len(history_list) > self.max_entries:
+        if (self.date_field and self.sort_newest_first) or len(history_list) > self.max_entries:
             kept = self._newest_entries(history_list)
 
             # Clear and rebuild. Appending an existing child keeps its old idx
@@ -428,7 +435,14 @@ class MemberFinancialHistoryManager:
                 str(getattr(entry, self.id_field, None) or ""),
             )
 
-        return sorted(history_list, key=rank, reverse=True)[: self.max_entries]
+        newest = sorted(history_list, key=rank, reverse=True)[: self.max_entries]
+        if self.sort_newest_first:
+            return newest
+        # Drop only the oldest rows; survivors keep the order their writer gave
+        # them. fee_change_history is appended oldest-first and read as
+        # history[-1] = latest, so re-sorting it broke those readers (#3437).
+        kept_ids = {id(entry) for entry in newest}
+        return [entry for entry in history_list if id(entry) in kept_ids]
 
     def _has_invalid_chapter_references(self) -> bool:
         """True when the owning doc has a chapter history row whose Chapter no longer exists.
@@ -546,7 +560,7 @@ class MemberFinancialHistoryManager:
 def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for payment history manager."""
     return MemberFinancialHistoryManager(
-        member_doc, "payment_history", max_entries=30, date_field="posting_date"
+        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_newest_first=True
     )
 
 

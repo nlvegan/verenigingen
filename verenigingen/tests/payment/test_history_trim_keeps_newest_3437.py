@@ -81,7 +81,8 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
         random.Random(3437).shuffle(shuffled)
         self._drain_fee_changes_3437(member, shuffled)
         kept = self._persisted_3437("Member Fee Change History", member.name, ["reason"])
-        self.assertEqual([r.reason for r in kept], ["row 4", "row 3", "row 2"])
+        # WHICH rows survive is the point; their order is the writer's, not re-sorted.
+        self.assertEqual(sorted(r.reason for r in kept), ["row 2", "row 3", "row 4"])
 
     def test_the_factories_keep_their_real_caps(self):
         member = self._member_3437("caps")
@@ -247,7 +248,8 @@ class TestProductionCallers3437(EnhancedTestCase):
             order_by="idx asc",
         )
         newest_30 = [by_age[d].name for d in range(1, 31)]
-        self.assertEqual([r.donation_reference for r in kept], newest_30, "newest 30, newest first")
+        # Which rows survive is the point; the trim keeps the writer's order (#3437).
+        self.assertEqual(sorted(r.donation_reference for r in kept), sorted(newest_30), "the newest 30")
         self.assertEqual([r.idx for r in kept], list(range(1, 31)))
 
     def test_adding_a_fee_change_to_a_full_history_keeps_the_new_entry(self):
@@ -263,11 +265,12 @@ class TestProductionCallers3437(EnhancedTestCase):
         member.reload()
         member.set("fee_change_history", [])
         base = now_datetime()
-        for n in range(50):  # n=0 is the NEWEST of the existing rows
+        # The service appends, so a real history is oldest first: n=0 is the OLDEST row.
+        for n in range(50):
             member.append(
                 "fee_change_history",
                 {
-                    "change_date": frappe.utils.add_to_date(base, days=-(n + 1)),
+                    "change_date": frappe.utils.add_to_date(base, days=-(50 - n)),
                     "old_dues_rate": 10.0,
                     "new_dues_rate": 11.0,
                     "change_type": "Manual Adjustment",
@@ -288,7 +291,47 @@ class TestProductionCallers3437(EnhancedTestCase):
             },
         )
         reasons = [r.reason for r in member.fee_change_history]
-        self.assertEqual(len(reasons), 50)
-        self.assertEqual(reasons[0], "the newest change", "the entry just added is the newest")
-        self.assertNotIn("existing 49", reasons, "the oldest existing row is the one that goes")
+        # The oldest row goes, the new entry stays, and the rest keep the append order
+        # that readers rely on (history[-1] is the latest change).
+        expected = [f"existing {n}" for n in range(1, 50)] + ["the newest change"]
+        self.assertEqual(reasons, expected)
         self.assertEqual([r.idx for r in member.fee_change_history], list(range(1, 51)))
+
+    def test_trim_keeps_the_survivors_order_3437(self):
+        """The trim drops the oldest rows but does not re-sort the ones it keeps.
+
+        The first #3437 version re-sorted fee_change_history newest first on every
+        write, so `fee_change_history[-1]` (read as "the latest change", e.g. by
+        test_membership_type_change_integration) became the OLDEST row.
+        """
+        member = self.create_test_member(
+            first_name="Trim3437", last_name="Order", email="trim3437.order@example.com"
+        )
+        member.reload()
+        base = now_datetime()
+        # Writer order deliberately NOT sorted either way: row 4 newest, row 0 oldest.
+        writer_order = [3, 0, 4, 1, 2]
+        member.set("fee_change_history", [])
+        for n in writer_order:
+            member.append(
+                "fee_change_history",
+                {
+                    "change_date": frappe.utils.add_to_date(base, days=-(5 - n)),
+                    "old_dues_rate": 10.0,
+                    "new_dues_rate": 11.0 + n,
+                    "change_type": "Manual Adjustment",
+                    "reason": f"row {n}",
+                    "changed_by": "Administrator",
+                },
+            )
+        manager = get_fee_change_history_manager(member)
+
+        # Under the cap nothing moves.
+        manager._trim_history()
+        self.assertEqual([r.reason for r in member.fee_change_history], [f"row {n}" for n in writer_order])
+
+        # Over the cap the two oldest (row 0, row 1) go; the rest keep their places.
+        manager.max_entries = CAP_3437
+        manager._trim_history()
+        self.assertEqual([r.reason for r in member.fee_change_history], ["row 3", "row 4", "row 2"])
+        self.assertEqual([r.idx for r in member.fee_change_history], [1, 2, 3])
