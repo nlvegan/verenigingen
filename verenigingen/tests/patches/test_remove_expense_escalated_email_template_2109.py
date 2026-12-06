@@ -21,7 +21,7 @@ APP_ROOT = Path(verenigingen.__file__).parent
 CONTROL = "expense_overdue_reminder"
 
 
-def _ensure_template(name):
+def _ensure_template_2109(name):
     if not frappe.db.exists("Email Template", name):
         frappe.get_doc(
             {"doctype": "Email Template", "name": name, "subject": "s", "response": "<p>r</p>"}
@@ -37,8 +37,8 @@ class TestRemoveExpenseEscalatedEmailTemplate(FrappeTestCase):
         self.assertIn(CONTROL, names)
 
     def test_execute_deletes_the_row_and_keeps_the_neighbour(self):
-        _ensure_template(DEAD_TEMPLATE)
-        _ensure_template(CONTROL)
+        _ensure_template_2109(DEAD_TEMPLATE)
+        _ensure_template_2109(CONTROL)
 
         execute()
 
