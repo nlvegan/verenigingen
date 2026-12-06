@@ -296,9 +296,18 @@ class PaymentPlan(Document):
         payment_date: str | None = None,
     ):
         """Process a payment for a specific installment"""
-        # The booking path: the Paid write below is backed by a Payment Entry in the same
-        # savepoint, so validate_no_forged_payment_state lets it through.
+        # The booking path: the Paid write is backed by a Payment Entry in the same
+        # savepoint, so validate_no_forged_payment_state lets it through. Cleared in a
+        # finally so the same in-memory doc cannot be saved by hand-edited rows afterwards.
         self.flags.payment_booking_path = True
+        try:
+            return self._book_installment_payment(
+                installment_number, payment_amount, payment_reference, payment_date
+            )
+        finally:
+            self.flags.payment_booking_path = False
+
+    def _book_installment_payment(self, installment_number, payment_amount, payment_reference, payment_date):
         if not payment_date:
             payment_date = today()
 

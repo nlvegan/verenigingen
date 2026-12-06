@@ -54,15 +54,26 @@ class _W3Fixture(EnhancedTestCase):
     def _w3_as(self, user, fn):
         """Run fn as `user`; return None on success or the exception raised."""
         original = frappe.session.user
+        # A savepoint, not a rollback: a refused write must not discard the fixtures the
+        # test built in the same transaction (no commit needed, so no order dependence).
+        savepoint = f"w3_{frappe.generate_hash(length=8)}"
+        frappe.db.savepoint(savepoint)
         frappe.set_user(user)
         try:
             fn()
             return None
         except Exception as exc:  # noqa: BLE001 - the test inspects what was raised
-            frappe.db.rollback()
+            frappe.db.rollback(save_point=savepoint)
             return exc
         finally:
             frappe.set_user(original)
+
+    def _w3_refused(self, err, exc_type, text=None):
+        """Assert the write was refused by the expected gate, not by any exception."""
+        self.assertIsNotNone(err, "the write was NOT refused")
+        self.assertIsInstance(err, exc_type, f"refused by the wrong gate: {err!r}")
+        if text:
+            self.assertIn(text, str(err))
 
     def _w3_persisted(self, doctype, name, field):
         frappe.clear_document_cache(doctype, name)
@@ -79,7 +90,6 @@ class TestDuesScheduleStatusWrite(_W3Fixture):
             self.create_test_membership(member_name=member.name)
         self.sched_a = self._w3_schedule_of(self.member_a)
         self.sched_b = self._w3_schedule_of(self.member_b)
-        frappe.db.commit()  # _w3_as rolls back a refused write; fixtures must survive that
 
     def _w3_schedule_of(self, member):
         name = frappe.db.get_value(DUES, {"member": member.name}, "name")
@@ -94,7 +104,6 @@ class TestDuesScheduleStatusWrite(_W3Fixture):
 
     def _w3_reset(self, sched, status):
         frappe.db.set_value(DUES, sched.name, "status", status)
-        frappe.db.commit()  # a refused write is rolled back by _w3_as; the setup must survive it
 
     def test_control_member_cannot_touch_stranger_or_locked_field(self):
         self._w3_reset(self.sched_a, "Active")
@@ -109,8 +118,7 @@ class TestDuesScheduleStatusWrite(_W3Fixture):
             d.save()
 
         err = self._w3_as(self.user_a, edit_locked)
-        self.assertIsNotNone(err, "validate_member_edit must still refuse non-allow-listed fields")
-        self.assertIn("cannot modify", str(err))
+        self._w3_refused(err, frappe.ValidationError, "Members cannot modify the field")
 
     def test_control_administrator_may_cancel(self):
         self._w3_reset(self.sched_a, "Active")
@@ -122,7 +130,7 @@ class TestDuesScheduleStatusWrite(_W3Fixture):
             with self.subTest(new=new):
                 self._w3_reset(self.sched_a, "Active")
                 err = self._w3_as(self.user_a, lambda: self._w3_set_status(self.sched_a, new))
-                self.assertIsNotNone(err, f"member hand-wrote own schedule status Active->{new}")
+                self._w3_refused(err, frappe.ValidationError, "Members cannot modify the field: Status")
                 self.assertEqual(self._w3_persisted(DUES, self.sched_a.name, "status"), "Active")
 
     def test_member_cannot_set_status_via_client_set_value(self):
@@ -130,7 +138,7 @@ class TestDuesScheduleStatusWrite(_W3Fixture):
         err = self._w3_as(
             self.user_a, lambda: frappe.client.set_value(DUES, self.sched_a.name, "status", "Cancelled")
         )
-        self.assertIsNotNone(err, "member hand-wrote own schedule status via client.set_value")
+        self._w3_refused(err, frappe.ValidationError, "Members cannot modify the field: Status")
         self.assertEqual(self._w3_persisted(DUES, self.sched_a.name, "status"), "Active")
 
     def test_member_cannot_undo_dunning_state(self):
@@ -138,7 +146,7 @@ class TestDuesScheduleStatusWrite(_W3Fixture):
             with self.subTest(dunning=dunning):
                 self._w3_reset(self.sched_a, dunning)
                 err = self._w3_as(self.user_a, lambda: self._w3_set_status(self.sched_a, "Active"))
-                self.assertIsNotNone(err, f"member lifted own dunning state {dunning} -> Active")
+                self._w3_refused(err, frappe.ValidationError, "Members cannot modify the field: Status")
                 self.assertEqual(self._w3_persisted(DUES, self.sched_a.name, "status"), dunning)
 
 
@@ -148,7 +156,6 @@ class TestOwnMemberStatusWrite(_W3Fixture):
         self.member_a = self.create_test_member(first_name="W3A", last_name="Own", status="Active")
         self.member_b = self.create_test_member(first_name="W3B", last_name="Own", status="Active")
         self.user_a = self._w3_member_user(self.member_a, "a")
-        frappe.db.commit()
 
     def _w3_set_member(self, name, field, value):
         d = frappe.get_doc("Member", name)
@@ -184,7 +191,6 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
         self.member_a = self.create_test_member(first_name="W3A", last_name="Plan", status="Active")
         self.member_b = self.create_test_member(first_name="W3B", last_name="Plan", status="Active")
         self.user_a = self._w3_member_user(self.member_a, "a")
-        frappe.db.commit()
 
     def _w3_plan_doc(self, member, inst_status):
         return {
@@ -208,7 +214,6 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
     def _w3_make_plan(self, member, inst_status="Pending"):
         plan = frappe.get_doc(self._w3_plan_doc(member, inst_status)).insert()
         self.factory.track_document("Payment Plan", plan.name, priority=1)
-        frappe.db.commit()  # a refused write is rolled back by _w3_as; the setup must survive it
         return plan
 
     def _w3_create_as_member(self, member, inst_status):
@@ -250,22 +255,22 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
 
     def test_member_cannot_create_plan_already_paid_for_own_member(self):
         err = self._w3_create_as_member(self.member_a.name, "Paid")
-        self.assertIsNotNone(err, "member created a plan with a Paid installment (no Payment Entry)")
+        self._w3_refused(err, frappe.PermissionError, "recorded payment")
 
     def test_member_cannot_create_plan_for_another_member(self):
         err = self._w3_create_as_member(self.member_b.name, "Pending")
-        self.assertIsNotNone(err, "member created a Payment Plan for ANOTHER member")
+        self._w3_refused(err, frappe.PermissionError)
 
     def test_member_cannot_mark_other_members_installment_paid(self):
         plan = self._w3_make_plan(self.member_b.name)
         err = self._w3_as(self.user_a, lambda: self._w3_mark_paid(plan.name))
-        self.assertIsNotNone(err, "member flipped ANOTHER member's installment to Paid")
+        self._w3_refused(err, frappe.PermissionError)
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "status"), "Active")
 
     def test_member_cannot_mark_own_installment_paid_without_payment(self):
         plan = self._w3_make_plan(self.member_a.name)
         err = self._w3_as(self.user_a, lambda: self._w3_mark_paid(plan.name))
-        self.assertIsNotNone(err, "member marked own installment Paid with no payment reference")
+        self._w3_refused(err, frappe.PermissionError, "recorded payment")
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "status"), "Active")
 
     def test_member_cannot_read_other_members_plan(self):
@@ -291,5 +296,91 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
             d.save()
 
         err = self._w3_as(self.user_a, reassign)
-        self.assertIsNotNone(err, "member re-pointed own plan at another member")
+        self._w3_refused(err, frappe.PermissionError)
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_a.name)
+
+    def test_board_member_cannot_move_plan_between_members_of_their_chapter(self):
+        """has_permission admits a board member for BOTH members, so only the validate
+        guard on the `member` link can refuse this. Control: an admin may re-assign."""
+        chapter = self.create_test_chapter()
+        self.add_member_to_test_chapter(self.member_a.name, chapter.name)
+        self.add_member_to_test_chapter(self.member_b.name, chapter.name)
+        board = self.create_test_board_member(chapter.name)
+        plan = self._w3_make_plan(self.member_a.name)
+
+        def reassign():
+            d = frappe.get_doc("Payment Plan", plan.name)
+            d.member = self.member_b.name
+            d.save()
+
+        self.assertIn("Verenigingen Member", frappe.get_roles(board.user), "fixture: board needs DocPerm")
+        err = self._w3_as(board.user, reassign)
+        self._w3_refused(err, frappe.PermissionError, "cannot be changed")
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_a.name)
+        self.assertIsNone(self._w3_as("Administrator", reassign), "control: an admin may re-assign")
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_b.name)
+
+    def test_booking_path_flag_is_cleared_after_process_payment(self):
+        plan = frappe.get_doc("Payment Plan", self._w3_make_plan(self.member_a.name).name)
+        with self.assertRaises(frappe.ValidationError):
+            plan.process_payment(installment_number=99, payment_amount=10)  # no such installment
+        self.assertFalse(plan.flags.payment_booking_path, "booking flag leaked past process_payment")
+
+    # --- paths closed by W4's shared status/amount guard (branch sec-w4-status-from-state) ---
+    # W3 builds no second guard. These fail on this branch alone (expected failure); in the
+    # combined W3+W4 branch they must PASS, so remove each decorator when W4's guard lands:
+    # an "unexpected success" reddens the run and forces that.
+
+    def _w3_edit_own_plan(self, plan_name, **changes):
+        def edit():
+            d = frappe.get_doc("Payment Plan", plan_name)
+            for key, value in changes.items():
+                d.set(key, value)
+            d.save()
+
+        return self._w3_as(self.user_a, edit)
+
+    @unittest.expectedFailure
+    def test_member_cannot_set_own_plan_status_completed(self):
+        plan = self._w3_make_plan(self.member_a.name)
+        err = self._w3_edit_own_plan(plan.name, status="Completed")
+        self._w3_refused(err, frappe.PermissionError)
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "status"), "Active")
+
+    @unittest.expectedFailure
+    def test_member_cannot_activate_own_draft_plan(self):
+        plan = self._w3_make_plan(self.member_a.name)
+        frappe.db.set_value("Payment Plan", plan.name, "status", "Draft")  # as request_payment_plan leaves it
+        err = self._w3_edit_own_plan(plan.name, status="Active")
+        self._w3_refused(err, frappe.PermissionError)
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "status"), "Draft")
+
+    @unittest.expectedFailure
+    def test_member_cannot_raise_amount_of_paid_installment(self):
+        plan = self._w3_make_plan(self.member_a.name, inst_status="Paid")
+        before = frappe.db.get_value("Payment Plan Installment", {"parent": plan.name}, "amount")
+
+        def raise_amount():
+            d = frappe.get_doc("Payment Plan", plan.name)
+            d.installments[0].amount = 500
+            d.save()
+
+        err = self._w3_as(self.user_a, raise_amount)
+        self._w3_refused(err, frappe.PermissionError)
+        self.assertEqual(
+            frappe.db.get_value("Payment Plan Installment", {"parent": plan.name}, "amount"), before
+        )
+
+    @unittest.expectedFailure
+    def test_member_cannot_lower_total_amount(self):
+        plan = self._w3_make_plan(self.member_a.name)
+        err = self._w3_edit_own_plan(plan.name, total_amount=1)
+        self._w3_refused(err, frappe.PermissionError)
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "total_amount"), 100)
+
+    @unittest.expectedFailure
+    def test_member_cannot_self_approve_plan(self):
+        plan = self._w3_make_plan(self.member_a.name)
+        err = self._w3_edit_own_plan(plan.name, approved_by=self.user_a)
+        self._w3_refused(err, frappe.PermissionError)
+        self.assertFalse(self._w3_persisted("Payment Plan", plan.name, "approved_by"))
