@@ -619,7 +619,6 @@ verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_payme
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_refund::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_subscription::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_customer_payments::1
-verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_mandates::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_payment_chargebacks::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_payment_refunds::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.revoke_mandate::1
