@@ -62,7 +62,7 @@ class ZabbixIntegration:
         pass
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def get_metrics_for_zabbix():
     """
     Main metrics endpoint for Zabbix monitoring
@@ -717,7 +717,7 @@ def get_error_breakdown_metrics():
     return metrics
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def health_check():
     """Enhanced health check endpoint with detailed status"""
     # Guest-reachable endpoint: this exposes DB/redis/scheduler/disk/financial
@@ -756,7 +756,7 @@ def health_check():
     }
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def zabbix_webhook_receiver():
     """
     Enhanced webhook receiver supporting both legacy and Zabbix 7.0 formats

@@ -1166,7 +1166,7 @@ def start_migration(migration_name: str, setup_only: bool = False):
         return {"success": False, "error": str(e)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 # NOTE: @critical_api decorator removed because JavaScript UI already provides
 # comprehensive confirmation dialogs including "Type DELETE ALL" safeguard (see e_boekhouden_migration.js:1158-1184)
 # Removing decorator prevents double-confirmation validation conflicts

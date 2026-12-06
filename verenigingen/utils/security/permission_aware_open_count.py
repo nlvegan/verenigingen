@@ -32,7 +32,7 @@ from frappe.desk import notifications as core
 from frappe.utils import unique
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 @frappe.read_only()
 def get_open_count(doctype: str, name: str | int, items: str | list[str] | None = None):
     """Same contract as `frappe.desk.notifications.get_open_count`, restricted to what the
