@@ -2054,11 +2054,11 @@ def _authenticate_and_parse_subscription_payload():
             Success: ({"subscription_id": str, "payment_id": str|None}, None)
             Error/ping: (None, response_dict)
     """
-    from verenigingen.utils.webhook_security import (
-        authenticate_mollie_webhook,
-        log_webhook_security_event,
-    )
+    from verenigingen.utils.webhook_security import log_webhook_security_event
     from verenigingen.verenigingen_payments.mollie.utils.webhook_parser import MollieWebhookParser
+    from verenigingen.verenigingen_payments.mollie.utils.webhook_security import (
+        authenticate_mollie_webhook,
+    )
 
     # Authenticate webhook
     try:
