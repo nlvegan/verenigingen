@@ -67,38 +67,29 @@ def _ensure_test_membership_type():
 
 
 class TestMatchChapterPostalCodes(EnhancedTestCase):
-    """_match_chapter_postal_codes: parse comma-separated ranges / prefixes."""
+    """_match_chapter_postal_codes: delegates to the chapter validator's matcher (#3591)."""
 
     def test_range_match_scores_100(self):
-        score, match_type = _match_chapter_postal_codes("1000-2000", 1500, "1500AB")
-        self.assertEqual(score, 100)
-        self.assertEqual(match_type, "postal_range")
+        self.assertEqual(_match_chapter_postal_codes("1000-2000", "1500"), (100, "postal_match"))
 
-    def test_prefix_match_scores_90(self):
-        score, match_type = _match_chapter_postal_codes("1500", 1500, "1500AB")
-        self.assertEqual(score, 90)
-        self.assertEqual(match_type, "postal_prefix")
+    def test_four_digit_pattern_matches_its_own_postcode(self):
+        self.assertEqual(_match_chapter_postal_codes("1500", "1500"), (100, "postal_match"))
 
-    def test_exact_full_postal_match_scores_100(self):
-        # Full 6-char token equals the full postal code.
-        score, match_type = _match_chapter_postal_codes("1500AB", 1500, "1500AB")
-        self.assertEqual(score, 100)
-        self.assertEqual(match_type, "postal_exact")
+    def test_wildcard_patterns_match(self):
+        for pattern, code in (("3*", "3500"), ("10*", "1050"), ("1*-9*", "5000"), ("*", "7000")):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(_match_chapter_postal_codes(pattern, code), (100, "postal_match"))
 
     def test_no_match_returns_zero(self):
-        score, match_type = _match_chapter_postal_codes("3000-4000", 1500, "1500AB")
-        self.assertEqual(score, 0)
-        self.assertIsNone(match_type)
+        self.assertEqual(_match_chapter_postal_codes("3000-4000", "1500"), (0, None))
+        self.assertEqual(_match_chapter_postal_codes("3*", "1500"), (0, None))
+        self.assertEqual(_match_chapter_postal_codes("1500", "1501"), (0, None))
 
     def test_malformed_range_is_skipped(self):
-        # "abc-def" raises ValueError on int() -> continue; falls through to 0.
-        score, match_type = _match_chapter_postal_codes("abc-def", 1500, "1500AB")
-        self.assertEqual(score, 0)
-        self.assertIsNone(match_type)
+        self.assertEqual(_match_chapter_postal_codes("abc-def", "1500"), (0, None))
 
-    def test_spaces_are_stripped(self):
-        score, match_type = _match_chapter_postal_codes(" 1000 - 2000 ", 1500, "1500AB")
-        self.assertEqual(score, 100)
+    def test_spaces_are_tolerated(self):
+        self.assertEqual(_match_chapter_postal_codes(" 1000 - 2000 ", "1500"), (100, "postal_match"))
 
 
 class TestMatchChapterRegionHeuristic(EnhancedTestCase):
@@ -175,8 +166,67 @@ class TestSuggestChaptersForPostalCode(EnhancedTestCase):
         names = [s["name"] for s in result["data"]["suggestions"]]
         self.assertIn(chapter.name, names)
         match = next(s for s in result["data"]["suggestions"] if s["name"] == chapter.name)
-        self.assertEqual(match["match_type"], "postal_range")
+        self.assertEqual(match["match_type"], "postal_match")
         self.assertEqual(match["relevance_score"], 100)
+
+    def _chapter(self, postal_codes, name_prefix="Cov3591"):
+        region = frappe.get_all("Region", limit=1, pluck="name")
+        chapter = frappe.get_doc(
+            {
+                "doctype": "Chapter",
+                "name": f"{name_prefix} {frappe.generate_hash(length=6)}",
+                "region": region[0] if region else None,
+                "postal_codes": postal_codes,
+                "published": 1,
+                "introduction": "3591 test chapter",
+            }
+        )
+        chapter.insert()
+        self.track_doc("Chapter", chapter.name)
+        return chapter.name
+
+    def _suggested(self, postal_code):
+        result = suggest_chapters_for_postal_code(postal_code)
+        self.assertTrue(result["success"])
+        return {s["name"]: s for s in result["data"]["suggestions"]}
+
+    def test_wildcard_chapters_are_suggested_for_matching_codes_only(self):
+        """#3591: *, N* and N*-M* patterns the chapter validator accepts reach applicants."""
+        star3 = self._chapter("3*")
+        star10 = self._chapter("10*")
+        wide = self._chapter("1*-9*")
+        control = self._chapter("2000-2099")  # real row for the wrong behaviour to find
+        got = self._suggested("3500AB")
+        self.assertIn(star3, got)
+        self.assertIn(wide, got)
+        self.assertNotIn(star10, got)
+        self.assertNotIn(control, got)
+        got = self._suggested("1050AB")
+        self.assertIn(star10, got)
+        self.assertNotIn(star3, got)
+
+    def test_a_code_in_no_range_suggests_none_of_the_postal_chapters(self):
+        a = self._chapter("3*")
+        b = self._chapter("1000-1099")
+        got = self._suggested("9700AB")
+        self.assertNotIn(a, got)
+        self.assertNotIn(b, got)
+
+    def test_range_upper_bound_is_inclusive_for_a_full_postal_code(self):
+        chapter = self._chapter("1000-1099")
+        self.assertIn(chapter, self._suggested("1099AB"))
+        self.assertNotIn(chapter, self._suggested("1100AB"))
+
+    def test_response_carries_only_the_documented_keys(self):
+        chapter = self._chapter("3*")
+        entry = self._suggested("3500AB")[chapter]
+        self.assertEqual(
+            set(entry),
+            {
+                "name", "chapter_name", "region", "address", "introduction",
+                "relevance_score", "match_type", "postal_code_ranges",
+            },
+        )
 
 
 # ---------------------------------------------------------------------------
