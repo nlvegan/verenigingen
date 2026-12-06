@@ -272,9 +272,9 @@ class TestMT940FindPartyTiers(EnhancedTestCase):
         """Create a Member (with linked Customer) and return its STORED iban.
 
         The Member doctype reformats the IBAN to the spaced display form on save
-        (e.g. 'NL36 RABO 4444 4444 44'), so the value the Priority-1 SQL matches
-        against is the stored one, not the unspaced input. Returning it lets the
-        tier tests exercise a genuine IBAN match.
+        (e.g. 'NL36 RABO 4444 4444 44'). The lookups compare both sides unspaced
+        (#3919), so the stored form and the compact input match alike; the preload
+        dicts are keyed by the compact form.
         """
         member = self.create_test_member(
             first_name="Tier",
