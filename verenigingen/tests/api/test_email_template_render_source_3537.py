@@ -11,7 +11,7 @@ from jinja2 import Environment, meta
 
 from verenigingen.api.email_template_manager import get_email_template
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.tests.utils.stock_email_templates import _load_fixture_rows, ensure_stock_email_template
+from verenigingen.tests.utils.stock_email_templates import _load_fixture_rows
 
 OVERDUE = "termination_overdue_notification"
 OVERDUE_ROWS = [
@@ -53,9 +53,20 @@ def _context_for(source):
     return context
 
 
+def _install_shipped_row_3537(name, row):
+    """Replace whatever row the site holds under ``name`` with the shipped one (uncommitted)."""
+    if frappe.db.exists("Email Template", name):
+        frappe.delete_doc("Email Template", name, force=True, ignore_permissions=True)
+    doc = frappe.get_doc({k: v for k, v in row.items() if k != "modified"})
+    doc.flags.ignore_links = True
+    doc.insert()
+    return frappe.get_doc("Email Template", name)
+
+
 class TestEmailTemplateRenderSource3537(VereningingenTestCase):
     def _render_overdue(self):
-        ensure_stock_email_template(OVERDUE)
+        self.addCleanup(frappe.db.rollback)
+        _install_shipped_row_3537(OVERDUE, _load_fixture_rows()[OVERDUE])
         return get_email_template(OVERDUE, {"overdue_requests": OVERDUE_ROWS})["message"]
 
     def test_loop_rows_render_inside_the_tbody(self):
@@ -70,11 +81,18 @@ class TestEmailTemplateRenderSource3537(VereningingenTestCase):
     def test_every_stock_template_renders_from_its_html_source(self):
         """Sweep: all shipped rows, rendered through get_email_template, equal a direct render of
         their response_html (the unsanitised source)."""
+        # The SHIPPED row, not whatever the site holds: a module earlier in the shard can leave a
+        # differently-seeded row under the same name (test_email_template_escaping_2351 leaves
+        # create_default_email_templates' use_html=0 membership_application_rejected), and a
+        # use_html=0 row correctly renders `response`, so comparing it to response_html is wrong (#3978).
+        self.addCleanup(frappe.db.rollback)
         compared = []
         mismatched = []
         for name, row in _load_fixture_rows().items():
-            ensure_stock_email_template(name)
-            doc = frappe.get_doc("Email Template", name)
+            doc = _install_shipped_row_3537(name, row)
+            # Control: the row compared IS the shipped HTML row, so this sweep cannot pass or fail
+            # on a substitute, and a shipped row that is not use_html=1 is reported, not skipped.
+            self.assertEqual((doc.use_html, doc.response_html), (1, row["response_html"]), name)
             context = _context_for(doc.response_html)
             try:
                 expected = frappe.render_template(doc.response_html, context)
