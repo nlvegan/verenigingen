@@ -3029,7 +3029,10 @@ def start_full_rest_import(migration_name, mutation_types=None):
         frappe.db.commit()
 
         # Use the simpler REST iterator approach
-        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+            EBoekhoudenRESTIterator,
+            IncompleteMutationFetchError,
+        )
 
         iterator = EBoekhoudenRESTIterator()
 
@@ -3209,6 +3212,9 @@ def start_full_rest_import(migration_name, mutation_types=None):
                 if not (isinstance(abort_error, NON_RESUMABLE_DB_ERRORS) or _is_connection_lost(abort_error)):
                     errors.append(f"Error importing mutation type {mutation_type}: {str(abort_error)}")
                     total_failed += 1
+                    if isinstance(abort_error, IncompleteMutationFetchError):
+                        # #3896: a partial fetch must not end as a plain "Import completed"
+                        aborted_type_names.append(type_name)
                 else:
                     # _import_rest_mutations_batch_enhanced already aborted its own batch
                     # and logged the operator-visible report (_report_batch_abort); it
@@ -3257,9 +3263,20 @@ def start_full_rest_import(migration_name, mutation_types=None):
         migration_doc.db_set("total_records", total_records)
         frappe.db.commit()
 
-        # Return results in expected format
+        # An import with an aborted type is only partly imported (#3896): report it as
+        # failed, not as success, so callers (enhanced migration, the migration form)
+        # do not tell the operator the period was imported.
         return {
-            "success": True,
+            "success": not aborted_type_names,
+            **(
+                {
+                    "error": f"Import incomplete, aborted mutation types: {', '.join(aborted_type_names)}"
+                    f" -- see Error Log"
+                }
+                if aborted_type_names
+                else {}
+            ),
+            "aborted_types": aborted_type_names,
             "stats": {
                 "total_mutations": total_imported + total_failed + total_skipped,
                 "invoices_created": total_imported,  # Simplified - actual breakdown would need more detail
