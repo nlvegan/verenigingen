@@ -871,6 +871,13 @@ has_sepa_mandate_permission, get_sepa_mandate_permission_query = _make_member_li
     "SEPA Mandate"
 )
 
+# Payment Plan has the same shape (a required `member` Link). Its DocPerm gives the member
+# role read/write/create with no record scoping, so without this pair any member could read,
+# edit or create a plan for ANY member.
+has_payment_plan_permission, get_payment_plan_permission_query = _make_member_linked_permission(
+    "Payment Plan"
+)
+
 # Membership has the same shape (a required `member` Link) and the same intended policy,
 # so its doc-level check is generated here too. It previously had a hand-written stub that
 # returned None for every non-admin, which is a hard DENY, not "no opinion":

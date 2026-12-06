@@ -18,14 +18,42 @@ from verenigingen.utils.transaction_errors import (
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
+# Roles that may set Paid / re-assign a plan by hand; the booking path uses a flag instead.
+PRIVILEGED_PAYMENT_PLAN_ROLES = ("System Manager", "Verenigingen Administrator", "Verenigingen Staff")
+
 
 class PaymentPlan(Document):
     def validate(self):
+        self.validate_no_forged_payment_state()
         self.validate_plan_details()
         self.validate_member_and_schedule()
         self.calculate_end_date()
         self.generate_installments()
         self.update_tracking_fields()
+
+    def validate_no_forged_payment_state(self):
+        """Only the booking path (process_payment) or an admin may mark an installment
+        Paid or move the plan to another member.
+
+        update_tracking_fields trusts installment.status, so a member who can write the
+        doc could otherwise self-certify payment (plan Completed, no Payment Entry).
+        """
+        if self.flags.get("payment_booking_path") or frappe.session.user == "Administrator":
+            return
+        if set(frappe.get_roles()) & set(PRIVILEGED_PAYMENT_PLAN_ROLES):
+            return
+
+        before = None if self.is_new() else self.get_doc_before_save()
+        if before and before.member != self.member:
+            frappe.throw(_("The member of a payment plan cannot be changed"), frappe.PermissionError)
+
+        previous = {row.name: row.status for row in (before.installments if before else [])}
+        for row in self.installments:
+            if row.status == "Paid" and previous.get(row.name) != "Paid":
+                frappe.throw(
+                    _("Installments can only be marked as paid by a recorded payment"),
+                    frappe.PermissionError,
+                )
 
     def validate_plan_details(self):
         """Validate payment plan configuration"""
@@ -268,6 +296,9 @@ class PaymentPlan(Document):
         payment_date: str | None = None,
     ):
         """Process a payment for a specific installment"""
+        # The booking path: the Paid write below is backed by a Payment Entry in the same
+        # savepoint, so validate_no_forged_payment_state lets it through.
+        self.flags.payment_booking_path = True
         if not payment_date:
             payment_date = today()
 
