@@ -3134,7 +3134,7 @@ def start_full_rest_import(migration_name, mutation_types=None):
                         # Use the specialized opening balance import function
                         debug_info = []
                         company = settings.default_company
-                        cost_center = get_default_cost_center(company)
+                        cost_center = get_default_cost_center(company, use_eboekhouden_setting=True)
 
                         # Call the advanced opening balance import function
                         result = _import_opening_balances(company, cost_center, debug_info, dry_run=False)
@@ -3785,7 +3785,7 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
     debug_info.append(f"Company: {company}")
 
     # Get cost center
-    cost_center = get_default_cost_center(company)
+    cost_center = get_default_cost_center(company, use_eboekhouden_setting=True)
     debug_info.append(f"Cost center found: {cost_center}")
 
     if not cost_center:
