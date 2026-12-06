@@ -8,6 +8,7 @@ from frappe.model.workflow import apply_workflow
 from frappe.utils import add_months, add_years, date_diff, flt, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, utility_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class PeriodicDonationAgreement(Document):
@@ -309,6 +310,9 @@ class PeriodicDonationAgreement(Document):
                 reference_name=self.name,
                 notification_key="periodic_donation_confirmation",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send agreement confirmation: {str(e)}", "Periodic Donation Agreement Email Error"
@@ -347,6 +351,9 @@ class PeriodicDonationAgreement(Document):
                 reference_name=self.name,
                 notification_key="periodic_donation_expiry",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send expiry notification: {str(e)}", "Periodic Donation Agreement Email Error"
@@ -550,6 +557,9 @@ class PeriodicDonationAgreement(Document):
             if result.success and not result.skip_reason:
                 self.db_set("cancellation_confirmation_sent", 1)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send cancellation confirmation: {str(e)}",

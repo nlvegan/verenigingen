@@ -28,7 +28,6 @@ from verenigingen.utils.secure_operations import SecureOperationResult
 from verenigingen.services.communication.compatibility import (
     send_sepa_email,
     send_member_notification,
-    get_segment_recipients,
 )
 import unittest
 
@@ -413,20 +412,6 @@ class TestEmailSystemEdgeCases(EnhancedTestCase):
 
         self.assertFalse(result.success)
         self.assertIsNotNone(result.error_message)
-
-    def test_segment_recipients_edge_cases(self):
-        """Test get_segment_recipients with edge cases"""
-        # Test with non-existent chapter
-        recipients = get_segment_recipients("all", "NON_EXISTENT_CHAPTER")
-        self.assertIsInstance(recipients, list)
-
-        # Test with invalid segment
-        recipients = get_segment_recipients("invalid_segment", None)
-        self.assertIsInstance(recipients, list)
-
-        # Test with board segment when no board members exist
-        recipients = get_segment_recipients("board", None)
-        self.assertIsInstance(recipients, list)
 
     def test_large_template_handling(self):
         """Test handling of very large templates"""

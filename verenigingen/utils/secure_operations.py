@@ -44,7 +44,7 @@ from typing import Dict, List
 
 import frappe
 from frappe import _
-from frappe.utils import cint, now_datetime
+from frappe.utils import cint, get_datetime, now_datetime
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import (
@@ -384,13 +384,12 @@ class SecureOperationResult:
         # on the failure path -- None/False mean "not applicable", not
         # "clean failure" -- so a caller must check `success` first.
         #
-        # SCOPE: this detects a DOCSTATUS transition only (submit 0->1,
-        # cancel 1->2), read from the SAME, still-open transaction -- i.e.
-        # "written in this transaction", not "committed" (a caller whose own
-        # exception handler rolls back, e.g. via frappe.throw, makes this
-        # moot). It does NOT cover a failed create/save whose row (or child
-        # rows) landed without a docstatus change -- that is a real, distinct
-        # partial-write shape this flag cannot see; see #385 follow-up.
+        # SCOPE: a DOCSTATUS transition (submit 0->1, cancel 1->2), a create
+        # whose row now exists (#861), or a save whose `modified` stamp moved
+        # (#861), read from the SAME, still-open transaction -- i.e. "written
+        # in this transaction", not "committed" (a caller whose own exception
+        # handler rolls back, e.g. via frappe.throw, makes this moot). Child
+        # rows written without moving the parent's `modified` are not seen.
         self.persisted_docstatus = None
         self.partial_write = False
 
@@ -999,6 +998,31 @@ def _read_persisted_docstatus_best_effort(doctype, name):
         return None
 
 
+def _read_persisted_modified_best_effort(doctype, name):
+    """Best-effort read of a row's DB `modified` stamp (#861), or None when the row
+    is absent / unreadable / a Single. Same contract as
+    _read_persisted_docstatus_best_effort: re-raises only the non-resumable DB errors."""
+    if not isinstance(doctype, str) or not name:
+        return None
+    try:
+        return frappe.db.get_value(doctype, name, "modified")
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:  # swallow-ok: best-effort diagnostic
+        return None
+
+
+def _persisted_creation_matches(doc):
+    """True when the DB row `doc` names carries the `creation` stamp this doc was given (#861)."""
+    try:
+        persisted = frappe.db.get_value(doc.doctype, doc.name, "creation") if doc.name else None
+        return persisted is not None and get_datetime(persisted) == get_datetime(doc.creation)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:  # swallow-ok: best-effort diagnostic
+        return False
+
+
 def secure_document_operation(
     operation: str,
     doc,
@@ -1051,9 +1075,10 @@ def secure_document_operation(
         flipped docstatus to 1 before a downstream hook raised) sets
         `partial_write=True` and `persisted_docstatus` to the value read back
         from the DB in the still-open transaction, distinguishing it from a
-        failure that left docstatus unchanged (see #385). This does NOT cover
-        a failed create/save whose row landed without a docstatus change --
-        that is a separate, uncovered partial-write shape (see #385 follow-up).
+        failure that left docstatus unchanged (see #385). A failed create
+        whose row now exists, or a failed save whose row's `modified` stamp
+        moved, also sets `partial_write=True` (#861). Child-table-only writes
+        that do not move the parent's `modified` are not detected.
 
     Raises:
         frappe.ValidationError: If justification is invalid
@@ -1075,6 +1100,13 @@ def secure_document_operation(
     # This read is best-effort (see _read_persisted_docstatus_best_effort) and
     # runs BEFORE the try/except below, so it must never itself raise.
     pre_operation_docstatus = _read_persisted_docstatus_best_effort(
+        getattr(doc, "doctype", None), getattr(doc, "name", None)
+    )
+    # #861: whether the row existed (and when it was last written) BEFORE the
+    # operation, so a failed create/save whose row landed is detectable even
+    # though docstatus never moved.
+    row_existed_before = pre_operation_docstatus is not None
+    pre_operation_modified = _read_persisted_modified_best_effort(
         getattr(doc, "doctype", None), getattr(doc, "name", None)
     )
     if pre_operation_docstatus is None:
@@ -1257,11 +1289,36 @@ def secure_document_operation(
         persisted_docstatus = _read_persisted_docstatus_best_effort(getattr(doc, "doctype", None), doc_name)
 
         result.persisted_docstatus = persisted_docstatus
-        result.partial_write = (
+        docstatus_moved = (
             persisted_docstatus is not None
             and pre_operation_docstatus is not None
             and cint(persisted_docstatus) != cint(pre_operation_docstatus)
         )
+        # #861: Document.insert()/save() write the row (db_insert/db_update) BEFORE
+        # after_insert/on_update run, so a hook that raises leaves the row behind
+        # with docstatus unchanged. A create is partial when the row now exists and
+        # did not before; a save is partial when the row's `modified` stamp moved.
+        row_landed = False
+        if not docstatus_moved and persisted_docstatus is not None:
+            op = operation.lower()
+            if op in ("create", "insert"):
+                # The row must be OURS: a duplicate-name insert fails with a row
+                # already present, and a name assigned by autoname inside insert()
+                # is unknown beforehand. Document.insert() stamps doc.creation before
+                # db_insert, so a row carrying that exact stamp is the one we wrote.
+                row_landed = (
+                    not row_existed_before
+                    and getattr(doc, "creation", None) is not None
+                    and _persisted_creation_matches(doc)
+                )
+            elif op in ("save", "update"):
+                post_modified = _read_persisted_modified_best_effort(getattr(doc, "doctype", None), doc_name)
+                row_landed = (
+                    pre_operation_modified is not None
+                    and post_modified is not None
+                    and post_modified != pre_operation_modified
+                )
+        result.partial_write = docstatus_moved or row_landed
 
         # A caller reading partial_write=True needs to be able to NAME the
         # row -- these are only set on the success branches above otherwise,
@@ -1273,7 +1330,8 @@ def secure_document_operation(
         if result.partial_write:
             result.add_warning(
                 f"PARTIAL_WRITE: {doc.doctype} {doc_name} has persisted docstatus="
-                f"{persisted_docstatus} (was {pre_operation_docstatus}) despite the "
+                f"{persisted_docstatus} (was {pre_operation_docstatus}"
+                f"{'; row landed' if row_landed else ''}) despite the "
                 f"'{operation}' operation failing. Downstream effects of that state "
                 "change (e.g. ledger postings) may be incomplete -- this is NOT a "
                 "clean failure that can simply be retried; check whether "

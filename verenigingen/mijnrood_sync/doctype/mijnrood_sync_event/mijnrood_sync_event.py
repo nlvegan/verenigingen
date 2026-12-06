@@ -171,9 +171,10 @@ def _get_member_comparison_data(event_name: str) -> dict:
             pass
 
     # Division: look up the member's current active chapter via Chapter Member child table
+    # enabled = 1: a removed (enabled=0, status left Active) row is no longer the member's division.
     active_chapter = frappe.db.get_value(
         "Chapter Member",
-        {"member": event.linked_member, "status": "Active"},
+        {"member": event.linked_member, "enabled": 1, "status": "Active"},
         "parent",
     )
     if active_chapter:
