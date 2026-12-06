@@ -447,6 +447,27 @@ class TestCleanupChartOfAccountsForceMode(_CleanupTestBase):
                 cleanup_chart_of_accounts(self.company, delete_all_accounts=0, force_delete=0)
 
 
+    def _persist_pure_system_manager(self, email):
+        if not frappe.db.exists("User", email):
+            user = frappe.new_doc("User")
+            user.email = email
+            user.first_name = "PureSysMgr"
+            user.send_welcome_email = 0
+            user.append("roles", {"role": "System Manager"})
+            user.insert(ignore_permissions=True)
+        return email
+
+    def test_system_manager_without_account_delete_gets_handled_error(self):
+        # ERPNext grants Account delete only to Accounts User/Manager, so a pure System Manager
+        # passes the role gate and then hits the in-try has_permission check: a handled
+        # {"success": False} dict, not an exception.
+        email = self._persist_pure_system_manager("ebkh-cleanup-pure-sysmgr@example.com")
+        with self.set_user(email):
+            result = cleanup_chart_of_accounts(self.company, delete_all_accounts=0, force_delete=0)
+        self.assertFalse(result["success"])
+        self.assertIn("Insufficient permissions", result["error"])
+
+
 class TestCleanupOrphanedReferences(_CleanupTestBase):
     def test_deletes_orphaned_payment_entry_reference(self):
         # Seed a Payment Entry Reference child row pointing at a non-existent Sales

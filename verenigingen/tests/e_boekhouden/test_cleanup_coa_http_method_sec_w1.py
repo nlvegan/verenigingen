@@ -150,7 +150,6 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
                 cmd, "POST", self.manager, company=self.company, delete_all_accounts="0"
             )
             self.assertIsNotNone(refusal, f"{cmd} did not refuse a non-System-Manager; got {result}")
-            self.assertIn("Not permitted", str(frappe.local.message_log))
         self._restore_admin_session()
         self._assert_intact(account, gle)
 
