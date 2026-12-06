@@ -75,9 +75,9 @@ class TestMigrateKeepsCorTuning(FrappeTestCase):
         self.assertEqual(sorted(self.shipped), sorted([PROBE, SIBLING]))
         self.assertNotEqual(self.shipped[PROBE], TUNED)
         self.assertNotEqual(self.shipped[SIBLING], TUNED)
-        self.addCleanup(self._restore)
+        self.addCleanup(self._restore_cor_tuning_3782)
 
-    def _restore(self):
+    def _restore_cor_tuning_3782(self):
         cor_setup.setup_critical_operation_rules()
         for name, value in self.shipped.items():
             row = self.shipped_rows[name]
