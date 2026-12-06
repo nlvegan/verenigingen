@@ -43,10 +43,17 @@ MEMBER_STATUS_FLOWS = {
     "member_termination": {
         "status": {("*", "Quit"), ("*", "Banned"), ("*", "Deceased"), ("*", "Expired"), ("*", "Suspended")},
     },
-    # api.admin_membership_operations (staff repair / sync endpoints)
-    "member_admin_operations": {
-        "status": {("Pending", "Active"), ("*", "Rejected")},
-        "application_status": {("*", "Approved")},
+    # services.csv_import.member_import_service.update_member_fields: CSV import and MijnRood
+    # apply_changed_member, which set the status the import's STATUS_MAP names (never Pending/Expired)
+    "member_import": {
+        "status": {
+            ("*", "Active"),
+            ("*", "Deceased"),
+            ("*", "Quit"),
+            ("*", "Banned"),
+            ("*", "Rejected"),
+            ("*", "Suspended"),
+        },
     },
 }
 

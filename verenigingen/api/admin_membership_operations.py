@@ -1,8 +1,6 @@
 """
-Administrative endpoints for membership status management and data migration.
+Administrative endpoints for membership application statistics.
 
-These are production admin endpoints (not debug-gated) used from the Member list view
-and for one-time data migrations.
 Extracted from membership_application_review.py for separation of concerns.
 """
 
@@ -11,8 +9,7 @@ from frappe import _
 from frappe.utils import add_days, today
 
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.security.api_security_framework import critical_api, standard_api
-from verenigingen.utils.status_transition_guard import owned_by_status_flow
+from verenigingen.utils.security.api_security_framework import standard_api
 
 
 def _safe_log_error(message, title=None):
@@ -24,135 +21,6 @@ def _safe_log_error(message, title=None):
     # traceback and re-trigger that same heuristic.
     safe_title = title or message.split("\n")[0][:140]
     frappe.log_error(title=safe_title, message=message)
-
-
-@frappe.whitelist()
-@critical_api()  # Administrative member status synchronization
-@owned_by_status_flow("member_admin_operations")
-def sync_member_statuses():
-    """Sync member application and status fields to ensure consistency"""
-    try:
-        # Get all members to check for inconsistencies
-        members = frappe.get_all("Member", fields=["name", "status", "application_status", "application_id"])
-
-        updated_count = 0
-
-        for member_data in members:
-            member = frappe.get_doc("Member", member_data.name)
-            is_application_member = bool(getattr(member, "application_id", None))
-
-            updated = False
-
-            if is_application_member:
-                # Handle application-created members
-                if member.application_status == "Approved" and member.status != "Active":
-                    member.status = "Active"
-                    updated = True
-                elif member.application_status == "Rejected" and member.status != "Rejected":
-                    member.status = "Rejected"
-                    updated = True
-            else:
-                # Handle backend-created members (no application process)
-                if not member.application_status:
-                    member.application_status = "Approved"
-                    updated = True
-
-                # Ensure backend-created members are Active by default unless explicitly set
-                if not member.status or member.status == "Pending":
-                    member.status = "Active"
-                    updated = True
-
-            if updated:
-                member.save()
-                updated_count += 1
-
-        return {
-            "success": True,
-            "message": f"Synchronized {updated_count} member records",
-            "updated_count": updated_count,
-        }
-
-    except Exception as e:
-        _safe_log_error(f"Error syncing member statuses: {str(e)}")
-        return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
-@critical_api()  # Administrative member status correction
-@owned_by_status_flow("member_admin_operations")
-def fix_backend_member_statuses():
-    """One-time fix for backend-created members showing as Pending"""
-    try:
-        # Get all members that have Pending application_status but no application_id
-        members = frappe.get_all(
-            "Member",
-            fields=["name", "application_status", "application_id"],
-            filters={"application_status": "Pending"},
-        )
-
-        fixed_count = 0
-
-        for member_data in members:
-            # If no application_id, this is a backend-created member
-            if not member_data.application_id:
-                member = frappe.get_doc("Member", member_data.name)
-                member.application_status = "Approved"
-                member.status = "Active"
-                member.save()
-                fixed_count += 1
-
-        return {
-            "success": True,
-            "message": f"Fixed {fixed_count} backend-created members",
-            "fixed_count": fixed_count,
-        }
-
-    except Exception as e:
-        _safe_log_error(f"Error fixing backend member statuses: {str(e)}")
-        return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
-@critical_api()  # Administrative data migration
-@owned_by_status_flow("member_admin_operations")
-def migrate_active_application_status():
-    """Migrate members with 'Active' application_status to 'Approved'"""
-    try:
-        # Check if user has permission
-        if not any(role in frappe.get_roles() for role in Roles.ADMIN_PAIR):
-            frappe.throw(_("Only System Managers and Verenigingen Administrators can run this migration"))
-
-        # Find all members with 'Active' application_status
-        members_to_migrate = frappe.get_all(
-            "Member", filters={"application_status": "Active"}, fields=["name", "full_name", "application_id"]
-        )
-
-        migrated_count = 0
-
-        for member_data in members_to_migrate:
-            try:
-                member = frappe.get_doc("Member", member_data.name)
-                member.application_status = "Approved"
-                member.save()
-                migrated_count += 1
-                frappe.logger().info(
-                    f"Migrated member {member.name} from Active to Approved application status"
-                )
-
-            except Exception as e:
-                _safe_log_error(f"Error migrating member {member_data.name}: {str(e)}")
-                continue
-
-        return {
-            "success": True,
-            "message": f"Successfully migrated {migrated_count} members from 'Active' to 'Approved' application status",
-            "migrated_count": migrated_count,
-            "total_found": len(members_to_migrate),
-        }
-
-    except Exception as e:
-        _safe_log_error(f"Error in migrate_active_application_status: {str(e)}")
-        return {"success": False, "error": str(e)}
 
 
 @frappe.whitelist()

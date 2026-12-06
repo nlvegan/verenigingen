@@ -35,6 +35,7 @@ from verenigingen.utils.csv.data_transformers import clean_phone_number
 from verenigingen.utils.csv_import_processor import ensure_bulk_import_members_set
 from verenigingen.utils.member_import_provenance import mark_member_imported
 from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Advisory lock configuration defaults (can be overridden via site_config)
@@ -182,6 +183,7 @@ class MemberImportService(StatelessService):
         # Set status based on membership type
         membership_type = (row_data.get("membership_type") or "").lower()
         status, is_aspirant = self.determine_member_status(membership_type)
+        mark_doc_in_status_flow(member_doc, "member_import")
         member_doc.status = status
         member_doc.is_aspirant = 1 if is_aspirant else 0
 

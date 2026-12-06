@@ -323,6 +323,7 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
             )
             with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
                 doc.insert()
+        self.assertFalse(frappe.db.exists("Payment Plan", {"member": member.name}))
 
     def test_control_application_plan_starts_pending_and_approve_flow_activates_it(self):
         from verenigingen.verenigingen_payments.doctype.payment_plan import payment_plan as ppm
@@ -354,3 +355,79 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
             with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
                 doc.save()
         self.assertEqual(self._plan_state_w4(name).status, "Draft")
+
+    # ----- review round 1 -------------------------------------------------
+
+    def test_board_cannot_hand_set_termination_request_approved(self):
+        member = self._member_in_chapter_w4(status="Active")
+        request = self._termination_w4(member, "Draft", ttype="Voluntary").insert()
+        self.track_doc("Membership Termination Request", request.name)
+        with self.set_user(self.board_w4.user):
+            doc = frappe.get_doc("Membership Termination Request", request.name)
+            doc.status = "Approved"
+            with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
+                doc.save()
+        frappe.clear_document_cache("Membership Termination Request", request.name)
+        self.assertEqual(frappe.db.get_value("Membership Termination Request", request.name, "status"), "Draft")
+
+    def test_staff_cannot_hand_set_amendment_failed_or_cancelled(self):
+        for value in ("Failed", "Cancelled"):
+            amendment = self._pending_amendment_w4()
+            with self.set_user(self.staff_w4):
+                doc = frappe.get_doc("Contribution Amendment Request", amendment.name)
+                doc.status = value
+                with self.assertRaises((frappe.ValidationError, frappe.PermissionError), msg=value):
+                    doc.save()
+            self.assertEqual(self._amendment_state_w4(amendment.name).status, "Pending Approval", value)
+
+    def test_csv_import_status_update_works_for_non_administrator_import_user(self):
+        """update_member_fields (CSV import / MijnRood apply_changed_member) is an owning flow."""
+        from verenigingen.services.csv_import.member_import_service import MemberImportService
+
+        member = self._member_in_chapter_w4(status="Active")
+        frappe.db.set_value("Member", member.name, "status", "Suspended")
+        with self.set_user(self.admin_w4):
+            doc = frappe.get_doc("Member", member.name)
+            MemberImportService().update_member_fields(doc, {"membership_type": "lid"}, "W4-IMPORT")
+            doc.save()
+        self.assertEqual(self._status_of_w4(member).status, "Active")
+
+    def _overdue_plan_w4(self):
+        user, member = self._member_user_w4()
+        plan = frappe.get_doc(
+            {
+                "doctype": "Payment Plan",
+                "member": member.name,
+                "plan_type": "Equal Installments",
+                "total_amount": 90.0,
+                "installment_amount": 30.0,
+                "number_of_installments": 3,
+                "frequency": "Monthly",
+                "start_date": add_days(today(), -120),
+                "status": "Active",
+            }
+        ).insert()
+        self.track_doc("Payment Plan", plan.name)
+        return plan
+
+    def test_staff_overdue_marking_may_suspend_the_plan(self):
+        plan = self._overdue_plan_w4()
+        with self.set_user(self.staff_w4):
+            for number in (1, 2, 3):
+                frappe.get_doc("Payment Plan", plan.name).mark_installment_overdue(number)
+        self.assertEqual(self._plan_state_w4(plan.name).status, "Suspended")
+
+    def test_process_payment_ignores_forged_client_doc(self):
+        """run_doc_method(docs=...) builds the doc from client JSON: booking must re-read the DB row."""
+        plan = self._overdue_plan_w4()
+        forged = frappe.get_doc(plan.as_dict())
+        forged.total_amount = 1.0
+        forged.status = "Completed"
+        with self.set_user(self.admin_w4):
+            try:
+                forged.process_payment(1, 30.0)
+            except Exception:  # noqa: BLE001 - the Payment Entry step may refuse; only the persisted row matters
+                pass
+        state = self._plan_state_w4(plan.name)
+        self.assertEqual(state.total_amount, 90.0)
+        self.assertNotEqual(state.status, "Completed")

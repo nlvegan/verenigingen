@@ -341,8 +341,11 @@ class PaymentPlan(Document):
         payment_date: str | None = None,
     ):
         """Process a payment for a specific installment"""
+        # Re-read from the database first: via run_doc_method(docs=...) `self` is built from client
+        # JSON, and the booking mark below would otherwise carry forged amounts/status into save().
+        self.reload()
         # The booking path: the Paid write below is backed by a Payment Entry in the same
-        # savepoint, so validate_no_forged_payment_state lets it through.
+        # savepoint, so the payment-plan validate guards let it through.
         self.flags.payment_booking_path = True
         if not payment_date:
             payment_date = today()
@@ -497,6 +500,8 @@ class PaymentPlan(Document):
 
     def mark_installment_overdue(self, installment_number):
         """Mark an installment as overdue"""
+        # update_tracking_fields below derives Suspended/Completed itself, before save().
+        mark_doc_in_status_flow(self, PAYMENT_PLAN_LIFECYCLE_FLOW)
         for installment in self.installments:
             if installment.installment_number == installment_number:
                 if installment.status == "Pending":

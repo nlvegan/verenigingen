@@ -116,3 +116,20 @@ class TestStatusTransitionGuardTableW4(EnhancedTestCase):
                 with guard.status_flow(guard.AMENDMENT_FLOW):
                     guard.refuse_unowned_status_change(doc, "status", guard.AMENDMENT_PROTECTED, guard.AMENDMENT_FLOW)
         self.assertEqual(set(guard.AMENDMENT_PROTECTED), {"Approved", "Applied", "Failed", "Cancelled"})
+
+    def test_approval_flow_admits_only_pending_to_active(self):
+        for old in ("Suspended", "Banned", "Rejected", "Expired", "Quit"):
+            doc = _FakeDocW4({"status": old}, {"status": "Active"})
+            with self.subTest(old=old), guard.status_flow("member_application_approval"):
+                with self.assertRaises(frappe.PermissionError):
+                    guard.refuse_unowned_member_status_change(doc)
+
+    def test_import_flow_never_writes_pending_or_expired(self):
+        for new in ("Pending", "Expired"):
+            doc = _FakeDocW4({"status": "Active"}, {"status": new})
+            with self.subTest(new=new), guard.status_flow("member_import"):
+                with self.assertRaises(frappe.PermissionError):
+                    guard.refuse_unowned_member_status_change(doc)
+        ok = _FakeDocW4({"status": "Suspended"}, {"status": "Active"})
+        with guard.status_flow("member_import"):
+            guard.refuse_unowned_member_status_change(ok)
