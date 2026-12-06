@@ -232,6 +232,7 @@ fixtures = [
                 "in",
                 [
                     "custom_mollie_idempotency_key",
+                    "custom_mollie_reversal_booker_draft",
                     "custom_mollie_payment_id",
                     "custom_mollie_settlement_id",
                     "custom_processing_status",

@@ -25,10 +25,9 @@ Never throw exceptions - all errors returned as OperationResult.fail().
 Public API Methods:
 - validate_mandate_creation_api: Returns OperationResult[Dict] (validation results)
 - create_mandate_api: Returns OperationResult[Dict] (mandate creation results)
-- deactivate_mandates_for_iban_change_api: Returns OperationResult[Dict] (deactivation results)
 
 Migration Status: ✅ COMPLETE (2025-11-24)
-- All 3 critical API endpoints migrated from dict-based to OperationResult pattern
+- All critical API endpoints migrated from dict-based to OperationResult pattern
 - FINANCIAL operation classification preserved
 - Type-safe error handling with comprehensive mandate metadata
 
@@ -890,95 +889,6 @@ class SEPAMandateManager(StatelessService):
             self.logger.error(f"Error syncing SEPA mandates for member {member}: {e}")
             return ValidationResult.failure(_("Error syncing SEPA mandates: {0}").format(str(e)))
 
-    # ========== Mandate Lifecycle Methods ==========
-
-    def deactivate_mandates_for_iban_change(self, member: str, new_iban: str) -> ValidationResult:
-        """
-        Deactivate old SEPA mandates when member's IBAN changes.
-
-        Consolidates:
-        - member.py:2639 deactivate_old_sepa_mandates()
-
-        Args:
-            member: Member name/ID
-            new_iban: New IBAN (mandates with different IBANs will be deactivated)
-
-        Returns:
-            ValidationResult with deactivation details
-
-        Examples:
-            >>> manager = SEPAMandateManager()
-            >>> result = manager.deactivate_mandates_for_iban_change(
-            ...     "Assoc-Member-001",
-            ...     "NL91ABNA0417164300"
-            ... )
-            >>> result.valid
-            True
-            >>> result.data["deactivated_count"]
-            2
-        """
-        try:
-            # Normalize new IBAN for comparison
-            new_iban_normalized = self._normalize_iban(new_iban)
-
-            # Get all active mandates
-            active_mandates = self.get_active_mandates(member)
-
-            deactivated_count = 0
-            deactivated_mandates = []
-
-            for mandate_info in active_mandates:
-                # Only deactivate mandates with different IBAN
-                mandate_iban_normalized = self._normalize_iban(mandate_info.iban)
-
-                if mandate_iban_normalized != new_iban_normalized:
-                    mandate_doc = frappe.get_doc("SEPA Mandate", mandate_info.name)
-
-                    # Deactivate the mandate
-                    # Note: Field name is 'cancelled_date' not 'cancellation_date' per DocType schema
-                    mandate_doc.status = "Cancelled"
-                    mandate_doc.is_active = 0
-                    mandate_doc.cancelled_date = today()
-                    mandate_doc.cancellation_reason = (
-                        f"IBAN changed from {mandate_info.iban} to {new_iban} on {today()}"
-                    )
-
-                    # Save with audit trail using secure operations
-                    deactivation_result = secure_document_operation(
-                        operation="save",
-                        doc=mandate_doc,
-                        justification=f"Deactivate SEPA mandate {mandate_info.mandate_id} due to IBAN change for member {member}",
-                        required_permissions=["SEPA Mandate:write"],
-                    )
-
-                    if not deactivation_result.success:
-                        self.logger.error(
-                            f"Failed to deactivate mandate {mandate_info.mandate_id}: {'; '.join(deactivation_result.errors)}"
-                        )
-                        continue  # Skip this mandate and continue with others
-
-                    deactivated_count += 1
-                    deactivated_mandates.append(
-                        {"mandate_id": mandate_info.mandate_id, "old_iban": mandate_info.iban}
-                    )
-
-                    self.logger.info(
-                        f"Deactivated SEPA mandate {mandate_info.mandate_id} for member {member} due to IBAN change"
-                    )
-
-            return ValidationResult.success(
-                _("Deactivated {0} mandate(s) due to IBAN change").format(deactivated_count),
-                data={"deactivated_count": deactivated_count, "deactivated_mandates": deactivated_mandates},
-            )
-
-        except NON_RESUMABLE_DB_ERRORS:
-            # 1213 already rolled the transaction back, 1205 left it half-applied: a failure
-            # RESULT would let the caller carry on against that (#2869, rule from #2700).
-            raise
-        except Exception as e:
-            self.logger.error(f"Error deactivating mandates for member {member}: {e}")
-            return ValidationResult.failure(_("Error deactivating mandates: {0}").format(str(e)))
-
     # ========== Discrepancy Detection Methods ==========
 
     def check_discrepancies(self) -> Dict[str, Any]:
@@ -1505,41 +1415,6 @@ def create_mandate_api(
     result = manager.create_mandate(
         member=member, iban=iban, bic=bic, account_holder_name=account_holder_name, mandate_id=mandate_id
     )
-
-    if result.valid:
-        return OperationResult.ok(result.data or {}, message=result.message)
-    else:
-        return OperationResult.fail(result.message, errors=result.errors, data=result.data)
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def deactivate_mandates_for_iban_change_api(member: str, new_iban: str) -> OperationResult[Dict[str, Any]]:
-    """
-    API endpoint to deactivate old mandates when IBAN changes.
-
-    Args:
-        member: Member name/ID
-        new_iban: New IBAN
-
-    Returns:
-        OperationResult[Dict]: Deactivation result with affected mandates
-
-    Note:
-        - Never throws exceptions for validation failures (returns failed
-          OperationResult); an ownership violation still raises
-          frappe.PermissionError (frappe.DoesNotExistError only if the
-          CALLER has no member record of their own -- #1328 collapsed the
-          "unknown member" and "foreign member" branches into a single
-          PermissionError so a non-admin caller cannot tell them apart),
-          same as every other validate_member_ownership() call site in
-          the app
-        - Critical API with FINANCIAL operation classification
-    """
-    validate_member_ownership(member, allow_admin=True)
-
-    manager = get_sepa_mandate_manager()
-    result = manager.deactivate_mandates_for_iban_change(member, new_iban)
 
     if result.valid:
         return OperationResult.ok(result.data or {}, message=result.message)
