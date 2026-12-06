@@ -939,12 +939,12 @@ def _load_member_for_shim(doc, ptype):
     return member
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_customer(doc: str | dict = None):
     return _load_member_for_shim(doc, "write").create_customer()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_user(doc: str | dict = None):
     return _load_member_for_shim(doc, "write").create_user()
 
@@ -976,27 +976,27 @@ def create_organization_user(
     return {"success": True, "user": username, "action": action}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def update_membership_duration(doc: str | dict = None):
     return _load_member_for_shim(doc, "write").update_membership_duration()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_address_members_html(doc: str | dict = None):
     return _load_member_for_shim(doc, "read").get_address_members_html()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_current_membership_fee(doc: str | dict = None):
     return _load_member_for_shim(doc, "read").get_current_membership_fee()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_display_membership_fee(doc: str | dict = None):
     return _load_member_for_shim(doc, "read").get_display_membership_fee()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def ensure_member_id(doc: str | dict = None):
     # The instance method's @high_security_api decorator already converts the
     # underlying OperationResult to a dict (api_security_framework.py:934-939),

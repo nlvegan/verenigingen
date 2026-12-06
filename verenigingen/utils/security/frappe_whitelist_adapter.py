@@ -14,6 +14,10 @@ from typing import Callable, List, Optional
 
 import frappe
 
+# What frappe.whitelist() registers when ``methods=`` is not given (frappe/__init__.py whitelist()).
+FRAPPE_DEFAULT_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "QUERY")
+POST_ONLY_METHODS = ("POST",)
+
 
 def _safe_debug_log(message: str) -> None:
     """Safely log debug messages, handling cases where Frappe isn't fully initialized.
@@ -43,7 +47,7 @@ class FrappeWhitelistAdapter:
     INVARIANTS:
     - Never adds non-whitelisted functions to Frappe's whitelist (fail-closed)
     - Preserves HTTP method restrictions from inner function
-    - Defaults to POST-only when no methods specified (security default)
+    - Defaults to POST-only unless the inner @frappe.whitelist(methods=[...]) named methods (opt-in)
     """
 
     def preserve_whitelist_attribute(self, wrapper: Callable, func: Callable) -> None:
@@ -154,7 +158,14 @@ class FrappeWhitelistAdapter:
         """
         Register allowed HTTP methods for wrapper in Frappe's dict.
 
-        SECURITY: Defaults to POST-only when no methods are specified.
+        SECURITY: POST-only unless the endpoint opted in explicitly. Frappe's dispatcher
+        (frappe.handler.is_valid_http_method) reads this registry, so a GET/PUT/DELETE/QUERY
+        for a decorated endpoint is refused there, before the wrapper runs.
+
+        ``@frappe.whitelist()`` without ``methods=`` registers Frappe's all-methods default, which
+        used to be copied onto the wrapper verbatim (so even critical_api endpoints were registered
+        for GET and only the wrapper's profile check refused it). An explicit ``methods=[...]`` on
+        the inner function is the opt-in (reads, PSP/OAuth redirect callbacks) and is passed through.
         """
         if not hasattr(frappe, "allowed_http_methods_for_whitelisted_func"):
             return
@@ -162,14 +173,13 @@ class FrappeWhitelistAdapter:
         http_methods_dict = frappe.allowed_http_methods_for_whitelisted_func
         allowed_methods = self.get_allowed_http_methods(func)
 
-        if allowed_methods is not None:
+        if allowed_methods is not None and set(allowed_methods) != set(FRAPPE_DEFAULT_HTTP_METHODS):
             http_methods_dict[wrapper] = allowed_methods
             _safe_debug_log(
                 f"Added wrapper to allowed_http_methods_for_whitelisted_func for {func.__name__}: {allowed_methods}"
             )
         elif self.is_inner_whitelisted(func):
-            # SECURITY FIX: Default to POST only for stricter security
-            http_methods_dict[wrapper] = ["POST"]
+            http_methods_dict[wrapper] = list(POST_ONLY_METHODS)
             _safe_debug_log(
                 f"Added wrapper to allowed_http_methods_for_whitelisted_func with "
                 f"security default (POST only) for {func.__name__}"
@@ -197,3 +207,44 @@ def get_frappe_whitelist_adapter() -> FrappeWhitelistAdapter:
     if _frappe_whitelist_adapter is None:
         _frappe_whitelist_adapter = FrappeWhitelistAdapter()
     return _frappe_whitelist_adapter
+
+
+def _carries_security_wrapper(fn: Callable) -> bool:
+    """True if ``fn`` or anything it wraps was produced by this app's security decorators."""
+    seen = 0
+    while fn is not None and seen < 20:
+        if getattr(fn, "_security_protected", False) or getattr(fn, "_security_level", None) is not None:
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        seen += 1
+    return False
+
+
+class PostOnlyByDefaultRegistry(dict):
+    """``frappe.allowed_http_methods_for_whitelisted_func`` with a POST-only default for secured endpoints.
+
+    The usual stack is ``@frappe.whitelist()`` OUTSIDE ``@<security decorator>``. Frappe registers the
+    outer result last, with its all-methods default, so a registration made by the security decorator
+    (the adapter above) is overwritten and the registry that Frappe's dispatcher consults would let a
+    GET through; only the wrapper's profile check refused it, and the HIGH/MEDIUM/LOW/PUBLIC profiles
+    allow GET. Whatever the decorator order, the registration passes through here: an endpoint that
+    carries one of this app's security wrappers and did not name ``methods=`` is stored as POST-only.
+    ``@frappe.whitelist(methods=[...])`` is the explicit opt-in and is stored as given.
+    """
+
+    def __setitem__(self, fn, methods):
+        if set(methods) == set(FRAPPE_DEFAULT_HTTP_METHODS) and _carries_security_wrapper(fn):
+            methods = list(POST_ONLY_METHODS)
+        super().__setitem__(fn, methods)
+
+
+def install_post_only_default_registry() -> None:
+    """Swap Frappe's registry for the POST-only-default one (idempotent, keeps existing entries)."""
+    current = frappe.allowed_http_methods_for_whitelisted_func
+    if not isinstance(current, PostOnlyByDefaultRegistry):
+        frappe.allowed_http_methods_for_whitelisted_func = PostOnlyByDefaultRegistry(current)
+
+
+# Installed at import: every endpoint module imports api_security_framework (and so this module)
+# before its decorators run, so the registry is swapped before the first secured registration.
+install_post_only_default_registry()

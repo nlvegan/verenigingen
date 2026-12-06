@@ -700,8 +700,25 @@ function retryPayment(donationId) {
     if (!donorEmail) {
         return;
     }
-    const params = new URLSearchParams({donation_id: donationId, donor_email: donorEmail});
-    window.location.href = `/api/method/verenigingen.templates.pages.donate.retry_payment?${params.toString()}`;
+    // POST through a hidden form: the endpoint is POST-only, the browser still follows the redirect
+    // to Mollie, and the donor's email stays out of the URL (history, logs, Referer).
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = "/api/method/verenigingen.templates.pages.donate.retry_payment";
+    const fields = {
+        donation_id: donationId,
+        donor_email: donorEmail,
+        csrf_token: {{ frappe.session.csrf_token|default('')|tojson }},
+    };
+    Object.keys(fields).forEach(function (name) {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = name;
+        input.value = fields[name];
+        form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
 }
 </script>
 {% endblock %}

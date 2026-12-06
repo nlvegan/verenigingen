@@ -621,6 +621,22 @@ repos:
         stages: [pre-commit]
         verbose: true
 
+      - id: get-open-writer-validator
+        name: 🚫 No GET-answering endpoint may change state
+        description: >-
+          @frappe.whitelist() accepts GET unless methods= says otherwise, and CSRF is not checked
+          for GET, so a GET-open endpoint that reaches a commit, enqueue or PSP mutation can be run
+          by a cross-site navigation. Endpoints with one of this app's security decorators are
+          POST-only by default (frappe_whitelist_adapter.PostOnlyByDefaultRegistry);
+          @frappe.whitelist(methods=[..."GET"...]) is the opt-in for reads. Empty baseline: no
+          file to go stale. Whole-tree scan (~30s), stdlib only.
+        entry: python scripts/validation/get_open_writer_validator.py
+        language: system
+        pass_filenames: false
+        files: '^verenigingen/.*\.py$'
+        exclude: '^verenigingen/tests/'
+        stages: [pre-commit]
+
       - id: log-error-arg-order-validator
         name: 🔄 log_error(message, title) Argument Order (ratchet)
         description: >-

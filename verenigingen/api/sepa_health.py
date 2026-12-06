@@ -16,7 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 @standard_api(operation_type=OperationType.FINANCIAL)
 def get_sepa_health() -> dict:
     """

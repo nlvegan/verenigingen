@@ -1,26 +1,26 @@
-"""State-changing whitelisted endpoints must not answer a GET (investigation, red on develop).
+"""State-changing whitelisted endpoints must not answer a GET.
 
-Frappe's ``@frappe.whitelist()`` accepts GET unless ``methods=`` says otherwise, CSRF is only checked
-for unsafe methods, and this app's HIGH/MEDIUM/LOW/PUBLIC security profiles all list GET. A
-state-changing endpoint under those profiles is therefore reachable by a cross-site top-level
-navigation (SameSite=Lax cookie rides along, no CSRF check). Only ``critical_api`` (profile
-``allowed_methods=["POST"]``, enforced by the wrapper) or an explicit ``methods=["POST"]`` refuses GET.
+Frappe's ``@frappe.whitelist()`` accepts GET unless ``methods=`` says otherwise, CSRF is only checked for
+unsafe methods, and the session cookie is SameSite=Lax, so a cross-site top-level navigation ran a
+GET-open writer as the victim. The shared layer now registers every endpoint that carries one of this
+app's security decorators POST-only (``PostOnlyByDefaultRegistry``); ``@frappe.whitelist(methods=[...])``
+is the explicit opt-in (reads and PSP/OAuth redirect callbacks, ``GET_OPT_IN``).
 
-Three tests, all expected RED on develop:
-* ``test_no_get_open_endpoint_reaches_a_commit_enqueue_or_psp_mutation`` - the ratchet, static AST,
-  no baseline (the proposed CI form carries a shrink-only baseline; see .investigation-W2.md).
-* ``test_initiate_refund_refuses_a_get`` - real dispatch (frappe.handler.execute_cmd, werkzeug GET) of the
-  Mollie refund endpoint; Mollie SDK boundary stubbed. POST control proves the endpoint works.
-* ``test_critical_wrapper_registers_post_only`` - the dead adapter default (Q12-11): the wrapper of a
-  critical endpoint is registered in ``allowed_http_methods_for_whitelisted_func`` with ALL methods.
+* ratchet: static scan of the tree is empty (``get_open_writer_scan``), with synthetic-tree controls so an
+  always-empty scan cannot pass;
+* registry: every app endpoint is POST-only unless it is in ``GET_OPT_IN``; PUT/DELETE never registered;
+* dispatch (frappe.handler.execute_cmd, werkzeug request): a former GET-open writer refuses GET and
+  accepts POST, an opt-in read accepts GET, a former bare endpoint refuses PUT/DELETE.
 
-Probe shortcut: none. Control assertions: POST reaches the stub; a known POST-only endpoint is not flagged;
-a known GET-open writer IS flagged (so the scan cannot be vacuous).
+Probe shortcut: none (the refund user comes through the Treasurer role profile; the Mollie SDK object is
+the only stub). Control assertions: POST reaches the stub; opt-in GET is not refused.
 """
 
 import ast
+import importlib
 import os
-import re
+import tempfile
+import textwrap
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -28,199 +28,133 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.security import get_open_writer_scan as scan
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PKG = "verenigingen"
-SKIP_PARTS = ("tests", "patches", "node_modules", "archived_unused")
-# get_payments_settings commits only to create the missing singleton; record_application_security_event
-# enqueues an audit row on the refusal path only. Neither is a state change a forged request chooses.
-LATENT_CALLEES = {"get_payments_settings", "record_application_security_event"}
-PSP_MUTATOR_RX_W2 = re.compile(
-    r"^(create|update|cancel|delete|revoke|refund)_?"
-    r"(refund|subscription|mandate|payment|payment_link|customer|order|charge|payout)s?$"
-)
 REFUND_CMD = "verenigingen.verenigingen_payments.mollie.api.unified_payment_api.initiate_refund"
+IBAN_CMD = "verenigingen.utils.validation.iban_validator.validate_iban"
+HEALTH_CMD = "verenigingen.api.sepa_health.get_sepa_health"
 
 
-def _dotted_w2(node):
-    if isinstance(node, ast.Call):
-        node = node.func
-    parts = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        parts.append(node.id)
-    return ".".join(reversed(parts))
-
-
-class _TreeIndexW2:
-    """Lazy per-module AST + function index (only modules the walk reaches are parsed)."""
-
-    def __init__(self):
-        self.trees = {}
-
-    def path_for(self, module):
-        rel = module.replace(".", os.sep)[len(PKG) + 1 :]
-        for cand in (os.path.join(APP_ROOT, rel + ".py"), os.path.join(APP_ROOT, rel, "__init__.py")):
-            if os.path.exists(cand):
-                return cand
-        return None
-
-    def load(self, module):
-        if module not in self.trees:
-            path = self.path_for(module)
-            self.trees[module] = self._index(module, path) if path else None
-        return self.trees[module]
-
-    def _index(self, module, path):
-        with open(path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read())
-        funcs, imports = {}, {}
-        pkg = module.split(".") if path.endswith("__init__.py") else module.split(".")[:-1]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                base = node.module or ""
-                if node.level:
-                    base = ".".join(pkg[: len(pkg) - (node.level - 1)] + ([node.module] if node.module else []))
-                for alias in node.names:
-                    imports[alias.asname or alias.name] = (base, alias.name)
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                funcs[node.name] = node
-            elif isinstance(node, ast.ClassDef):
-                for sub in node.body:
-                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        funcs[f"{node.name}.{sub.name}"] = sub
-        return {"funcs": funcs, "imports": imports}
-
-
-def _leaf_effect_w2(call):
-    name = _dotted_w2(call)
-    last = name.split(".")[-1]
-    if name.endswith("db.commit"):
-        return "commit"
-    if last == "enqueue" or last == "enqueue_doc":
-        return "enqueue"
-    if (
-        PSP_MUTATOR_RX_W2.match(last)
-        and name.count(".") >= 1
-        and not name.startswith(("frappe.", "self."))
-    ):
-        return "psp"
-    return None
-
-
-def _callees_w2(index, module, qual, node):
-    cls = qual.split(".")[0] if "." in qual else None
-    info = index.load(module)
-    for call in (n for n in ast.walk(node) if isinstance(n, ast.Call)):
-        if isinstance(call.func, ast.Name):
-            nm = call.func.id
-            if nm in info["funcs"]:
-                yield module, nm
-            elif nm in info["imports"]:
-                yield info["imports"][nm]
-        elif (
-            isinstance(call.func, ast.Attribute)
-            and isinstance(call.func.value, ast.Name)
-            and call.func.value.id in ("self", "cls")
-            and cls
-        ):
-            yield module, f"{cls}.{call.func.attr}"
-
-
-def _effects_w2(index, module, qual, depth=3, seen=None):
-    seen = seen if seen is not None else set()
-    if (module, qual) in seen or qual.split(".")[-1] in LATENT_CALLEES:
-        return set()
-    seen.add((module, qual))
-    info = index.load(module)
-    node = info and info["funcs"].get(qual)
-    if node is None:
-        return set()
-    found = {e for e in (_leaf_effect_w2(c) for c in ast.walk(node) if isinstance(c, ast.Call)) if e}
-    if depth:
-        for mod2, qual2 in _callees_w2(index, module, qual, node):
-            found |= _effects_w2(index, mod2, qual2, depth - 1, seen)
-    return found
-
-
-def _post_only_w2(decorators):
-    for dec in decorators:
-        name = _dotted_w2(dec)
-        if name.endswith("critical_api"):
-            return True
-        if name.endswith("api_security_framework") and "CRITICAL" in ast.dump(dec):
-            return True
-        if name.endswith("whitelist") and isinstance(dec, ast.Call):
-            for kw in dec.keywords:
-                if kw.arg == "methods":
-                    methods = ast.unparse(kw.value)
-                    return "GET" not in methods
-    return False
-
-
-def _is_dev_only_w2(decorators):
-    return any(_dotted_w2(d).endswith("development_only_api") for d in decorators)
-
-
-def _get_open_writers_w2():
-    index, hits = _TreeIndexW2(), []
+def _whitelisted_app_functions_w2():
+    """Import every module that declares a whitelisted function; yield (dotted name, function)."""
     for dirpath, _dirs, files in os.walk(APP_ROOT):
-        if any(part in SKIP_PARTS for part in os.path.relpath(dirpath, APP_ROOT).split(os.sep)):
+        if any(p in scan.SKIP_PARTS for p in os.path.relpath(dirpath, APP_ROOT).split(os.sep)):
             continue
         for fname in files:
+            path = os.path.join(dirpath, fname)
             if not fname.endswith(".py"):
                 continue
-            path = os.path.join(dirpath, fname)
             with open(path, encoding="utf-8") as handle:
                 text = handle.read()
             if "whitelist" not in text:
                 continue
             rel = os.path.relpath(path, os.path.dirname(APP_ROOT))[:-3].replace(os.sep, ".")
             module = rel[: -len(".__init__")] if rel.endswith(".__init__") else rel
-            funcs = (index.load(module) or {"funcs": {}})["funcs"]
-            for qual, node in funcs.items():
-                decs = node.decorator_list
-                if not any(_dotted_w2(d).endswith("whitelist") for d in decs):
-                    continue
-                if _post_only_w2(decs) or _is_dev_only_w2(decs):
-                    continue
-                effects = _effects_w2(index, module, qual)
-                if effects:
-                    hits.append(f"{module}.{qual} [{','.join(sorted(effects))}]")
-    return sorted(hits)
+            body = importlib.import_module(module)
+            for node in ast.parse(text).body:
+                targets = [(None, node)] if isinstance(node, ast.FunctionDef) else []
+                if isinstance(node, ast.ClassDef):
+                    targets = [(node.name, n) for n in node.body if isinstance(n, ast.FunctionDef)]
+                for cls, fn in targets:
+                    if any(scan._dotted(d).endswith("whitelist") for d in fn.decorator_list):
+                        owner = getattr(body, cls) if cls else body
+                        yield f"{module}.{(cls + '.') if cls else ''}{fn.name}", getattr(owner, fn.name)
 
 
 class TestGetOpenWritersW2(VereningingenTestCase):
     def test_no_get_open_endpoint_reaches_a_commit_enqueue_or_psp_mutation(self):
-        hits = _get_open_writers_w2()
-        # Controls: the scan sees a known GET-open writer and does not flag a known POST-only one.
-        flagged = "\n".join(hits)
-        self.assertIn("api.mollie_bulk_run_api.start_bulk_run", flagged, "scan is blind: known GET-open writer")
-        self.assertNotIn("refund_utility.initiate_refund", flagged)
-        self.assertEqual(
-            hits,
-            [],
-            f"{len(hits)} whitelisted endpoints reach a commit/enqueue/PSP mutation and answer GET:\n" + flagged,
-        )
+        self.assertEqual(scan.find_get_open_writers(APP_ROOT), [])
 
-    def test_initiate_refund_refuses_a_get(self):
-        user = self._treasurer_w2()
-        get_calls = self._dispatch_refund_w2("GET", user)
-        post_calls = self._dispatch_refund_w2("POST", user)
-        # control first: with the same user and params, POST does reach the (stubbed) PSP
-        self.assertEqual(post_calls[1], 1, f"POST control did not reach the stub: {post_calls}")
-        self.assertEqual(
-            get_calls[1], 0, f"a GET created a Mollie refund ({get_calls[0]}); expected a refusal"
+    def test_scan_flags_a_get_open_writer_and_spares_post_only_ones(self):
+        source = textwrap.dedent(
+            """
+            import frappe
+            from synthpkg.sec import critical_api, high_security_api
+
+            @frappe.whitelist()
+            def bare_writer():
+                frappe.db.commit()
+
+            @frappe.whitelist(methods=["GET", "POST"])
+            def explicit_get_writer():
+                frappe.enqueue("x.y")
+
+            @frappe.whitelist()
+            @high_security_api()
+            def decorated_writer():
+                frappe.db.commit()
+
+            @frappe.whitelist(methods=["POST"])
+            def bare_post_writer():
+                frappe.db.commit()
+
+            @frappe.whitelist()
+            def bare_reader():
+                return 1
+
+            @frappe.whitelist()
+            def via_helper():
+                return _helper()
+
+            def _helper():
+                client.cancel_subscription("x")
+            """
         )
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "api"))
+            with open(os.path.join(root, "api", "mod.py"), "w", encoding="utf-8") as handle:
+                handle.write(source)
+            hits = scan.find_get_open_writers(root, pkg="synthpkg")
+        flagged = {h.split(" [")[0].rsplit(".", 1)[1] for h in hits}
+        # control rows: each wrong behaviour has a real row to find
+        self.assertEqual(flagged, {"bare_writer", "explicit_get_writer", "via_helper"}, hits)
+
+    def test_registry_is_post_only_except_the_declared_get_opt_ins(self):
+        registry = frappe.allowed_http_methods_for_whitelisted_func
+        seen_get = set()
+        for dotted, fn in _whitelisted_app_functions_w2():
+            methods = set(registry[fn])
+            self.assertFalse(methods & {"PUT", "DELETE"}, f"{dotted} registered for {sorted(methods)}")
+            if "GET" in methods:
+                seen_get.add(dotted)
+        # equality both ways: no undeclared GET, and no stale opt-in naming an endpoint that lost GET
+        self.assertEqual(seen_get, set(scan.GET_OPT_IN))
 
     def test_critical_wrapper_registers_post_only(self):
         from verenigingen.verenigingen_payments.utils.payment_services import refund_utility
 
         registered = frappe.allowed_http_methods_for_whitelisted_func[refund_utility.initiate_refund]
         self.assertEqual(sorted(registered), ["POST"], f"critical_api wrapper registered {registered}")
+
+    def test_initiate_refund_refuses_a_get(self):
+        user = self._treasurer_w2()
+        get_outcome, get_calls = self._dispatch_w2(REFUND_CMD, "GET", user, self._refund_form_w2())
+        post_outcome, post_calls = self._dispatch_w2(REFUND_CMD, "POST", user, self._refund_form_w2())
+        # control first: with the same user and params, POST does reach the (stubbed) PSP
+        self.assertEqual(post_calls, 1, f"POST control did not reach the stub: {post_outcome}")
+        self.assertEqual(get_calls, 0, f"a GET created a Mollie refund ({get_outcome}); expected a refusal")
+        self.assertTrue(get_outcome.startswith("PermissionError"), get_outcome)
+
+    def test_an_opt_in_read_accepts_get_and_a_secured_read_refuses_it(self):
+        user = self._treasurer_w2()
+        opt_in, _ = self._dispatch_w2(HEALTH_CMD, "GET", user, {})
+        self.assertFalse(opt_in.startswith("PermissionError"), f"opt-in read refused a GET: {opt_in}")
+        form = {"iban": "NL91ABNA0417164300"}
+        self.assertFalse(self._dispatch_w2(IBAN_CMD, "POST", user, form)[0].startswith("PermissionError"))
+        for verb in ("GET", "PUT", "DELETE"):
+            outcome, _ = self._dispatch_w2(IBAN_CMD, verb, user, form)
+            self.assertTrue(outcome.startswith("PermissionError"), f"{verb} reached validate_iban: {outcome}")
+
+    def test_donate_page_retries_through_a_post_form_not_a_url(self):
+        with open(os.path.join(APP_ROOT, "templates", "pages", "donate.html"), encoding="utf-8") as handle:
+            page = handle.read()
+        self.assertNotIn("donate.retry_payment?", page, "the retry link still navigates with GET")
+        self.assertIn('form.method = "POST"', page)
+        self.assertIn("csrf_token", page)
+
+    def _refund_form_w2(self):
+        return {"payment_id": "tr_w2probe", "amount": "1.00"}
 
     def _treasurer_w2(self):
         """Verenigingen Treasurer role profile (clears CRITICAL/HIGH) + Accounts Manager (the refund role)."""
@@ -230,14 +164,7 @@ class TestGetOpenWritersW2(VereningingenTestCase):
         user.save()
         return email
 
-    def _dispatch_refund_w2(self, http_method, user):
-        query = "payment_id=tr_w2probe&amount=1.00"
-        env = EnvironBuilder(
-            path=f"/api/method/{REFUND_CMD}",
-            query_string=query if http_method == "GET" else None,
-            data=None if http_method == "GET" else {"payment_id": "tr_w2probe", "amount": "1.00"},
-            method=http_method,
-        ).get_environ()
+    def _dispatch_w2(self, cmd, http_method, user, form):
         sdk = MagicMock()
         sdk.payments.get.return_value.refunds.create.return_value = MagicMock(
             id="re_w2", amount={"value": "1.00"}
@@ -251,14 +178,20 @@ class TestGetOpenWritersW2(VereningingenTestCase):
                 return stub
             return real_get_single(doctype, *args, **kwargs)
 
+        env = EnvironBuilder(
+            path=f"/api/method/{cmd}",
+            query_string=form if http_method == "GET" else None,
+            data=None if http_method == "GET" else form,
+            method=http_method,
+        ).get_environ()
         original_user = frappe.session.user
         saved_dev = frappe.conf.get("developer_mode")
         frappe.set_user(user)
         frappe.conf["developer_mode"] = 0
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd
         frappe.local.request = Request(env)
-        # Mock justified: Infrastructure - request-local form data, as the server parses the query string
-        frappe.local.form_dict = frappe._dict(payment_id="tr_w2probe", amount="1.00")
+        # Mock justified: Infrastructure - request-local form data, as the server parses the request
+        frappe.local.form_dict = frappe._dict(form)
         # Mock justified: Infrastructure - request-local response reset, as the server does
         frappe.local.response = frappe._dict()
         # Mock justified: Infrastructure - request-local log reset, as the server does
@@ -266,10 +199,10 @@ class TestGetOpenWritersW2(VereningingenTestCase):
         outcome = "ok"
         try:
             # Mock justified: External API client - only the Mollie SDK object is replaced (no credentials
-            # in CI); dispatch, the security wrapper, the role check and the endpoint body are real.
+            # in CI); dispatch, the registry, the security wrapper, the role check and the body are real.
             with patch("frappe.get_single", side_effect=settings_with_sdk):
                 try:
-                    frappe.handler.execute_cmd(REFUND_CMD)
+                    frappe.handler.execute_cmd(cmd)
                 except Exception as exc:
                     outcome = f"{type(exc).__name__}: {exc}"
         finally:

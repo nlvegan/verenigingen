@@ -15,7 +15,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 from verenigingen.utils.security_decorators import development_only
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def cleanup_chart_of_accounts(company, delete_all_accounts=0, force_delete=0):
     """
     Clean up chart of accounts imported from E-Boekhouden.

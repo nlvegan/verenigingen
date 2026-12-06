@@ -19,7 +19,7 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import molli
 from verenigingen.verenigingen_payments.utils.mollie_data_validator import parse_mollie_customer_ids
 
 
-@frappe.whitelist(allow_guest=False)
+@frappe.whitelist(allow_guest=False, methods=["GET", "POST"])
 @self_service_api(operation_type=OperationType.MEMBER_DATA, implicit_allowed=True)
 def get_subscription_details():
     """
