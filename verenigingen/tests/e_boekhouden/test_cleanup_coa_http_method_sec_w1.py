@@ -27,6 +27,7 @@ WRAPPER = (
     "cleanup_chart_of_accounts"
 )
 MANAGER_EMAIL = "sec-w1-accounts-manager@example.com"
+SYSMGR_EMAIL = "sec-w1-system-manager@example.com"
 PLAIN_EMAIL = "sec-w1-plain-user@example.com"
 
 
@@ -37,6 +38,7 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         cls.company = make_disposable_company("TEST SEC W1 Cleanup Co", "TSW1")
         cls.abbr = frappe.db.get_value("Company", cls.company, "abbr")
         cls.manager = cls._ensure_user(MANAGER_EMAIL, ["Accounts Manager"])
+        cls.sysmgr = cls._ensure_user(SYSMGR_EMAIL, ["System Manager", "Accounts Manager"])
         cls.plain = cls._ensure_user(PLAIN_EMAIL, [])
         frappe.db.commit()
 
@@ -117,7 +119,7 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
     def test_get_force_cleanup_must_not_delete_ledger(self):
         account, gle = self._seed_leaf_with_gl("01")
         self._dispatch_outcome(
-                IMPL, "GET", self.manager, company=self.company, delete_all_accounts="0", force_delete="1"
+                IMPL, "GET", self.sysmgr, company=self.company, delete_all_accounts="0", force_delete="1"
         )
         self._restore_admin_session()
         self._assert_intact(account, gle)
@@ -127,19 +129,30 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
         # safe mode skips GL-bearing accounts, so drop the GL row to make the leaf deletable
         frappe.db.delete("GL Entry", {"name": gle})
         frappe.db.commit()
-        self._dispatch_outcome(WRAPPER, "GET", self.manager, company=self.company, delete_all_accounts="0")
+        self._dispatch_outcome(WRAPPER, "GET", self.sysmgr, company=self.company, delete_all_accounts="0")
         self._restore_admin_session()
         self.assertTrue(frappe.db.exists("Account", account), "Account was deleted by a GET")
 
-    def test_control_post_by_account_manager_still_works(self):
+    def test_control_post_by_system_manager_still_works(self):
         account, gle = self._seed_leaf_with_gl("03")
         result = self._dispatch(
-            IMPL, "POST", self.manager, company=self.company, delete_all_accounts="0", force_delete="1"
+            IMPL, "POST", self.sysmgr, company=self.company, delete_all_accounts="0", force_delete="1"
         )
         self._restore_admin_session()
         self.assertTrue(result["success"], result)
         self.assertFalse(frappe.db.exists("Account", account))
         self.assertFalse(frappe.db.exists("GL Entry", gle))
+
+    def test_post_by_accounts_manager_without_system_manager_is_refused(self):
+        account, gle = self._seed_leaf_with_gl("05")
+        for cmd in (IMPL, WRAPPER):
+            result, refusal = self._dispatch_outcome(
+                cmd, "POST", self.manager, company=self.company, delete_all_accounts="0"
+            )
+            self.assertIsNotNone(refusal, f"{cmd} did not refuse a non-System-Manager; got {result}")
+            self.assertIn("Not permitted", str(frappe.local.message_log))
+        self._restore_admin_session()
+        self._assert_intact(account, gle)
 
     def test_control_user_without_account_delete_is_refused_on_get(self):
         account, gle = self._seed_leaf_with_gl("04")
