@@ -35,6 +35,7 @@ from verenigingen.api.membership_application import (
     validate_postal_code,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 
 
 def _ensure_test_membership_type():
@@ -170,12 +171,13 @@ class TestSuggestChaptersForPostalCode(EnhancedTestCase):
         self.assertEqual(match["relevance_score"], 100)
 
     def _chapter(self, postal_codes, name_prefix="Cov3591"):
-        region = frappe.get_all("Region", limit=1, pluck="name")
         chapter = frappe.get_doc(
             {
                 "doctype": "Chapter",
                 "name": f"{name_prefix} {frappe.generate_hash(length=6)}",
-                "region": region[0] if region else None,
+                # The shared test region: a site's first Region can be "Zuid-Holland",
+                # whose region_guess fallback would suggest the non-matching chapters.
+                "region": ensure_test_region(),
                 "postal_codes": postal_codes,
                 "published": 1,
                 "introduction": "3591 test chapter",
