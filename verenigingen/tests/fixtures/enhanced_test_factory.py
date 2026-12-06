@@ -615,10 +615,10 @@ class EnhancedTestDataFactory:
             username, domain = base_email.split("@")
             # Combine seq + timestamp + deterministic_id for absolute uniqueness
             return (
-                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@test.invalid"
+                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@example.com"
             )
         else:
-            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@test.invalid"
+            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@example.com"
 
     def generate_test_name(self, type_name: str = "Person") -> str:
         """Generate clearly marked test name with guaranteed uniqueness"""
@@ -1097,7 +1097,7 @@ class EnhancedTestDataFactory:
         if "email" in kwargs and not kwargs.pop("_exact_email", False):
             seq = self.get_next_sequence("vol_email_unique")
             local = kwargs["email"].split("@")[0] if "@" in kwargs["email"] else "vol"
-            kwargs["email"] = f"{local[:30]}_{seq}@test.invalid"
+            kwargs["email"] = f"{local[:30]}_{seq}@example.com"
 
         # Remove remaining control parameters before passing to Core
         clean_kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
@@ -3954,7 +3954,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         This method identifies and removes stale test data by:
         - Matching test data naming patterns (Test*, TEST-*, etc.)
-        - Filtering by test email domains (@test.invalid)
+        - Filtering by test email domains (@example.com is the factory domain since #3846;
+          @test.invalid is matched too for rows older factories left behind)
         - Removing old test run artifacts
 
         Called at the start of setUp() to ensure clean slate for each test.
@@ -4100,7 +4101,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     logger.info(f"Test cleanup removed {schedules_deleted} orphaned dues schedules")
 
                 # Clean up test volunteers (to prevent email duplicate key violations)
-                # Include both @test.invalid and @verenigingen.test patterns
+                # Factory addresses are @example.com since #3846; @test.invalid and
+                # @verenigingen.test match rows older factories left behind
                 test_volunteers = frappe.db.sql(
                     """
                     SELECT name FROM `tabVolunteer`
@@ -6509,7 +6511,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Deterministic, reusable scratch user per role-set + test run
             test_run_id = getattr(self, "test_run_id", None) or getattr(self, "uid", "default")
             slug = (key.lower().replace(" ", "_").replace("/", "_").replace(":", "_"))[:40]
-            email = f"scratch.{slug}.{test_run_id}@test.invalid"
+            email = f"scratch.{slug}.{test_run_id}@example.com"
 
         # create_test_user reuses existing User if present and resets roles each call
         self.create_test_user(email, roles=roles)
