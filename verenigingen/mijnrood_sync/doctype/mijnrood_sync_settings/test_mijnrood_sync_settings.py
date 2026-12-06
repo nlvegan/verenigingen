@@ -162,7 +162,19 @@ class TestMijnRoodSyncSettings(EnhancedTestCase):
             self.settings.validate()
 
     def _role_profile_row_3731(self, **overrides):
-        profile = frappe.get_all("Role Profile", limit=1, pluck="name")[0]
+        # A profile of the test's own: "the first Role Profile" can be a national one,
+        # which validate_mapped_profiles refuses here for an unrelated reason.
+        profile = (
+            frappe.get_doc(
+                {
+                    "doctype": "Role Profile",
+                    "role_profile": f"_Test MijnRood 3731 {frappe.generate_hash(length=8)}",
+                    "roles": [{"role": "Verenigingen Member"}],
+                }
+            )
+            .insert()
+            .name
+        )
         row = {
             "mijnrood_role": "ROLE_ADMIN",
             "label": "A",
