@@ -40,7 +40,7 @@ class TestExpenseApproverFinancialFlag(EnhancedTestCase):
     def _role(self, level, name=None):
         """A fresh Chapter Role at ``level`` (unique name unless one is given)."""
         name = name or f"Flag{level}{frappe.generate_hash(length=6)}"
-        role = self.factory.ensure_chapter_role(name, {"permissions_level": level})
+        role = self.factory.ensure_throwaway_chapter_role(name, {"permissions_level": level})
         if role.permissions_level != level:
             # A shared, pre-existing role of this name: pin its level for this test only.
             previous = role.permissions_level
