@@ -524,23 +524,9 @@ def get_chapter_permission_level(chapter_name, volunteer, permission_type):
             return False
         board_member = seats[0]
 
-        # Get chapter role details using database query (avoids get_doc())
-        if board_member.chapter_role:
-            role_details = frappe.db.get_value(
-                "Chapter Role",
-                board_member.chapter_role,
-                ["permissions_level", "is_chair"],
-                as_dict=True,
-            )
-            if role_details:
-                permissions_level = role_details.permissions_level or ChapterPermissionLevel.BASIC
-                is_chair = role_details.is_chair or False
-            else:
-                permissions_level = ChapterPermissionLevel.BASIC
-                is_chair = False
-        else:
-            permissions_level = ChapterPermissionLevel.BASIC
-            is_chair = False
+        # The inner join in the helper guarantees the role row exists (#3135).
+        permissions_level = board_member.permissions_level or ChapterPermissionLevel.BASIC
+        is_chair = board_member.is_chair or False
 
         # Use constants class for permission mapping
         allowed_permissions = ChapterPermissionLevel.get_permissions(permissions_level, is_chair)

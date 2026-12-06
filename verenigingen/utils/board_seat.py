@@ -38,7 +38,8 @@ def get_seats_with_active_role(volunteer: str, chapter: str = None) -> list:
 
     A seat on a deactivated Chapter Role confers nothing (#2958), and neither does a seat whose
     Chapter Role row no longer exists: the INNER JOIN drops both (fail closed, as #3315/#3144).
-    Rows are ``chapter`` (the parent), ``chapter_role``, ``from_date``, ``to_date``, in seat
+    Rows are ``chapter`` (the parent), ``chapter_role``, ``from_date``, ``to_date``, the role's
+    ``permissions_level`` and ``is_chair``, in seat
     order, so a dead seat cannot sort first and mask a live one. ``to_date`` is NOT applied here,
     exactly as before; compose with ``get_live_seats`` if that is wanted.
     """
@@ -55,6 +56,8 @@ def get_seats_with_active_role(volunteer: str, chapter: str = None) -> list:
             seat.chapter_role,
             seat.from_date,
             seat.to_date,
+            role.permissions_level,
+            role.is_chair,
         )
         .where((seat.volunteer == volunteer) & (seat.is_active == 1) & (role.is_active == 1))
         .orderby(seat.idx, order=Order.asc)

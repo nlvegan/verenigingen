@@ -66,6 +66,15 @@ class TestSeatReadersInactiveRole3135B(EnhancedTestCase):
         self.factory.track_document("Project", project.name, priority=2)
         return project
 
+    def _indirect_project(self):
+        """No custom_chapter: only the 'project name contains chapter name' path can match."""
+        with self.as_user("Administrator"):
+            project = frappe.get_doc(
+                {"doctype": "Project", "project_name": f"{self.chapter.name} 3135B indirect"}
+            ).insert()
+        self.factory.track_document("Project", project.name, priority=2)
+        return project
+
     def _target_member(self):
         target = self.create_test_member(first_name="Target", last_name="Three135b")
         frappe.get_doc(
@@ -85,6 +94,7 @@ class TestSeatReadersInactiveRole3135B(EnhancedTestCase):
     def _grant_readers_3135b(self):
         chapter = self.chapter.name
         project = self._project()
+        indirect_project = self._indirect_project()
         target = self._target_member()
         service = ChapterPermissionService()
 
@@ -121,6 +131,9 @@ class TestSeatReadersInactiveRole3135B(EnhancedTestCase):
             ),
             "project_permissions.user_has_project_chapter_access": lambda w: bool(
                 pp.user_has_project_chapter_access(w.user, project.name, "read")
+            ),
+            "project_permissions.user_has_project_chapter_access (indirect, name match)": lambda w: bool(
+                pp.user_has_project_chapter_access(w.user, indirect_project.name, "read")
             ),
             "project_permissions.get_chapter_permission_level": lambda w: bool(
                 pp.get_chapter_permission_level(chapter, w.volunteer, "read")
@@ -161,3 +174,24 @@ class TestSeatReadersInactiveRole3135B(EnhancedTestCase):
 
     def test_inactive_seat_grants_nothing(self):
         self._check(self.dead_seat, False)
+
+    def test_seat_whose_role_row_is_gone_grants_nothing(self):
+        """Fail closed: an inner join drops a seat with no Chapter Role row (a LEFT JOIN would admit it)."""
+        orphan = self.create_test_board_member(
+            self.chapter.name,
+            role_name=f"Seat 3135B gone {frappe.generate_hash(length=6)}",
+            permissions_level="Financial",
+            first_name="Gone",
+        )
+        role_name = self._role_of(orphan)
+        frappe.delete_doc("Chapter Role", role_name, force=True, ignore_permissions=True)
+        self.assertFalse(frappe.db.exists("Chapter Role", role_name))
+        self.assertEqual(
+            frappe.db.get_value(
+                "Chapter Board Member",
+                {"parent": self.chapter.name, "volunteer": orphan.volunteer},
+                "is_active",
+            ),
+            1,
+        )
+        self._check(orphan, False)
