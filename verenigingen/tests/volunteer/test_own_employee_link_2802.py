@@ -34,15 +34,8 @@ class TestOwnEmployeeLink2802(_ExpenseFixtureMixin, EnhancedTestCase):
         self.volunteer = self.create_test_volunteer(member_name=self.member.name)
         self.chapter = self.ensure_test_chapter("Own2802Chap")
         self._add_chapter_member(self.chapter.name, self.member.name)
+        # Expense Category.after_insert creates the same-named Expense Claim Type (#2529).
         category = self._make_expense_category(name_hint="Own2802")
-        claim_type = frappe.get_doc(
-            {
-                "doctype": "Expense Claim Type",
-                "expense_type": category.name,
-                "accounts": [{"company": self._company(), "default_account": self._expense_account()}],
-            }
-        ).insert()
-        self.factory.track_document("Expense Claim Type", claim_type.name, priority=1)
         self.category = category.name
         self.portal_user = self._portal_user_2802("own")
         frappe.db.set_value("Member", self.member.name, "user", self.portal_user, update_modified=False)
