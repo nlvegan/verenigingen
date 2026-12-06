@@ -437,15 +437,14 @@ class TestCleanupChartOfAccountsForceMode(_CleanupTestBase):
                 msg=f"protected system account {root_name} was deleted",
             )
 
-    def test_insufficient_permissions_raises_handled(self):
-        # Run as a user WITHOUT Account delete permission -> the upfront permission
-        # check throws, caught and returned as {"success": False}.
+    def test_non_system_manager_is_refused(self):
+        # The System Manager gate runs before the handled-error block, so a caller without
+        # the role gets a PermissionError rather than a {"success": False} dict (the old
+        # in-try Account-delete check returned a dict). Control: Administrator succeeds in
+        # the sibling tests above, so the refusal is about the role, not a broken function.
         with self.set_user("Guest"):
-            result = cleanup_chart_of_accounts(self.company, delete_all_accounts=0, force_delete=0)
-        self.assertFalse(result["success"])
-        self.assertIn("error", result)
-        # The failure must specifically be the permission gate, not an unrelated crash.
-        self.assertIn("ermission", result["error"])
+            with self.assertRaises(frappe.PermissionError):
+                cleanup_chart_of_accounts(self.company, delete_all_accounts=0, force_delete=0)
 
 
 class TestCleanupOrphanedReferences(_CleanupTestBase):
