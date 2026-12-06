@@ -6,7 +6,7 @@ so ``_create_expense_claim`` filed the claim with ``employee = None`` and the vo
 "Failed to create expense claim" - while an unlinked Employee was left behind, and every retry
 created another one.
 
-Probe shortcuts, stated: the Expense Claim Type and Expense Category are created directly (the
+Probe shortcuts, stated: the Expense Category is created directly and its Expense Claim Type comes from the category hook (the
 portal files the category NAME as the line's type); the claim is filed through the real service
 in the Administrator session, not a portal session.
 """

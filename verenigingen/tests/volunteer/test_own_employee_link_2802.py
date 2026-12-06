@@ -8,8 +8,8 @@ is never reused.
 
 Probe shortcuts, stated: the Website User is inserted directly with its two roles (the portal
 signup flow is not driven), ``Member.user`` and ``Employee.user_id`` are written with
-``db.set_value`` (the account-creation flow is not driven), and the Expense Claim Type /
-Category are created directly. The claim itself is filed through the real service.
+``db.set_value`` (the account-creation flow is not driven), and the Expense
+Category is created directly (its Expense Claim Type comes from the category hook). The claim itself is filed through the real service.
 """
 
 import re
