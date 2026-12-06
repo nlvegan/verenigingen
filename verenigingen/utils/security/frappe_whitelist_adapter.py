@@ -230,6 +230,8 @@ class PostOnlyByDefaultRegistry(dict):
     allow GET. Whatever the decorator order, the registration passes through here: an endpoint that
     carries one of this app's security wrappers and did not name ``methods=`` is stored as POST-only.
     ``@frappe.whitelist(methods=[...])`` is the explicit opt-in and is stored as given.
+    An explicit ``methods=`` naming ALL of Frappe's default methods on a secured endpoint is indistinguishable
+    from the default (Frappe stores the same tuple) and therefore becomes POST-only too.
     """
 
     def __setitem__(self, fn, methods):

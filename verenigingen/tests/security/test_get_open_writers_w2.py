@@ -6,8 +6,9 @@ GET-open writer as the victim. The shared layer now registers every endpoint tha
 app's security decorators POST-only (``PostOnlyByDefaultRegistry``); ``@frappe.whitelist(methods=[...])``
 is the explicit opt-in (reads and PSP/OAuth redirect callbacks, ``GET_OPT_IN``).
 
-* ratchet: static scan of the tree is empty (``get_open_writer_scan``), with synthetic-tree controls so an
-  always-empty scan cannot pass;
+* guard: the purely syntactic scan (``get_open_writer_scan``) finds no GET-answering endpoint outside ``GET_OPT_IN``
+  in ``verenigingen/`` or the dispatchable repo-root ``scripts/``, with synthetic-tree controls so an always-empty
+  scan cannot pass;
 * registry: every app endpoint is POST-only unless it is in ``GET_OPT_IN``; PUT/DELETE never registered;
 * dispatch (frappe.handler.execute_cmd, werkzeug request): a former GET-open writer refuses GET and
   accepts POST, an opt-in read accepts GET, a former bare endpoint refuses PUT/DELETE.
@@ -16,7 +17,6 @@ Probe shortcut: none (the refund user comes through the Treasurer role profile; 
 the only stub). Control assertions: POST reaches the stub; opt-in GET is not refused.
 """
 
-import ast
 import importlib
 import os
 import tempfile
@@ -31,6 +31,9 @@ from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.security import get_open_writer_scan as scan
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# repo-root scripts/ is on sys.path through verenigingen.pth, so scripts.<module>.<fn> is dispatchable too
+SCRIPTS_ROOT = os.path.join(os.path.dirname(APP_ROOT), "scripts")
+SCAN_ROOTS = [(APP_ROOT, "verenigingen"), (SCRIPTS_ROOT, "scripts")]
 REFUND_CMD = "verenigingen.verenigingen_payments.mollie.api.unified_payment_api.initiate_refund"
 IBAN_CMD = "verenigingen.utils.validation.iban_validator.validate_iban"
 HEALTH_CMD = "verenigingen.api.sepa_health.get_sepa_health"
@@ -38,35 +41,27 @@ HEALTH_CMD = "verenigingen.api.sepa_health.get_sepa_health"
 
 def _whitelisted_app_functions_w2():
     """Import every module that declares a whitelisted function; yield (dotted name, function)."""
-    for dirpath, _dirs, files in os.walk(APP_ROOT):
-        if any(p in scan.SKIP_PARTS for p in os.path.relpath(dirpath, APP_ROOT).split(os.sep)):
-            continue
-        for fname in files:
-            path = os.path.join(dirpath, fname)
-            if not fname.endswith(".py"):
-                continue
-            with open(path, encoding="utf-8") as handle:
-                text = handle.read()
-            if "whitelist" not in text:
-                continue
-            rel = os.path.relpath(path, os.path.dirname(APP_ROOT))[:-3].replace(os.sep, ".")
-            module = rel[: -len(".__init__")] if rel.endswith(".__init__") else rel
-            body = importlib.import_module(module)
-            for node in ast.parse(text).body:
-                targets = [(None, node)] if isinstance(node, ast.FunctionDef) else []
-                if isinstance(node, ast.ClassDef):
-                    targets = [(node.name, n) for n in node.body if isinstance(n, ast.FunctionDef)]
-                for cls, fn in targets:
-                    if any(scan._dotted(d).endswith("whitelist") for d in fn.decorator_list):
-                        owner = getattr(body, cls) if cls else body
-                        yield f"{module}.{(cls + '.') if cls else ''}{fn.name}", getattr(owner, fn.name)
+    for root, pkg in SCAN_ROOTS:
+        for dotted, _decorators in scan.whitelisted_functions(root, pkg):
+            parts = dotted.split(".")
+            for cut in (1, 2):  # module-level function, then Class.method
+                try:
+                    owner = importlib.import_module(".".join(parts[:-cut]))
+                    for name in parts[-cut:]:
+                        owner = getattr(owner, name)
+                    yield dotted, owner
+                    break
+                except (ImportError, AttributeError):
+                    continue
+            else:
+                raise AssertionError(f"cannot import {dotted}")
 
 
 class TestGetOpenWritersW2(VereningingenTestCase):
-    def test_no_get_open_endpoint_reaches_a_commit_enqueue_or_psp_mutation(self):
-        self.assertEqual(scan.find_get_open_writers(APP_ROOT), [])
+    def test_every_endpoint_is_post_only_or_a_declared_get_opt_in(self):
+        self.assertEqual(scan.find_get_open_endpoints(SCAN_ROOTS), [])
 
-    def test_scan_flags_a_get_open_writer_and_spares_post_only_ones(self):
+    def test_scan_flags_every_get_answering_endpoint_and_spares_post_only_ones(self):
         source = textwrap.dedent(
             """
             import frappe
@@ -77,38 +72,49 @@ class TestGetOpenWritersW2(VereningingenTestCase):
                 frappe.db.commit()
 
             @frappe.whitelist(methods=["GET", "POST"])
-            def explicit_get_writer():
-                frappe.enqueue("x.y")
-
-            @frappe.whitelist()
-            @high_security_api()
-            def decorated_writer():
-                frappe.db.commit()
-
-            @frappe.whitelist(methods=["POST"])
-            def bare_post_writer():
-                frappe.db.commit()
+            def explicit_get_reader():
+                return 1
 
             @frappe.whitelist()
             def bare_reader():
                 return 1
 
             @frappe.whitelist()
-            def via_helper():
-                return _helper()
-
-            def _helper():
+            def calls_a_method_on_an_object():
                 client.cancel_subscription("x")
+
+            @frappe.whitelist()
+            @high_security_api()
+            def decorated_writer():
+                frappe.db.commit()
+
+            @frappe.whitelist()
+            @critical_api()
+            def critical_writer():
+                frappe.db.commit()
+
+            @frappe.whitelist(methods=["POST"])
+            def bare_post_writer():
+                frappe.db.commit()
+
+            class Doc:
+                @frappe.whitelist()
+                def bare_doc_method(self):
+                    return 1
             """
         )
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "api"))
             with open(os.path.join(root, "api", "mod.py"), "w", encoding="utf-8") as handle:
                 handle.write(source)
-            hits = scan.find_get_open_writers(root, pkg="synthpkg")
-        flagged = {h.split(" [")[0].rsplit(".", 1)[1] for h in hits}
-        # control rows: each wrong behaviour has a real row to find
-        self.assertEqual(flagged, {"bare_writer", "explicit_get_writer", "via_helper"}, hits)
+            hits = scan.find_get_open_endpoints([(root, "synthpkg")])
+        flagged = {h.rsplit(".", 1)[1] for h in hits}
+        # control rows: each wrong behaviour has a real row to find, including a call the scan cannot resolve
+        self.assertEqual(
+            flagged,
+            {"bare_writer", "explicit_get_reader", "bare_reader", "calls_a_method_on_an_object", "bare_doc_method"},
+            hits,
+        )
 
     def test_registry_is_post_only_except_the_declared_get_opt_ins(self):
         registry = frappe.allowed_http_methods_for_whitelisted_func
@@ -146,12 +152,31 @@ class TestGetOpenWritersW2(VereningingenTestCase):
             outcome, _ = self._dispatch_w2(IBAN_CMD, verb, user, form)
             self.assertTrue(outcome.startswith("PermissionError"), f"{verb} reached validate_iban: {outcome}")
 
-    def test_donate_page_retries_through_a_post_form_not_a_url(self):
-        with open(os.path.join(APP_ROOT, "templates", "pages", "donate.html"), encoding="utf-8") as handle:
-            page = handle.read()
-        self.assertNotIn("donate.retry_payment?", page, "the retry link still navigates with GET")
+    def test_donate_retry_form_carries_the_session_csrf_token(self):
+        """Rendered as a logged-in user with a real session token: the page must hand that token to the form
+        (frappe.csrf_token), not a Jinja lookup that renders null."""
+        from frappe.website.serve import get_response_content
+
+        user = self._treasurer_w2()
+        original_user = frappe.session.user
+        saved_request = getattr(frappe.local, "request", None)
+        frappe.set_user(user)
+        token = frappe.generate_hash(length=20)
+        # Mock justified: Infrastructure - the session token Frappe keeps in session.data for a logged-in user
+        frappe.local.session.data.csrf_token = token
+        # Mock justified: Infrastructure - the request context the web server sets before rendering
+        frappe.local.request = Request(EnvironBuilder(path="/donate", method="GET").get_environ())
+        try:
+            page = get_response_content("donate")
+        finally:
+            frappe.set_user(original_user)
+            # Mock justified: Infrastructure - put back the request context replaced for rendering
+            frappe.local.request = saved_request
+        self.assertIn(f'frappe.csrf_token = "{token}"', page, "base.html did not inject the session token")
         self.assertIn('form.method = "POST"', page)
-        self.assertIn("csrf_token", page)
+        self.assertIn("csrf_token: frappe.csrf_token", page)
+        self.assertNotIn("donate.retry_payment?", page, "the retry link still navigates with GET")
+        self.assertNotIn("csrf_token: null", page)
 
     def _refund_form_w2(self):
         return {"payment_id": "tr_w2probe", "amount": "1.00"}
@@ -186,6 +211,9 @@ class TestGetOpenWritersW2(VereningingenTestCase):
         ).get_environ()
         original_user = frappe.session.user
         saved_dev = frappe.conf.get("developer_mode")
+        saved_local = {
+            name: getattr(frappe.local, name, None) for name in ("request", "form_dict", "response", "message_log")
+        }
         frappe.set_user(user)
         frappe.conf["developer_mode"] = 0
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd
@@ -211,4 +239,7 @@ class TestGetOpenWritersW2(VereningingenTestCase):
             else:
                 frappe.conf["developer_mode"] = saved_dev
             frappe.set_user(original_user)
+            for name, value in saved_local.items():
+                # Mock justified: Infrastructure - put back the request-local state the dispatch replaced
+                setattr(frappe.local, name, value)
         return outcome, sdk.payments.get.return_value.refunds.create.call_count

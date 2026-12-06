@@ -708,7 +708,8 @@ function retryPayment(donationId) {
     const fields = {
         donation_id: donationId,
         donor_email: donorEmail,
-        csrf_token: {{ frappe.session.csrf_token|default('')|tojson }},
+        // base.html injects frappe.csrf_token (session.data.csrf_token) into every rendered page
+        csrf_token: frappe.csrf_token || "",
     };
     Object.keys(fields).forEach(function (name) {
         const input = document.createElement("input");

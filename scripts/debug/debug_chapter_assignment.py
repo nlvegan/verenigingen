@@ -1,7 +1,7 @@
 import frappe
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def debug_jantje_chapter_assignment():
     """Debug Jantje's chapter assignment"""
     member_name = "Assoc-Member-2025-06-0005"
