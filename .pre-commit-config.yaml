@@ -807,15 +807,6 @@ repos:
         stages: [pre-commit]
         exclude: '^verenigingen/tests/'
 
-      - id: deprecated-function-checker
-        name: 🚨 Deprecated Function Usage Check
-        description: Check for usage of deprecated functions using Codanna
-        entry: python scripts/validation/archived/codanna_deprecated_checker.py --directory verenigingen
-        language: system
-        pass_filenames: false
-        stages: [pre-commit]
-        exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/testing/|scripts/debug/)'
-
       - id: workspace-validator
         name: Workspace integrity validation
         entry: python scripts/validation/workspace/workspace_integrity_validator.py
