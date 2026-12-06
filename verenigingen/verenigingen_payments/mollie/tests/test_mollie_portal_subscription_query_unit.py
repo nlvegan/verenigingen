@@ -325,8 +325,9 @@ class TestMolliePortalSubscriptionQueryUnit(PortalSelfServiceTestMixin, Enhanced
         )
 
         self.expectErrorLog("Mollie Client")
+        seen_before = set(frappe.get_all("Error Log", filters={"method": "Mollie Client"}, pluck="name"))
         with patch(_SUBSCRIPTION_SERVICE) as MockService:
-            service, _client = self._wire_customer(MockService, list_raises=Exception("no mandates"))
+            service, _client = self._wire_customer(MockService, list_raises=Exception("no mandates 3921"))
             service.list_subscriptions.return_value = {
                 "error": None,
                 "subscriptions": [{"id": "sub_aaaaaaaaaa", "status": "active", "amount_value": 5.0}],
@@ -337,6 +338,15 @@ class TestMolliePortalSubscriptionQueryUnit(PortalSelfServiceTestMixin, Enhanced
         entry = result["subscriptions"][0]
         self.assertFalse(entry["mandate_valid"])
         self.assertIsNone(entry["mandate_status"])
+        # list_mandates logs title="Mollie Client" with the failure as the message; a swapped
+        # (message, title) call would put the failure text in the title instead.
+        rows = [
+            row
+            for row in frappe.get_all("Error Log", filters={"method": "Mollie Client"}, fields=["name", "error"])
+            if row.name not in seen_before
+        ]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("no mandates 3921", rows[0].error)
 
     # ==================================================================
     # cancel_specific_subscription
