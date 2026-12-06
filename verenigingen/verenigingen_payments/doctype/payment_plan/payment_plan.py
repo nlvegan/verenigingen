@@ -36,11 +36,13 @@ PAYMENT_PLAN_REQUEST_FIELDS = (
     "number_of_installments",
     "frequency",
     "start_date",
+    "approved_by",
 )
 
 
 class PaymentPlan(Document):
     def validate(self):
+        self.validate_no_forged_payment_state()
         self.validate_owned_status_and_amounts()
         self.validate_plan_details()
         self.validate_member_and_schedule()
@@ -98,6 +100,30 @@ class PaymentPlan(Document):
             frappe.throw(
                 _("The amounts of a payment plan can only be set by its request"), frappe.PermissionError
             )
+
+    def validate_no_forged_payment_state(self):
+        """Only the booking path (process_payment) or an admin may mark an installment
+        Paid or move the plan to another member.
+
+        update_tracking_fields trusts installment.status, so a member who can write the
+        doc could otherwise self-certify payment (plan Completed, no Payment Entry).
+        """
+        if self.flags.get("payment_booking_path") or frappe.session.user == "Administrator":
+            return
+        if set(frappe.get_roles()) & set(PRIVILEGED_PAYMENT_PLAN_ROLES):
+            return
+
+        before = None if self.is_new() else self.get_doc_before_save()
+        if before and before.member != self.member:
+            frappe.throw(_("The member of a payment plan cannot be changed"), frappe.PermissionError)
+
+        previous = {row.name: row.status for row in (before.installments if before else [])}
+        for row in self.installments:
+            if row.status == "Paid" and previous.get(row.name) != "Paid":
+                frappe.throw(
+                    _("Installments can only be marked as paid by a recorded payment"),
+                    frappe.PermissionError,
+                )
 
     def validate_plan_details(self):
         """Validate payment plan configuration"""
@@ -344,9 +370,18 @@ class PaymentPlan(Document):
         # Re-read from the database first: via run_doc_method(docs=...) `self` is built from client
         # JSON, and the booking mark below would otherwise carry forged amounts/status into save().
         self.reload()
-        # The booking path: the Paid write below is backed by a Payment Entry in the same
-        # savepoint, so the payment-plan validate guards let it through.
+        # The booking path: the Paid write is backed by a Payment Entry in the same
+        # savepoint, so the payment-plan validate guards let it through. Cleared in a
+        # finally so the same in-memory doc cannot be saved by hand-edited rows afterwards.
         self.flags.payment_booking_path = True
+        try:
+            return self._book_installment_payment(
+                installment_number, payment_amount, payment_reference, payment_date
+            )
+        finally:
+            self.flags.payment_booking_path = False
+
+    def _book_installment_payment(self, installment_number, payment_amount, payment_reference, payment_date):
         if not payment_date:
             payment_date = today()
 
