@@ -267,3 +267,29 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
         err = self._w3_as(self.user_a, lambda: self._w3_mark_paid(plan.name))
         self.assertIsNotNone(err, "member marked own installment Paid with no payment reference")
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "status"), "Active")
+
+    def test_member_cannot_read_other_members_plan(self):
+        plan_b = self._w3_make_plan(self.member_b.name)
+        plan_a = self._w3_make_plan(self.member_a.name)
+        err = self._w3_as(self.user_a, lambda: frappe.get_doc("Payment Plan", plan_b.name).check_permission("read"))
+        self.assertIsInstance(err, frappe.PermissionError)
+        original = frappe.session.user
+        frappe.set_user(self.user_a)
+        try:
+            visible = frappe.get_list("Payment Plan", pluck="name")
+        finally:
+            frappe.set_user(original)
+        self.assertIn(plan_a.name, visible, "control: the member still sees their own plan")
+        self.assertNotIn(plan_b.name, visible, "member listed ANOTHER member's payment plan")
+
+    def test_member_cannot_reassign_own_plan_to_another_member(self):
+        plan = self._w3_make_plan(self.member_a.name)
+
+        def reassign():
+            d = frappe.get_doc("Payment Plan", plan.name)
+            d.member = self.member_b.name
+            d.save()
+
+        err = self._w3_as(self.user_a, reassign)
+        self.assertIsNotNone(err, "member re-pointed own plan at another member")
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_a.name)
