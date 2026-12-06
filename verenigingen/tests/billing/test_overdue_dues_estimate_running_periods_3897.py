@@ -11,10 +11,16 @@ that has gone unbilled for N periods (generating N real overdue invoices is not 
 behaviour under test). The reports themselves are driven through their real code.
 """
 
+import time
+import unittest
+
 import frappe
 from frappe.utils import add_months, getdate, today
 
-from verenigingen.services.billing.billing_period_calculator import estimate_overdue_dues
+from verenigingen.services.billing.billing_period_calculator import (
+    count_missed_running_periods,
+    estimate_overdue_dues,
+)
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.report.members_without_active_memberships import (
     members_without_active_memberships as active_report,
@@ -93,3 +99,55 @@ class TestOverdueDuesEstimateRunningPeriods3897(VereningingenTestCase):
                     estimate_overdue_dues(getdate(today()), frequency, RATE),
                     0,
                 )
+
+
+
+class TestCountMissedRunningPeriodsPure3897(unittest.TestCase):
+    """Pure helper cases with a fixed as_of, so running vs calendar periods differ deterministically."""
+
+    def _count(self, start, frequency, as_of, number=None, unit=None):
+        return count_missed_running_periods(start, frequency, number, unit, as_of=as_of)
+
+    def test_running_periods_not_calendar_periods(self):
+        # Calendar counting would give 3 and 2 (it snaps to the 1st / Jan 1).
+        self.assertEqual(self._count("2026-01-15", "Monthly", "2026-03-10"), 2)
+        self.assertEqual(self._count("2025-11-15", "Annual", "2026-02-01"), 1)
+
+    def test_month_end_anchor(self):
+        self.assertEqual(self._count("2026-01-31", "Monthly", "2026-03-01"), 2)
+
+    def test_other_frequencies(self):
+        self.assertEqual(self._count("2026-01-15", "Quarterly", "2026-07-20"), 3)
+        self.assertEqual(self._count("2026-01-15", "Semi-Annual", "2026-07-20"), 2)
+        self.assertEqual(self._count("2026-01-01", "Weekly", "2026-01-23"), 4)
+        self.assertEqual(self._count("2026-01-01", "Daily", "2026-01-11"), 10)
+        self.assertEqual(self._count("2026-01-01", "Custom", "2026-06-01", 2, "Months"), 3)
+        self.assertEqual(self._count("2026-01-01", "Custom", "2026-01-23", 10, "Days"), 3)
+        self.assertEqual(self._count("2026-01-01", "Custom", "2026-02-20", 2, "Weeks"), 4)
+
+    def test_not_overdue_is_zero(self):
+        for as_of in ("2026-01-15", "2026-01-01"):
+            self.assertEqual(self._count("2026-01-15", "Monthly", as_of), 0)
+        self.assertEqual(self._count(None, "Monthly", "2026-01-01"), 0)
+
+    def test_unknown_period_length_is_zero_not_monthly(self):
+        for frequency, number, unit in (
+            ("Custom", None, "Months"),
+            ("Custom", 0, "Months"),
+            ("Custom", 2, "Fortnights"),
+            ("", None, None),
+            (None, None, None),
+            ("Fortnightly", None, None),
+        ):
+            with self.subTest(frequency=frequency, number=number, unit=unit):
+                self.assertEqual(self._count("2025-01-15", frequency, "2026-06-01", number, unit), 0)
+                self.assertEqual(estimate_overdue_dues("2025-01-15", frequency, RATE, number, unit), 0)
+
+    def test_far_past_daily_is_exact_and_fast(self):
+        started = time.monotonic()
+        missed = self._count("2000-01-01", "Daily", "2026-12-06")
+        self.assertLess(time.monotonic() - started, 0.05)
+        self.assertEqual(missed, (getdate("2026-12-06") - getdate("2000-01-01")).days)
+
+    def test_far_past_monthly_is_bounded(self):
+        self.assertEqual(self._count("1900-01-01", "Monthly", "2026-12-06"), 1524)

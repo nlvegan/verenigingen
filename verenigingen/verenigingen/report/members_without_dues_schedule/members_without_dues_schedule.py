@@ -235,17 +235,17 @@ def get_report_summary(data, filters=None):
         [d for d in data if d["days_overdue"] == 0 and "Active" in d["dues_schedule_status"]]
     )
 
-    # Calculate estimated financial impact
+    # Calculate estimated financial impact (a row without next_invoice_date estimates 0)
     total_overdue_amount = sum(
         estimate_overdue_dues(
-            row["next_invoice_date"],
-            row["billing_frequency"],
-            row["dues_rate"],
+            row.get("next_invoice_date"),
+            row.get("billing_frequency"),
+            row.get("dues_rate"),
             row.get("custom_frequency_number"),
             row.get("custom_frequency_unit"),
         )
         for row in data
-        if row["days_overdue"] > 0 and row["dues_rate"]
+        if row["days_overdue"] > 0 and row.get("dues_rate")
     )
 
     return [

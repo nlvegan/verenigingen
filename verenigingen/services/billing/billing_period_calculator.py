@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from typing import Optional, Tuple
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, getdate, today
+from frappe.utils import add_days, add_months, add_years, date_diff, getdate, today
 
 # Nominal length in days of one billing period, per frequency. Approximate on
 # purpose - used only to scale gap-detection thresholds to a schedule's own
@@ -203,17 +203,31 @@ def count_missed_running_periods(
     as_of=None,
 ) -> int:
     """
-    Number of running periods that began before `as_of` (default today) and are still
-    uninvoiced, counting from `next_invoice_date`, the start of the first uncovered
-    period. Each period begins the day after the previous one ends
-    (calculate_coverage_end), never on a calendar boundary. 0 when nothing is overdue.
+    Number of running periods that began before `as_of` (default today), counting from
+    `next_invoice_date`, the anchor the reports measure `days_overdue` from. That is
+    the schedule's own next-invoice date, not a proven coverage lapse (#3935).
+
+    Each period begins the day after the previous one ends (calculate_coverage_end),
+    never on a calendar boundary. 0 when nothing is overdue, and 0 when the period
+    length is unknown (blank or invalid frequency): show nothing, not a wrong amount
+    (get_period_length, #1282).
     """
     if not next_invoice_date:
         return 0
+    length = get_period_length(billing_frequency, custom_frequency_number, custom_frequency_unit)
+    if length is None:
+        return 0
     as_of = getdate(as_of or today())
     start = getdate(next_invoice_date)
+    if start >= as_of:
+        return 0
+    count, unit = length
+    if unit in ("Days", "Weeks"):
+        # Fixed-day periods: O(1), so a Daily schedule unbilled for decades stays cheap.
+        step = count * (7 if unit == "Weeks" else 1)
+        return -(-date_diff(as_of, start) // step)
     missed = 0
-    while start < as_of:
+    while start < as_of and missed < MAX_ANCHOR_ROLL_STEPS:
         missed += 1
         start = add_days(
             calculate_coverage_end(billing_frequency, start, custom_frequency_number, custom_frequency_unit),
