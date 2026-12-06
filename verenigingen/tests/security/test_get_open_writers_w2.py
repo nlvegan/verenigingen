@@ -18,7 +18,9 @@ the only stub). Control assertions: POST reaches the stub; opt-in GET is not ref
 """
 
 import importlib
+import json
 import os
+import re
 import tempfile
 import textwrap
 from unittest.mock import MagicMock, patch
@@ -153,8 +155,10 @@ class TestGetOpenWritersW2(VereningingenTestCase):
             self.assertTrue(outcome.startswith("PermissionError"), f"{verb} reached validate_iban: {outcome}")
 
     def test_donate_retry_form_carries_the_session_csrf_token(self):
-        """Rendered as a logged-in user with a real session token: the page must hand that token to the form
-        (frappe.csrf_token), not a Jinja lookup that renders null."""
+        """Render /donate as a logged-in user with a known session token, work out the value the retry form
+        will actually send for ``csrf_token``, and require it to equal that token. The value is resolved the way
+        the browser would: a JSON string literal is taken as is, ``frappe.csrf_token`` resolves to the value
+        base.html injected. Either template spelling passes; an empty, null or missing field does not."""
         from frappe.website.serve import get_response_content
 
         user = self._treasurer_w2()
@@ -172,11 +176,21 @@ class TestGetOpenWritersW2(VereningingenTestCase):
             frappe.set_user(original_user)
             # Mock justified: Infrastructure - put back the request context replaced for rendering
             frappe.local.request = saved_request
-        self.assertIn(f'frappe.csrf_token = "{token}"', page, "base.html did not inject the session token")
+        self.assertEqual(self._form_csrf_value_w2(page), token)
         self.assertIn('form.method = "POST"', page)
-        self.assertIn("csrf_token: frappe.csrf_token", page)
         self.assertNotIn("donate.retry_payment?", page, "the retry link still navigates with GET")
-        self.assertNotIn("csrf_token: null", page)
+
+    @staticmethod
+    def _form_csrf_value_w2(page):
+        """The csrf_token the donate retry form sends, resolved from the rendered page (None if absent)."""
+        field = re.search(r"^\s*csrf_token:\s*(.+?),\s*$", page, re.MULTILINE)
+        if not field:
+            return None
+        expression = field.group(1)
+        if expression.startswith("frappe.csrf_token"):
+            injected = re.search(r'frappe\.csrf_token = "([^"]*)"', page)
+            return injected.group(1) if injected else ""
+        return json.loads(expression)
 
     def _refund_form_w2(self):
         return {"payment_id": "tr_w2probe", "amount": "1.00"}
