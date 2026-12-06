@@ -874,9 +874,34 @@ has_sepa_mandate_permission, get_sepa_mandate_permission_query = _make_member_li
 # Payment Plan has the same shape (a required `member` Link). Its DocPerm gives the member
 # role read/write/create with no record scoping, so without this pair any member could read,
 # edit or create a plan for ANY member.
-has_payment_plan_permission, get_payment_plan_permission_query = _make_member_linked_permission(
+_has_payment_plan_scoped_permission, get_payment_plan_permission_query = _make_member_linked_permission(
     "Payment Plan"
 )
+
+_PAYMENT_PLAN_MUTATING_PTYPES = frozenset({"write", "create", "submit", "cancel", "delete", "amend"})
+
+
+def has_payment_plan_permission(doc, user=None, ptype=None):
+    """Member-linked scoping, but a chapter board member only READS plans of their chapter.
+
+    The shared factory also serves Donor and SEPA Mandate (board read+write there is
+    unchanged); for Payment Plan, board access is read-only: any mutating ptype is refused
+    unless the plan is the caller's OWN, or the caller is admin/staff or a service account.
+    """
+    user = user or frappe.session.user
+    if not _has_payment_plan_scoped_permission(doc, user=user, ptype=ptype):
+        return False
+    if ptype not in _PAYMENT_PLAN_MUTATING_PTYPES:
+        return True
+
+    user_roles = frappe.get_roles(user)
+    if _has_admin_access(user_roles) or Roles.WEBHOOK_USER in user_roles:
+        return True
+    plan_member = (
+        frappe.db.get_value("Payment Plan", doc, "member") if isinstance(doc, str) else doc.get("member")
+    )
+    return bool(plan_member) and plan_member == get_member_name_for_board_access(user)
+
 
 # Membership has the same shape (a required `member` Link) and the same intended policy,
 # so its doc-level check is generated here too. It previously had a hand-written stub that

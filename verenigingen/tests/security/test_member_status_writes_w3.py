@@ -300,8 +300,8 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_a.name)
 
     def test_board_member_cannot_move_plan_between_members_of_their_chapter(self):
-        """has_permission admits a board member for BOTH members, so only the validate
-        guard on the `member` link can refuse this. Control: an admin may re-assign."""
+        """Board is read-only on plans (has_permission refuses first, a PermissionError).
+        Control: an admin may re-assign."""
         chapter = self.create_test_chapter()
         self.add_member_to_test_chapter(self.member_a.name, chapter.name)
         self.add_member_to_test_chapter(self.member_b.name, chapter.name)
@@ -313,12 +313,87 @@ class TestPaymentPlanForgedPaid(_W3Fixture):
             d.member = self.member_b.name
             d.save()
 
-        self.assertIn("Verenigingen Member", frappe.get_roles(board.user), "fixture: board needs DocPerm")
         err = self._w3_as(board.user, reassign)
-        self._w3_refused(err, frappe.PermissionError, "cannot be changed")
+        self._w3_refused(err, frappe.PermissionError)
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_a.name)
         self.assertIsNone(self._w3_as("Administrator", reassign), "control: an admin may re-assign")
         self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "member"), self.member_b.name)
+
+    def test_member_link_guard_fires_without_the_permission_hook(self):
+        """The validate guard is the second layer: call it directly as a non-privileged
+        user, so it is tested even though has_permission now refuses these users first."""
+        chapter = self.create_test_chapter()
+        board = self.create_test_board_member(chapter.name)
+        plan = frappe.get_doc("Payment Plan", self._w3_make_plan(self.member_a.name).name)
+        plan.member = self.member_b.name
+        plan.get_doc_before_save = lambda: frappe.get_doc("Payment Plan", plan.name)  # DB row, member A
+        original = frappe.session.user
+        frappe.set_user(board.user)
+        try:
+            with self.assertRaises(frappe.PermissionError) as ctx:
+                plan.validate_no_forged_payment_state()
+        finally:
+            frappe.set_user(original)
+        self.assertIn("cannot be changed", str(ctx.exception))
+
+    def _w3_board_world(self):
+        chapter = self.create_test_chapter()
+        self.add_member_to_test_chapter(self.member_a.name, chapter.name)
+        board = self.create_test_board_member(chapter.name)
+        staff = self._w3_staff_user()
+        return self._w3_make_plan(self.member_a.name), board.user, staff
+
+    def _w3_staff_user(self):
+        email = f"w3.staff.{frappe.generate_hash(length=8)}0@example.com"
+        frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": email,
+                "first_name": "W3Staff",
+                "send_welcome_email": 0,
+                "roles": [{"role": "Verenigingen Administrator"}],
+            }
+        ).insert()
+        grant_matching_role_profiles(email, "Verenigingen Administrator")
+        self.factory.track_document("User", email, priority=2)
+        return email
+
+    def test_board_member_reads_chapter_members_plan(self):
+        plan, board, _staff = self._w3_board_world()
+        err = self._w3_as(board, lambda: frappe.get_doc("Payment Plan", plan.name).check_permission("read"))
+        self.assertIsNone(err, f"board must keep READ access to a chapter member's plan: {err}")
+        original = frappe.session.user
+        frappe.set_user(board)
+        try:
+            self.assertIn(plan.name, frappe.get_list("Payment Plan", pluck="name"))
+        finally:
+            frappe.set_user(original)
+
+    def test_board_member_cannot_write_chapter_members_plan(self):
+        plan, board, _staff = self._w3_board_world()
+        notes = "board edit"
+
+        def save_edit():
+            d = frappe.get_doc("Payment Plan", plan.name)
+            d.reason = notes
+            d.save()
+
+        for label, fn in (
+            ("doc.save", save_edit),
+            ("client.set_value", lambda: frappe.client.set_value("Payment Plan", plan.name, "reason", notes)),
+        ):
+            with self.subTest(via=label):
+                err = self._w3_as(board, fn)
+                self._w3_refused(err, frappe.PermissionError)
+                self.assertNotEqual(self._w3_persisted("Payment Plan", plan.name, "reason"), notes)
+
+    def test_control_staff_can_still_write_plan(self):
+        plan, _board, staff = self._w3_board_world()
+        err = self._w3_as(
+            staff, lambda: frappe.client.set_value("Payment Plan", plan.name, "reason", "staff edit")
+        )
+        self.assertIsNone(err, f"admin/staff write must keep working: {err}")
+        self.assertEqual(self._w3_persisted("Payment Plan", plan.name, "reason"), "staff edit")
 
     def test_booking_path_flag_is_cleared_after_process_payment(self):
         plan = frappe.get_doc("Payment Plan", self._w3_make_plan(self.member_a.name).name)
