@@ -213,7 +213,7 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
         )
 
     @staticmethod
-    def _member(customer_field):
+    def _member_with_customer_field_3424(customer_field):
         return frappe._dict(
             name="MEMBER-3424",
             full_name="Multi Customer",
@@ -227,7 +227,7 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
         utility = self._utility_by_customer(
             {"cst_a": [self._mandate("mdt_a")], "cst_b": [self._mandate("mdt_b")]}
         )
-        utility._process_member(self._member("cst_a, cst_b"), dry_run=True)
+        utility._process_member(self._member_with_customer_field_3424("cst_a, cst_b"), dry_run=True)
         self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
         self.assertEqual(len(utility.results["multiple_mandates"]), 1)
         seen = {m["id"] for m in utility.results["multiple_mandates"][0]["mandates"]}
@@ -236,7 +236,7 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
     def test_mandate_only_under_second_customer_is_synced(self):
         """First customer has none, second has one valid -> synced, owner id reported."""
         utility = self._utility_by_customer({"cst_a": [], "cst_b": [self._mandate("mdt_b")]})
-        utility._process_member(self._member("cst_a,cst_b"), dry_run=True)
+        utility._process_member(self._member_with_customer_field_3424("cst_a,cst_b"), dry_run=True)
         self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
         self.assertEqual(len(utility.results["updated"]), 1)
         self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_b")
@@ -245,7 +245,7 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
     def test_single_id_unchanged(self):
         """Control: one id behaves as before."""
         utility = self._utility_by_customer({"cst_a": [self._mandate("mdt_a")]})
-        utility._process_member(self._member("cst_a"), dry_run=True)
+        utility._process_member(self._member_with_customer_field_3424("cst_a"), dry_run=True)
         self.assertEqual(len(utility.results["updated"]), 1)
         self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_a")
         self.assertEqual(utility.results["updated"][0]["customer_id"], "cst_a")
@@ -253,6 +253,6 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
     def test_empty_and_whitespace_entries_are_ignored(self):
         """' , cst_a ,, ' must query only cst_a (an empty id would raise in the fake)."""
         utility = self._utility_by_customer({"cst_a": [self._mandate("mdt_a")]})
-        utility._process_member(self._member(" , cst_a ,, "), dry_run=True)
+        utility._process_member(self._member_with_customer_field_3424(" , cst_a ,, "), dry_run=True)
         self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
         self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_a")
