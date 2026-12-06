@@ -37,6 +37,8 @@ reaches the real upgrade. We assert the real ``user_type`` flip, the
 already-upgraded no-op, and the create-fallback variant.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.services.volunteer.volunteer_activation_service import (
@@ -44,10 +46,40 @@ from verenigingen.services.volunteer.volunteer_activation_service import (
     activate_volunteer_record,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
+    ACCOUNT_JOB,
+    APPROVED_ACCOUNT_JOB,
+)
+
+
+def _hold_account_creation_jobs(test):
+    """Drop the RQ push of the account-creation jobs for the duration of one test (#3404).
+
+    Creating a volunteer queues an Account Creation Request, and `frappe.enqueue` pushes its job
+    to Redis even under test. CI runs no worker, so the job never executes; a bench worker does
+    run here, picks it up at an arbitrary moment (inside a later `assertNoErrorLog` window) and
+    logs "Approved Account Creation Refused". These tests check activation, not the job, so only
+    the push is stubbed; the ACR row is still written and every other job is forwarded.
+    """
+    real_enqueue = frappe.enqueue
+
+    # Mock justified: Infrastructure - the RQ push; a worker only exists on local benches (CI has none).
+    def enqueue_unless_account_job(method=None, *args, **kwargs):
+        if method in (ACCOUNT_JOB, APPROVED_ACCOUNT_JOB):
+            return None
+        return real_enqueue(method, *args, **kwargs)
+
+    patcher = patch("frappe.enqueue", side_effect=enqueue_unless_account_job)
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
     """Real integration coverage for activate_volunteer_record + helpers."""
+
+    def setUp(self):
+        super().setUp()
+        _hold_account_creation_jobs(self)
 
     # ------------------------------------------------------------------ helpers
     def _make_member(self, prefix="act"):
@@ -398,6 +430,10 @@ class TestVolunteerActivationOrphanLookup2784(EnhancedTestCase):
     the victim's volunteer carries member2's email through `db_set`, since the email
     collision is the precondition under test, not a flow being exercised.
     """
+
+    def setUp(self):
+        super().setUp()
+        _hold_account_creation_jobs(self)
 
     def _member_with_email(self, prefix):
         member = self.create_test_member(first_name="Orph", last_name=prefix.title(), birth_date="1990-01-01")

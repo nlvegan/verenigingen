@@ -85,6 +85,7 @@ def get_chapter_member_ids(chapter_names):
         FROM `tabChapter Member` cm
         WHERE cm.parent IN %(chapters)s
         AND cm.enabled = 1
+        AND cm.status != 'Pending'
     """,
         {"chapters": chapter_names},
         as_list=True,
