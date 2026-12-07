@@ -161,10 +161,10 @@ def _set_status(schedule, new_status: str) -> None:
 def reset_failures_after_clean_window() -> int:
     """Daily sweep: reset the counter of schedules with a collection that was never returned.
 
-    A schedule qualifies when a submitted SEPA Direct Debit Payment Entry of one of its
-    invoices was booked after the schedule's latest counted failure and at least
-    ``SEPA_RETURN_WINDOW_DAYS`` ago. A returned collection has its Payment Entry cancelled,
-    so it never qualifies. Idempotent: a schedule at 0 failures is not selected.
+    A schedule qualifies when a submitted Payment Entry of one of its invoices was booked
+    after the schedule's latest counted failure and at least ``SEPA_RETURN_WINDOW_DAYS`` ago,
+    and it is either a SEPA Direct Debit or left no open dues invoice (#4021). A returned
+    collection has its Payment Entry cancelled, so it never qualifies. Idempotent: a schedule at 0 failures is not selected.
     Returns the number of schedules reset.
     """
     reset = 0
@@ -200,24 +200,45 @@ def _last_failure_on(schedule_name: str):
 
 
 def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
+    """A payment survived the window after the latest failure and left nothing owing.
+
+    A SEPA Direct Debit Payment Entry qualifies as it stands (#3347). A Payment Entry of
+    any other mode (bank transfer, iDEAL, Mollie ...) qualifies only once the schedule has
+    no open dues invoice left, i.e. it cleared the arrears (maintainer ruling, #4021); a
+    partial payment leaves the invoice outstanding and so does not qualify.
+    """
     cutoff = add_days(today(), -SEPA_RETURN_WINDOW_DAYS)
     rows = frappe.db.sql(
         """
-        SELECT pe.name
+        SELECT pe.mode_of_payment
         FROM `tabPayment Entry` pe
         INNER JOIN `tabPayment Entry Reference` ref
             ON ref.parent = pe.name AND ref.reference_doctype = 'Sales Invoice'
         INNER JOIN `tabSales Invoice` si ON si.name = ref.reference_name
         WHERE si.membership_dues_schedule_display = %(schedule)s
             AND pe.docstatus = 1
-            AND pe.mode_of_payment = 'SEPA Direct Debit'
             AND pe.creation > %(last_failure)s
             AND DATE(pe.creation) <= %(cutoff)s
-        LIMIT 1
         """,
         {"schedule": schedule_name, "last_failure": last_failure, "cutoff": getdate(cutoff)},
     )
-    return bool(rows)
+    if any(mode == "SEPA Direct Debit" for (mode,) in rows):
+        return True
+    return bool(rows) and not _has_open_dues_invoice(schedule_name)
+
+
+def _has_open_dues_invoice(schedule_name: str) -> bool:
+    return bool(
+        frappe.db.exists(
+            "Sales Invoice",
+            {
+                "membership_dues_schedule_display": schedule_name,
+                "docstatus": 1,
+                "is_return": 0,
+                "outstanding_amount": [">", 0],
+            },
+        )
+    )
 
 
 def _reset_schedule(schedule_name: str) -> int:

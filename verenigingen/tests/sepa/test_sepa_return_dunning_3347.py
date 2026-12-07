@@ -254,8 +254,62 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
         self.assertEqual(cint(self._schedule().consecutive_failures), 1)
 
+    def _pay_failed_invoice_by_transfer(self, invoice, paid=None):
+        """The member settles the returned invoice itself through a real Payment Entry."""
+        invoice.reload()
+        paid = paid or invoice.outstanding_amount
+        _, pe = receive_against_invoice(self, invoice.name, paid, mode_of_payment="Wire Transfer")
+        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        return pe
+
+    def test_paying_the_returned_invoice_by_bank_transfer_ends_the_grace_period(self):
+        """#4021 (maintainer ruling): any payment that clears the arrears, not only SEPA."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self.assertEqual(self._schedule().status, "Grace Period")
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        self._pay_failed_invoice_by_transfer(invoice)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        sched = self._schedule()
+        self.assertEqual(sched.status, "Active")
+        self.assertEqual(cint(sched.consecutive_failures), 0)
+        self.assertFalse(sched.grace_period_until)
+
+    def test_partial_bank_transfer_keeps_the_grace_period(self):
+        """Control: the arrears are not cleared, so the schedule stays frozen."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        invoice.reload()
+        self._pay_failed_invoice_by_transfer(invoice, paid=invoice.outstanding_amount / 2)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        sched = self._schedule()
+        self.assertEqual(sched.status, "Grace Period")
+        self.assertEqual(cint(sched.consecutive_failures), 1)
+
+    def test_bank_transfer_still_inside_the_window_does_not_end_the_grace_period(self):
+        """Control: the 14-day window (#3347) applies to every payment method."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        pe = self._pay_failed_invoice_by_transfer(invoice)
+        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS - 3)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
+    def test_bank_transfer_of_another_invoice_leaves_the_arrears_and_the_grace_period(self):
+        """Control: the returned invoice is still open, so a payment elsewhere clears nothing."""
+        self._after_one_failure()
+        self._amount += 1.0
+        invoice = self._unpaid_linked_invoice()
+        _, pe = receive_against_invoice(self, invoice.name, self._amount, mode_of_payment="Wire Transfer")
+        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(cint(self._schedule().consecutive_failures), 1)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
     def test_manual_non_sepa_payment_does_not_reset(self):
-        """Not ruled (#3347): a transfer must not reset until the maintainer decides."""
+        """Superseded premise (#4021): a transfer resets only once it clears the arrears."""
         self._after_one_failure()
         self._amount += 1.0
         invoice = self._unpaid_linked_invoice()
