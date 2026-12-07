@@ -79,40 +79,7 @@ class DonationCampaign(Document):
     def update_progress(self):
         """Update campaign progress from linked donations"""
         if self.name and not self.is_new():
-            # Get all paid donations for this campaign
-            donations = frappe.get_all(
-                "Donation",
-                filters={"campaign": self.name, "paid": 1},
-                fields=["name", "amount", "donor"],
-            )
-
-            # Calculate totals
-            self.total_donations = len(donations)
-            self.total_raised = sum(d.amount for d in donations)
-
-            # Count unique donors
-            unique_donors = set()
-            for d in donations:
-                if d.donor:  # Only count if donor is specified
-                    unique_donors.add(d.donor)
-            self.total_donors = len(unique_donors)
-
-            # Calculate average
-            if self.total_donations > 0:
-                self.average_donation_amount = flt(self.total_raised / self.total_donations, 2)
-            else:
-                self.average_donation_amount = 0
-
-            # Calculate progress percentages
-            if self.monetary_goal and self.monetary_goal > 0:
-                self.monetary_progress = flt((self.total_raised / self.monetary_goal) * 100, 2)
-            else:
-                self.monetary_progress = 0
-
-            if self.donor_goal and self.donor_goal > 0:
-                self.donor_progress = flt((self.total_donors / self.donor_goal) * 100, 2)
-            else:
-                self.donor_progress = 0
+            apply_campaign_totals(self)
 
     def on_update(self):
         """Update progress after save - progress updates are handled by donation hooks"""
@@ -422,51 +389,50 @@ class DonationCampaign(Document):
         return results
 
 
+def apply_campaign_totals(campaign):
+    """The ONE place a campaign's totals are computed (#3910).
+
+    Used by the campaign's own validate (``update_progress``) and by the Donation on_update hook
+    (``update_campaign_progress``); they used to count donors differently. ``total_donors`` counts
+    anonymous donors too (maintainer ruling 2026-12-06: anonymity hides the name, not the gift).
+    """
+    data = frappe.db.sql(
+        """
+        SELECT
+            COUNT(*) as total_donations,
+            SUM(amount) as total_raised,
+            COUNT(DISTINCT donor) as total_donors,
+            AVG(amount) as average_donation_amount
+        FROM `tabDonation`
+        WHERE campaign = %s AND paid = 1
+    """,
+        campaign.name,
+        as_dict=True,
+    )[0]
+
+    campaign.total_donations = data.total_donations or 0
+    campaign.total_raised = data.total_raised or 0
+    campaign.total_donors = data.total_donors or 0
+    campaign.average_donation_amount = flt(data.average_donation_amount or 0, 2)
+
+    if campaign.monetary_goal and campaign.monetary_goal > 0:
+        campaign.monetary_progress = flt((campaign.total_raised / campaign.monetary_goal) * 100, 2)
+    else:
+        campaign.monetary_progress = 0
+
+    if campaign.donor_goal and campaign.donor_goal > 0:
+        campaign.donor_progress = flt((campaign.total_donors / campaign.donor_goal) * 100, 2)
+    else:
+        campaign.donor_progress = 0
+
+
 def update_campaign_progress(campaign_name):
     """Update campaign progress (called from donation hooks)"""
     try:
         campaign = frappe.get_doc("Donation Campaign", campaign_name)
-
-        # Use the optimized progress calculation to avoid loading all donations
-        if campaign.name:
-            summary = frappe.db.sql(
-                """
-                SELECT
-                    COUNT(*) as total_donations,
-                    SUM(amount) as total_raised,
-                    COUNT(DISTINCT CASE WHEN anonymous = 0 THEN donor END) as total_donors,
-                    AVG(amount) as average_donation_amount
-                FROM `tabDonation`
-                WHERE campaign = %s AND paid = 1
-            """,
-                campaign.name,
-                as_dict=True,
-            )
-
-            if summary and summary[0]:
-                data = summary[0]
-
-                # Update calculated fields
-                campaign.total_donations = data.total_donations or 0
-                campaign.total_raised = data.total_raised or 0
-                campaign.total_donors = data.total_donors or 0
-                campaign.average_donation_amount = flt(data.average_donation_amount or 0, 2)
-
-                # Calculate progress percentages
-                if campaign.monetary_goal and campaign.monetary_goal > 0:
-                    campaign.monetary_progress = flt(
-                        (campaign.total_raised / campaign.monetary_goal) * 100, 2
-                    )
-                else:
-                    campaign.monetary_progress = 0
-
-                if campaign.donor_goal and campaign.donor_goal > 0:
-                    campaign.donor_progress = flt((campaign.total_donors / campaign.donor_goal) * 100, 2)
-                else:
-                    campaign.donor_progress = 0
-
-                # Use db_update to avoid triggering validation hooks
-                campaign.db_update()
+        apply_campaign_totals(campaign)
+        # Use db_update to avoid triggering validation hooks
+        campaign.db_update()
 
     except Exception as e:
         frappe.log_error(

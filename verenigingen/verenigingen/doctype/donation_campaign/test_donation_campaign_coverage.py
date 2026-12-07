@@ -35,6 +35,7 @@ returns none), so removing the patch introduces no new mail risk.
 """
 
 import frappe
+from frappe.utils import flt
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
 
@@ -381,21 +382,31 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
         self.assertEqual(campaign.monetary_progress, 50.0)  # 250/500
         self.assertEqual(campaign.donor_progress, 100.0)  # 2/2
 
-    def test_module_update_campaign_progress_excludes_anonymous_from_donor_count(self):
-        """Anonymous paid donations count toward totals/raised but NOT unique donors."""
-        from verenigingen.verenigingen.doctype.donation_campaign.donation_campaign import (
-            update_campaign_progress,
-        )
+    def test_anonymous_donor_counts_the_same_on_save_and_on_donation_update(self):
+        """#3910 (maintainer ruling 2026-12-06): anonymity hides the name, not the gift, so
+        total_donors COUNTS anonymous donors, and the campaign save (update_progress) and the
+        Donation on_update hook must agree. Real flow: save the campaign, then fire the hook.
+        Amounts differ (100/50) so the average (75) is also compared."""
+        from verenigingen.verenigingen.doctype.donation.donation import update_campaign_progress
 
         campaign = self._make_campaign()
-        d1 = self._make_donor()
-        d2 = self._make_donor()
-        self._make_paid_donation(campaign.name, d1, 100, anonymous=0)
-        self._make_paid_donation(campaign.name, d2, 100, anonymous=1)
+        anonymous_donor = self._make_donor()
+        named_donor = self._make_donor()
+        anonymous_donation = self._make_paid_donation(campaign.name, anonymous_donor, 100, anonymous=1)
+        self._make_paid_donation(campaign.name, named_donor, 50, anonymous=0)
 
-        update_campaign_progress(campaign.name)
-        campaign.reload()
-        self.assertEqual(campaign.total_donations, 2)
-        self.assertEqual(campaign.total_raised, 200)
-        # Anonymous donor excluded from DISTINCT donor count -> only 1.
-        self.assertEqual(campaign.total_donors, 1)
+        def totals():
+            campaign.reload()
+            return (
+                campaign.total_donations,
+                flt(campaign.total_raised),
+                campaign.total_donors,
+                flt(campaign.average_donation_amount),
+            )
+
+        campaign.save()
+        self.assertEqual(totals(), (2, 150, 2, 75), "campaign save")
+        update_campaign_progress(anonymous_donation, "on_update")
+        self.assertEqual(totals(), (2, 150, 2, 75), "Donation on_update hook")
+        campaign.save()
+        self.assertEqual(totals(), (2, 150, 2, 75), "campaign save after hook")
