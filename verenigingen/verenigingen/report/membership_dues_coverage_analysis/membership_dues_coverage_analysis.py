@@ -216,6 +216,7 @@ def get_data(filters):
         LEFT JOIN `tabMembership` mb ON mb.member = m.name AND mb.status = 'Active' AND mb.docstatus = 1
         LEFT JOIN `tabMembership Dues Schedule` mds ON mds.member = m.name AND mds.status = 'Active'
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.parenttype = 'Chapter' AND cm.enabled = 1
+            AND cm.status != 'Pending'
         WHERE {conditions}
         ORDER BY m.name
     """,

@@ -21,13 +21,14 @@ Dropped items are simply absent from the response. An item the dashboard does no
 an item the viewer may not read are therefore indistinguishable from each other and from a
 nonexistent doctype name: same response shape, no message_log entry, no Error Log row.
 
-The main document is still loaded with `check_permission=True` exactly as in core, so the
-unknown-name vs forbidden-name behaviour for `name` itself is core's (not changed here).
+The main document is loaded with `check_permission=True` as in core, but an unknown `name`
+and a forbidden one are refused identically (#3296, `_load_readable_doc`).
 """
 
 import json
 
 import frappe
+from frappe import _
 from frappe.desk import notifications as core
 from frappe.utils import unique
 
@@ -51,7 +52,7 @@ def get_open_count(doctype: str, name: str | int, items: str | list[str] | None 
 
 
 def _linked_document_counts(doctype, name, items):
-    doc = frappe.get_lazy_doc(doctype, name, check_permission=True)
+    doc = _load_readable_doc(doctype, name)
     links = doc.meta.get_dashboard_data()
     visible_items = _visible_items(links, items)
 
@@ -65,6 +66,36 @@ def _linked_document_counts(doctype, name, items):
         if hasattr(module, "get_timeline_data"):
             out["timeline_data"] = module.get_timeline_data(doctype, name)
     return out
+
+
+def _load_readable_doc(doctype, name):
+    """Load the main document, refusing an unknown and a forbidden name IDENTICALLY (#3296).
+
+    Core's `get_lazy_doc(check_permission=True)` raises DoesNotExistError (404, "... not
+    found") for an unknown name and PermissionError (403, "Not allowed for ...") for an
+    existing one the caller may not read. Both are folded into one `PermissionError` with the
+    same message, and whatever `frappe.throw`/`msgprint` queued (and `flags.error_message`) is undone, as
+    `core_client_permission_oracle.get_doc_permissions` does. Administrator has no
+    "forbidden" state to hide behind and an unknown DocType is not a secrecy boundary, so
+    those keep core's own error.
+    """
+    log_len = len(frappe.message_log)
+    error_message = frappe.flags.error_message
+    try:
+        return frappe.get_lazy_doc(doctype, name, check_permission=True)
+    except (frappe.DoesNotExistError, frappe.PermissionError):
+        if frappe.session.user == "Administrator" or not frappe.db.exists("DocType", doctype):
+            raise
+        del frappe.message_log[log_len:]
+        # Core's forbidden branch also sets this flag ("You need the 'read' permission on
+        # SEPA Mandate <name>"), which the response renders as `_error_message`; the
+        # unknown branch never sets it. A channel the message_log trim does not reach.
+        frappe.flags.error_message = error_message
+        # Core's forbidden branch (Document.check_permission) also sets `disable_traceback`, which
+        # shrinks the response to {"exc_type": ...}; an unknown name never set it and got a
+        # ~1.7KB body with `exc`. Set it on both, matching core's forbidden response.
+        frappe.flags.disable_traceback = True
+        raise frappe.PermissionError(_("Not permitted")) from None
 
 
 def _visible_items(links, items):

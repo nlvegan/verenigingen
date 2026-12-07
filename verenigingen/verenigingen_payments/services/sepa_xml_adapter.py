@@ -364,12 +364,19 @@ class SEPAXMLAdapter:
     def _send_validation_alert(self, batch_name: str, summary: BatchValidationSummary) -> None:
         """Send alert email to financial admins about validation issues."""
         try:
+            from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
+                _is_enabled,
+                get_financial_admin_emails,
+            )
+
+            # A disabled key means nobody is mailed (ruling 2026-12-03, #3717/#3761): check it before any
+            # recipient list, including the settings list, is read.
+            if not _is_enabled("sepa_batch_warning"):
+                return
+
             recipients = self._get_financial_admin_emails()
             if not recipients:
                 # The shared staff resolver (key first, then the admin roles, never Administrator, #2036)
-                from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
-                    get_financial_admin_emails,
-                )
 
                 recipients = get_financial_admin_emails("sepa_batch_warning")
 
