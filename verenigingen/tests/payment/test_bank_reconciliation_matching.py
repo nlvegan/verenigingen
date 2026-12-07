@@ -28,6 +28,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
     PaymentReconciliationManager,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 
 class TestReconciliationDecimalHelpers(EnhancedTestCase):
@@ -233,7 +234,7 @@ class TestEndToEndIdParsing(EnhancedTestCase):
             handle_payment_rejection,
         )
 
-        # An id without the E2E- prefix should be ignored (no exception, no retry).
+        # An id without the INV- prefix should be ignored (no exception, no retry).
         self.assertIsNone(handle_payment_rejection("NOTANID", "AC04", "Account closed"))
 
     def test_mark_successful_invalid_e2e_id_is_noop(self):
@@ -251,7 +252,7 @@ class TestEndToEndIdParsing(EnhancedTestCase):
         # A well-formed E2E id pointing at a non-existent invoice should surface a
         # DoesNotExistError from frappe.get_doc (real behaviour, not swallowed).
         with self.assertRaises(frappe.DoesNotExistError):
-            mark_payment_successful("E2E-NO-SUCH-INVOICE-9999")
+            mark_payment_successful(build_end_to_end_id("NO-SUCH-INVOICE-9999"))
 
 
 class TestReconciliationSummary(EnhancedTestCase):

@@ -18,8 +18,9 @@ from verenigingen.services.billing import sepa_return_dunning_service as dunning
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
 from verenigingen.tests.support.invoice_payments import receive_against_invoice
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
-from verenigingen.verenigingen_payments.utils.sepa_return_parser import SEPA_RETURN_REASON_CODES
 from verenigingen.verenigingen_payments.utils import bank_transaction_reconciliation as btr
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_return_parser import SEPA_RETURN_REASON_CODES
 
 
 class TestSepaReturnDunning3347(ReconBase):
@@ -147,7 +148,7 @@ class TestSepaReturnDunning3347(ReconBase):
         return f"""<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.03">
   <CstmrPmtStsRpt><OrgnlPmtInfAndSts><TxInfAndSts>
-    <OrgnlEndToEndId>E2E-{invoice_name}</OrgnlEndToEndId>
+    <OrgnlEndToEndId>{build_end_to_end_id(invoice_name)}</OrgnlEndToEndId>
     <TxSts>RJCT</TxSts>
     <StsRsnInf><Rsn><Cd>{code}</Cd></Rsn><AddtlInf>{reason_text}</AddtlInf></StsRsnInf>
   </TxInfAndSts></OrgnlPmtInfAndSts></CstmrPmtStsRpt>
@@ -477,7 +478,9 @@ class TestSepaReturnDunning3347(ReconBase):
             side_effect=RuntimeError("boom-3347"),
         ):
             response = btr.process_sepa_return_file(self._pain002(invoice.name, "x"), file_type="pain.002")
-            direct = btr.handle_payment_rejection(f"E2E-{invoice.name}", "AM04", "x", file_key="k3347")
+            direct = btr.handle_payment_rejection(
+                build_end_to_end_id(invoice.name), "AM04", "x", file_key="k3347"
+            )
         self.assertEqual(response.get("dunning_failed"), 1, msg=response)
         self.assertIn("SEPA Return Dunning Failed", response.get("message", ""), msg=response)
         self.assertEqual(direct, {"dunning_failed": True})

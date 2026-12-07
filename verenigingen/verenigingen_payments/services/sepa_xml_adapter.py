@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
     row_left_out_of_file,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
 from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import (
     EnhancedSEPAXMLGenerator,
@@ -601,12 +602,8 @@ class SEPAXMLAdapter:
             date_of_signature=mandate_sign_date,
         )
 
-        # Build EndToEndId - avoid double-prefixing
-        invoice_id = invoice_item.invoice or "UNKNOWN"
-        if invoice_id.startswith("INV-"):
-            end_to_end_id = invoice_id
-        else:
-            end_to_end_id = f"INV-{invoice_id}"
+        # The pain.002 handlers read this id back with the same module (#4002).
+        end_to_end_id = build_end_to_end_id(invoice_item.invoice or "UNKNOWN")
 
         # Build transaction. No "or 'EUR'" fallback (#1464): a blank/missing
         # currency must reach the generator's `_validate_transaction`

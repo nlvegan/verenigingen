@@ -38,6 +38,7 @@ from frappe.utils import getdate
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.utils.error_handling import SEPAError
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import (
     EnhancedSEPAXMLGenerator,
     SEPACreditor,
@@ -415,7 +416,7 @@ class TestSEPAFactoryHelpers(unittest.TestCase):
             },
             SEPASequenceType.FRST,
         )
-        self.assertEqual(tx.end_to_end_id, "E2E-INV-2024-001")
+        self.assertEqual(tx.end_to_end_id, build_end_to_end_id("INV-2024-001"))
         self.assertEqual(tx.amount, Decimal("42.50"))
         self.assertEqual(tx.debtor.name, "Piet Klaassen")
         self.assertEqual(tx.mandate.mandate_id, "MAND-XYZ")
@@ -537,9 +538,9 @@ class TestGenerateEnhancedSepaXMLIntegration(EnhancedTestCase):
         # SeqTp comes from the batch sequence_type (FRST), LclInstrm from scheme.
         self.assertEqual(root.find(".//sepa:PmtTpInf/sepa:SeqTp", NS).text, "FRST")
         self.assertEqual(root.find(".//sepa:PmtTpInf/sepa:LclInstrm/sepa:Cd", NS).text, "CORE")
-        # End-to-end id derives from invoice name with E2E- prefix.
+        # End-to-end id derives from invoice name via the shared builder (#4002).
         e2e_ids = [e.text for e in root.findall(".//sepa:PmtId/sepa:EndToEndId", NS)]
-        self.assertIn(f"E2E-{first_invoice}", e2e_ids)
+        self.assertIn(build_end_to_end_id(first_invoice), e2e_ids)
         self.assertEqual(len(e2e_ids), 2)
 
     def test_generate_enhanced_sepa_xml_blank_currency_row_fails(self):

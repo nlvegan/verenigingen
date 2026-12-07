@@ -26,7 +26,7 @@ from frappe.utils import get_bench_path
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
-# E2E ids carry no "E2E-" prefix, so accepting them touches no invoice: the count is all that is observable.
+# E2E ids carry no "INV-" prefix, so accepting them touches no invoice: the count is all that is observable.
 PAIN002 = (
     '<?xml version="1.0" encoding="UTF-8"?>'
     '<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.03"><CstmrPmtStsRpt><OrgnlPmtInfAndSts>'
