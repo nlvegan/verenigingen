@@ -149,7 +149,7 @@ def is_forward_mollie_payment_reference(reference_no, payment_type) -> bool:
 
 def set_payment_entry_mollie_payment_id(doc, method=None):
     """`validate` on Payment Entry: the ONE place that stamps `custom_mollie_payment_id` on a
-    Mollie-booked entry (#4008).
+    Mollie-booked entry that books to the clearing account (#4008).
 
     The settlement import skips a payment as already processed only when a submitted
     Payment Entry carries this field (`_is_mollie_payment_processed`). The webhook writers
@@ -165,8 +165,29 @@ def set_payment_entry_mollie_payment_id(doc, method=None):
     if not doc.meta.has_field(PAYMENT_ID_FIELDNAME) or doc.get(PAYMENT_ID_FIELDNAME):
         return
 
-    if is_forward_mollie_payment_reference(doc.reference_no, doc.payment_type):
+    if is_forward_mollie_payment_reference(doc.reference_no, doc.payment_type) and _books_to_clearing_account(
+        doc.paid_to
+    ):
         doc.set(PAYMENT_ID_FIELDNAME, doc.reference_no)
+
+
+def get_mollie_clearing_account_or_none():
+    """The configured clearing account, the one the settlement itself reads, or None."""
+    from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+
+    try:
+        return get_mollie_config().get_clearing_account()
+    except frappe.ValidationError:
+        return None
+
+
+def _books_to_clearing_account(paid_to) -> bool:
+    """Only an entry that debits the clearing account is a payment the settlement's payout
+    leg (Dr bank / Cr clearing) can close. One booked straight to the bank would be paid twice:
+    left unstamped it stays `no_invoice_match`, which is safe and retryable. Fails closed when
+    the clearing account is not configured."""
+    clearing = get_mollie_clearing_account_or_none()
+    return bool(paid_to and clearing and paid_to == clearing)
 
 
 FORWARD_REFUSED_KEY = "mollie_forward_payment_staff_cancelled"
