@@ -151,6 +151,9 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
             }
         ]
         
+        # Issue 3657: the fixture's voucher_type is not a Journal Entry type, so every valid transaction is
+        # refused. Pin exactly that refusal; a different error, or a repaired fixture, must redden.
+        known_refusal_seen = False
         for transaction in test_transactions:
             try:
                 # Process with REAL business logic (NO MOCKS)
@@ -180,7 +183,11 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                 if not transaction["valid"]:
                     print(f"✅ Real validation prevented invalid transaction: {transaction['reference']} - {str(e)}")
                 else:
-                    print(f"ℹ️  Real system requirements: {transaction['reference']} - {str(e)}")
+                    self.assertRegex(str(e), r'Entry Type cannot be "E-Boekhouden Import"')
+                    known_refusal_seen = True
+                    break
+
+        self.assertTrue(known_refusal_seen, "Issue 3657 looks fixed: replace this pin with real assertions")
 
     def test_real_financial_data_integrity_constraints(self):
         """Test financial data integrity with REAL constraints (NO MOCKS)"""
@@ -238,6 +245,9 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
             {"rate": 25.0, "description": "Invalid VAT rate", "valid": False}
         ]
         
+        # Issue 3657: the named tax template does not exist. Pin exactly that refusal; a different error,
+        # or a repaired fixture, must redden.
+        known_refusal_seen = False
         for scenario in vat_scenarios:
             try:
                 # Create transaction with VAT using real validation
@@ -266,7 +276,11 @@ class TestEBoekhoudenMockElimination(EnhancedTestCase):
                 if not scenario["valid"]:
                     print(f"✅ Real VAT validation prevented invalid rate: {scenario['rate']}% - {str(e)}")
                 else:
-                    print(f"ℹ️  Real VAT system requirements: {scenario['rate']}% - {str(e)}")
+                    self.assertRegex(str(e), r"Dutch VAT 21\.0%")
+                    known_refusal_seen = True
+                    break
+
+        self.assertTrue(known_refusal_seen, "Issue 3657 looks fixed: replace this pin with real assertions")
 
     def test_real_audit_trail_generation_compliance(self):
         """Test audit trail generation with REAL compliance rules (NO MOCKS)"""

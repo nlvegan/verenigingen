@@ -19,8 +19,8 @@ import frappe
 
 from verenigingen.services.supplier_group_resolver import resolve_non_group_supplier_group
 from verenigingen.utils.bank_utils import get_or_create_unknown_bank
-from verenigingen.utils.sepa_parser import extract_salutation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.utils.sepa_parser import extract_salutation
 
 
 class BankTransactionParser:

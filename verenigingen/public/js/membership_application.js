@@ -1263,8 +1263,6 @@ class _MembershipApplication {
 			selected_membership_type: this.state.get('selected_membership_type') || $('#membership_type').val() || '',
 			selected_dues_schedule:
 				this.state.get('selected_dues_schedule') || $('#selected_dues_schedule').val() || '',
-			selected_billing_frequency:
-				this.state.get('selected_billing_frequency') || $('#selected_billing_frequency').val() || '',
 			custom_contribution_fee:
 				this.state.get('custom_contribution_fee') ||
 				this.state.get('contribution_amount') ||

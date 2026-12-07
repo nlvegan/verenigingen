@@ -206,7 +206,10 @@ from verenigingen.tests.utils.force_delete import (
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
 from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
@@ -2391,9 +2394,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # The row being gone does NOT mean its orphans are: a Company deleted by
             # somebody else's cleanup strands exactly the same rows, and this drain is
             # now the primary defence against them. Cheap -- one query, and only for
-            # Company. (A delete that RAISES below still skips the sweep; that path
-            # propagates so the caller can record a leak, and re-ordering it is a
-            # behaviour change to the leak ratchet that needs its own measurement.)
+            # Company. (A delete that RAISES below is swept in its `except` handler,
+            # once the row is gone: #1154 Company, #1158 ledger.)
             if doctype == "Company":
                 purge_company_orphans(name)
             return
@@ -2465,33 +2467,42 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Gated on the row being GONE: a delete that failed before removing it
             # leaves orphans with a live parent, which are not orphans.
             #
-            # Deliberately silent, unlike the success path below. That log line exists
-            # so a WIDENING of the sweep's filter leaves evidence -- and both paths
-            # call the same function with the same filter, so the success path (which
-            # fires orders of magnitude more often) already carries that evidence. What
-            # this path needs recording is the FAILURE, and the callers above already
-            # do that: they re-raise into `_record_leak`, which stores the original
-            # exception.
+            # The ledger sweep below has the same shape and the same hole (#1158):
+            # the cancel above wrote reversal rows, and a raise after the parent was
+            # removed stranded them. Each sweep is isolated, so one failing does not
+            # skip the other.
+            #
+            # Deliberately silent on success, unlike the success path below: both
+            # paths call the same functions with the same filters, so the success
+            # path (which fires orders of magnitude more often) already carries the
+            # evidence. What this path needs recording is the FAILURE, and the callers
+            # above already do that: they re-raise into `_record_leak`, which stores
+            # the original exception.
+            sweeps = []
+            if is_submittable:
+                sweeps.append(("ledger", purge_ledger_rows, (doctype, name)))
             if doctype == "Company":
+                sweeps.append(("Company orphan", purge_company_orphans, (name,)))
+            for label, sweep, sweep_args in sweeps:
                 try:
                     if not frappe.db.exists(doctype, name):
-                        purge_company_orphans(name)
+                        sweep(*sweep_args)
                 except Exception as sweep_error:  # noqa: BLE001 - logged, never masks the original
                     # `_record_leak` stores the ORIGINAL exception, and that string is
                     # the only thing that makes a leak triageable. Letting a failure of
                     # the cleanup replace it is the same mistake as the vanished
                     # savepoint one layer up, and just as untriageable (#328).
                     #
-                    # ERROR, not WARNING, and not for symmetry with the success path
-                    # below. Reaching here means the Company row is already gone AND
-                    # the sweep did not run, so the orphans are certainly stranded and
-                    # the next Company insert in the shard will die validating them --
-                    # in a class that never touched this module. That is the precise
-                    # condition the `>= ERROR` stderr mirror exists to carry out of a
-                    # teardown, and a WARNING here would be dropped and never reach a
-                    # CI log (see harness_logger.py's residual limit).
+                    # ERROR, not WARNING: reaching here means the parent row is already
+                    # gone AND the sweep did not run, so the orphans are certainly
+                    # stranded and a later insert in the shard will trip over them, in
+                    # a class that never touched this module. That is the condition the
+                    # `>= ERROR` stderr mirror exists to carry out of a teardown; a
+                    # WARNING would be dropped and never reach a CI log.
                     logger.error(
-                        "orphan sweep after a failed Company delete (%s) itself failed: %s",
+                        "%s sweep after a failed %s delete (%s) itself failed: %s",
+                        label,
+                        doctype,
                         name,
                         sweep_error,
                     )
@@ -2554,6 +2565,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #1758: CI's site config provides an outgoing mail account; local sites may not.
         ensure_outgoing_mail_account(cls)
+        deliver_to_reserved_test_domains(cls)  # #3823: frappe drops .invalid recipients since f387e07ca4
 
         # #528: give every class the SAME baseline and take it away again afterwards.
         # own_settings_company pins the harness company (and its income account) now and
