@@ -32,12 +32,13 @@ Run with:
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.utils import getdate, nowdate
+from frappe.utils import nowdate
 
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     start_full_rest_import,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 ABBR = "EBST"
@@ -327,25 +328,7 @@ class _StartImportBase(EnhancedTestCase):
 
     @classmethod
     def _ensure_fiscal_year(cls):
-        year = getdate().year
-        fy_name = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy_name:
-            fy_name = f"EBST-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy_name):
-                fy = frappe.new_doc("Fiscal Year")
-                fy.year = fy_name
-                fy.year_start_date = f"{year}-01-01"
-                fy.year_end_date = f"{year}-12-31"
-                fy.insert(ignore_permissions=True)
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
+        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- shared mutation builder ----
 

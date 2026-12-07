@@ -36,12 +36,13 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import flt, getdate, nowdate
+from frappe.utils import flt, nowdate
 
 from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration import (
     import_single_mutation,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 COMPANY = "TEST-EB-Dispatch-Company"
@@ -226,36 +227,7 @@ class _DispatchBase(EnhancedTestCase):
 
     @classmethod
     def _ensure_fiscal_year(cls):
-        """A Fiscal Year covering today() that lists THIS company.
-
-        Scoped per test company (never appended to a shared FY-<year> row) so
-        sibling modules cannot be affected.
-        """
-        year = getdate().year
-        fy_name = f"FY-{ABBR}-{year}"
-
-        # ALWAYS use the scoped row. An earlier version looked up any Fiscal Year
-        # covering today() and only fell back to a scoped one if none existed —
-        # so on any real site it appended this test company to the shared FY-<year>,
-        # the exact opposite of the docstring above and a violation of the repo's
-        # no-shared-FY rule. Verified: FY-2026 had picked up the test company.
-        if not frappe.db.exists("Fiscal Year", fy_name):
-            fy = frappe.new_doc("Fiscal Year")
-            fy.year = fy_name
-            fy.year_start_date = f"{year}-01-01"
-            fy.year_end_date = f"{year}-12-31"
-            # The company MUST be set before insert. ERPNext's validate_overlap()
-            # rejects a Fiscal Year whose dates overlap an existing one unless it is
-            # company-scoped ("To avoid please set company"), and a scoped row by
-            # definition overlaps the shared FY-<year>.
-            fy.append("companies", {"company": COMPANY})
-            fy.insert()
-            return
-
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
+        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- per-test helpers ----
 

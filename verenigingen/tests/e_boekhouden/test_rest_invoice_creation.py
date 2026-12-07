@@ -39,6 +39,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     create_invoice_line_for_tegenrekening,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
 ABBR = "EBIC"
 COMPANY = "TEST-EB-Invoice-Company"
@@ -280,32 +281,7 @@ class _InvoiceClusterBase(EnhancedTestCase):
 
     @classmethod
     def _ensure_fiscal_year(cls):
-        """Ensure a Fiscal Year covering today() lists our test company.
-
-        erpnext's global test setup restricts the current FY to _Test Company,
-        so a date-stamped invoice against our company otherwise fails with
-        'Date <today> is not in any active Fiscal Year'.
-        """
-        year = getdate().year
-        # Find any non-test FY that covers the current year, else our own.
-        fy_name = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy_name:
-            fy_name = f"EB-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy_name):
-                fy = frappe.new_doc("Fiscal Year")
-                fy.year = fy_name
-                fy.year_start_date = f"{year}-01-01"
-                fy.year_end_date = f"{year}-12-31"
-                fy.insert(ignore_permissions=True)
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
+        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- per-test helpers ----
 

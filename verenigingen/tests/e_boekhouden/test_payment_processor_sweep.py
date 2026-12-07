@@ -32,11 +32,12 @@ Run with::
 """
 
 import frappe
-from frappe.utils import flt, getdate, nowdate
+from frappe.utils import flt, nowdate
 
 from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.e_boekhouden.utils.processors.payment_processor import PaymentProcessor
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
 ABBR = "EBPS"
 COMPANY = "TEST-EB-PayProc-Sweep-Company"
@@ -188,25 +189,7 @@ class _PayProcBase(EnhancedTestCase):
 
     @classmethod
     def _ensure_fiscal_year(cls):
-        year = getdate().year
-        fy_name = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy_name:
-            fy_name = f"EBPS-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy_name):
-                fy = frappe.new_doc("Fiscal Year")
-                fy.year = fy_name
-                fy.year_start_date = f"{year}-01-01"
-                fy.year_end_date = f"{year}-12-31"
-                fy.insert(ignore_permissions=True)
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
+        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- helpers ----
 
