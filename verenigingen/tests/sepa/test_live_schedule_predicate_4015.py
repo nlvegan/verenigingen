@@ -7,12 +7,12 @@ defines how they are billed; the daily auto-creator and the uniqueness validator
 Real flows used: Grace Period and Suspended are reached through the SEPA return dunning path
 (``process_individual_return``), Paused through ``DuesScheduleLifecycleService.pause_schedule``,
 Cancelled through ``cancel_schedule``; the creator is the real
-``auto_create_missing_dues_schedules_enhanced``. Probe shortcut, stated once: "Payment Plan
-Active" is written with ``db.set_value`` (the real writer, ``PaymentPlan.update_dues_schedule_for_payment_plan``,
-needs a whole Payment Plan fixture).
+``auto_create_missing_dues_schedules_enhanced``; Payment Plan Active through a real Payment Plan
+and ``activate_plan()``. No field is written directly to reach a state.
 """
 
 import frappe
+from frappe.utils import today
 
 from verenigingen.services.billing.dues_schedule_auto_creator import (
     auto_create_missing_dues_schedules_enhanced,
@@ -21,7 +21,6 @@ from verenigingen.services.billing.dues_schedule_auto_creator import (
 from verenigingen.services.billing.dues_schedule_lifecycle_service import DuesScheduleLifecycleService
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
 from verenigingen.tests.sepa import test_sepa_return_dunning_3347 as dunning_3347
-
 
 _Dunning = dunning_3347.TestSepaReturnDunning3347
 
@@ -93,8 +92,52 @@ class TestLiveSchedulePredicate4015(ReconBase):
         self._assert_member_untouched("Paused")
 
     def test_payment_plan_active_member_gets_no_second_schedule(self):
-        frappe.db.set_value("Membership Dues Schedule", self.schedule, "status", "Payment Plan Active")
-        self._assert_member_untouched("Payment Plan Active")
+        plan = frappe.new_doc("Payment Plan")
+        plan.member = self.it["member"].name
+        plan.membership_dues_schedule = self.schedule
+        plan.plan_type = "Equal Installments"
+        plan.total_amount = 90.0
+        plan.number_of_installments = 3
+        plan.frequency = "Monthly"
+        plan.start_date = today()
+        plan.status = "Draft"
+        plan.reason = "4015"
+        plan.payment_method = "Bank Transfer"
+        plan.insert()
+        self.assertTrue(plan.activate_plan())
+        self.assertEqual(self._schedule().status, "Payment Plan Active")
+        self._assert_member_untouched("Payment Plan Active", real_run=True)
+
+    # ---- Membership submit: the member's live schedule is updated in place ----
+
+    def test_membership_type_change_updates_a_suspended_schedule_in_place(self):
+        """create_or_update_dues_schedule() (what Membership submit calls) finds the Suspended
+        schedule and updates it. Without the live lookup it finds nothing, tries to create a
+        second schedule, the validator refuses, and the retry service absorbs the failure: still
+        one row, so the row count alone proves nothing. The Error Log is what discriminates."""
+        self._settings(auto_apply=1)
+        for _ in range(3):
+            self._fail_once()
+        before = frappe.db.get_value(
+            "Membership Dues Schedule", self.schedule, ["status", "membership_type", "next_invoice_date"],
+            as_dict=True,
+        )
+        self.assertEqual(before.status, "Suspended")
+        other_type = self.factory.create_test_membership_type(amount=40.0)
+        membership = frappe.get_doc("Membership", self.it["membership"].name)
+        self.assertNotEqual(other_type.name, before.membership_type)
+        membership.membership_type = other_type.name
+
+        with self.assertNoErrorLog():
+            membership.create_or_update_dues_schedule()
+
+        rows = self._live_schedules()
+        self.assertEqual([(r.name, r.status) for r in rows], [(self.schedule, "Suspended")], msg=rows)
+        after = frappe.db.get_value(
+            "Membership Dues Schedule", self.schedule, ["membership_type", "next_invoice_date"], as_dict=True
+        )
+        self.assertEqual(after.membership_type, other_type.name)
+        self.assertEqual(after.next_invoice_date, before.next_invoice_date)
 
     # ---- controls: a real row for the wrong behaviour (over-exclusion) to find ----
 
@@ -127,15 +170,13 @@ class TestLiveSchedulePredicate4015(ReconBase):
         with self.assertRaises(frappe.ValidationError):
             self._new_active_schedule().insert()
 
-    def test_validator_refuses_a_grace_period_row_beside_another_live_row(self):
-        """The validator reads the row's OWN status: saving a live row must not coexist with another live row."""
-        other = self._new_active_schedule()
-        other.flags.from_amendment = True  # the amendment path legitimately skips the check
-        other.insert()
-        row = frappe.get_doc("Membership Dues Schedule", self.schedule)
-        row.status = "Suspended"
+    def test_validator_refuses_second_active_next_to_paused(self):
+        """Red on develop: its validator looked for an ACTIVE sibling only, so a new Active row
+        was accepted next to a Paused one."""
+        schedule = frappe.get_doc("Membership Dues Schedule", self.schedule)
+        DuesScheduleLifecycleService().pause_schedule(schedule, reason="4015")
         with self.assertRaises(frappe.ValidationError):
-            row.save()
+            self._new_active_schedule().insert()
 
     def test_validator_allows_a_cancelled_row_beside_a_live_row(self):
         other = self._new_active_schedule()
@@ -153,6 +194,8 @@ class TestLiveSchedulePredicate4015(ReconBase):
     # ---- the predicate itself ----
 
     def test_live_statuses_exclude_cancelled_and_test(self):
+        """A PIN of the status set, not behaviour: the behavioural tests above fail if a status
+        is wrongly added or dropped; this one names the intended set."""
         from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 
         self.assertEqual(
