@@ -314,18 +314,93 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertEqual(cint(self._schedule().consecutive_failures), 1)
         self.assertEqual(self._schedule().status, "Grace Period")
 
-    def test_suspended_schedule_keeps_status_but_counter_resets(self):
+    def _flag(self):
+        return cint(frappe.db.get_value("Membership Dues Schedule", self.schedule, "suspended_by_dunning"))
+
+    def test_dunning_suspended_schedule_returns_to_active_once_the_arrears_are_cleared(self):
+        """#4021 ruling 4: three real returns with auto_apply suspend and set the flag; the
+        sweep lifts it once all three returned invoices are collected cleanly.
+
+        Replaces ``test_suspended_schedule_keeps_status_but_counter_resets``, which asserted
+        the pre-#4021 behaviour (Suspended kept after the counter reset); the maintainer
+        ruled that a dunning suspension is lifted under the same arrears rule.
+        """
         self._settings(auto_apply=1)
         returned = [self._fail_once()[0] for _ in range(3)]
         self.assertEqual(self._schedule().status, "Suspended")
+        self.assertEqual(self._flag(), 1)
         self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
-        # #4021: the arrears are the three returned invoices; clear all of them.
         for invoice in returned:
             self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
         sched = self._schedule()
         self.assertEqual(cint(sched.consecutive_failures), 0)
+        self.assertEqual(sched.status, "Active")
+        self.assertEqual(self._flag(), 0)
+
+    def test_dunning_suspended_schedule_with_open_arrears_stays_suspended(self):
+        """Control: only two of the three returned invoices are collected; still Suspended."""
+        self._settings(auto_apply=1)
+        returned = [self._fail_once()[0] for _ in range(3)]
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        for invoice in returned[:2]:
+            self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Suspended")
+        self.assertEqual(self._flag(), 1)
+
+    def _staff_suspend(self):
+        """Staff suspend through the real controller path (validate + transition check)."""
+        schedule = frappe.get_doc("Membership Dues Schedule", self.schedule)
+        schedule.status = "Suspended"
+        schedule.save()
+
+    def test_staff_suspended_schedule_is_not_lifted_when_the_arrears_are_cleared(self):
+        """Control (#4021 ruling 4): a suspension set by staff has no flag and is never lifted.
+
+        Real flow: staff suspend, a return is counted (auto_apply on, so the schedule would
+        be Suspended by dunning too if the flag ignored who suspended it), the returned
+        invoice is then collected and the sweep runs.
+        """
+        self._settings(auto_apply=1)
+        self._staff_suspend()
+        self.assertEqual(self._flag(), 0)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        sched = self._schedule()
+        self.assertEqual(cint(sched.consecutive_failures), 0)
         self.assertEqual(sched.status, "Suspended")
+        self.assertEqual(self._flag(), 0)
+
+    def test_a_further_failure_does_not_claim_a_staff_suspension_for_dunning(self):
+        """Control: three failures on a staff-suspended schedule must leave the flag unset."""
+        self._settings(auto_apply=1)
+        self._staff_suspend()
+        returned = [self._fail_once()[0] for _ in range(3)]
+        self.assertEqual(self._schedule().status, "Suspended")
+        self.assertEqual(self._flag(), 0)
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        for invoice in returned:
+            self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        dunning.reset_failures_after_clean_window()
+        self.assertEqual(self._schedule().status, "Suspended")
+
+    def test_a_staff_status_change_clears_the_flag(self):
+        """A dunning suspension that staff move to Cancelled and back (rejoin) loses the flag,
+        so a later staff suspension of the same schedule is not mistaken for dunning's."""
+        self._settings(auto_apply=1)
+        for _ in range(3):
+            self._fail_once()
+        self.assertEqual(self._flag(), 1)
+        schedule = frappe.get_doc("Membership Dues Schedule", self.schedule)
+        schedule.status = "Active"
+        schedule.save()
+        self.assertEqual(self._flag(), 0)
+        self._staff_suspend()
+        self.assertEqual(self._schedule().status, "Suspended")
+        self.assertEqual(self._flag(), 0)
 
     def test_sweep_is_registered_in_the_daily_scheduler(self):
         from verenigingen.hooks.scheduler import scheduler_events

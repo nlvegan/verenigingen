@@ -12,7 +12,8 @@ the dunning states that ``DuesScheduleLifecycleService.ALLOWED_TRANSITIONS`` dec
 * 3rd consecutive failure: Suspended when ``Verenigingen Settings.grace_period_auto_apply``
   is on, otherwise the Grace Period is extended.
 
-``consecutive_failures`` goes back to 0 (and a Grace Period schedule back to Active) only
+``consecutive_failures`` goes back to 0 (and a Grace Period schedule, or a Suspended one with
+``suspended_by_dunning`` set, back to Active) only
 once a payment has cleared the arrears (a SEPA collection also only after ``SEPA_RETURN_WINDOW_DAYS`` without a return, #4021), by the daily
 ``reset_failures_after_clean_window`` sweep. It is NOT reset when a Payment Entry is booked:
 the Payment Entry exists before the bank can return the debit, so every retry cycle would
@@ -137,6 +138,11 @@ def _apply_dunning_status(schedule) -> None:
     grace_days = cint(settings.default_grace_period_days) or DEFAULT_GRACE_PERIOD_DAYS
 
     if schedule.consecutive_failures >= SUSPEND_AFTER_FAILURES and settings.grace_period_auto_apply:
+        if schedule.status != "Suspended":
+            # Marks this suspension as dunning's own, the only one the sweep lifts (#4021).
+            # An already Suspended schedule is staff's (or dunning's own, flag already set):
+            # a further failure must not claim it.
+            schedule.suspended_by_dunning = 1
         _set_status(schedule, "Suspended")
         schedule.grace_period_until = None
     elif schedule.status != "Suspended":
@@ -255,8 +261,12 @@ def _reset_schedule(schedule_name: str) -> int:
             return 0
         schedule.consecutive_failures = 0
         # counted_returns is intentionally never cleared here: it is the dedupe history.
-        if schedule.status == "Grace Period":
+        if schedule.status == "Grace Period" or (
+            schedule.status == "Suspended" and cint(schedule.suspended_by_dunning)
+        ):
+            # A Suspended schedule without the flag was suspended by staff: never lifted here.
             _set_status(schedule, "Active")
+            schedule.suspended_by_dunning = 0
             schedule.grace_period_until = None
         schedule.save()
         schedule.add_comment(
