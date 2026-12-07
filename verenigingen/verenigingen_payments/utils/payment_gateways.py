@@ -2076,7 +2076,9 @@ def _authenticate_and_parse_subscription_payload():
                 "has_signature": bool(frappe.request.headers.get("X-Mollie-Signature")),
             },
         )
-        return None, create_error_response("Webhook authentication failed", {"details": str(auth_error)})
+        # No "details": the reason (limiter state, webhook-user configuration) is in the Error
+        # Log and the security event above; the caller gets one answer whatever refused it (#3903).
+        return None, create_error_response("Webhook authentication failed")
 
     frappe.logger().info("Mollie subscription webhook received and authenticated")
     frappe.logger().info(f"Payload length: {len(payload) if payload else 0}")

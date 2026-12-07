@@ -237,7 +237,7 @@ _get_account_from_pattern::2
 _get_audit_logger::3  # clone family, 3 near-identical pair(s)
 _get_bulk_members_data::3
 _get_chapter_cost_center::2
-_get_client_ip::3
+_get_client_ip::2
 _get_company::4
 _get_config::3  # clone family, 1 near-identical pair(s)
 _get_cost_center::3
