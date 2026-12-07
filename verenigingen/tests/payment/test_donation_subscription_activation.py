@@ -1167,6 +1167,13 @@ class TestSubscriptionCarriesAReachableWebhook(EnhancedTestCase):
     """
 
     # ------------------------------------------------------------------ setup
+    def setUp(self):
+        super().setUp()
+        # The helpers under test read Mollie Settings and refuse without test mode ("Mollie
+        # live API key not configured"). This class used to inherit test_mode=1 that other
+        # classes leaked; #3899 stopped the leak, so it pins the value it needs itself.
+        pin_mollie_test_mode(self, 1)
+
     def _setup_donor(self):
         """EnhancedTestCase's factory has no donor helper; build one inline."""
         donor = frappe.new_doc("Donor")
