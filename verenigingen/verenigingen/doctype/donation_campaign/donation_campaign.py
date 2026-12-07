@@ -396,6 +396,9 @@ def apply_campaign_totals(campaign):
     (``update_campaign_progress``); they used to count donors differently. ``total_donors`` counts
     anonymous donors too (maintainer ruling 2026-12-06: anonymity hides the name, not the gift).
     """
+    # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no is_submittable in its
+    # DocType JSON), so every row stays at docstatus 0 and ``= 1`` made every campaign look
+    # donation-free (#350). Cancelled donations must not count (maintainer ruling 2026-12-07).
     data = frappe.db.sql(
         """
         SELECT
@@ -404,7 +407,7 @@ def apply_campaign_totals(campaign):
             COUNT(DISTINCT donor) as total_donors,
             AVG(amount) as average_donation_amount
         FROM `tabDonation`
-        WHERE campaign = %s AND paid = 1
+        WHERE campaign = %s AND paid = 1 AND docstatus < 2
     """,
         campaign.name,
         as_dict=True,

@@ -386,7 +386,8 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
         """#3910 (maintainer ruling 2026-12-06): anonymity hides the name, not the gift, so
         total_donors COUNTS anonymous donors, and the campaign save (update_progress) and the
         Donation on_update hook must agree. Real flow: save the campaign, then fire the hook.
-        Amounts differ (100/50) so the average (75) is also compared."""
+        Amounts differ (100/50/50) so the average is compared, and donor B gives twice so a
+        row count (3) is told apart from the distinct-donor count (2)."""
         from verenigingen.verenigingen.doctype.donation.donation import update_campaign_progress
 
         campaign = self._make_campaign()
@@ -394,6 +395,8 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
         named_donor = self._make_donor()
         anonymous_donation = self._make_paid_donation(campaign.name, anonymous_donor, 100, anonymous=1)
         self._make_paid_donation(campaign.name, named_donor, 50, anonymous=0)
+        self._make_paid_donation(campaign.name, named_donor, 50, anonymous=0)
+        expected = (3, 200, 2, flt(200 / 3, 2))
 
         def totals():
             campaign.reload()
@@ -405,8 +408,39 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
             )
 
         campaign.save()
-        self.assertEqual(totals(), (2, 150, 2, 75), "campaign save")
+        self.assertEqual(totals(), expected, "campaign save")
         update_campaign_progress(anonymous_donation, "on_update")
-        self.assertEqual(totals(), (2, 150, 2, 75), "Donation on_update hook")
+        self.assertEqual(totals(), expected, "Donation on_update hook")
         campaign.save()
-        self.assertEqual(totals(), (2, 150, 2, 75), "campaign save after hook")
+        self.assertEqual(totals(), expected, "campaign save after hook")
+
+    def test_cancelled_donation_is_excluded_from_every_total(self):
+        """#3910 (maintainer ruling 2026-12-07): a cancelled (docstatus 2) paid donation does not
+        count. Donation is not submittable, so a real cancel cannot happen; docstatus 2 is written
+        directly with frappe.db.set_value (a direct field write standing in for the flow, README
+        rule 13). The cancelled row is from a third donor, so donors, count, raised, average and
+        both progress percentages would all move if it leaked in. Both paths are checked."""
+        from verenigingen.verenigingen.doctype.donation.donation import update_campaign_progress
+
+        campaign = self._make_campaign(monetary_goal=1000, donor_goal=4)
+        live = self._make_paid_donation(campaign.name, self._make_donor(), 100)
+        self._make_paid_donation(campaign.name, self._make_donor(), 50)
+        cancelled = self._make_paid_donation(campaign.name, self._make_donor(), 900)
+        frappe.db.set_value("Donation", cancelled.name, "docstatus", 2, update_modified=False)
+
+        def totals():
+            campaign.reload()
+            return (
+                campaign.total_donations,
+                flt(campaign.total_raised),
+                campaign.total_donors,
+                flt(campaign.average_donation_amount),
+                flt(campaign.monetary_progress),
+                flt(campaign.donor_progress),
+            )
+
+        expected = (2, 150, 2, 75, 15.0, 50.0)
+        campaign.save()
+        self.assertEqual(totals(), expected, "campaign save")
+        update_campaign_progress(live, "on_update")
+        self.assertEqual(totals(), expected, "Donation on_update hook")
