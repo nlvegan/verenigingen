@@ -38,6 +38,7 @@ import frappe
 from mollie.api.error import BadRequestError
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -310,9 +311,6 @@ class TestDonationSubscriptionActivation(EnhancedTestCase):
         )
         cls._orig_ms_clearing = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
         cls._orig_ms_bank = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
-        # setUp forces test_mode=1; without capturing it here the flag leaks to
-        # every co-tenant class in the same CI shard.
-        cls._orig_ms_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
 
     @classmethod
     def tearDownClass(cls):
@@ -322,7 +320,6 @@ class TestDonationSubscriptionActivation(EnhancedTestCase):
         frappe.db.set_single_value("Verenigingen Settings", "company", cls._orig_company)
         frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", cls._orig_ms_clearing)
         frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", cls._orig_ms_bank)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", cls._orig_ms_test_mode)
         frappe.db.commit()
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -414,7 +411,7 @@ class TestDonationSubscriptionActivation(EnhancedTestCase):
     def _setup_mollie_settings(self, clearing_account):
         frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
         frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )
