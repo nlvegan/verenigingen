@@ -1,4 +1,4 @@
-"""The five Mollie/Ponto admin pages gate on ``Roles.ADMIN_ROLES``, not on private lists (#3905).
+"""The five Mollie/Ponto admin pages gate on ``Roles.PAYMENT_ADMIN_ROLES``, not on private lists (#3905).
 
 Each page carried its own copy of ``[System Manager, Administrator, Verenigingen Administrator,
 Verenigingen Staff, "Treasurer"]``. "Treasurer" is not a Role on a real site (the role is
@@ -43,11 +43,27 @@ class TestAdminPageRoleGate3905(EnhancedTestCase):
         self.track_doc("Role", STRAY_ROLE)
 
     def test_every_admin_role_opens_every_page(self):
-        for role in sorted(Roles.ADMIN_ROLES):
+        for role in sorted(Roles.PAYMENT_ADMIN_ROLES - {Roles.TREASURER}):
             with self.as_role(role):
                 for module, gate in GATES:
                     with self.subTest(role=role, page=module.__name__):
                         self.assertTrue(getattr(module, gate)())
+
+    def test_treasurer_only_user_opens_every_page(self):
+        """Maintainer ruling on #3905 (2026-12-06): Verenigingen Treasurer may open these pages.
+
+        The user holds the bare Role only (``as_role`` would hand over the Treasurer PROFILE,
+        which also carries Staff and would pass for the wrong reason).
+        """
+        email = f"treasurer.only.{frappe.generate_hash(length=6)}@test.invalid"
+        self.create_test_user(email, roles=[Roles.TREASURER])
+        with self.as_user(email):
+            roles = set(frappe.get_roles())
+            self.assertIn(Roles.TREASURER, roles)
+            self.assertFalse(roles & Roles.ADMIN_ROLES, "control: no admin-set role")
+            for module, gate in GATES:
+                with self.subTest(page=module.__name__):
+                    self.assertTrue(getattr(module, gate)())
 
     def test_stray_treasurer_role_is_refused_everywhere(self):
         """The phantom "Treasurer" entry must not match a role someone happens to create."""

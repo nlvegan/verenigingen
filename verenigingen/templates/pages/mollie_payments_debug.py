@@ -47,7 +47,7 @@ def get_context(context):
 
 def has_mollie_debug_access():
     """Check if current user has access to Mollie debug page"""
-    return user_has_any_role(Roles.ADMIN_ROLES)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 @frappe.whitelist(allow_guest=False)

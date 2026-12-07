@@ -61,7 +61,7 @@ def get_context(context):
 def has_admin_access():
     """Check if current user has access to subscription recreation tool"""
     # Match mollie_payments_debug permissions for consistency
-    return user_has_any_role(Roles.ADMIN_ROLES)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 def poll_subscription_cancellation(
