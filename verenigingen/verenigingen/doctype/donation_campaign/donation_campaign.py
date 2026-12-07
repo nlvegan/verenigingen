@@ -394,7 +394,8 @@ def apply_campaign_totals(campaign):
 
     Used by the campaign's own validate (``update_progress``) and by the Donation on_update hook
     (``update_campaign_progress``); they used to count donors differently. ``total_donors`` counts
-    anonymous donors too (maintainer ruling 2026-12-06: anonymity hides the name, not the gift).
+    anonymous donors too (maintainer ruling 2026-12-06: anonymity hides the name, not the gift). A donation with no Donor
+    record counts as one donor each (ruling 2026-12-07: we cannot tell whether two are the same person).
     """
     # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no is_submittable in its
     # DocType JSON), so every row stays at docstatus 0 and ``= 1`` made every campaign look
@@ -404,7 +405,8 @@ def apply_campaign_totals(campaign):
         SELECT
             COUNT(*) as total_donations,
             SUM(amount) as total_raised,
-            COUNT(DISTINCT donor) as total_donors,
+            COUNT(DISTINCT donor)
+                + SUM(CASE WHEN donor IS NULL OR donor = '' THEN 1 ELSE 0 END) as total_donors,
             AVG(amount) as average_donation_amount
         FROM `tabDonation`
         WHERE campaign = %s AND paid = 1 AND docstatus < 2
