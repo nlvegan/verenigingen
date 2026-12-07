@@ -196,10 +196,11 @@ class TestEnqueueCallsBindToTheirJobs(FrappeTestCase):
             for problem in check_call(signature, job_kwargs, all_kwargs, has_splat):
                 failures.append(f"{where}\n    {problem}")
 
-        # 38 literal targets resolve today. A floor well under that catches a total
-        # sweep failure (broken walk, the "enqueue" prefilter regressing, a wrong
-        # app root) without tripping on ordinary churn.
-        self.assertGreater(checked, 35, "bind check found suspiciously few enqueue call sites")
+        # 38 literal targets resolved when this was written; deleting dead modules has
+        # since taken it to 35 (#3912 removed session_cleanup.py's enqueue). The floor
+        # only catches a total sweep failure (broken walk, the "enqueue" prefilter
+        # regressing, a wrong app root), so it sits well under the live count.
+        self.assertGreater(checked, 20, "bind check found suspiciously few enqueue call sites")
         self.assertEqual(
             [],
             failures,
