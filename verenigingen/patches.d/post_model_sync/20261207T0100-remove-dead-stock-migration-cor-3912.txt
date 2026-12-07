@@ -1,0 +1,1 @@
+verenigingen.patches.v2_2.remove_dead_stock_migration_critical_operation_rules_3912
