@@ -448,7 +448,7 @@ def create_bulk_payments(payments_json: str) -> Dict:
                 # Generate idempotency key to prevent duplicate subscriptions
                 # Based on customer + amount + date - same combination = same key
                 idempotency_data = f"{customer_id}:{amount}:{charge_date}"
-                _idempotency_key = hashlib.sha256(idempotency_data.encode()).hexdigest()[:32]  # noqa: F841
+                idempotency_key = hashlib.sha256(idempotency_data.encode()).hexdigest()[:32]
 
                 # Check for duplicate subscriptions (same customer, amount, start date)
                 # Skip cancelled subscriptions - they didn't actually charge the customer
@@ -468,7 +468,8 @@ def create_bulk_payments(payments_json: str) -> Dict:
                             continue
 
                         # Check by start date and amount
-                        sub_start = getattr(existing_sub, "startDate", None)
+                        # SDK objects are dicts: "startDate" is a key, the attribute is start_date (#4010)
+                        sub_start = existing_sub.start_date
                         sub_amount = getattr(existing_sub, "amount", {})
                         sub_amount_value = (
                             float(sub_amount.get("value", 0)) if isinstance(sub_amount, dict) else 0
@@ -503,6 +504,7 @@ def create_bulk_payments(payments_json: str) -> Dict:
                     mandate_id=mandate_id,
                     start_date=charge_date,
                     times=times,
+                    idempotency_key=idempotency_key,
                 )
 
                 if create_result.get("status") == "error" or create_result.get("error"):

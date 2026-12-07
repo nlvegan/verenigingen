@@ -19,6 +19,8 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from mollie.api.objects.subscription import Subscription
+
 from verenigingen.templates.pages import mollie_bulk_payment_creation as bulk_page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
@@ -73,11 +75,15 @@ class _SdkWithCustomerList2778:
 
 
 def _sub_2778(charge_date):
-    return SimpleNamespace(
-        id="sub_existing_2778",
-        status="active",
-        startDate=charge_date,
-        amount={"value": "12.50", "currency": "EUR"},
+    # A REAL SDK Subscription (a dict): "startDate" is a key, not an attribute (#4010).
+    return Subscription(
+        {
+            "id": "sub_existing_2778",
+            "status": "active",
+            "startDate": charge_date,
+            "amount": {"value": "12.50", "currency": "EUR"},
+        },
+        None,
     )
 
 
