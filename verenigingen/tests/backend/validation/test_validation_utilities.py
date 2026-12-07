@@ -117,14 +117,25 @@ class TestAgeValidator(EnhancedTestCase):
         self.assertTrue(result.is_valid)
 
     def test_parental_consent_handling(self):
-        """Test parental consent for under-age members"""
+        """The minimum always refuses (#4032); parental consent only describes ages it admits."""
         birth_date = self.today - relativedelta(years=16, months=6)
 
-        # Should require parental consent for youth membership
-        result = AgeValidator.validate_age(
+        # 16.5 < the 18 minimum: refused even though parental consent is allowed
+        refused = AgeValidator.validate_age(
             birth_date,
             context="membership",
-            custom_min_age=18,  # Require 18 for regular membership
+            custom_min_age=18,
+            allow_parental_consent=True,
+            throw_on_error=False,
+        )
+        self.assertFalse(refused.is_valid)
+
+        # at/above the minimum but below the consent band (default 16 -> 17 > 16: use 15.5 vs min 14)
+        young = self.today - relativedelta(years=15, months=6)
+        result = AgeValidator.validate_age(
+            young,
+            context="membership",
+            custom_min_age=14,
             allow_parental_consent=True,
             throw_on_error=False,
         )

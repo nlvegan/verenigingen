@@ -31,3 +31,46 @@ test('control: a clean valid answer hides the warning', () => {
 	expect(w.hide).toHaveBeenCalled();
 	expect(w.show).not.toHaveBeenCalled();
 });
+
+// #4032: a failed call must not leave the previous answer on screen, and change+blur
+// (one edit) must cost one request, not two.
+function setupWithoutAnswer(value) {
+	const warning = { text: jest.fn().mockReturnThis(), show: jest.fn(), hide: jest.fn() };
+	global.$ = jest.fn((sel) => (sel === '#age-warning' ? warning : { val: () => value }));
+	const calls = [];
+	global.frappe = { call: jest.fn((opts) => calls.push(opts)) };
+	return { warning, calls };
+}
+
+test('an error callback hides a stale warning and allows a retry', () => {
+	const { warning, calls } = setupWithoutAnswer('2015-01-01');
+	const self = {};
+	proto.calculateAndShowAge.call(self);
+	expect(typeof calls[0].error).toBe('function');
+	calls[0].error();
+	expect(warning.hide).toHaveBeenCalled();
+	warning.hide.mockClear();
+	proto.calculateAndShowAge.call(self);
+	expect(calls).toHaveLength(2); // the failed key was released
+});
+
+test('change then blur for the same birth date asks the server once', () => {
+	const { calls } = setupWithoutAnswer('2015-01-01');
+	const self = {};
+	proto.calculateAndShowAge.call(self);
+	proto.calculateAndShowAge.call(self);
+	expect(calls).toHaveLength(1);
+});
+
+test('control: a different birth date is asked again', () => {
+	let value = '2015-01-01';
+	const warning = { text: jest.fn().mockReturnThis(), show: jest.fn(), hide: jest.fn() };
+	global.$ = jest.fn((sel) => (sel === '#age-warning' ? warning : { val: () => value }));
+	const calls = [];
+	global.frappe = { call: jest.fn((opts) => calls.push(opts)) };
+	const self = {};
+	proto.calculateAndShowAge.call(self);
+	value = '2010-05-05';
+	proto.calculateAndShowAge.call(self);
+	expect(calls).toHaveLength(2);
+});

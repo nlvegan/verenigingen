@@ -169,21 +169,15 @@ class AgeValidator:
 
         max_age = custom_max_age or context_config["max_age"]
 
-        # Validate minimum age
+        # Validate minimum age. Anything below the configured minimum is ALWAYS refused: the
+        # consent and warning bands below only describe ages the minimum already admits (#4032).
         if age_years < min_age:
-            if allow_parental_consent and context in ["membership", "youth_membership"] and age_years >= 16:
-                # Special case: allow 16-17 year olds with parental consent for regular membership
-                warning_msg = _("Parental consent required for members under {min_age}").format(
-                    min_age=min_age
-                )
-                return AgeValidationResult(True, age_years, warning=warning_msg)
-            else:
-                error_msg = context_config["error_template"].format(
-                    min_age=min_age, max_age=max_age, age=age_years
-                )
-                if throw_on_error:
-                    raise ValidationError(error_msg)
-                return AgeValidationResult(False, age_years, error_msg)
+            error_msg = context_config["error_template"].format(
+                min_age=min_age, max_age=max_age, age=age_years
+            )
+            if throw_on_error:
+                raise ValidationError(error_msg)
+            return AgeValidationResult(False, age_years, error_msg)
 
         # Validate maximum age
         if age_years > max_age:
@@ -194,10 +188,20 @@ class AgeValidator:
                 raise ValidationError(error_msg)
             return AgeValidationResult(False, age_years, error_msg)
 
-        # Add warnings for edge cases
+        # Add warnings for edge cases. Both bands are Verenigingen Settings (#4032).
         warning = None
-        if age_years < 18 and context not in ["youth_membership"]:
-            warning = _("Member is under 18 - may require parental consent")
+        consent_age = cls._get_age_band("parental_consent_below_age")
+        warn_age = cls._get_age_band("warn_below_age")
+        if (
+            allow_parental_consent
+            and context in ["membership", "youth_membership"]
+            and age_years < consent_age
+        ):
+            warning = _("Parental consent required for members under {consent_age}").format(
+                consent_age=consent_age
+            )
+        elif age_years < warn_age and context not in ["youth_membership"]:
+            warning = _("Member is under {warn_age} - may require parental consent").format(warn_age=warn_age)
         elif age_years > 100:
             warning = _("Please verify birth date - member would be over 100 years old")
 
@@ -259,7 +263,11 @@ class AgeValidator:
             "youth_membership": "minimum_youth_age",
             "senior_membership": "minimum_senior_age",
         }
-        field_name = context_field_map.get(context, "minimum_membership_age")
+        return cls._get_age_band(context_field_map.get(context, "minimum_membership_age"))
+
+    @classmethod
+    def _get_age_band(cls, field_name: str) -> int:
+        """Read one age threshold from Verenigingen Settings; unset or zero is a configuration error."""
         configured_age = frappe.db.get_single_value("Verenigingen Settings", field_name)
         if configured_age is None or int(configured_age) <= 0:
             frappe.throw(

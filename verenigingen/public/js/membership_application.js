@@ -992,6 +992,13 @@ class _MembershipApplication {
 			return;
 		}
 
+		// change and blur both fire for one edit; the guest endpoint is rate-limited per IP
+		// (#4032), so ask once per birth date. An error clears the key so a retry can ask again.
+		if (this._ageAskedFor === birthDate) {
+			return;
+		}
+		this._ageAskedFor = birthDate;
+
 		// Age limits are Verenigingen Settings, so the server decides (#3908); this
 		// only renders its answer. Guest-allowed: the application form is a public page.
 		frappe.call({
@@ -1010,6 +1017,11 @@ class _MembershipApplication {
 				} else {
 					ageWarning.hide();
 				}
+			},
+			error: () => {
+				// a rate-limit or network failure must not leave the previous answer on screen
+				this._ageAskedFor = null;
+				ageWarning.hide();
 			}
 		});
 	}
@@ -3204,18 +3216,10 @@ class PersonalInfoStep extends BaseStep {
 		}
 
 		const age = this.calculateAge(birthDate);
-		let warningDiv = $('#age-warning');
-
-		// Create warning div if it doesn't exist
-		if (warningDiv.length === 0) {
-			birthDateField.after('<div id="age-warning" class="alert mt-2" style="display: none;"></div>');
-			warningDiv = $('#age-warning');
-		}
 
 		// Clear previous states
 		birthDateField.removeClass('is-invalid is-valid');
 		birthDateField.siblings('.invalid-feedback').remove();
-		warningDiv.hide().removeClass('alert-info alert-warning alert-danger');
 
 		if (age < 0) {
 			if (this.validator) {
@@ -3226,21 +3230,8 @@ class PersonalInfoStep extends BaseStep {
 
 		birthDateField.addClass('is-valid');
 
-		// Show warnings for edge cases
-		if (age < 12) {
-			warningDiv
-				.addClass('alert-info')
-				.html('<i class="fa fa-info-circle"></i> Applicants under 12 may require parental consent')
-				.show();
-		} else if (age > 100) {
-			warningDiv
-				.addClass('alert-warning')
-				.html(
-					`<i class="fa fa-exclamation-triangle"></i> Please verify birth date - applicant would be ${age} years old`
-				)
-				.show();
-		}
-
+		// The age hints (minimum, parental consent, implausible age) are the server's, shown by
+		// calculateAndShowAge in #age-warning (#4032); this only does the field's own state.
 		return true;
 	}
 
