@@ -18,6 +18,7 @@ import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.utils.force_delete import delete_role_and_grants
 
 
 class TestCampaignRecentDonations3546(EnhancedTestCase):
@@ -161,7 +162,7 @@ class TestCampaignRecentDonations3546(EnhancedTestCase):
 
         def drop_rows():
             frappe.delete_doc("Custom DocPerm", perm.name, force=True)
-            frappe.delete_doc("Role", role, force=True)
+            delete_role_and_grants(role)  # #1665: also drops the Has Role rows
             frappe.clear_cache(doctype="Donation")
 
         self.addCleanup(drop_rows)
