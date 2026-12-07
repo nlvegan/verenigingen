@@ -92,6 +92,51 @@ class TestIbanOneValidator3900(EnhancedTestCase):
             doc.insert()
             self.assertEqual(doc.debtor_iban, expected)
 
+    # -- legacy rows: only a CHANGED IBAN is validated on re-save (review round 2) ----------
+    def _write_legacy_iban(self, doctype, name, fieldname):
+        """Direct field write (``db.set_value``) standing in for a legacy row stored before the
+        checksum check existed; there is no real flow that can still produce it."""
+        frappe.db.set_value(doctype, name, fieldname, BAD_CHECKSUM_IBAN, update_modified=False)
+
+    def test_ing_webhook_records_status_on_legacy_invalid_iban_row(self):
+        from verenigingen.verenigingen_payments.ing_checkout.api.webhook import _process_mandate_webhook
+
+        doc = self._ing_mandate(GOOD_NL_IBAN)
+        doc.insert()
+        self._write_legacy_iban("ING Checkout Mandate", doc.name, "debtor_iban")
+        result = _process_mandate_webhook(doc.mandate_id, {"object": {"status": "cancelled"}})
+        self.assertEqual(result["action"], "status_updated")
+        self.assertEqual(frappe.db.get_value("ING Checkout Mandate", doc.name, "status"), "Cancelled")
+
+    def test_ing_changing_iban_of_existing_row_to_bad_value_is_still_refused(self):
+        doc = self._ing_mandate(GOOD_NL_IBAN)
+        doc.insert()
+        doc.debtor_iban = BAD_CHECKSUM_IBAN
+        with self.assertRaises(frappe.ValidationError):
+            doc.save()
+
+    def test_ponto_request_draft_resave_on_legacy_invalid_iban_row(self):
+        doc = self._ponto_request(GOOD_NL_IBAN)
+        doc.insert()
+        self._write_legacy_iban("Ponto Payment Request", doc.name, "creditor_iban")
+        doc = frappe.get_doc("Ponto Payment Request", doc.name)
+        doc.remittance_info = "changed"
+        doc.save()  # must not raise: the IBAN did not change
+        doc.creditor_iban = "NL00RABO0000000001"
+        with self.assertRaises(frappe.ValidationError):
+            doc.save()
+
+    def test_ponto_link_draft_resave_on_legacy_invalid_iban_row(self):
+        doc = self._ponto_link(GOOD_NL_IBAN)
+        doc.insert()
+        self._write_legacy_iban("Ponto Payment Link", doc.name, "creditor_iban")
+        doc = frappe.get_doc("Ponto Payment Link", doc.name)
+        doc.description = "changed"
+        doc.save()
+        doc.creditor_iban = "NL00RABO0000000001"
+        with self.assertRaises(frappe.ValidationError):
+            doc.save()
+
     # -- DD batch approval --------------------------------------------------
     def _dd_batch_with_iban(self, iban):
         batch = frappe.new_doc("Direct Debit Batch")
@@ -121,6 +166,9 @@ class TestIbanOneValidator3900(EnhancedTestCase):
         self.assertNotIn("invalid_iban", self._supplier_warning_types(GOOD_DE_IBAN))
 
     # -- CoA import IBAN generator: check digits come from the canonical routine ---------
+    def test_generated_dutch_iban_is_none_for_non_digit_account_number(self):
+        self.assertIsNone(generate_dutch_iban("//4/95_3-8", "REGI"))
+
     def test_generated_dutch_iban_passes_canonical_validator(self):
         for bank_code in ("TRIO", "INGB", "RABO"):
             iban = generate_dutch_iban("0417164300", bank_code)

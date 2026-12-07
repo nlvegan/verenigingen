@@ -116,6 +116,10 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
                 title=_("Missing IBAN"),
             )
 
+        # Same rule as ING Checkout Mandate: a re-save of a legacy row must not trip on an unchanged IBAN.
+        if not (self.is_new() or self.has_value_changed("creditor_iban")):
+            return
+
         # Canonical validator (country length, BBAN shape, mod-97): money is sent to this IBAN (#3900)
         from verenigingen.utils.validation.iban_validator import validate_iban
 

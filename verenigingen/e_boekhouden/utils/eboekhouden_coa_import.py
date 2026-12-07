@@ -428,6 +428,9 @@ def generate_dutch_iban(account_number, bank_code):
         elif len(clean_account) > 10:
             clean_account = clean_account[:10]
 
+        if not clean_account.isdigit():
+            return None
+
         # Check digits come from the canonical mod-97 routine (#3900)
         from verenigingen.utils.validation.iban_validator import calculate_iban_checksum
 

@@ -36,7 +36,9 @@ class INGCheckoutMandate(Document):
 
     def _validate_iban(self):
         """Validate the debtor IBAN with the canonical validator (country length, BBAN shape, mod-97)."""
-        if self.debtor_iban:
+        # Only a new or changed IBAN is checked: the webhook and the status sync re-save existing rows,
+        # and a legacy row with a bad checksum must still be able to record Cancelled/Expired/Failed.
+        if self.debtor_iban and (self.is_new() or self.has_value_changed("debtor_iban")):
             from verenigingen.utils.validation.iban_validator import validate_iban
 
             iban = self.debtor_iban.replace(" ", "").upper()
