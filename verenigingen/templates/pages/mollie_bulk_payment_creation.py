@@ -22,6 +22,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, hi
 from verenigingen.utils.settings_utils import populate_mollie_context
 from verenigingen.verenigingen_payments.mollie.core.client import retried_sdk_read
 from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     split_mollie_customer_ids,
 )
@@ -52,15 +53,7 @@ def get_context(context):
 
 def has_admin_access():
     """Check if current user has access to bulk payment creation tool"""
-    allowed_roles = [
-        Roles.SYSTEM_MANAGER,
-        "Administrator",
-        Roles.VERENIGINGEN_ADMIN,
-        Roles.VERENIGINGEN_STAFF,
-        "Treasurer",
-    ]
-    user_roles = frappe.get_roles(frappe.session.user)
-    return any(role in allowed_roles for role in user_roles)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 @frappe.whitelist(allow_guest=False)
