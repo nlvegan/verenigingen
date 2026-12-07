@@ -43,7 +43,11 @@ class TestAdminPageRoleGate3905(EnhancedTestCase):
         self.track_doc("Role", STRAY_ROLE)
 
     def test_every_admin_role_opens_every_page(self):
-        for role in sorted(Roles.PAYMENT_ADMIN_ROLES - {Roles.TREASURER}):
+        # Literal set, not derived from PAYMENT_ADMIN_ROLES: a test that iterates the constant it
+        # checks follows the constant, so dropping Staff from it stayed green (review of cce9b35e3).
+        expected_admins = {Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN, Roles.VERENIGINGEN_STAFF}
+        self.assertEqual(Roles.PAYMENT_ADMIN_ROLES, frozenset(expected_admins | {Roles.TREASURER}))
+        for role in sorted(expected_admins):
             with self.as_role(role):
                 for module, gate in GATES:
                     with self.subTest(role=role, page=module.__name__):
