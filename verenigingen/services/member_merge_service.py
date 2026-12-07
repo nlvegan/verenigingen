@@ -530,6 +530,11 @@ class MemberMergeService(StatelessService):
                 delete_dues_schedule_with_backlink_cleanup(
                     schedule.name, source.name, ignore_permissions=True
                 )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3358: a 1213 has rolled the transaction back and a 1205 left the cascade
+                # half-applied; carrying on to the Member delete and the commit is wrong.
+                # execute_merge's wrapper (#561) re-raises it, but only if it gets here.
+                raise
             except Exception as e:
                 self.logger.error(f"Failed to delete Dues Schedule {schedule.name}: {str(e)}")
 
@@ -541,6 +546,11 @@ class MemberMergeService(StatelessService):
                 # this method -- write permission on source member already
                 # verified (execute_merge, line 308) before this cascade runs.
                 frappe.delete_doc("Membership", membership.name, force=True, ignore_permissions=True)
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3358: a 1213 has rolled the transaction back and a 1205 left the cascade
+                # half-applied; carrying on to the Member delete and the commit is wrong.
+                # execute_merge's wrapper (#561) re-raises it, but only if it gets here.
+                raise
             except Exception as e:
                 self.logger.error(f"Failed to delete Membership {membership.name}: {str(e)}")
 
@@ -555,6 +565,11 @@ class MemberMergeService(StatelessService):
                 else:
                     # Security: See justification at line 391 - cascade delete with verified permissions
                     frappe.delete_doc("Customer", source.customer, force=True, ignore_permissions=True)
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3358: a 1213 has rolled the transaction back and a 1205 left the cascade
+                # half-applied; carrying on to the Member delete and the commit is wrong.
+                # execute_merge's wrapper (#561) re-raises it, but only if it gets here.
+                raise
             except Exception as e:
                 self.logger.error(f"Failed to delete Customer {source.customer}: {str(e)}")
 

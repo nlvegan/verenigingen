@@ -201,11 +201,27 @@ def _clean_delivery(door, data, hidden, cleaned) -> bool:
         if choice not in DELIVERY_CHOICES:
             frappe.throw(_("Choose a valid delivery option."))
         if choice in POSTAL_CHOICES:
-            if cleaned["country"] != "Netherlands":
-                frappe.throw(_("Paper delivery is only available for addresses in the Netherlands."))
+            _require_home_country_for_paper(cleaned["country"])
             postal = True
         cleaned[question] = choice
     return postal
+
+
+def get_home_country() -> str:
+    """The association's own country (Verenigingen Settings); empty when none is configured (#3438)."""
+    return frappe.db.get_single_value("Verenigingen Settings", "home_country") or ""
+
+
+def _require_home_country_for_paper(country):
+    """Paper delivery is only offered to addresses in the home country; with none configured it is refused
+    for everyone (fail closed), never defaulted to a country."""
+    home_country = get_home_country()
+    if not home_country:
+        frappe.throw(
+            _("Paper delivery is not available: no home country is configured. Choose digital delivery.")
+        )
+    if country != home_country:
+        frappe.throw(_("Paper delivery is only available for addresses in {0}.").format(_(home_country)))
 
 
 def _clean_housemate(data, cleaned):

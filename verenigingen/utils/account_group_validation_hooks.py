@@ -290,8 +290,37 @@ def flag_view_only_expense_claim(doc, method=None):
     doc.set_onload("view_only_seat", not can_write)
 
 
+def route_claimant_off_own_approval(doc):
+    """Re-route a draft claim whose approver is the claimant to the national Financial seat (#3491).
+
+    Maintainer ruling (2026-12-02, option B, consistent with #1650): saving quietly swaps the
+    approver. With no national seat to route to the save is refused, since the claim would sit
+    with someone who cannot decide it. The Treasurer role keeps the #1606 self-approval exemption.
+    """
+    approver = doc.get("expense_approver")
+    if not approver or doc.docstatus != 0 or doc.approval_status != "Draft":  # ast-skip: HRMS field
+        return
+    from verenigingen.api.expense_claim_queries import (
+        _claimant_without_self_approval,
+        national_financial_approver,
+    )
+
+    if approver != _claimant_without_self_approval(doc.employee):  # ast-skip: HRMS Expense Claim field
+        return
+    national = national_financial_approver(doc.employee)  # ast-skip: HRMS Expense Claim field
+    if not national:
+        frappe.throw(
+            _(
+                "{0} cannot approve their own expense claim, and no national board Financial "
+                "approver is available to route it to."
+            ).format(approver)
+        )
+    doc.expense_approver = national
+
+
 def validate_expense_claim(doc, method):
     """Validate expense claim against account group mappings and chapter access"""
+    route_claimant_off_own_approval(doc)
     validate_expense_claim_employee_change(doc)
     validate_expense_claim_approval(doc)
     validate_expense_claim_approval_limit(doc)
