@@ -34,6 +34,10 @@ class AgeValidationResult:
         return self.is_valid
 
 
+class AgeSettingsNotConfigured(ValidationError):
+    """An age threshold in Verenigingen Settings is unset or zero: a configuration error, not bad input."""
+
+
 class AgeValidator:
     """Centralized age validation utility with configurable business rules"""
 
@@ -272,7 +276,7 @@ class AgeValidator:
         if configured_age is None or int(configured_age) <= 0:
             frappe.throw(
                 _("{0} is not configured in Verenigingen Settings").format(field_name),
-                frappe.ValidationError,
+                AgeSettingsNotConfigured,
             )
         return int(configured_age)
 

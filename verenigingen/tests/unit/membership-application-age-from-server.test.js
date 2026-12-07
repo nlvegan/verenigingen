@@ -74,3 +74,33 @@ test('control: a different birth date is asked again', () => {
 	proto.calculateAndShowAge.call(self);
 	expect(calls).toHaveLength(2);
 });
+
+test('entering a date, clearing the field and entering it again asks twice', () => {
+	let value = '2015-01-01';
+	const warning = { text: jest.fn().mockReturnThis(), show: jest.fn(), hide: jest.fn() };
+	global.$ = jest.fn((sel) => (sel === '#age-warning' ? warning : { val: () => value }));
+	const calls = [];
+	global.frappe = { call: jest.fn((opts) => calls.push(opts)) };
+	const self = {};
+	proto.calculateAndShowAge.call(self);
+	value = '';
+	proto.calculateAndShowAge.call(self);
+	value = '2015-01-01';
+	proto.calculateAndShowAge.call(self);
+	expect(calls).toHaveLength(2);
+});
+
+test('an error for a replaced date does not hide the warning for the current one', () => {
+	let value = '2015-01-01';
+	const warning = { text: jest.fn().mockReturnThis(), show: jest.fn(), hide: jest.fn() };
+	global.$ = jest.fn((sel) => (sel === '#age-warning' ? warning : { val: () => value }));
+	const calls = [];
+	global.frappe = { call: jest.fn((opts) => calls.push(opts)) };
+	const self = {};
+	proto.calculateAndShowAge.call(self);
+	value = '2010-05-05';
+	proto.calculateAndShowAge.call(self);
+	warning.hide.mockClear();
+	calls[0].error(); // the older request fails late
+	expect(warning.hide).not.toHaveBeenCalled();
+});

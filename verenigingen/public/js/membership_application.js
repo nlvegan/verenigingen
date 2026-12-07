@@ -988,6 +988,8 @@ class _MembershipApplication {
 		const ageWarning = $('#age-warning');
 
 		if (!birthDate) {
+			// a cleared field forgets the last question, so re-entering the same date asks again
+			this._ageAskedFor = null;
 			ageWarning.hide();
 			return;
 		}
@@ -1019,6 +1021,10 @@ class _MembershipApplication {
 				}
 			},
 			error: () => {
+				// an error for a date the user has since replaced says nothing about the current one
+				if (this._ageAskedFor !== birthDate) {
+					return;
+				}
 				// a rate-limit or network failure must not leave the previous answer on screen
 				this._ageAskedFor = null;
 				ageWarning.hide();

@@ -17,6 +17,12 @@ def _birth(age_years):
     return add_years(getdate(today()), -age_years)
 
 
+def _validate_adult():
+    from verenigingen.utils.validation_utilities import AgeValidator
+
+    return AgeValidator.validate_age(_birth(30), context="membership", throw_on_error=False)
+
+
 class TestAgeBandsAsSettings(FrappeTestCase):
     def setUp(self):
         super().setUp()
@@ -52,13 +58,19 @@ class TestAgeBandsAsSettings(FrappeTestCase):
         self.assertFalse(answer["success"])
 
     def test_consent_band_follows_the_setting(self):
+        # warn == consent, so the warn-band message cannot fire; the EXACT text proves the consent branch
         self._configure(14, 16, 16)
         inside = self._validate(15, allow_parental_consent=True)
         self.assertTrue(inside.is_valid)
-        self.assertIn("parental consent", inside.warning.lower())
-        # control: the same age past a lowered band carries no consent warning
+        self.assertEqual(inside.warning, "Parental consent required for members under 16")
+        # control: the same age past a lowered band carries no warning at all
         self._configure(14, 15, 15)
         self.assertIsNone(self._validate(15, allow_parental_consent=True).warning)
+        # control: consent not allowed -> the warn band speaks instead (different text)
+        self._configure(14, 16, 16)
+        self.assertEqual(
+            self._validate(15).warning, "Member is under 16 - may require parental consent"
+        )
 
     def test_warning_band_follows_the_setting(self):
         self._configure(16, 16, 21)
@@ -71,12 +83,36 @@ class TestAgeBandsAsSettings(FrappeTestCase):
         self.assertEqual(frappe.db.get_single_value(SETTINGS, "parental_consent_below_age"), 16)
         self.assertEqual(frappe.db.get_single_value(SETTINGS, "warn_below_age"), 18)
 
-    def test_unconfigured_band_is_an_error_not_a_silent_default(self):
-        from verenigingen.utils.validation_utilities import AgeValidator
+    def test_unconfigured_band_is_a_configuration_error_not_a_format_error(self):
+        from verenigingen.utils.validation_utilities import AgeSettingsNotConfigured, AgeValidator
 
         self._configure(16, 16, 0)
-        with self.assertRaises(frappe.ValidationError):
+        with self.assertRaises(AgeSettingsNotConfigured):
             AgeValidator._get_age_band("warn_below_age")
+        answer = frappe.call(
+            "verenigingen.api.membership_application.validate_birth_date", birth_date=str(_birth(30))
+        )
+        message = str(answer["error"]["message"])
+        self.assertIn("warn_below_age", message)
+        self.assertNotIn("format", message.lower())
+        # control: a genuinely malformed date is still a format error
+        self._configure(16, 16, 18)
+        bad = frappe.call("verenigingen.api.membership_application.validate_birth_date", birth_date="not-a-date")
+        self.assertIn("format", str(bad["error"]["message"]).lower())
+
+    def test_settings_validation_refuses_a_zero_band_and_consent_above_warn(self):
+        settings = frappe.get_doc(SETTINGS)
+        for consent, warn in ((0, 18), (16, 0), (19, 18)):
+            settings.parental_consent_below_age = consent
+            settings.warn_below_age = warn
+            with self.assertRaises(frappe.ValidationError, msg=f"{consent}/{warn}"):
+                settings.validate_age_bands()
+        # control: the ruled scenario -- minimum above both bands -- is valid (the bands are inert)
+        frappe.db.set_single_value(SETTINGS, "minimum_membership_age", 18)
+        settings.parental_consent_below_age, settings.warn_below_age = 16, 18
+        settings.validate_age_bands()
+        settings.parental_consent_below_age = settings.warn_below_age = 16  # control: equal is valid
+        settings.validate_age_bands()
 
 
 class TestSeedPatch(FrappeTestCase):
@@ -95,6 +131,25 @@ class TestSeedPatch(FrappeTestCase):
         frappe.db.delete("Singles", {"doctype": SETTINGS, "field": "warn_below_age"})
         execute()
         self.assertEqual(int(self._stored("warn_below_age")), 18)
+
+    def test_fresh_install_like_state_validates_after_the_seed(self):
+        """No band rows at all (what a site that skipped the patch holds): reads as 0 and refuses
+        every age check until seeded; the partial-row install path seeds them."""
+        from unittest import mock
+
+        from verenigingen import setup as setup_mod
+        from verenigingen.utils.validation_utilities import AgeSettingsNotConfigured
+
+        for field in ("parental_consent_below_age", "warn_below_age"):
+            frappe.db.delete("Singles", {"doctype": SETTINGS, "field": field})
+        frappe.clear_cache()
+        with self.assertRaises(AgeSettingsNotConfigured):
+            _validate_adult()
+        company = frappe.db.get_single_value(SETTINGS, "company") or frappe.get_all("Company", pluck="name")[0]
+        with mock.patch.object(frappe.db, "commit"):  # keep the test inside its rollback
+            setup_mod._complete_partial_settings(company)
+        self.assertTrue(_validate_adult().is_valid)
+        self.assertEqual(int(self._stored("parental_consent_below_age")), 16)
 
 
 class TestApplicationJsCarriesNoAgeHints(FrappeTestCase):

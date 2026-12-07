@@ -132,6 +132,18 @@ class TestAgeValidator(EnhancedTestCase):
 
         # at/above the minimum but below the consent band (default 16 -> 17 > 16: use 15.5 vs min 14)
         young = self.today - relativedelta(years=15, months=6)
+        import frappe
+
+        # set every band explicitly; warn == consent so the warn-band message (which also says
+        # "parental consent") cannot fire and mask a dead consent branch
+        for field, value in (("parental_consent_below_age", 16), ("warn_below_age", 16)):
+            self.addCleanup(
+                frappe.db.set_single_value,
+                "Verenigingen Settings",
+                field,
+                frappe.db.get_single_value("Verenigingen Settings", field),
+            )
+            frappe.db.set_single_value("Verenigingen Settings", field, value)
         result = AgeValidator.validate_age(
             young,
             context="membership",
@@ -140,7 +152,7 @@ class TestAgeValidator(EnhancedTestCase):
             throw_on_error=False,
         )
         self.assertTrue(result.is_valid)
-        self.assertIn("parental consent", result.warning.lower())
+        self.assertEqual(result.warning, "Parental consent required for members under 16")
 
     def test_configurable_settings_integration(self):
         """Minimum age is read solely from Verenigingen Settings (no fallback arg)."""

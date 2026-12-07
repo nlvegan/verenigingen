@@ -500,6 +500,10 @@ def create_default_verenigingen_settings():
                     "last_member_id": 1000,
                     "default_grace_period_days": 30,
                     "max_fee_adjustments_per_year": 2,
+                    # Age bands (#4032): stated, not left to the field default, because a band of 0
+                    # makes every age check a configuration error
+                    "parental_consent_below_age": 16,
+                    "warn_below_age": 18,
                     # Automation settings (disabled by default for safety)
                     # NOTE: SEPA bank details (company_iban / company_bic /
                     # creditor_id / company_account_holder) and the termination
@@ -537,6 +541,11 @@ def _complete_partial_settings(company):
         settings.company_name = company
     if not settings.creation_user:
         settings.creation_user = frappe.session.user or "Administrator"
+    # a partial row (#1957) may predate the age bands; Settings.validate refuses a save without them
+    if not settings.parental_consent_below_age:
+        settings.parental_consent_below_age = 16
+    if not settings.warn_below_age:
+        settings.warn_below_age = 18
     _seed_default_document_categories(settings)
     settings.save(ignore_permissions=True)
     frappe.db.commit()
