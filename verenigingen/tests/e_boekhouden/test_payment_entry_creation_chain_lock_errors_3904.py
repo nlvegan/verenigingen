@@ -1,16 +1,20 @@
-"""#3904 (slice: payment-entry creation wrapper chain): a 1213/1205 must reach the caller (#958).
+"""#3904 (slice: payment-entry creation wrapper chain): a 1213/1205 must reach the caller at once (#958).
 
 The chain is migration ``_create_payment_entry`` / ``PaymentProcessor.process`` ->
-``consolidated.create_payment_entry`` -> ``PaymentEntryHandler.process_payment_mutation``
-(retry loop). The loop used to log and ``return None`` after its final 1213/1205, so the
-``except NON_RESUMABLE_DB_ERRORS: raise`` guards above it (#958) could never fire: the caller saw
-``frappe.ValidationError('Payment creation returned None')``.
+``consolidated.create_payment_entry`` -> ``PaymentEntryHandler.process_payment_mutation``.
+The handler used to retry a lock error in place and, once the retries were spent, log and
+``return None``: the ``except NON_RESUMABLE_DB_ERRORS: raise`` guards (#958) above it could never
+fire, and the retry itself ran on top of a transaction the server had already rolled back (1213
+destroys earlier work and savepoints; transaction_errors.py). A lock error now propagates at once,
+with its class, and is NOT retried: retry belongs to the transaction owner.
 
-Fault injected, stated: at the DRIVER (``Cursor.execute``), on EVERY ``INSERT INTO `tabPayment
-Entry``` statement, i.e. below the retry loop and every layer that swallows on the real path. The
-deadlock is injected, not provoked, and no server ROLLBACK is issued; the question is only which
-class the caller sees. This replaces the earlier #958 test, which patched the impl above them.
+Fault injected, stated: at the DRIVER (``Cursor.execute``), below every swallowing layer, on the
+first ``INSERT INTO `tabPayment Entry``` (early) or ``INSERT INTO `tabGL Entry``` (late, after the
+Payment Entry row exists). The lock error is injected, not provoked; for 1213 no server ROLLBACK is
+issued (the real server discards the whole transaction), so "no Payment Entry left" is asserted
+only for 1205, where the transaction stays live and the handler itself must undo its unit.
 """
+
 
 import itertools
 from unittest.mock import patch
@@ -19,6 +23,7 @@ import frappe
 
 from verenigingen.e_boekhouden.utils.consolidated.payment_entry_creation import create_payment_entry
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import _create_payment_entry
+from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.e_boekhouden.utils.processors.payment_processor import PaymentProcessor
 from verenigingen.tests.e_boekhouden.test_rest_migration_payments import (
     BANK_LEDGER,
@@ -27,24 +32,21 @@ from verenigingen.tests.e_boekhouden.test_rest_migration_payments import (
 )
 
 _ERRORS_3904 = {1213: frappe.QueryDeadlockError, 1205: frappe.QueryTimeoutError}
+_PE_INSERT_3904 = "`tabPayment Entry`"
+_GL_INSERT_3904 = "`tabGL Entry`"
 
 
-def _lock_error_on_payment_entry_insert_3904(code, times=None, message="injected at the driver"):
-    """Raise OperationalError(code, message) on every `tabPayment Entry` INSERT (first *times* if given).
-    Returns (patcher, hits)."""
+def _driver_error_on_insert_3904(fragment, code, message="injected at the driver"):
+    """Raise OperationalError(code, message) on EVERY INSERT whose text contains *fragment*.
+    Returns (patcher, hits); ``hits`` counts the matching statements issued."""
     hits = []
     cursor_cls = frappe.db._cursor.__class__
     real_execute = cursor_cls.execute
 
     def execute(cursor, query, *args, **kwargs):
-        if (
-            isinstance(query, str)
-            and query.lstrip().upper().startswith("INSERT")
-            and "`tabPayment Entry`" in query
-        ):
+        if isinstance(query, str) and query.lstrip().upper().startswith("INSERT") and fragment in query:
             hits.append(query)
-            if times is None or len(hits) <= times:
-                raise frappe.db.OperationalError(code, message)
+            raise frappe.db.OperationalError(code, message)
         return real_execute(cursor, query, *args, **kwargs)
 
     # Mock justified: fault injection at the driver; calls through for every other statement
@@ -53,13 +55,6 @@ def _lock_error_on_payment_entry_insert_3904(code, times=None, message="injected
 
 class TestPaymentEntryCreationChainLockErrors3904(_PaymentTestBase):
     _seq_3904 = itertools.count(7904001)
-
-    def setUp(self):
-        super().setUp()
-        # Do not sleep through the retry backoff (0.5s, 1.0s) in every subTest.
-        patcher = patch("time.sleep")
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def _mutation_3904(self):
         n = next(self._seq_3904)
@@ -80,42 +75,55 @@ class TestPaymentEntryCreationChainLockErrors3904(_PaymentTestBase):
             "consolidated": lambda m: create_payment_entry(m, self.company, self.cost_center, []),
             "migration": lambda m: _create_payment_entry(m, self.company, self.cost_center, []),
             "processor": lambda m: PaymentProcessor(self.company, cost_center=self.cost_center).process(m),
+            "handler": lambda m: PaymentEntryHandler(self.company, self.cost_center).process_payment_mutation(m),
         }
 
-    def _no_pe_3904(self, mutation):
-        self.assertFalse(frappe.db.exists("Payment Entry", {"eboekhouden_mutation_nr": str(mutation["id"])}))
+    def _pe_exists_3904(self, mutation):
+        return frappe.db.exists("Payment Entry", {"eboekhouden_mutation_nr": str(mutation["id"])})
 
-    def test_a_persistent_lock_error_reaches_every_entry_point_with_its_class(self):
+    def _lock_error_reaches_caller_3904(self, fragment):
         self.expectErrorLog("E-Boekhouden Payment Import")
         for name, call in self._entry_points_3904().items():
             for code, error in _ERRORS_3904.items():
-                with self.subTest(entry=name, code=code):
+                with self.subTest(entry=name, code=code, at=fragment):
                     mutation = self._mutation_3904()
-                    inject, hits = _lock_error_on_payment_entry_insert_3904(code)
+                    inject, hits = _driver_error_on_insert_3904(fragment, code)
                     with inject, self.assertRaises(error):
                         call(mutation)
-                    self.assertGreaterEqual(len(hits), 3, "the loop must have retried to its limit")
-                    self._no_pe_3904(mutation)
+                    self.assertEqual(len(hits), 1, "a lock error must not be retried in place")
+                    if code == 1205:
+                        self.assertFalse(
+                            self._pe_exists_3904(mutation), "the half-applied unit must be undone"
+                        )
 
-    def test_a_transient_deadlock_is_still_retried_and_the_payment_entry_is_created(self):
-        """Control: retry is kept. One 1213 then success must still yield a Payment Entry."""
-        mutation = self._mutation_3904()
-        inject, hits = _lock_error_on_payment_entry_insert_3904(1213, times=1)
-        with inject:
-            pe = create_payment_entry(mutation, self.company, self.cost_center, [])
-        self.assertGreaterEqual(len(hits), 2)
-        self.assertEqual(pe.doctype, "Payment Entry")
-        self.assertEqual(pe.eboekhouden_mutation_nr, str(mutation["id"]))
+    def test_a_lock_error_on_the_payment_entry_insert_reaches_every_entry_point_unretried(self):
+        self._lock_error_reaches_caller_3904(_PE_INSERT_3904)
+
+    def test_a_lock_error_on_a_later_gl_entry_insert_reaches_every_entry_point_unretried(self):
+        """The Payment Entry row exists by now: only a handler that undoes its own unit (1205) or
+        a server that discards the transaction (1213) leaves no half-applied entry."""
+        self._lock_error_reaches_caller_3904(_GL_INSERT_3904)
 
     def test_an_ordinary_error_is_still_a_validation_error_and_not_retried(self):
         """Control: only lock errors escape as their own class; an ordinary driver failure keeps
-        the ValidationError contract and is not retried. The message contains '1205' on purpose:
-        the old substring match treated any such message as a lock timeout and retried it."""
+        the ValidationError contract and is hit exactly once. The message contains '1205' on purpose
+        (the old substring match treated any such message as a lock timeout)."""
         self.expectErrorLog("E-Boekhouden Payment Import")
         self.expectErrorLog("Payment Entry Creation")
         mutation = self._mutation_3904()
-        inject, hits = _lock_error_on_payment_entry_insert_3904(1054, message="Unknown column 'x1205'")
+        inject, hits = _driver_error_on_insert_3904(_PE_INSERT_3904, 1054, "Unknown column 'x1205'")
         with inject, self.assertRaises(frappe.ValidationError):
             create_payment_entry(mutation, self.company, self.cost_center, [])
-        self.assertEqual(len(hits), 1, "an ordinary error must not be retried")
-        self._no_pe_3904(mutation)
+        self.assertEqual(len(hits), 1)
+        self.assertFalse(self._pe_exists_3904(mutation))
+
+    def test_the_handler_itself_still_returns_none_for_an_ordinary_error(self):
+        """Control for a 're-raise everything' fix: the handler's own contract for an ordinary
+        failure is None, not an exception."""
+        self.expectErrorLog("E-Boekhouden Payment Import")
+        mutation = self._mutation_3904()
+        inject, hits = _driver_error_on_insert_3904(_PE_INSERT_3904, 1054, "Unknown column 'x1205'")
+        with inject:
+            result = PaymentEntryHandler(self.company, self.cost_center).process_payment_mutation(mutation)
+        self.assertIsNone(result)
+        self.assertEqual(len(hits), 1)

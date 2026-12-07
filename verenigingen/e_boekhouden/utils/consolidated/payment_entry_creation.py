@@ -94,35 +94,3 @@ def create_payment_entry(
         debug_info.append(f"ERROR: {error_msg}")
         frappe.log_error(title="Payment Entry Creation", message=error_msg)
         raise frappe.ValidationError(error_msg)
-
-
-def create_payment_entry_or_none(
-    mutation: Dict[str, Any],
-    company: str,
-    cost_center: str,
-    debug_info: Optional[List[str]] = None,
-) -> Optional[frappe.model.document.Document]:
-    """
-    Create Payment Entry from mutation, returning None on failure.
-
-    Same as create_payment_entry() but returns None instead of raising
-    on non-critical failures. Use when payment creation failure should
-    not halt processing.
-
-    Args:
-        mutation: E-Boekhouden mutation data
-        company: Company name
-        cost_center: Default cost center
-        debug_info: Optional list to append debug messages
-
-    Returns:
-        Payment Entry document if successful, None on any failure
-    """
-    if debug_info is None:
-        debug_info = []
-
-    try:
-        return create_payment_entry(mutation, company, cost_center, debug_info)
-    except Exception as e:
-        debug_info.append(f"Payment creation failed (non-fatal): {str(e)}")
-        return None
