@@ -204,14 +204,25 @@ class TestSepaReturnDunning3347(ReconBase):
         )
 
     def _after_one_failure(self):
+        """One returned collection, back-dated past the window; returns the returned invoice."""
         self._settings(auto_apply=1)
-        self._fail_once()
+        invoice, _ = self._fail_once()
         self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        return invoice
+
+    def _retry_collect(self, invoice, age_days):
+        """A clean SEPA collection of the RETURNED invoice itself (clears its arrears)."""
+        invoice.reload()
+        _, pe = receive_against_invoice(
+            self, invoice.name, invoice.outstanding_amount, mode_of_payment="SEPA Direct Debit"
+        )
+        self._age_collection(pe, age_days)
+        return pe
 
     def test_collection_surviving_the_window_resets_counter_and_returns_to_active(self):
-        self._after_one_failure()
-        _, pe = self._collect()
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        """#4021: the collection must clear the returned invoice (it used to be a fresh one)."""
+        invoice = self._after_one_failure()
+        self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
         sched = self._schedule()
         self.assertEqual(cint(sched.consecutive_failures), 0)
@@ -219,18 +230,26 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertFalse(sched.grace_period_until)
 
     def test_sweep_is_idempotent(self):
-        self._after_one_failure()
-        _, pe = self._collect()
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        invoice = self._after_one_failure()
+        self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
         self.assertEqual(self._schedule().status, "Active")
 
     def test_collection_still_inside_the_window_does_not_reset(self):
         """The plausible wrong fix: reset as soon as a Payment Entry exists."""
+        invoice = self._after_one_failure()
+        self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS - 3)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        sched = self._schedule()
+        self.assertEqual(cint(sched.consecutive_failures), 1)
+        self.assertEqual(sched.status, "Grace Period")
+
+    def test_clean_sepa_collection_leaving_the_returned_invoice_open_keeps_grace_period(self):
+        """#4021 control: a surviving SEPA collection of ANOTHER invoice clears no arrears."""
         self._after_one_failure()
         _, pe = self._collect()
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS - 3)
+        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
         sched = self._schedule()
         self.assertEqual(cint(sched.consecutive_failures), 1)
@@ -248,22 +267,20 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertEqual(sched.status, "Grace Period")
 
     def test_collection_booked_before_the_latest_failure_does_not_reset(self):
-        self._after_one_failure()
-        _, pe = self._collect()
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 30)  # older than the failure
+        invoice = self._after_one_failure()
+        self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 30)  # older than the failure
         self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
         self.assertEqual(cint(self._schedule().consecutive_failures), 1)
 
     def _pay_failed_invoice_by_transfer(self, invoice, paid=None):
-        """The member settles the returned invoice itself through a real Payment Entry."""
+        """The member settles the returned invoice itself through a real Payment Entry (booked now)."""
         invoice.reload()
         paid = paid or invoice.outstanding_amount
         _, pe = receive_against_invoice(self, invoice.name, paid, mode_of_payment="Wire Transfer")
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         return pe
 
     def test_paying_the_returned_invoice_by_bank_transfer_ends_the_grace_period(self):
-        """#4021 (maintainer ruling): any payment that clears the arrears, not only SEPA."""
+        """#4021: any payment that clears the arrears ends Grace Period at once (no 14-day wait)."""
         self._settings(auto_apply=1)
         invoice, _ = self._fail_once()
         self.assertEqual(self._schedule().status, "Grace Period")
@@ -287,45 +304,24 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertEqual(sched.status, "Grace Period")
         self.assertEqual(cint(sched.consecutive_failures), 1)
 
-    def test_bank_transfer_still_inside_the_window_does_not_end_the_grace_period(self):
-        """Control: the 14-day window (#3347) applies to every payment method."""
-        self._settings(auto_apply=1)
-        invoice, _ = self._fail_once()
-        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
-        pe = self._pay_failed_invoice_by_transfer(invoice)
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS - 3)
-        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
-        self.assertEqual(self._schedule().status, "Grace Period")
-
     def test_bank_transfer_of_another_invoice_leaves_the_arrears_and_the_grace_period(self):
         """Control: the returned invoice is still open, so a payment elsewhere clears nothing."""
         self._after_one_failure()
         self._amount += 1.0
         invoice = self._unpaid_linked_invoice()
         _, pe = receive_against_invoice(self, invoice.name, self._amount, mode_of_payment="Wire Transfer")
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
         self.assertEqual(cint(self._schedule().consecutive_failures), 1)
         self.assertEqual(self._schedule().status, "Grace Period")
 
-    def test_manual_non_sepa_payment_does_not_reset(self):
-        """Superseded premise (#4021): a transfer resets only once it clears the arrears."""
-        self._after_one_failure()
-        self._amount += 1.0
-        invoice = self._unpaid_linked_invoice()
-        _, pe = receive_against_invoice(self, invoice.name, self._amount, mode_of_payment="Wire Transfer")
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
-        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
-        self.assertEqual(cint(self._schedule().consecutive_failures), 1)
-
     def test_suspended_schedule_keeps_status_but_counter_resets(self):
         self._settings(auto_apply=1)
-        for _ in range(3):
-            self._fail_once()
+        returned = [self._fail_once()[0] for _ in range(3)]
         self.assertEqual(self._schedule().status, "Suspended")
         self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
-        _, pe = self._collect()
-        self._age_collection(pe, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
+        # #4021: the arrears are the three returned invoices; clear all of them.
+        for invoice in returned:
+            self._retry_collect(invoice, dunning.SEPA_RETURN_WINDOW_DAYS + 1)
         self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
         sched = self._schedule()
         self.assertEqual(cint(sched.consecutive_failures), 0)

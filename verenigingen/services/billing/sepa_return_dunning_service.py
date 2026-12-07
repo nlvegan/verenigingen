@@ -13,7 +13,7 @@ the dunning states that ``DuesScheduleLifecycleService.ALLOWED_TRANSITIONS`` dec
   is on, otherwise the Grace Period is extended.
 
 ``consecutive_failures`` goes back to 0 (and a Grace Period schedule back to Active) only
-once a collection has gone ``SEPA_RETURN_WINDOW_DAYS`` without being returned, by the daily
+once a payment has cleared the arrears (a SEPA collection also only after ``SEPA_RETURN_WINDOW_DAYS`` without a return, #4021), by the daily
 ``reset_failures_after_clean_window`` sweep. It is NOT reset when a Payment Entry is booked:
 the Payment Entry exists before the bank can return the debit, so every retry cycle would
 reset the counter and the 3rd failure could never be reached (maintainer ruling, #3347).
@@ -162,9 +162,10 @@ def reset_failures_after_clean_window() -> int:
     """Daily sweep: reset the counter of schedules with a collection that was never returned.
 
     A schedule qualifies when a submitted Payment Entry of one of its invoices was booked
-    after the schedule's latest counted failure and at least ``SEPA_RETURN_WINDOW_DAYS`` ago,
-    and it is either a SEPA Direct Debit or left no open dues invoice (#4021). A returned
-    collection has its Payment Entry cancelled, so it never qualifies. Idempotent: a schedule at 0 failures is not selected.
+    after the schedule's latest counted failure and the schedule has no open dues invoice
+    left; a SEPA Direct Debit must in addition be at least ``SEPA_RETURN_WINDOW_DAYS`` old
+    (#4021, #3347). A returned collection has its Payment Entry cancelled, so it never
+    qualifies. Idempotent: a schedule at 0 failures is not selected.
     Returns the number of schedules reset.
     """
     reset = 0
@@ -200,17 +201,18 @@ def _last_failure_on(schedule_name: str):
 
 
 def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
-    """A payment survived the window after the latest failure and left nothing owing.
+    """A payment after the latest failure cleared the arrears (maintainer rulings, #4021).
 
-    A SEPA Direct Debit Payment Entry qualifies as it stands (#3347). A Payment Entry of
-    any other mode (bank transfer, iDEAL, Mollie ...) qualifies only once the schedule has
-    no open dues invoice left, i.e. it cleared the arrears (maintainer ruling, #4021); a
-    partial payment leaves the invoice outstanding and so does not qualify.
+    One rule for every payment method: the schedule has no open dues invoice left, so a
+    partial payment, or a payment of some other invoice, does not qualify. A non-SEPA
+    Payment Entry (bank transfer, iDEAL, Mollie, manual) qualifies at once, because it
+    cannot be returned by the bank. A SEPA Direct Debit still has to survive
+    ``SEPA_RETURN_WINDOW_DAYS`` (#3347), since the bank can return it until then.
     """
     cutoff = add_days(today(), -SEPA_RETURN_WINDOW_DAYS)
     rows = frappe.db.sql(
         """
-        SELECT pe.mode_of_payment
+        SELECT pe.name
         FROM `tabPayment Entry` pe
         INNER JOIN `tabPayment Entry Reference` ref
             ON ref.parent = pe.name AND ref.reference_doctype = 'Sales Invoice'
@@ -218,12 +220,14 @@ def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
         WHERE si.membership_dues_schedule_display = %(schedule)s
             AND pe.docstatus = 1
             AND pe.creation > %(last_failure)s
-            AND DATE(pe.creation) <= %(cutoff)s
+            AND (
+                COALESCE(pe.mode_of_payment, '') != 'SEPA Direct Debit'
+                OR DATE(pe.creation) <= %(cutoff)s
+            )
+        LIMIT 1
         """,
         {"schedule": schedule_name, "last_failure": last_failure, "cutoff": getdate(cutoff)},
     )
-    if any(mode == "SEPA Direct Debit" for (mode,) in rows):
-        return True
     return bool(rows) and not _has_open_dues_invoice(schedule_name)
 
 
