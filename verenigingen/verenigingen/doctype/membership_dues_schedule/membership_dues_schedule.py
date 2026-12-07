@@ -130,22 +130,28 @@ class MembershipDuesSchedule(Document):
             # Instances must have member
             if not self.member:
                 frappe.throw("Individual schedules must specify a member")
-            # Validate uniqueness - one active schedule per member
+            # Validate uniqueness - one live schedule per member (#4015): a Grace Period,
+            # Suspended, Paused or Payment Plan Active schedule still bills the member. A row
+            # that is not itself live (Cancelled/Test) may sit beside a live one.
             # Skip check if this is from an amendment (amendment handles cancellation)
-            if not self.flags.get("from_amendment"):
+            from verenigingen.services.billing.dues_schedule_lifecycle_service import (
+                LIVE_SCHEDULE_STATUSES,
+            )
+
+            if not self.flags.get("from_amendment") and self.status in LIVE_SCHEDULE_STATUSES:
                 existing = frappe.db.get_value(
                     "Membership Dues Schedule",
                     {
                         "member": self.member,
                         "is_template": 0,
-                        "status": "Active",
+                        "status": ["in", list(LIVE_SCHEDULE_STATUSES)],
                         "name": ["!=", self.name or ""],
                     },
                     "name",
                 )
                 if existing:
                     frappe.throw(
-                        f"Member {self.member} already has an active dues schedule: <a href='/app/membership-dues-schedule/{existing}' target='_blank'>{existing}</a>. "
+                        f"Member {self.member} already has a live dues schedule: <a href='/app/membership-dues-schedule/{existing}' target='_blank'>{existing}</a>. "
                         f"Please edit the existing schedule or deactivate it before creating a new one.",
                         title="Duplicate Dues Schedule",
                     )

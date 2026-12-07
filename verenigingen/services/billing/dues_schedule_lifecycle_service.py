@@ -28,6 +28,18 @@ if TYPE_CHECKING:
     from frappe.model.document import Document
 
 
+# A schedule in any of these states still defines how its member is billed, so the member
+# "has a schedule": creators must not add another one next to it (#4015). Cancelled
+# (superseded or ended) and Test schedules do not count. This is THE predicate; every
+# "does this member already have a schedule" lookup uses it rather than ``status = 'Active'``.
+LIVE_SCHEDULE_STATUSES = ("Active", "Paused", "Grace Period", "Suspended", "Payment Plan Active")
+
+
+def live_schedule_statuses_sql() -> str:
+    """The live statuses as a SQL ``IN (...)`` list body, for raw queries (constants, not user input)."""
+    return ", ".join(f"'{status}'" for status in LIVE_SCHEDULE_STATUSES)
+
+
 class DuesScheduleLifecycleService(StatelessService):
     """
     Service for managing the lifecycle of Membership Dues Schedule documents.
