@@ -82,13 +82,11 @@ class TestVolunteerResolverOneHelper3902(EnhancedTestCase):
         self.assertEqual(ctx.volunteer_profile["name"], self.volunteer_a.name)
 
     def test_every_page_resolves_the_same_volunteer(self):
+        """Both pages (real get_context) and the expense portal land on Volunteer A."""
         expense = self._as_conflict_user(expense_portal_volunteer_record)
-        dash = self._as_conflict_user(get_volunteer_record_for_user, self.conflict_user)
-        prof = self._as_conflict_user(get_volunteer_record_for_user, self.conflict_user)
-        self.assertEqual(
-            {expense["name"], dash["name"], prof["name"]},
-            {self.volunteer_a.name},
-        )
+        dash = self._page_context(volunteer_dashboard).volunteer
+        prof = self._page_context(volunteer_profile).volunteer
+        self.assertEqual({expense["name"], dash["name"], prof["name"]}, {self.volunteer_a.name})
 
     def test_dashboard_and_profile_organizations_belong_to_the_resolved_volunteer(self):
         """Teams are per-Volunteer: only A is on this team, so a page resolving B shows none."""
@@ -98,14 +96,12 @@ class TestVolunteerResolverOneHelper3902(EnhancedTestCase):
             ctx = self._page_context(page)
             self.assertEqual([t["name"] for t in ctx.organizations["teams"]], [team.name], page.__name__)
 
-    def test_volunteer_record_keeps_the_fields_both_pages_read(self):
-        dash = self._as_conflict_user(get_volunteer_record_for_user, self.conflict_user)
-        prof = self._as_conflict_user(get_volunteer_record_for_user, self.conflict_user)
-        for rec in (dash, prof):
-            self.assertEqual(
-                rec["volunteer_name"], frappe.db.get_value("Volunteer", self.volunteer_a.name, "volunteer_name")
-            )
-            self.assertEqual(rec["member"], self.member_a.name)
+    def test_page_volunteer_context_keeps_the_fields_the_pages_read(self):
+        expected_name = frappe.db.get_value("Volunteer", self.volunteer_a.name, "volunteer_name")
+        for page in (volunteer_dashboard, volunteer_profile):
+            volunteer = self._page_context(page).volunteer
+            self.assertEqual(volunteer["volunteer_name"], expected_name, page.__name__)
+            self.assertEqual(volunteer["member"], self.member_a.name, page.__name__)
 
     def test_member_link_only_user_still_resolves_on_both_pages(self):
         """Control: with no Volunteer.user row for the caller, the member link still works."""
@@ -146,8 +142,33 @@ class TestVolunteerResolverOneHelper3902(EnhancedTestCase):
             self.assertIn(key, chapter_row)
         for key in ("name", "team_name", "role", "joined_date", "chapter"):
             self.assertIn(key, team_row)
+        self.assertEqual(
+            team_row["role"], frappe.db.get_value("Team Member", {"parent": team.name}, "role_type")
+        )
+        self.assertTrue(team_row["role"])
         self.assertIsNotNone(chapter_row["join_date"])
         self.assertIsNotNone(team_row["joined_date"])
+
+    def test_organizations_are_listed_newest_first(self):
+        """Two chapter rows and two team rows, each inserted NEWEST first. frappe's default
+        order is `creation desc`, so an unordered query would return the OLDEST first."""
+        old_chapter, new_chapter = self.create_test_chapter(), self.create_test_chapter()
+        for chapter, join_date in ((new_chapter, "2024-06-01"), (old_chapter, "2020-01-01")):
+            chapter_doc = frappe.get_doc("Chapter", chapter.name)
+            chapter_doc.append(
+                "members", {"member": self.member_a.name, "enabled": 1, "chapter_join_date": join_date}
+            )
+            chapter_doc.save()
+        old_team = self.create_test_team(team_name="Vol3902Old")
+        new_team = self.create_test_team(team_name="Vol3902New")
+        self.create_test_team_member(new_team.name, self.volunteer_a.name, from_date="2024-06-01")
+        self.create_test_team_member(old_team.name, self.volunteer_a.name, from_date="2020-01-01")
+
+        orgs = get_volunteer_organizations(self.volunteer_a.name)
+        chapters = [c["name"] for c in orgs["chapters"] if c["name"] in (old_chapter.name, new_chapter.name)]
+        teams = [t["name"] for t in orgs["teams"]]
+        self.assertEqual(chapters, [new_chapter.name, old_chapter.name])
+        self.assertEqual(teams, [new_team.name, old_team.name])
 
     def test_missing_volunteer_has_empty_organizations_not_an_exception(self):
         self.assertEqual(get_volunteer_organizations("NO-SUCH-VOL-3902"), {"chapters": [], "teams": []})
