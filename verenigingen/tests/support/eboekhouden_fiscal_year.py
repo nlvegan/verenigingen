@@ -8,7 +8,7 @@ companies it was never meant to). The repo rule is no shared-FY rows.
 """
 
 import frappe
-from frappe.utils import getdate, nowdate
+from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import shared_fixture
 
@@ -24,20 +24,19 @@ def ensure_company_scoped_fiscal_year(company: str) -> str:
     ``_Test Company``.
 
     The company must be on the row BEFORE the first insert: ``validate_overlap``
-    rejects a Fiscal Year overlapping an existing one unless it is company-scoped.
-    That check also rejects the insert when another current Fiscal Year already lists
-    ``company`` (a site polluted by the old copies); that row already makes the company
-    usable, so it is returned as-is rather than appended to or fought with.
+    rejects a Fiscal Year overlapping an existing one unless it is company-scoped (it
+    only rejects when the SAME company is listed on both rows, so a scoped row coexists
+    with the shared ones). On a site polluted by the old copies, where another current
+    Fiscal Year already lists ``company``, that check fails loudly on insert; that is
+    intended, clean the row rather than hide it.
+
+    Needs Administrator or an Accounts/System Manager: Fiscal Year is created without
+    ``ignore_permissions`` (a plain user raises PermissionError).
     """
     year = getdate().year
     fy_name = f"FY-{company}-{year}"
     if frappe.db.exists("Fiscal Year", fy_name):
-        _list_company_on(fy_name, company)
         return fy_name
-
-    already_covering = _current_fiscal_year_listing(company)
-    if already_covering:
-        return already_covering
 
     fy = frappe.new_doc("Fiscal Year")
     fy.year = fy_name
@@ -46,22 +45,3 @@ def ensure_company_scoped_fiscal_year(company: str) -> str:
     fy.append("companies", {"company": company})
     fy.insert()
     return fy_name
-
-
-def _current_fiscal_year_listing(company: str):
-    return frappe.db.get_value(
-        "Fiscal Year",
-        {
-            "year_start_date": ["<=", nowdate()],
-            "year_end_date": [">=", nowdate()],
-            "name": ["in", frappe.get_all("Fiscal Year Company", filters={"company": company}, pluck="parent") or [""]],
-        },
-        "name",
-    )
-
-
-def _list_company_on(fy_name: str, company: str) -> None:
-    fy = frappe.get_doc("Fiscal Year", fy_name)
-    if not any(row.company == company for row in fy.companies):
-        fy.append("companies", {"company": company})
-        fy.save()

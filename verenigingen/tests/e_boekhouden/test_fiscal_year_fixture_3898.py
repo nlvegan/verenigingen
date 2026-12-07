@@ -2,42 +2,40 @@
 
 Ten copies of ``_ensure_fiscal_year`` used to look up ANY Fiscal Year covering today
 (or the shared ``FY-<year>``) and append the test company to it. The repo rule is
-"no shared-FY rows"; one copy (``test_migration_single_mutation_dispatch``) already
-scoped its own row and said why. All copies now delegate to
-``ensure_company_scoped_fiscal_year``.
+"no shared-FY rows". Every caller now calls ``ensure_company_scoped_fiscal_year``
+directly and the copies are gone.
 
-The tests drive the REAL per-module ``_ensure_fiscal_year`` methods (nothing is
-injected except pointing each module's company constant at a company that exists), and
-assert on the Fiscal Year rows, not on the helper's return value.
+Two properties are tested:
+
+* every caller module reaches the helper and none of them still carries code that
+  appends a company to a Fiscal Year (source-level, on the call sites: driving ten real
+  ``setUpClass`` bodies would cost a company build each);
+* the helper itself leaves every pre-existing Fiscal Year alone and is idempotent.
 """
 
-import importlib
-from unittest.mock import patch
+import ast
+import os
 
 import frappe
-from frappe.utils import getdate, nowdate
+from frappe.utils import nowdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
-_PKG = "verenigingen.tests.e_boekhouden."
-# (module, class, [module constants naming the company]); class methods take no args.
-_CLASSMETHOD_COPIES = [
-    ("test_rest_invoice_creation", "_InvoiceClusterBase", ["COMPANY"]),
-    ("test_rest_orchestration_dispatch", "_CoordClusterBase", ["COMPANY"]),
-    ("test_rest_orchestration_start", "_StartImportBase", ["COMPANY"]),
-    ("test_rest_orchestration_batch", "_BatchClusterBase", ["COMPANY"]),
-    ("test_rest_journal_entry_creation", "_JournalClusterBase", ["COMPANY"]),
-    ("test_payment_processor_sweep", "_PayProcBase", ["COMPANY"]),
-    ("test_rest_party_dispatch", "_PartyClusterBase", ["COMPANY"]),
-    ("test_opening_balance_import", "TestOpeningBalanceForceReimport", ["FORCE_COMPANY"]),
-    # Control: already scoped before #3898, so it must pass on develop too.
-    ("test_migration_single_mutation_dispatch", "_DispatchBase", ["COMPANY"]),
-]
-# Instance methods taking the company name.
-_INSTANCE_COPIES = [
-    ("test_e_boekhouden_migration_integration", "TestPaymentProcessingIntegration"),
-    ("test_e_boekhouden_migration_integration", "TestMigrationPipelineIntegration"),
-]
+_HERE = os.path.dirname(__file__)
+_HELPER = "ensure_company_scoped_fiscal_year"
+# module -> the name its call site must pass as the company
+_CALLERS = {
+    "test_rest_invoice_creation": "COMPANY",
+    "test_rest_orchestration_dispatch": "COMPANY",
+    "test_rest_orchestration_start": "COMPANY",
+    "test_rest_orchestration_batch": "COMPANY",
+    "test_rest_journal_entry_creation": "COMPANY",
+    "test_payment_processor_sweep": "COMPANY",
+    "test_rest_party_dispatch": "COMPANY",
+    "test_opening_balance_import": "FORCE_COMPANY",
+    "test_migration_single_mutation_dispatch": "COMPANY",
+    "test_e_boekhouden_migration_integration": "company_name",
+}
 _TEST_COMPANY = "TEST-3898-FY-Company"
 
 
@@ -54,8 +52,88 @@ def _current_fiscal_years():
     }
 
 
+def _parse(module_name):
+    with open(os.path.join(_HERE, module_name + ".py")) as handle:
+        return ast.parse(handle.read())
+
+
+def _helper_call_args(tree):
+    return [
+        ast.unparse(node.args[0])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == _HELPER
+        and node.args
+    ]
+
+
+def _fiscal_year_company_appends(tree):
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == "companies"
+    ]
+
+
 class TestEBoekhoudenFiscalYearFixture3898(EnhancedTestCase):
+    def test_every_caller_uses_the_scoped_helper_and_none_appends_to_a_fiscal_year(self):
+        # Control: the AST helpers see what they claim to. The scoped helper's own
+        # module appends to "companies" (on its own new row), so the scan finds it there.
+        helper_source = ast.parse(
+            open(os.path.join(_HERE, "..", "support", "eboekhouden_fiscal_year.py")).read()
+        )
+        self.assertTrue(_fiscal_year_company_appends(helper_source))
+        for module_name, company_arg in _CALLERS.items():
+            with self.subTest(module=module_name):
+                tree = _parse(module_name)
+                self.assertIn(
+                    company_arg,
+                    _helper_call_args(tree),
+                    f"{module_name} never calls {_HELPER}({company_arg})",
+                )
+                self.assertEqual(
+                    _fiscal_year_company_appends(tree),
+                    [],
+                    f"{module_name} still appends a company to a Fiscal Year itself",
+                )
+                self.assertNotIn(
+                    "_ensure_fiscal_year",
+                    [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)],
+                    f"{module_name} still defines its own _ensure_fiscal_year copy",
+                )
+
+    def test_helper_leaves_shared_fiscal_years_alone_and_is_idempotent(self):
+        from verenigingen.tests.support.eboekhouden_fiscal_year import (
+            ensure_company_scoped_fiscal_year,
+        )
+
+        self._make_company()
+        self._ensure_a_preexisting_current_fiscal_year()
+        before = _current_fiscal_years()
+
+        first = ensure_company_scoped_fiscal_year(_TEST_COMPANY)
+        second = ensure_company_scoped_fiscal_year(_TEST_COMPANY)
+
+        self.assertEqual(first, second)
+        self.assertNotIn(first, before)
+        after = _current_fiscal_years()
+        for name, companies in before.items():
+            self.assertEqual(
+                after.get(name),
+                companies,
+                f"pre-existing Fiscal Year {name} changed its companies",
+            )
+        self.assertEqual(after[first], [_TEST_COMPANY])
+
     def _make_company(self):
+        # Built here, not in setUpClass: nothing in this module may commit, and a Company
+        # (~94 Accounts) is rolled back with the test.
         company = frappe.new_doc("Company")
         company.company_name = _TEST_COMPANY
         company.abbr = "T3898"
@@ -63,89 +141,13 @@ class TestEBoekhoudenFiscalYearFixture3898(EnhancedTestCase):
         company.country = "Netherlands"
         company.insert(ignore_permissions=True)
 
-    def setUp(self):
-        super().setUp()
-        # One test method (three phases) on purpose: a Company brings ~94 Accounts (minutes per build) and
-        # nothing here may commit, so the class cannot share one across methods.
-        if not frappe.db.exists("Company", _TEST_COMPANY):
-            self._make_company()
-        self._ensure_a_preexisting_current_fiscal_year()
-
     def _ensure_a_preexisting_current_fiscal_year(self):
         """The harm needs a Fiscal Year that is not ours; make sure one exists."""
         if _current_fiscal_years():
             return
-        year = getdate().year
+        year = int(nowdate()[:4])
         fy = frappe.new_doc("Fiscal Year")
         fy.year = f"T3898-SHARED-{year}"
         fy.year_start_date = f"{year}-01-01"
         fy.year_end_date = f"{year}-12-31"
         fy.insert(ignore_permissions=True)
-
-    def _assert_no_preexisting_fy_gained_company(self, before, label):
-        after = _current_fiscal_years()
-        for name, companies in before.items():
-            self.assertEqual(
-                after.get(name),
-                companies,
-                f"{label}: pre-existing Fiscal Year {name} changed its companies "
-                f"({companies} -> {after.get(name)}); the test company was attached to a "
-                f"shared row",
-            )
-        # The copy must still have produced a usable, company-scoped row for itself.
-        mine = [n for n, c in after.items() if _TEST_COMPANY in c and n not in before]
-        self.assertTrue(mine, f"{label}: no Fiscal Year scoped to the test company exists")
-
-    def test_every_copy_leaves_shared_fiscal_years_alone(self):
-        self._check_classmethod_copies()
-        self._check_instance_copies()
-        self._check_helper_is_idempotent()
-
-    def _check_classmethod_copies(self):
-        for module_name, class_name, constants in _CLASSMETHOD_COPIES:
-            with self.subTest(module=module_name):
-                module = importlib.import_module(_PKG + module_name)
-                cls = getattr(module, class_name)
-                before = self._fresh_state()
-                patches = [patch.object(module, c, _TEST_COMPANY) for c in constants]
-                for p in patches:
-                    p.start()
-                try:
-                    cls._ensure_fiscal_year()
-                    self._assert_no_preexisting_fy_gained_company(before, module_name)
-                finally:
-                    for p in patches:
-                        p.stop()
-                    frappe.db.rollback(save_point="t3898")
-
-    def _check_instance_copies(self):
-        for module_name, class_name in _INSTANCE_COPIES:
-            with self.subTest(module=module_name, cls=class_name):
-                module = importlib.import_module(_PKG + module_name)
-                cls = getattr(module, class_name)
-                before = self._fresh_state()
-                try:
-                    cls._ensure_fiscal_year(object.__new__(cls), _TEST_COMPANY)
-                    self._assert_no_preexisting_fy_gained_company(before, class_name)
-                finally:
-                    frappe.db.rollback(save_point="t3898")
-
-    def _check_helper_is_idempotent(self):
-        from verenigingen.tests.support.eboekhouden_fiscal_year import (
-            ensure_company_scoped_fiscal_year,
-        )
-
-        before = _current_fiscal_years()
-        first = ensure_company_scoped_fiscal_year(_TEST_COMPANY)
-        second = ensure_company_scoped_fiscal_year(_TEST_COMPANY)
-        self.assertEqual(first, second)
-        self.assertEqual(
-            frappe.get_all("Fiscal Year Company", filters={"parent": first}, pluck="company"),
-            [_TEST_COMPANY],
-        )
-        self.assertNotIn(first, before)
-
-    def _fresh_state(self):
-        """Snapshot, then savepoint so each copy starts from the same rows."""
-        frappe.db.savepoint("t3898")
-        return _current_fiscal_years()

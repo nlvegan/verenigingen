@@ -145,7 +145,7 @@ class _CoordClusterBase(EnhancedTestCase):
         cls._ensure_accounts()
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
     # ---- bootstrap helpers ----
@@ -258,10 +258,6 @@ class _CoordClusterBase(EnhancedTestCase):
         cls._make_ledger_map(EXPENSE_LEDGER, cls.expense, "EBC Expenses")
         cls._make_ledger_map(RECEIVABLE_LEDGER, cls.receivable, "EBC Debtors")
         cls._make_ledger_map(PAYABLE_LEDGER, cls.payable, "EBC Creditors")
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- per-test data helpers ----
 

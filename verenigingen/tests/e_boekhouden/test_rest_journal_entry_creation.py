@@ -94,7 +94,7 @@ class _JournalClusterBase(EnhancedTestCase):
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
         cls._ensure_parties()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
     # ---- bootstrap helpers ----
@@ -239,10 +239,6 @@ class _JournalClusterBase(EnhancedTestCase):
         cls.supplier = frappe.db.get_value(
             "Supplier", {"eboekhouden_relation_code": SUPPLIER_RELATION}, "name"
         )
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- per-test helpers ----
 

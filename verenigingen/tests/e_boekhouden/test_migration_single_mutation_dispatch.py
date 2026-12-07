@@ -80,7 +80,7 @@ class _DispatchBase(EnhancedTestCase):
         cls._ensure_accounts()
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         cls._ensure_api_token()
         frappe.db.commit()
 
@@ -224,10 +224,6 @@ class _DispatchBase(EnhancedTestCase):
         cls._map_ledger(EXPENSE_LEDGER, cls.expense, "EBDS Expense")
         cls._map_ledger(BANK_LEDGER, cls.bank, "EBDS Bank")
         cls._map_ledger(KRUISPOSTEN_LEDGER, cls.kruisposten, "EBDS Kruisposten")
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- per-test helpers ----
 

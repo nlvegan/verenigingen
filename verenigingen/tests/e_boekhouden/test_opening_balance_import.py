@@ -753,7 +753,7 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         cls.asset = cls._ensure_account("FC Asset", "Asset")
         cls.liability = cls._ensure_account("FC Liability", "Liability")
         cls.cost_center = cls._ensure_cost_center()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(FORCE_COMPANY)
         frappe.db.commit()
 
     @classmethod
@@ -818,10 +818,6 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         leaf.parent_cost_center = root
         leaf.insert(ignore_permissions=True)
         return leaf.name
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(FORCE_COMPANY)
 
     def _seed_ob_je(self):
         je = frappe.new_doc("Journal Entry")

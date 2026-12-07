@@ -116,7 +116,7 @@ class _StartImportBase(EnhancedTestCase):
         cls._ensure_accounts()
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         cls._setup_settings()
         frappe.db.commit()
 
@@ -325,10 +325,6 @@ class _StartImportBase(EnhancedTestCase):
         cls._make_ledger_map(EXPENSE_LEDGER, cls.expense, "EBST Expenses")
         cls._make_ledger_map(RECEIVABLE_LEDGER, cls.receivable, "EBST Debtors")
         cls._make_ledger_map(PAYABLE_LEDGER, cls.payable, "EBST Creditors")
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- shared mutation builder ----
 

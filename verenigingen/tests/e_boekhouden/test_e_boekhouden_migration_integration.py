@@ -446,12 +446,9 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
             company.save()
 
         # Ensure Fiscal Year exists for the company
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
 
         return company_name
-
-    def _ensure_fiscal_year(self, company_name: str):
-        ensure_company_scoped_fiscal_year(company_name)
 
     def _create_test_account(self, account_name: str, account_type: str, company: str = None,
                               root_type: str = None) -> str:
@@ -1041,12 +1038,9 @@ class TestMigrationPipelineIntegration(EnhancedTestCase):
             company.insert()
 
         # Ensure Fiscal Year exists for the company
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
 
         return company_name
-
-    def _ensure_fiscal_year(self, company_name: str):
-        ensure_company_scoped_fiscal_year(company_name)
 
     def _setup_migration_prerequisites(self):
         """Setup prerequisites for migration testing"""

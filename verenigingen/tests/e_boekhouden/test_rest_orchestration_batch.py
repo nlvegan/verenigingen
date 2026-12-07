@@ -155,7 +155,7 @@ class _BatchClusterBase(EnhancedTestCase):
         cls._ensure_accounts()
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         cls._point_settings_at_test_company()
         frappe.db.commit()
 
@@ -298,10 +298,6 @@ class _BatchClusterBase(EnhancedTestCase):
         cls._make_ledger_map(EXPENSE_LEDGER, cls.expense, "EBB Expenses")
         cls._make_ledger_map(RECEIVABLE_LEDGER, cls.receivable, "EBB Debtors")
         cls._make_ledger_map(PAYABLE_LEDGER, cls.payable, "EBB Creditors")
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- per-test helpers ----
 

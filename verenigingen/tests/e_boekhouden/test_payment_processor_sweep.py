@@ -62,7 +62,7 @@ class _PayProcBase(EnhancedTestCase):
         cls._ensure_cost_center()
         cls._ensure_bank_account()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
     # ---- bootstrap ----
@@ -186,10 +186,6 @@ class _PayProcBase(EnhancedTestCase):
         cls._make_ledger_map(BANK_LEDGER, cls.bank, "EBPS Bank")
         cls._make_ledger_map(INCOME_LEDGER, cls.income, "EBPS Income")
         cls._make_ledger_map(EXPENSE_LEDGER, cls.expense, "EBPS Expense")
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
     # ---- helpers ----
 

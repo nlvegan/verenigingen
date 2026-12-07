@@ -111,7 +111,7 @@ class _PartyClusterBase(EnhancedTestCase):
         cls._ensure_ledger_mappings()
         cls._ensure_te_ontvangen_account()
         cls._ensure_existing_parties()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
     # ---- bootstrap helpers ----
@@ -268,10 +268,6 @@ class _PartyClusterBase(EnhancedTestCase):
         cls.existing_supplier = frappe.db.get_value(
             "Supplier", {"eboekhouden_relation_code": EXISTING_SUPPLIER_RELATION}, "name"
         )
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        ensure_company_scoped_fiscal_year(COMPANY)
 
 
 # ---------------------------------------------------------------------------
