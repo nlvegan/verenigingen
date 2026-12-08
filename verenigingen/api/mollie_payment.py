@@ -151,9 +151,9 @@ def _check_mandate_validity(service, customer_id):
     not an error (the customer may not have set one up yet) → returns (False, None).
     """
     try:
-        customer_obj = service.client.sdk_client.customers.get(customer_id)
         mandate_status = None
-        for mandate in customer_obj.mandates.list():
+        # list_mandates walks every page; a bare mandates.list() is page one only (#3921)
+        for mandate in service.client.list_mandates(customer_id):
             if mandate.status == "valid":
                 return True, "valid"
             if not mandate_status:  # remember the first non-valid status seen
