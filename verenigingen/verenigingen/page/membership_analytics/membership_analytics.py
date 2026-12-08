@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta
 
 import frappe
-from frappe.utils import add_months, flt, fmt_money, getdate, now_datetime
+from frappe.utils import add_months, flt, fmt_money, getdate, now_datetime, today
 
 from verenigingen.utils.constants import (
     SQLFilters,
@@ -654,7 +654,7 @@ def get_top_insights(year):
         JOIN `tabChapter Member` cm ON cm.member = m.name
         JOIN `tabChapter` c ON c.name = cm.parent
         WHERE m.member_since BETWEEN %s AND %s
-        AND cm.status = 'Active'
+        AND cm.enabled = 1 AND cm.status != 'Pending'
         GROUP BY c.name
         ORDER BY new_members DESC
         LIMIT 1
@@ -673,7 +673,7 @@ def get_top_insights(year):
                 JOIN `tabChapter Member` cm ON cm.member = m.name
                 JOIN `tabChapter` c ON c.name = cm.parent
                 WHERE m.member_since BETWEEN %s AND %s
-                AND cm.status = 'Active'
+                AND cm.enabled = 1 AND cm.status != 'Pending'
                 GROUP BY c.name
             ) as chapter_counts
         """,
@@ -810,7 +810,7 @@ def build_filter_conditions(filters):
 
     if filters.get("chapter"):
         conditions.append(
-            "EXISTS (SELECT 1 FROM `tabChapter Member` cm JOIN `tabChapter` c ON c.name = cm.parent WHERE cm.member = m.name AND c.name = %s AND cm.status = 'Active')"
+            "EXISTS (SELECT 1 FROM `tabChapter Member` cm JOIN `tabChapter` c ON c.name = cm.parent WHERE cm.member = m.name AND c.name = %s AND cm.enabled = 1 AND cm.status != 'Pending')"
         )
         params.append(filters["chapter"])
 
@@ -900,7 +900,11 @@ def get_chapter_segmentation(year, filter_conditions):
     query = (
         frappe.qb.from_(Member)
         .left_join(ChapterMember)
-        .on((ChapterMember.member == Member.name) & (ChapterMember.status == "Active"))
+        .on(
+            (ChapterMember.member == Member.name)
+            & (ChapterMember.enabled == 1)
+            & (ChapterMember.status != "Pending")
+        )
         .left_join(Chapter)
         .on(Chapter.name == ChapterMember.parent)
         .select(
@@ -1085,6 +1089,7 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
             COUNT(DISTINCT m.name) as total_members
         FROM `tabMember` m
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
+            AND cm.status != 'Pending'
         LEFT JOIN `tabVolunteer` v ON v.member = m.name AND v.status = 'Active'
         WHERE m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
@@ -1153,7 +1158,9 @@ def get_join_year_segmentation(year, filter_conditions):
     # Custom SQL functions
     Year = CustomFunction("YEAR", ["date"])
     DateDiff = CustomFunction("DATEDIFF", ["end_date", "start_date"])
-    CurDate = CustomFunction("CURDATE", [])
+
+    # #946: tenure runs to the SITE's today, not MariaDB's CURDATE() (#908 policy).
+    site_today = today()
 
     # Subquery for membership type minimum amount
     mt_subquery = (
@@ -1173,7 +1180,7 @@ def get_join_year_segmentation(year, filter_conditions):
         .select(
             join_year.as_("name"),
             Count("*").as_("total_members"),
-            Avg(DateDiff(CurDate(), Member.member_since)).as_("avg_tenure_days"),
+            Avg(DateDiff(site_today, Member.member_since)).as_("avg_tenure_days"),
             Avg(Coalesce(Member.dues_rate, mt_subquery, 0)).as_("avg_fee"),
         )
         .where(Member.member_since <= year_end)
@@ -1222,6 +1229,7 @@ def get_chapter_growth_over_time(year):
                 MIN(m.member_since) as establishment_date
             FROM `tabMember` m
             LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
+            AND cm.status != 'Pending'
             WHERE m.member_since <= %s
                 AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
             GROUP BY COALESCE(cm.parent, 'No Chapter')
@@ -1282,7 +1290,7 @@ def get_chapter_growth_over_time(year):
                     AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
                     AND NOT EXISTS (
                         SELECT 1 FROM `tabChapter Member` cm
-                        WHERE cm.member = m.name AND cm.enabled = 1
+                        WHERE cm.member = m.name AND cm.enabled = 1 AND cm.status != 'Pending'
                     )
                 WHERE dates.month_end <= %s
                 GROUP BY dates.month_end
@@ -1321,6 +1329,7 @@ def get_chapter_growth_over_time(year):
                 LEFT JOIN `tabChapter Member` cm ON cm.member = m.name
                     AND cm.parent = %s
                     AND cm.enabled = 1
+                    AND cm.status != 'Pending'
                 WHERE dates.month_end <= %s
                     AND cm.name IS NOT NULL
                 GROUP BY dates.month_end

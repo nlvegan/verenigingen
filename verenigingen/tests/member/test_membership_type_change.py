@@ -11,7 +11,6 @@ This module tests the membership type change request workflow including:
 import frappe
 from frappe.utils import today, add_days
 from verenigingen.tests.base_test_case import BaseTestCase
-from verenigingen.utils.validation_utilities import QueryBuilder
 
 
 class TestMembershipTypeChange(BaseTestCase):
@@ -21,13 +20,9 @@ class TestMembershipTypeChange(BaseTestCase):
         """Set up test environment for each test"""
         super().setUp()
 
-        # Clean up any existing test membership types to avoid conflicts
-        test_types = QueryBuilder.get_all_active_records(
-            "Membership Type", additional_filters={"name": ["like", "TEST-%"]}
-        )
-        for mt in test_types:
-            self.track_test_record("Membership Type", mt.name)
-            frappe.delete_doc("Membership Type", mt.name, force=True)
+        # No `name LIKE 'TEST-%'` purge of Membership Types here (#2904): it deleted every TEST-
+        # type on the site, including other tests'. create_membership_type below gives each type a
+        # random-suffixed name and tracks it, so there is no stale type of ours to collide with.
 
         # Create test membership types
         self.basic_type = self.create_membership_type(
@@ -93,6 +88,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Verify request was created
         self.assertTrue(request.name)
@@ -144,6 +140,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request1.insert()
+        self.track_doc("Contribution Amendment Request", request1.name)
 
         # Try to create second request
         request2 = frappe.get_doc(
@@ -187,6 +184,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Approve the request
         request.status = "Approved"
@@ -231,6 +229,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Apply the change
         self.apply_membership_type_change(request)
@@ -264,6 +263,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Reject the request
         request.status = "Rejected"
@@ -308,6 +308,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Approve and apply
         request.status = "Approved"
@@ -356,6 +357,7 @@ class TestMembershipTypeChange(BaseTestCase):
             }
         )
         request.insert()
+        self.track_doc("Contribution Amendment Request", request.name)
 
         # Apply the change
         self.apply_membership_type_change(request)
@@ -402,6 +404,9 @@ class TestMembershipTypeChange(BaseTestCase):
             "name",
         )
         if template:
+            # The auto-made template is not tracked by anything else, and a test that commits
+            # (applying a type change does) puts it beyond the per-test rollback (#3177).
+            self.track_doc("Membership Dues Schedule", template)
             template_doc = frappe.get_doc("Membership Dues Schedule", template)
             template_doc.suggested_amount = minimum_amount
             template_doc.dues_rate = minimum_amount

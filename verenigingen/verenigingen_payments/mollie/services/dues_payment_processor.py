@@ -18,11 +18,10 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
-from verenigingen.e_boekhouden.utils.security_helper import migration_context
 from verenigingen.services.billing.coverage_calculator import calculate_coverage_for_payment_date
 from verenigingen.services.billing.coverage_overlap_detector import check_coverage_overlap
-from verenigingen.services.billing.invoice_matcher import find_matching_invoice
-from verenigingen.utils.bank_utils import get_or_create_unknown_bank
+from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
+from verenigingen.utils.bank_account_creation import create_party_bank_account
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
@@ -267,16 +266,7 @@ class DuesPaymentProcessor:
                 return
 
             # Create Bank Account linking IBAN to Customer
-            # Use migration context for proper permission handling
-            with migration_context("party_creation"):
-                bank_account = frappe.new_doc("Bank Account")
-                bank_account.account_name = f"{customer} - {iban[-4:]}"
-                bank_account.bank = get_or_create_unknown_bank()
-                bank_account.iban = iban
-                bank_account.party_type = "Customer"
-                bank_account.party = customer
-                bank_account.is_default = 0
-                bank_account.insert()
+            create_party_bank_account("Customer", customer, iban, source="Mollie")
 
             frappe.logger().info(f"[Mollie] Created Bank Account link: IBAN {iban} -> Customer {customer}")
 
@@ -742,6 +732,7 @@ class DuesPaymentProcessor:
         creation_mode: Optional[str] = None,
         invoice_name: Optional[str] = None,
         alert_staff: bool = False,
+        member_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Process a membership dues payment from Mollie.
@@ -820,7 +811,14 @@ class DuesPaymentProcessor:
                 return result
 
             # Identify payment type
-            payment_type = self.identify_payment_type(payment)
+            if member_name and invoice_name:
+                invoice_member = frappe.db.get_value("Sales Invoice", invoice_name, "member")
+                if invoice_member != member_name:
+                    result["status"] = "error"
+                    result["error"] = f"Invoice {invoice_name} does not belong to member {member_name}"
+                    return result
+
+            payment_type = "dues" if member_name else self.identify_payment_type(payment)
             result["payment_type"] = payment_type
 
             if payment_type != "dues":
@@ -829,7 +827,7 @@ class DuesPaymentProcessor:
                 return result
 
             # Find associated member
-            member_name = self.find_member_for_payment(payment, alert_staff)
+            member_name = member_name or self.find_member_for_payment(payment, alert_staff)
             if not member_name:
                 result["status"] = "error"
                 result["error"] = "No member found for this payment"
@@ -929,13 +927,23 @@ class DuesPaymentProcessor:
                 bt_name = self._create_bank_transaction_for_dues(member_name, payment)
                 record_type = "Bank Transaction"
 
-                if bt_name:
+                if bt_name and frappe.db.get_value("Bank Transaction", bt_name, "docstatus") == 0:
+                    # The creator's resubmit was refused or failed: a draft is not a booking.
+                    # Same answer as the orchestrator (#822, "still a draft"); "error" makes the
+                    # webhook answer 5xx so Mollie redelivers and a permitted caller resubmits.
+                    result["status"] = "error"
+                    result["bank_transaction"] = bt_name
+                    result["error"] = f"Bank Transaction {bt_name} is still a draft (submit refused)"
+                    return result
+                elif bt_name:
                     # A draft BT the creator just resubmitted is work done, not a skip.
                     already_complete = has_bank_transaction and idempotency_check.get("docstatus") != 0
                     result["status"] = "already_processed" if already_complete else "success"
                     if already_complete:
                         result["skipped_reason"] = "Bank Transaction already exists (Bank Transaction mode)"
                     result["bank_transaction"] = bt_name
+                    if not invoice_name:
+                        self._signal_coverage_less_open_invoices(member_name, payment, bt_name)
 
                     # If an invoice is known, also create the PE and reconcile. Only against
                     # a SUBMITTED Bank Transaction: a draft one (its submit failed) is left
@@ -1072,6 +1080,65 @@ class DuesPaymentProcessor:
             check_overlap=False,
         )
         return match.invoice_name
+
+    COVERAGE_LESS_COMMENT_MARKER = "Not allocated automatically: open dues invoice without coverage dates"
+
+    def _signal_coverage_less_open_invoices(self, member_name: str, payment, bt_name: str) -> None:
+        """Make the intended "no coverage dates, no match" refusal visible (#2543).
+
+        The matcher keys on the coverage dates, by ruling (no amount/member fallback), so an
+        open dues invoice without them is never matched and the payment stays a Bank
+        Transaction. Staff see an unexplained unallocated payment, so a Comment on that Bank
+        Transaction (which Treasurers can read; Error Log is System-Manager-only) names the
+        invoice(s). Only invoices whose amount equals the payment are named: those are the
+        ones the matcher would have taken had they carried coverage dates, so the cause is
+        stated, not guessed. Once per Bank Transaction: a redelivery adds nothing.
+        """
+        customer = frappe.db.get_value("Member", member_name, "customer")
+        amount = flt(get_payment_data_extractor().extract_amount(payment))
+        if not customer or not bt_name:
+            return
+        invoices = frappe.get_all(
+            "Sales Invoice",
+            filters={
+                "customer": customer,
+                "is_membership_invoice": 1,
+                "docstatus": 1,
+                "outstanding_amount": [">", 0],
+                "grand_total": [
+                    "between",
+                    [amount - INVOICE_AMOUNT_TOLERANCE_EUR, amount + INVOICE_AMOUNT_TOLERANCE_EUR],
+                ],
+            },
+            or_filters={
+                "custom_coverage_start_date": ["is", "not set"],
+                "custom_coverage_end_date": ["is", "not set"],
+            },
+            pluck="name",
+            order_by="creation asc",
+        )
+        if not invoices or self._has_coverage_less_comment(bt_name):
+            return
+        frappe.get_doc("Bank Transaction", bt_name).add_comment(
+            "Comment",
+            f"{self.COVERAGE_LESS_COMMENT_MARKER}: {', '.join(invoices)} has the same amount as "
+            f"this Mollie payment {getattr(payment, 'id', None)} but no coverage start/end date, "
+            f"which automatic matching requires. Reconcile this transaction to the invoice by "
+            f"hand, or fill in the invoice's coverage dates.",
+        )
+
+    def _has_coverage_less_comment(self, bt_name: str) -> bool:
+        return bool(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Bank Transaction",
+                    "reference_name": bt_name,
+                    "comment_type": "Comment",
+                    "content": ["like", f"%{self.COVERAGE_LESS_COMMENT_MARKER}%"],
+                },
+            )
+        )
 
     def _relink_unlinked_bank_transaction(self, payment_id: str, pe_name: str, result: dict) -> None:
         """Retry a BT -> PE link that failed earlier for an already-booked payment.

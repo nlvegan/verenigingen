@@ -26,6 +26,8 @@ from frappe.utils import get_datetime, now_datetime
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
+from verenigingen.utils.security.constant_time import safe_compare_digest
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class MollieSecurityManager:
@@ -86,7 +88,7 @@ class MollieSecurityManager:
         ).hexdigest()
 
         # Use constant-time comparison to prevent timing attacks
-        is_valid = hmac.compare_digest(signature, expected_signature)
+        is_valid = safe_compare_digest(signature, expected_signature)
 
         if not is_valid:
             self._create_security_alert(
@@ -392,6 +394,9 @@ class MollieSecurityManager:
                         # Per alert type: a second kind of incident within the hour is not the first (#2310).
                         cooldown_scope=alert_type,
                     )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.log_error(
                     message=f"Failed to send security alert email: {str(e)}", title="Mollie Security"

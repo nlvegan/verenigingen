@@ -47,6 +47,7 @@ from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.sepa_batch_loader_test_helpers import (
     BatchRowBankDataFromMandateMixin,
     customer_only_invoice,
+    free_batch_date_for_create,
     put_invoice_in_batch,
 )
 from verenigingen.verenigingen_payments.api import sepa_batch_ui as ui
@@ -360,18 +361,20 @@ class TestLoadUnpaidInvoicesExcludesAlreadyBatched(SepaBatchUITestBase):
             chain["invoice"].name, names, "a cancelled batch must not permanently block re-collection"
         )
 
-    def test_invoice_in_failed_batch_is_available_again(self):
-        """A submitted batch whose collection later Failed collected nothing
-        either -- same availability rule as Cancelled."""
-        chain = self._build_member_with_invoice(first_name="FailedAvail")
+    def test_invoice_in_submitted_failed_batch_stays_locked(self):
+        """A SUBMITTED batch with status Failed keeps its invoices locked (maintainer ruling
+        2026-12-01 on #2946/#1222, reversing the earlier "available again"): Failed is written
+        after the SEPA file went to the bank, so re-offering could collect the invoice twice.
+        Control: the same invoice IS offered once the batch is Cancelled (see the test above)."""
+        chain = self._build_member_with_invoice(first_name="FailedLocked")
         put_invoice_in_batch(self, chain, status="Failed", force_docstatus=1)
 
         result = ui.load_unpaid_invoices(
             date_range="all", membership_type=self._membership_type(chain), limit=500
         )
         names = {r.get("invoice") for r in result}
-        self.assertIn(
-            chain["invoice"].name, names, "a failed batch must not permanently block re-collection"
+        self.assertNotIn(
+            chain["invoice"].name, names, "a submitted Failed batch must keep its invoice locked"
         )
 
     def test_exclusion_lookup_failure_fails_closed(self):
@@ -738,7 +741,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
             }
         ]
         return {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": invoice_list,
         }, data
@@ -760,7 +763,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
     def test_empty_invoice_list_returns_validation_failure(self):
         result = ui.create_sepa_batch_validated(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=[],
         )
@@ -781,7 +784,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
             }
         ]
         result = ui.create_sepa_batch_validated(
-            batch_date=str(_next_weekday(add_days(today(), 3))),
+            batch_date=str(free_batch_date_for_create()),
             batch_type="CORE",
             invoice_list=invoice_list,
         )
@@ -831,7 +834,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         params = {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": [
                 {
@@ -869,7 +872,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         params = {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": [
                 {
@@ -899,7 +902,7 @@ class TestCreateSepaBatchValidated(SepaBatchUITestBase):
 
         iban = data["mandate"].iban.replace(" ", "")
         params = {
-            "batch_date": str(_next_weekday(add_days(today(), 3))),
+            "batch_date": str(free_batch_date_for_create()),
             "batch_type": "CORE",
             "invoice_list": [
                 {

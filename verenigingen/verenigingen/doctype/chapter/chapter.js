@@ -30,10 +30,6 @@
  * @since 1.0.0
  *
  * @requires frappe - Frappe Framework client-side API
- * @requires BoardManager.js - Board member management utilities
- * @requires ChapterController.js - Chapter business logic controller
- * @requires ChapterValidation.js - Validation utilities
- * @requires MemberManager.js - Member assignment utilities
  *
  * @example
  * // Controller is loaded automatically for Chapter DocType forms
@@ -1240,7 +1236,9 @@ window.approve_chapter_join_request = function (request_name, _chapter_name) {
 						// Refresh the current form to update the display
 						cur_frm.refresh();
 					} else {
-						frappe.msgprint(__('Failed to approve request: {0}', [r.message.error || 'Unknown error']));
+						frappe.msgprint(
+							__('Failed to approve request: {0}', [(r.message && r.message.error) || 'Unknown error'])
+						);
 					}
 				},
 				error(r) {
@@ -1293,7 +1291,9 @@ window.reject_chapter_join_request = function (request_name, _chapter_name) {
 						// Refresh the current form to update the display
 						cur_frm.refresh();
 					} else {
-						frappe.msgprint(__('Failed to reject request: {0}', [r.message.error || 'Unknown error']));
+						frappe.msgprint(
+							__('Failed to reject request: {0}', [(r.message && r.message.error) || 'Unknown error'])
+						);
 					}
 				},
 				error(r) {

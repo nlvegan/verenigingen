@@ -112,7 +112,7 @@ function run_discovery(page) {
 			} else {
 				frappe.msgprint({
 					title: __('Discovery Failed'),
-					message: r.message.error || 'Unknown error occurred',
+					message: esc((r.message && r.message.error) || 'Unknown error occurred'),
 					indicator: 'red'
 				});
 			}
@@ -128,6 +128,12 @@ function run_discovery(page) {
 	});
 }
 
+// Every value below comes from the server: Member names, Mollie API text and
+// payment fields. They go into .html() strings, so each is escaped (#3587).
+function esc(value) {
+	return frappe.utils.escape_html(value === null || value === undefined ? '' : String(value));
+}
+
 function render_results(page, data, _filters) {
 	const $container = $(page.body).find('.mollie-discovery-container');
 	const $summary = $container.find('.results-summary');
@@ -140,19 +146,19 @@ function render_results(page, data, _filters) {
 	let summary_html = `
 		<div style="padding: 15px; background-color: #e7f3ff; border-left: 4px solid #007bff;">
 			<h4 style="margin-top: 0;">Discovery Summary</h4>
-			<p><strong>Retrieval Mode:</strong> ${data.retrieval_mode}</p>
-			<p><strong>Summary:</strong> ${data.summary}</p>
+			<p><strong>Retrieval Mode:</strong> ${esc(data.retrieval_mode)}</p>
+			<p><strong>Summary:</strong> ${esc(data.summary)}</p>
 
 			<h5>Statistics:</h5>
 			<ul>
-				<li><strong>Total Payments Found (Raw API):</strong> ${data.total_payments_found || 0}</li>
-				<li><strong>Payments After Filtering:</strong> ${data.total_payments_after_filtering || 0}</li>
+				<li><strong>Total Payments Found (Raw API):</strong> ${esc(data.total_payments_found || 0)}</li>
+				<li><strong>Payments After Filtering:</strong> ${esc(data.total_payments_after_filtering || 0)}</li>
 				<li style="margin-left: 20px; color: #6c757d;">
-					<small>Filtered: ${data.total_filtered_by_date || 0} by date, ${data.total_filtered_by_duplicate || 0} duplicates</small>
+					<small>Filtered: ${esc(data.total_filtered_by_date || 0)} by date, ${esc(data.total_filtered_by_duplicate || 0)} duplicates</small>
 				</li>
-				<li><strong>New/Unprocessed:</strong> ${data.total_new_payments || 0}</li>
+				<li><strong>New/Unprocessed:</strong> ${esc(data.total_new_payments || 0)}</li>
 				<li><strong>Orphaned (no member match):</strong> ${orphaned_count}</li>
-				<li><strong>Errors:</strong> ${data.errors || 0}</li>
+				<li><strong>Errors:</strong> ${esc(data.errors || 0)}</li>
 			</ul>
 	`;
 
@@ -177,11 +183,11 @@ function render_results(page, data, _filters) {
 			// Format item display based on what data is available
 			let item_display = '';
 			if (error.payment_id) {
-				item_display = `Payment: ${error.payment_id}`;
+				item_display = `Payment: ${esc(error.payment_id)}`;
 			} else if (error.member) {
-				item_display = `Member: ${error.member}`;
+				item_display = `Member: ${esc(error.member)}`;
 				if (error.member_full_name) {
-					item_display += ` (${error.member_full_name})`;
+					item_display += ` (${esc(error.member_full_name)})`;
 				}
 			} else {
 				item_display = 'Unknown';
@@ -190,8 +196,8 @@ function render_results(page, data, _filters) {
 			summary_html += `
 				<tr>
 					<td style="font-family: monospace; font-size: 0.9em;">${item_display}</td>
-					<td><code>${error.step || 'unknown'}</code></td>
-					<td style="color: #721c24;">${error.error}</td>
+					<td><code>${esc(error.step || 'unknown')}</code></td>
+					<td style="color: #721c24;">${esc(error.error)}</td>
 				</tr>
 			`;
 		});
@@ -322,18 +328,18 @@ function render_results(page, data, _filters) {
 
 			html += `
 				<tr class="${row_class}">
-					<td style="font-family: monospace;">${payment.payment_id}</td>
-					<td>${payment.member}</td>
-					<td>${payment.member_full_name}</td>
+					<td style="font-family: monospace;">${esc(payment.payment_id)}</td>
+					<td>${esc(payment.member)}</td>
+					<td>${esc(payment.member_full_name)}</td>
 					<td>${format_status(payment.status)}</td>
-					<td>${payment.amount}</td>
-					<td>${payment.payment_type}</td>
-					<td>${payment.paid_at || ''}</td>
+					<td>${esc(payment.amount)}</td>
+					<td>${esc(payment.payment_type)}</td>
+					<td>${esc(payment.paid_at || '')}</td>
 					<td>${format_processable(payment.processable)}</td>
 					<td>
 						${
 							payment.processable === 'Yes' && !is_orphaned
-								? `<button class="btn btn-sm btn-primary process-payment" data-payment-id="${payment.payment_id}">
+								? `<button class="btn btn-sm btn-primary process-payment" data-payment-id="${esc(payment.payment_id)}">
 								Process
 							</button>`
 								: '<span class="text-muted">N/A</span>'
@@ -375,12 +381,12 @@ function render_results(page, data, _filters) {
 		already_processed_payments.forEach((payment) => {
 			html += `
 				<tr class="table-success">
-					<td style="font-family: monospace; font-size: 0.9em;">${payment.payment_id}</td>
-					<td>${payment.member}</td>
-					<td>${payment.amount}</td>
-					<td style="font-size: 0.9em;">${payment.paid_at || ''}</td>
-					<td>${payment.payment_entry ? `<code>${payment.payment_entry}</code>` : '-'}</td>
-					<td>${payment.bank_transaction ? `<code>${payment.bank_transaction}</code>` : '-'}</td>
+					<td style="font-family: monospace; font-size: 0.9em;">${esc(payment.payment_id)}</td>
+					<td>${esc(payment.member)}</td>
+					<td>${esc(payment.amount)}</td>
+					<td style="font-size: 0.9em;">${esc(payment.paid_at || '')}</td>
+					<td>${payment.payment_entry ? `<code>${esc(payment.payment_entry)}</code>` : '-'}</td>
+					<td>${payment.bank_transaction ? `<code>${esc(payment.bank_transaction)}</code>` : '-'}</td>
 				</tr>
 			`;
 		});
@@ -414,20 +420,20 @@ function format_status(status) {
 		canceled: 'danger'
 	};
 	const color = colors[status] || 'secondary';
-	return `<span class="badge badge-${color}">${status}</span>`;
+	return `<span class="badge badge-${color}">${esc(status)}</span>`;
 }
 
 function format_processable(value) {
 	if (value === 'Yes') {
 		return '<span style="color: #28a745; font-weight: bold;">✓ Yes</span>';
 	} else if (value && value.includes('Orphaned')) {
-		return `<span style="color: #dc3545; font-weight: bold;">✗ ${value}</span>`;
+		return `<span style="color: #dc3545; font-weight: bold;">✗ ${esc(value)}</span>`;
 	}
 	return '<span style="color: #6c757d;">✗ No</span>';
 }
 
 function process_single_payment(payment_id, page) {
-	frappe.confirm(__('Process payment {0}?', [payment_id]), () => {
+	frappe.confirm(__('Process payment {0}?', [esc(payment_id)]), () => {
 		frappe.dom.freeze(__('Processing payment...'));
 
 		frappe.call({
@@ -449,7 +455,10 @@ function process_single_payment(payment_id, page) {
 				} else {
 					frappe.msgprint({
 						title: __('Processing Failed'),
-						message: r.message.error || r.message.data.error || 'Unknown error',
+						message: esc(
+							(r.message && (r.message.error || (r.message.data && r.message.data.error))) ||
+								'Unknown error'
+						),
 						indicator: 'red'
 					});
 				}
@@ -495,7 +504,7 @@ function process_bulk_payments(page) {
 					} else {
 						frappe.msgprint({
 							title: __('Bulk Processing Failed'),
-							message: r.message.error || 'Unknown error occurred',
+							message: esc((r.message && r.message.error) || 'Unknown error occurred'),
 							indicator: 'red'
 						});
 					}
@@ -520,23 +529,23 @@ function render_bulk_results(data) {
 			<table class="table table-sm">
 				<tr>
 					<td><strong>Total Payments:</strong></td>
-					<td>${data.total}</td>
+					<td>${esc(data.total)}</td>
 				</tr>
 				<tr style="color: #28a745;">
 					<td><strong>Successfully Processed:</strong></td>
-					<td>${data.processed}</td>
+					<td>${esc(data.processed)}</td>
 				</tr>
 				<tr style="color: #6c757d;">
 					<td><strong>Already Processed:</strong></td>
-					<td>${data.already_processed}</td>
+					<td>${esc(data.already_processed)}</td>
 				</tr>
 				<tr style="color: #ffc107;">
 					<td><strong>Skipped:</strong></td>
-					<td>${data.skipped}</td>
+					<td>${esc(data.skipped)}</td>
 				</tr>
 				<tr style="color: #dc3545;">
 					<td><strong>Errors:</strong></td>
-					<td>${data.errors}</td>
+					<td>${esc(data.errors)}</td>
 				</tr>
 			</table>
 	`;
@@ -561,8 +570,8 @@ function render_bulk_results(data) {
 			error_details.forEach((detail) => {
 				message += `
 					<tr>
-						<td style="font-family: monospace; font-size: 0.9em;">${detail.payment_id}</td>
-						<td style="color: #721c24;">${detail.error || detail.message || 'Unknown error'}</td>
+						<td style="font-family: monospace; font-size: 0.9em;">${esc(detail.payment_id)}</td>
+						<td style="color: #721c24;">${esc(detail.error || detail.message || 'Unknown error')}</td>
 					</tr>
 				`;
 			});

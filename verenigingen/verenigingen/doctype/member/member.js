@@ -675,19 +675,6 @@ frappe.ui.form.on('Member', {
 		check_sepa_mandate_status_debounced(frm);
 	},
 
-	pincode(frm) {
-		// Simple notification when postal code changes
-		if (frm.doc.pincode && !frm.doc.current_chapter_display) {
-			frappe.show_alert(
-				{
-					message: __('Postal code updated. You may want to assign a chapter based on this location.'),
-					indicator: 'blue'
-				},
-				3
-			);
-		}
-	},
-
 	primary_address(frm) {
 		// Update other members at address when primary address changes
 		// Force refresh since address changed
@@ -1151,7 +1138,7 @@ function create_donor_from_member(frm) {
 						}
 					} else {
 						frappe.msgprint({
-							message: r.message.error || r.message.message,
+							message: (r.message && (r.message.error || r.message.message)) || __('Unknown error'),
 							indicator: 'red'
 						});
 					}

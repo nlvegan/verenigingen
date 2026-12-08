@@ -230,10 +230,11 @@ def _flatten_operation_result(func):
 @handle_api_error
 @performance_monitor(threshold_ms=2000)
 def send_overdue_payment_reminders(
-    reminder_type="Friendly Reminder",
-    include_payment_link=True,
-    custom_message=None,
-    send_to_chapters=False,
+    reminder_type: str = "Friendly Reminder",
+    # Flags stay scalar-permissive: Check fields arrive as 0/1 or "0"/"1"/"true"; cbool() decides below.
+    include_payment_link: bool | int | str = True,
+    custom_message: str | None = None,
+    send_to_chapters: bool | int | str = False,
     filters: dict | str | None = None,
 ) -> OperationResult[Dict[str, Any]]:
     """
@@ -439,7 +440,7 @@ def send_overdue_payment_reminders(
 @handle_api_error
 @performance_monitor(threshold_ms=5000)
 def export_overdue_payments(
-    filters: dict | str | None = None, format="CSV"
+    filters: dict | str | None = None, format: str = "CSV"
 ) -> OperationResult[Dict[str, Any]]:
     """Export overdue payments data for external processing"""
     try:
@@ -545,7 +546,7 @@ def export_overdue_payments(
 @handle_api_error
 @performance_monitor(threshold_ms=10000)
 def execute_bulk_payment_action(
-    action, apply_to="All Visible Records", filters: dict | str | None = None
+    action: str, apply_to: str = "All Visible Records", filters: dict | str | None = None
 ) -> OperationResult[Dict[str, Any]]:
     """Execute bulk actions on overdue payments"""
     try:
@@ -554,7 +555,6 @@ def execute_bulk_payment_action(
 
         valid_actions = [
             "Send Payment Reminders",
-            # "Suspend Memberships",  # DISABLED: Automated suspension causes duplicate log entries
             "Create Payment Plan",
             "Mark for Collection Agency",
             "Apply Late Fees",
@@ -598,9 +598,6 @@ def execute_bulk_payment_action(
                     if not outcome:
                         # skipped or failed: not processed (#2015)
                         continue
-
-                elif action == "Suspend Memberships":
-                    suspend_member_for_nonpayment(payment_info.get("member_name"))
 
                 elif action == "Create Payment Plan":
                     create_payment_plan(payment_info.get("member_name"), payment_info)
@@ -746,6 +743,9 @@ def send_payment_reminder_email(
             frappe.logger().error(f"Payment reminder email failed: {outcome.reason}")
         return outcome
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Failed to send payment reminder to {member.email}: {str(e)}")
         return ReminderOutcome(ReminderOutcome.FAILED, str(e))
@@ -810,6 +810,9 @@ def send_chapter_notification(chapter, overdue_members):
         # A skip (key disabled, cooldown, opt-out) is not a send (#2015)
         return ReminderOutcome.from_result(result)
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Failed to send chapter notification: {str(e)}")
         return ReminderOutcome(ReminderOutcome.FAILED, str(e))

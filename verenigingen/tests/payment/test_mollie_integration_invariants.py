@@ -221,11 +221,6 @@ _KNOWN_UNKEYED_SITES = frozenset(
         ("verenigingen_payments/mollie/core/client.py", "create_payment", "payments"),
         ("verenigingen_payments/mollie/core/client.py", "create_refund", "refunds"),
         ("verenigingen_payments/mollie/core/client.py", "create_subscription", "subscriptions"),
-        (
-            "verenigingen_payments/mollie/services/payment_service.py",
-            "_create_or_get_mollie_customer",
-            "customers",
-        ),
         ("verenigingen_payments/utils/payment_gateways.py", "process_payment", "payments"),
     }
 )

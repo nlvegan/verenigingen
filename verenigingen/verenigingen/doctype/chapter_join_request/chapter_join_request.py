@@ -158,9 +158,16 @@ class ChapterJoinRequest(Document):
     def validate_not_already_member(self):
         """Validate that member is not already a member of this chapter"""
         if self.is_new():
+            # enabled rows only (#2431): a member who left keeps a disabled row and may rejoin;
+            # approval re-enables that row through add_member.
             existing_membership = frappe.db.exists(
                 "Chapter Member",
-                {"parent": self.chapter, "member": self.member, "status": ["in", ["Active", "Pending"]]},
+                {
+                    "parent": self.chapter,
+                    "member": self.member,
+                    "enabled": 1,
+                    "status": ["in", ["Active", "Pending"]],
+                },
             )
 
             if existing_membership:
@@ -304,6 +311,8 @@ class ChapterJoinRequest(Document):
             # Save the updated request
             self.save()
 
+            self.add_rejection_history()
+
             # Send rejection notification to member (non-critical)
             notification_success = False
             try:
@@ -323,6 +332,10 @@ class ChapterJoinRequest(Document):
                 "message": _("Request rejected successfully"),
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock already rolled back the Rejected save; "Failed to reject" as a validation
+            # message would hide that from the caller (#2500).
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to reject join request: {str(e)}")
             frappe.throw(_("Failed to reject request: {0}").format(str(e)))
@@ -387,6 +400,7 @@ class ChapterJoinRequest(Document):
                     ).format(self.member_name, self.chapter, self.request_date),
                     header=[_("Chapter Join Request"), "blue"],
                     notification_key="chapter_join_request_submitted",
+                    cooldown_scope=self.name,
                     reference_doctype="Chapter Join Request",
                     reference_name=self.name,
                 )
@@ -406,6 +420,7 @@ class ChapterJoinRequest(Document):
                 ).format(self.chapter),
                 header=[_("Request Approved"), "green"],
                 notification_key="chapter_join_request_approved",
+                cooldown_scope=self.name,
                 reference_doctype="Chapter Join Request",
                 reference_name=self.name,
             )
@@ -426,11 +441,39 @@ class ChapterJoinRequest(Document):
                 message=message,
                 header=[_("Request Rejected"), "red"],
                 notification_key="chapter_join_request_rejected",
+                cooldown_scope=self.name,
                 reference_doctype="Chapter Join Request",
                 reference_name=self.name,
             )
         except Exception as e:
             frappe.log_error(f"Failed to send member rejection notification: {str(e)}")
+
+    def add_rejection_history(self):
+        """Keep a CLOSED Inactive history row as the audit record of a rejected request (#2500).
+
+        Written here, not by MemberManager.reject_member_request: this is the desk/API reject path
+        and it never touches that method, so exactly one row is written per rejection. The row spans
+        request date -> rejection date, and its reason names this request so two requests for the same
+        member and chapter, created and rejected on the same day, each keep their own row.
+        """
+        try:
+            from verenigingen.utils.chapter_membership_history_manager import ChapterMembershipHistoryManager
+
+            ChapterMembershipHistoryManager.add_membership_history(
+                member_id=self.member,
+                chapter_name=self.chapter,
+                assignment_type="Member",
+                start_date=getdate(self.creation),
+                end_date=today(),
+                reason=f"Membership request {self.name} rejected: "
+                f"{self.rejection_reason or 'No reason provided'}",
+                status="Inactive",
+                distinguish_by_reason=True,
+            )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            frappe.log_error(title="Chapter join rejection history failed", message=frappe.get_traceback())
 
     def add_membership_history(self):
         """Add entry to chapter membership history"""
@@ -445,6 +488,10 @@ class ChapterJoinRequest(Document):
                 reason=f"Joined via approved join request {self.name}",
                 status="Active",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock already rolled the approval's earlier writes back; logging it and carrying
+            # on would report success with nothing persisted (#3446).
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to add membership history: {str(e)}")
 
@@ -512,6 +559,9 @@ def approve_join_request(request_name: str, notes=None):
         doc.approve_request(notes=notes)
         return {"success": True, "message": _("Chapter join request approved successfully")}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Same as reject_join_request: do not flatten a rolled-back transaction into {"success": False} (#3446).
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to approve join request {request_name}: {str(e)}")
         return {"success": False, "error": str(e)}
@@ -531,6 +581,8 @@ def reject_join_request(request_name: str, reason=None):
         doc.reject_request(reason=reason)
         return {"success": True, "message": _("Chapter join request rejected")}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to reject join request {request_name}: {str(e)}")
         return {"success": False, "error": str(e)}

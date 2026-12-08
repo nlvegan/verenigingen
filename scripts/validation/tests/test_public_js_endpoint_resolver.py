@@ -21,6 +21,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from snippet_parse_guard import write_py_snippet
+except ImportError:  # run by dotted name: python -m unittest scripts.validation.tests.<module>
+    from .snippet_parse_guard import write_py_snippet
+
 _MOD_PATH = Path(__file__).resolve().parents[1] / "public_js_endpoint_resolver.py"
 _spec = importlib.util.spec_from_file_location("public_js_endpoint_resolver", _MOD_PATH)
 resolver = importlib.util.module_from_spec(_spec)
@@ -31,7 +36,10 @@ _spec.loader.exec_module(resolver)
 def _write(root: Path, rel: str, content: str) -> Path:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8")
+    if rel.endswith(".py"):
+        write_py_snippet(p, content, encoding="utf-8")
+    else:
+        p.write_text(content, encoding="utf-8")
     return p
 
 
@@ -133,6 +141,24 @@ class FindTargetsTest(unittest.TestCase):
         )
         found = list(resolver.find_targets(["public/js"]))
         self.assertEqual([t for _, _, t in found], ["verenigingen.api.mod.func"])
+
+    def test_extracts_get_query_query_target(self):
+        """#3789: `get_query() { return { query: '<dotted>' } }` names a server function too."""
+        _write(
+            self.root,
+            "public/js/thing.js",
+            "get_query() {\n    return {\n        query: 'verenigingen.api.mod.pick_rows'\n    };\n}\n",
+        )
+        found = list(resolver.find_targets(["public/js"]))
+        self.assertEqual([t for _, _, t in found], ["verenigingen.api.mod.pick_rows"])
+
+    def test_get_query_query_target_that_resolves_is_not_dead(self):
+        """Control: the new form is resolved like any other, so a real function is not flagged."""
+        _write(self.root, "verenigingen/api/mod.py", "def pick_rows():\n    pass\n")
+        _write(self.root, "public/js/a.js", "x = { query: 'verenigingen.api.mod.pick_rows' };\n")
+        _write(self.root, "public/js/b.js", "x = { query: 'verenigingen.api.mod.gone' };\n")
+        dead = [t for _, _, t in resolver.find_targets(["public/js"]) if not resolver.resolve(t)]
+        self.assertEqual(dead, ["verenigingen.api.mod.gone"])
 
     def test_skips_non_verenigingen_targets(self):
         _write(

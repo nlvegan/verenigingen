@@ -13,6 +13,8 @@ from typing import Any, Dict, Optional, Union
 
 import frappe
 
+from verenigingen.utils.logging_reserved_keys import merge_keeping_reserved_as_ctx
+
 
 class MollieLogger:
     """
@@ -71,7 +73,7 @@ class MollieLogger:
         context = self._get_base_context()
         if data:
             context["data"] = self._sanitize_data(data)
-        context.update(kwargs)
+        merge_keeping_reserved_as_ctx(context, kwargs)
 
         frappe.logger("mollie").info(f"🔵 [{self.operation_type}] {message}", extra=context)
 
@@ -84,7 +86,7 @@ class MollieLogger:
             context["data"] = self._sanitize_data(data)
         if duration:
             context["duration_ms"] = round(duration * 1000, 2)
-        context.update(kwargs)
+        merge_keeping_reserved_as_ctx(context, kwargs)
 
         frappe.logger("mollie").info(f"✅ [{self.operation_type}] {message}", extra=context)
 
@@ -93,7 +95,7 @@ class MollieLogger:
         context = self._get_base_context()
         if data:
             context["data"] = self._sanitize_data(data)
-        context.update(kwargs)
+        merge_keeping_reserved_as_ctx(context, kwargs)
 
         frappe.logger("mollie").warning(f"⚠️ [{self.operation_type}] {message}", extra=context)
 
@@ -107,7 +109,7 @@ class MollieLogger:
         if error:
             context["error_type"] = type(error).__name__
             context["error_message"] = str(error)
-        context.update(kwargs)
+        merge_keeping_reserved_as_ctx(context, kwargs)
 
         frappe.logger("mollie").error(f"❌ [{self.operation_type}] {message}", extra=context)
 
@@ -125,7 +127,7 @@ class MollieLogger:
         )
         if data:
             context["data"] = self._sanitize_data(data)
-        context.update(kwargs)
+        merge_keeping_reserved_as_ctx(context, kwargs)
 
         # Log as warning if operation is slow (>2 seconds)
         level = "warning" if duration > 2.0 else "info"

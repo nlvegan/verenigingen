@@ -856,7 +856,9 @@ function check_account_types(frm) {
 		},
 		callback(r) {
 			if (r.message && r.message.success) {
-				const data = r.message;
+				// review_account_types returns the nested OperationResult envelope: the payload
+				// (issues, ...) is under `data`, not on r.message itself (#3381)
+				const data = r.message.data;
 				let html = '<div style="max-height: 500px; overflow-y: auto;">';
 
 				if (data.issues.length === 0) {
@@ -908,6 +910,12 @@ function check_account_types(frm) {
 				});
 
 				dialog.show();
+			} else {
+				frappe.msgprint({
+					title: __('Error'),
+					message: frappe.utils.escape_html(getErrorMessage(r.message, __('Failed to review account types'))),
+					indicator: 'red'
+				});
 			}
 		}
 	});
@@ -923,8 +931,16 @@ function fix_account_type_issues(issues) {
 			if (r.message && r.message.success) {
 				frappe.msgprint({
 					title: __('Success'),
-					message: __(`Fixed ${r.message.fixed_count} account type issues.`),
+					message: __(`Fixed ${r.message.data.fixed_count} account type issues.`),
 					indicator: 'green'
+				});
+			} else {
+				frappe.msgprint({
+					title: __('Error'),
+					message: frappe.utils.escape_html(
+						getErrorMessage(r.message, __('Failed to fix account type issues'))
+					),
+					indicator: 'red'
 				});
 			}
 		}
@@ -1129,7 +1145,7 @@ function perform_cleanup(frm, delete_all_accounts) {
 			} else {
 				frappe.msgprint({
 					title: __('Cleanup Failed'),
-					message: r.message.error || 'Unknown error',
+					message: (r.message && r.message.error) || 'Unknown error',
 					indicator: 'red'
 				});
 			}
@@ -1249,7 +1265,7 @@ function update_single_account_type(account_name, new_type, company, button) {
 				button.prop('disabled', false).text('Update');
 				frappe.msgprint({
 					title: __('Update Failed'),
-					message: r.message.error || 'Unknown error',
+					message: (r.message && r.message.error) || 'Unknown error',
 					indicator: 'red'
 				});
 			}
@@ -1683,7 +1699,7 @@ function import_transactions_rest(frm, options, import_type = 'all') {
 									} else {
 										frappe.msgprint({
 											title: __('Import Failed'),
-											message: r.message.error || __('Unknown error occurred'),
+											message: (r.message && r.message.error) || __('Unknown error occurred'),
 											indicator: 'red'
 										});
 									}

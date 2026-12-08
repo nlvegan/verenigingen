@@ -28,6 +28,9 @@ from verenigingen.verenigingen_payments.services.journal_entry_booking_support i
 
 # Import payment data extraction utilities
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
+from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
+    split_mollie_customer_ids,
+)
 from verenigingen.verenigingen_payments.utils.payment_data_extractor import get_payment_data_extractor
 
 # Import custom exceptions
@@ -37,6 +40,7 @@ from ..exceptions import MolliePaymentError, MollieSecurityError, MollieWebhookE
 from ..utils import subscription_activation_reasons
 from ..utils.logging import MollieLogger, log_payment_processing, log_webhook_received
 from ..utils.monitoring import record_operation_performance
+from ..utils.reversal_idempotency import has_booked_chargeback
 
 # REMOVED: Old payment_webhook functions archived to break hybrid system
 # These functions were causing duplicate Payment Entries by competing with unified idempotency
@@ -68,6 +72,16 @@ def _respond_service_unavailable() -> None:
     frappe.local.response_headers.set("Retry-After", "60")
 
 
+# Donation Payment.payment_status per reversal type. "chargeback_reversed" is the counter-entry for a
+# chargeback Mollie reports as reversed (#638): its own status, so a Chargeback row is never offset
+# by another "Chargeback" row, and its amount is POSITIVE (the money came back) so the rows net to 0.
+_REVERSAL_ROW_STATUS = {
+    "refund": "Refunded",
+    "chargeback": "Chargeback",
+    "chargeback_reversed": "Chargeback Reversed",
+}
+
+
 def _reversal_history_row(
     doctype: str, name: str, amount: float, payment_date, reversal_id: str, reversal_type: str = "refund"
 ) -> dict:
@@ -81,7 +95,7 @@ def _reversal_history_row(
         "amount": -float(amount),  # negative: this is a reversal
         "payment_date": payment_date,
         "mollie_payment_id": reversal_id,
-        "payment_status": "Refunded" if reversal_type == "refund" else "Chargeback",
+        "payment_status": _REVERSAL_ROW_STATUS.get(reversal_type, "Chargeback"),
         "payment_method": "Mollie",
     }
     row["journal_entry" if doctype == "Journal Entry" else "payment_entry"] = name
@@ -171,6 +185,7 @@ class UnifiedWebhookWrapperService:
 
         # Collect all payment history entries first (don't save in loop)
         payment_history_entries = []
+        over_notes = []
 
         for pending_refund in pending_refunds:
             try:
@@ -224,6 +239,12 @@ class UnifiedWebhookWrapperService:
                     )
                     continue
 
+                over_note = (
+                    self._donation_over_reversal_note(payment_id, refund_amount, booked[1], booked[2])
+                    if booked
+                    else None
+                )
+
                 # Book it the same way process_reversal_webhook does, so the
                 # reversal mirrors the artefact the FORWARD payment created.
                 #
@@ -257,6 +278,7 @@ class UnifiedWebhookWrapperService:
                     continue
 
                 reversal_doctype, reversal_name = booking
+                over_notes.append(over_note)
                 self.logger.info(f"✅ Booked refund as {reversal_doctype} {reversal_name}")
 
                 # Collect payment history entry (don't save yet). Donation Payment
@@ -358,6 +380,10 @@ class UnifiedWebhookWrapperService:
                         ),
                     }
                 )
+
+        # After the history write, so a failing log_error cannot strand a booked refund without its row (#3419).
+        for over_note in over_notes:
+            self._flag_donation_over_reversal(over_note, donation.name)
 
         return refund_results
 
@@ -494,6 +520,18 @@ class UnifiedWebhookWrapperService:
                     from .payment_plan_payment_handler import handle_payment_plan_payment
 
                     result = handle_payment_plan_payment(payment_id, payment)
+                    result["duration_seconds"] = time.time() - start_time
+                    return result
+
+                # SALES INVOICE PAYMENTS (#2244): attributed by the invoice named in the metadata,
+                # not by a customer id. Before classification, whose "donation" description keyword
+                # would otherwise misroute them to the donation lookup. Refunds are discovered as
+                # for dues.
+                if isinstance(_md, dict) and _md.get("reference_doctype") == "Sales Invoice":
+                    from .sales_invoice_payment_handler import handle_sales_invoice_payment
+
+                    result = handle_sales_invoice_payment(payment_id, payment)
+                    result = self._book_dues_reversals(payment_id, payment, result)
                     result["duration_seconds"] = time.time() - start_time
                     return result
 
@@ -758,7 +796,11 @@ class UnifiedWebhookWrapperService:
         turns the response into an error for the same reason, instead of a 200 that
         would stop Mollie delivering it again.
         """
-        if forward_result.get("status") == "error" or not self._payment_reports_reversal(payment):
+        if forward_result.get("status") == "error":
+            return forward_result
+        # A won dispute leaves amountChargedBack at 0, so the payment no longer "reports" the
+        # chargeback that was booked earlier; its counter-entry is still owed (#638).
+        if not (self._payment_reports_reversal(payment) or has_booked_chargeback(payment_id)):
             return forward_result
 
         state = self.idempotency_manager.check_payment_processing_state(payment_id, include_mollie_api=True)
@@ -777,7 +819,12 @@ class UnifiedWebhookWrapperService:
                 "payment_id": payment_id,
             }
 
-        outcomes = self.book_pending_reversals(payment_id, state)
+        from ..utils.reversal_idempotency import find_booked_payment
+
+        if forward_result.get("unbookable") and not find_booked_payment(payment_id):
+            outcomes = self._hold_unbookable_invoice_reversals(payment_id, forward_result, state)
+        else:
+            outcomes = self.book_pending_reversals(payment_id, state)
 
         failed = [o for o in outcomes if o.get("status") == "error"]
         forward_result["reversals"] = [o.get("status") for o in outcomes]
@@ -788,6 +835,30 @@ class UnifiedWebhookWrapperService:
                 f"{failed[0].get('message')}"
             )
         return forward_result
+
+    def _hold_unbookable_invoice_reversals(self, payment_id: str, forward_result, state) -> list:
+        """#3090: a refund/chargeback of a Sales Invoice payment that was refused (so never booked).
+
+        There is no Payment Entry to reverse, and answering 5xx only feeds Mollie's retry loop. Same
+        ruling as #2542 (hold, alert staff): acknowledge, book nothing, one ToDo per reversal key.
+        """
+        from ..utils.held_reversals import hold_unbookable_invoice_reversal
+
+        reversals = [("refund", r["refund_id"], r["amount"]) for r in state.pending_refunds] + [
+            ("chargeback", c["chargeback_id"], c["amount"]) for c in state.pending_chargebacks
+        ]
+        outcomes = []
+        for reversal_type, reversal_id, amount in reversals:
+            todo = hold_unbookable_invoice_reversal(
+                payment_id, reversal_type, reversal_id, amount, forward_result.get("invoice_name")
+            )
+            message = (
+                f"{reversal_type.capitalize()} {reversal_id} held: payment {payment_id} was never booked "
+                f"(Sales Invoice payment refused); staff alerted (ToDo {todo or 'none, no Treasurer user'})"
+            )
+            self.logger.warning(message)
+            outcomes.append({"status": "held", "message": message, "todo": todo})
+        return outcomes
 
     def book_pending_reversals(self, payment_id: str, state) -> list:
         """Book every refund/chargeback ``state`` (an idempotency check) found pending.
@@ -806,7 +877,16 @@ class UnifiedWebhookWrapperService:
                 reversal_date=refund.get("refund_date"),
             )
             for refund in state.pending_refunds
-        ] + [
+        ] + self.book_pending_chargebacks(payment_id, state)
+
+    def book_pending_chargebacks(self, payment_id: str, state) -> list:
+        """Book every chargeback ``state`` found pending, through ``process_reversal_webhook``.
+
+        Shared by the dues path (``book_pending_reversals``) and the donation path of the
+        payment webhook (#638): ``process_reversal_webhook`` reads what the forward payment
+        booked and reverses it in kind, and is idempotent per chargeback id.
+        """
+        return [
             self.process_reversal_webhook(
                 payment_id=payment_id,
                 reversal_id=chargeback["chargeback_id"],
@@ -816,7 +896,104 @@ class UnifiedWebhookWrapperService:
                 reason=chargeback.get("reason") or None,
             )
             for chargeback in state.pending_chargebacks
+        ] + [
+            self.process_chargeback_reversed(
+                payment_id=payment_id,
+                chargeback_id=chargeback["chargeback_id"],
+                amount=chargeback["amount"],
+                reversed_at=chargeback.get("reversed_at"),
+            )
+            for chargeback in state.pending_chargeback_reversals
         ]
+
+    def process_chargeback_reversed(
+        self, payment_id: str, chargeback_id: str, amount: float, reversed_at=None
+    ) -> Dict[str, Any]:
+        """Undo a booked chargeback that Mollie now reports as reversed (the dispute was won, #638).
+
+        A counter-entry, not a cancel: ERPNext's own ``map_reverse_journal_entry`` mirrors the
+        chargeback's reversal Journal Entry (donation: Dr clearing / Cr income; dues: credit the
+        receivable against the invoice again, restoring what the chargeback re-opened), and
+        the original stays submitted. Keyed ``{payment}_chargeback_{id}_reversed``, so a
+        redelivery finds it and books nothing. A donation also records it: a positive "Chargeback Reversed" row.
+
+        Only a Journal Entry booking is countered. No Bank Transaction is written for the
+        returned money: the chargeback's own bank line stays and the money's return arrives
+        with Mollie's settlement.
+        """
+        from ..utils.reversal_idempotency import build_reversal_key, find_booked_reversal
+
+        start_time = time.time()
+        result = {"payment_id": payment_id, "chargeback_id": chargeback_id}
+        try:
+            original = find_booked_reversal(
+                build_reversal_key(payment_id, "chargeback", chargeback_id), amount
+            )
+            if not original:
+                return {**result, "status": "success", "message": "Reversed chargeback was never booked"}
+            if original[0] != "Journal Entry":
+                message = (
+                    f"Chargeback {chargeback_id} of {payment_id} was booked as {original[0]} {original[1]}; "
+                    f"countering a reversed chargeback is only implemented for Journal Entries"
+                )
+                frappe.log_error(title="Mollie Reversed Chargeback Not Countered", message=message)
+                return {**result, "status": "not_implemented", "message": message}
+
+            counter_key = build_reversal_key(payment_id, "chargeback", f"{chargeback_id}_reversed")
+            posting_date = self._reversal_date_or_today(reversed_at, "chargeback", chargeback_id)
+            counter = find_booked_reversal(counter_key, amount)
+            if counter is None:
+                counter = ("Journal Entry", self._book_counter_entry(original[1], counter_key, posting_date))
+
+            repaired, failure = self._repair_reversal_history(
+                payment_id=payment_id,
+                reversal_ref=counter,
+                amount=-flt(amount),  # the history row stores reversals negative; a counter is positive
+                reversal_date=reversed_at,
+                reversal_id=f"{chargeback_id}_reversed",
+                reversal_type="chargeback_reversed",
+            )
+            if not repaired:
+                return {
+                    **result,
+                    "status": "error",
+                    "message": f"Counter-entry {counter[1]} booked, but its history row failed ({failure})",
+                }
+            return {
+                **result,
+                "status": "success",
+                "message": f"Chargeback {chargeback_id} reversed: counter Journal Entry {counter[1]}",
+                "counter_journal_entry": counter[1],
+                "duration_seconds": time.time() - start_time,
+            }
+        except Exception as err:
+            frappe.log_error(
+                title="Mollie Reversed Chargeback Counter-Entry Failed",
+                message=f"{payment_id} {chargeback_id}: {err}",
+            )
+            return {
+                **result,
+                "status": "error",
+                "message": f"Counter-entry for chargeback {chargeback_id} failed: {err}",
+            }
+
+    @staticmethod
+    def _book_counter_entry(original_journal_entry: str, counter_key: str, posting_date) -> str:
+        """ERPNext's standard reverse-journal-entry mapping, keyed and submitted."""
+        from erpnext.accounts.doctype.journal_entry.journal_entry import map_reverse_journal_entry
+
+        # Security: system booking driven by a Mollie webhook the gateway already authenticated; no session user to check
+        counter = map_reverse_journal_entry(original_journal_entry, ignore_permissions=True)
+        counter.cheque_no = counter_key
+        counter.cheque_date = posting_date
+        counter.posting_date = posting_date
+        counter.user_remark = (
+            f"Counter-entry: {counter_key} reverses {original_journal_entry} (chargeback reversed by Mollie)"
+        )
+        # Security: same system booking as above, same as every other Mollie reversal entry
+        counter.insert(ignore_permissions=True)
+        counter.submit()
+        return counter.name
 
     def _handle_fully_processed_payment(
         self, payment_id: str, processing_state, start_time: float
@@ -887,10 +1064,12 @@ class UnifiedWebhookWrapperService:
         chargeback_results = []
         if processing_state.has_pending_chargebacks():
             self.logger.info(f"Processing {len(processing_state.pending_chargebacks)} pending chargebacks")
-            # TODO: Implement chargeback processing when needed
+            chargeback_results = self.book_pending_chargebacks(payment_id, processing_state)
 
         # CRITICAL FIX: Determine overall success based on refund processing results
-        failed_refunds = [r for r in refund_results if r.get("status") == "error"]
+        # A chargeback that could not be booked is a failure like a failed refund: an error
+        # answer makes Mollie re-deliver (#638).
+        failed_refunds = [r for r in refund_results + chargeback_results if r.get("status") == "error"]
         succeeded_refunds = [r for r in refund_results if r.get("status") == "success"]
 
         overall_success = len(failed_refunds) == 0
@@ -1132,6 +1311,14 @@ class UnifiedWebhookWrapperService:
                 if len(booking_failures) != len(failed_refunds):
                     history_failures.append("refund payment history")
 
+            # Chargebacks: Mollie re-posts the same payment id for them, exactly as for refunds,
+            # so they are discovered here and booked through process_reversal_webhook (#638).
+            chargeback_results = self.book_pending_chargebacks(payment_id, processing_state)
+            failed_chargebacks = [r for r in chargeback_results if r.get("status") == "error"]
+            if failed_chargebacks:
+                self.logger.error(f"{len(failed_chargebacks)} chargeback booking(s) failed for {payment_id}")
+                history_failures.append(f"{len(failed_chargebacks)} chargeback booking(s)")
+
             # A history write that failed must not be reported as success: the
             # financial entries are already booked and idempotent, so a non-2xx buys
             # a re-delivery that cannot double-book (measured: one JE, one Bank
@@ -1158,6 +1345,7 @@ class UnifiedWebhookWrapperService:
                     "donation_id": donation.name,
                     "history_failures": history_failures,
                     "refund_failures": failed_refunds,
+                    "chargeback_failures": failed_chargebacks,
                     "duration_seconds": time.time() - start_time,
                 }
 
@@ -1177,6 +1365,9 @@ class UnifiedWebhookWrapperService:
                 result["refunds_processed"] = refund_results
                 # Failures are detected and reported above, before the early return;
                 # reaching here means there were none.
+
+            if chargeback_results:
+                result["chargebacks_processed"] = chargeback_results
 
             if activation:
                 result["subscription_activation"] = activation
@@ -1403,6 +1594,37 @@ class UnifiedWebhookWrapperService:
                 "missing_components": missing_components,
                 "duration_seconds": duration,
             }
+
+    def _donation_over_reversal_note(
+        self, payment_id: str, amount: float, forward_doctype: str, forward_name: str
+    ) -> Optional[str]:
+        """Describe this donation reversal if it takes the reversed total above the payment, else None.
+
+        Read BEFORE booking (the total then excludes this reversal); flagged after it booked. The
+        reversal is booked as Mollie reports it: Mollie documents that ``amountRefunded`` may exceed
+        the payment amount, and a refusal would leave a real bank outflow unbooked (#3419 ruling).
+        """
+        from ..utils.reversal_idempotency import forward_payment_amount, total_reversed
+
+        paid = forward_payment_amount(forward_doctype, forward_name)
+        already = total_reversed(payment_id)
+        if flt(already + flt(amount), 2) <= paid:
+            return None
+        return (
+            f"Reversal of {flt(amount, 2)} on payment {payment_id} takes the reversed total above the "
+            f"payment: forward {forward_doctype} {forward_name} amount {paid}, already reversed {already}, "
+            f"this reversal {flt(amount, 2)}"
+        )
+
+    def _flag_donation_over_reversal(self, note: Optional[str], donation_name: str) -> None:
+        if note:
+            self.logger.error(f"⚠️ {note}")
+            frappe.log_error(
+                title="Mollie Reversal Over Payment",
+                message=note,
+                reference_doctype="Donation",
+                reference_name=donation_name,
+            )
 
     def _book_donation_reversal(
         self,
@@ -1811,12 +2033,12 @@ class UnifiedWebhookWrapperService:
         *before* its ``if not force:`` guard, so ``force=True`` cannot remove a
         submitted document anyway, and a cancelled row is auditable.
 
-        A leftover here is not harmless. ``BankTransactionCreator``'s existence check
-        does **not** filter ``docstatus``, so a surviving cancelled Bank Transaction
-        is returned on the next delivery, the Journal Entry is then reconciled
-        against a cancelled document, and that failure is swallowed one level down --
-        a booked reversal with no bank line and nothing said. So the outcome is
-        re-read and reported rather than assumed.
+        A leftover here is not harmless. A Bank Transaction that is still submitted
+        (the cancel failed) is returned by ``BankTransactionCreator``'s existence
+        check on the next delivery, and the Journal Entry is then reconciled against
+        an unwanted withdrawal. (A *cancelled* row is ignored by that check and frees
+        its reference key, #2626.) So the outcome is re-read and reported rather than
+        assumed.
         """
         try:
             bt = frappe.get_doc("Bank Transaction", bank_transaction_name)
@@ -1830,8 +2052,8 @@ class UnifiedWebhookWrapperService:
             message = (
                 f"Bank Transaction {bank_transaction_name} is at docstatus={docstatus} after its "
                 f"Journal Entry failed. It is an unreconciled withdrawal for money that was never "
-                f"booked out, and because the creator's existence check ignores docstatus it will "
-                f"be adopted by the next delivery of this reversal. Cancel it by hand."
+                f"booked out, and because it is still active the creator's existence check will "
+                f"adopt it on the next delivery of this reversal. Cancel it by hand."
             )
             self.logger.error(f"❌ {message}")
             frappe.log_error(title="Mollie Reversal Cleanup Failed", message=message)
@@ -1956,6 +2178,33 @@ class UnifiedWebhookWrapperService:
             )
             return False, str(err)
 
+    def _hold_if_payment_unmatched(self, payment_id, reversal_type, reversal_id, amount):
+        """#2542: a reversal of a payment that matched no invoice is HELD, not retried.
+
+        Only when the payment IS recorded (a Bank Transaction exists); a payment this site has
+        never seen stays an error, since its forward delivery may simply not have arrived.
+        Returns the ``held`` result, or None when this is not that case.
+        """
+        from ..utils.held_reversals import hold_unmatched_reversal, unmatched_payment_bank_transaction
+
+        bank_transaction = unmatched_payment_bank_transaction(payment_id)
+        if not bank_transaction:
+            return None
+        todo = hold_unmatched_reversal(payment_id, reversal_type, reversal_id, amount, bank_transaction)
+        message = (
+            f"{reversal_type.capitalize()} {reversal_id} held: payment {payment_id} was never matched "
+            f"to an invoice (Bank Transaction {bank_transaction}); staff alerted (ToDo {todo or 'none, no Treasurer user'})"
+        )
+        self.logger.warning(message)
+        return {
+            "status": "held",
+            "message": message,
+            "payment_id": payment_id,
+            f"{reversal_type}_id": reversal_id,
+            "bank_transaction": bank_transaction,
+            "todo": todo,
+        }
+
     def process_reversal_webhook(
         self,
         payment_id: str,
@@ -2027,6 +2276,9 @@ class UnifiedWebhookWrapperService:
             booked = find_booked_payment(payment_id)
 
             if not booked:
+                held = self._hold_if_payment_unmatched(payment_id, reversal_type, reversal_id, amount)
+                if held:
+                    return held
                 return {
                     "status": "error",
                     "message": f"Cannot process {reversal_type} - original payment {payment_id} not booked",
@@ -2112,6 +2364,7 @@ class UnifiedWebhookWrapperService:
             reversal_ref_doctype = None
             reversal_ref_name = None
             booking_failure = None
+            over_note = None
 
             if booked_type == "donation":
                 donation_doc = get_donation_by_payment_id(payment_id)
@@ -2126,6 +2379,7 @@ class UnifiedWebhookWrapperService:
                     frappe.log_error(title="Mollie Reversal Orphaned Booking", message=message)
                     return standardized_webhook_response("ignored", message, payment_id=payment_id)
 
+                over_note = self._donation_over_reversal_note(payment_id, amount, booked_doctype, booked_name)
                 booking = self._book_donation_reversal(
                     donation_doc=donation_doc,
                     payment_id=payment_id,
@@ -2224,6 +2478,11 @@ class UnifiedWebhookWrapperService:
                         message=f"Payment history update failed for {donation_doc.name} {reversal_type}: {hist_err}",
                     )
 
+            # After the history write: a failing log_error must not strand a booked reversal without its
+            # Donation row, which redelivery (answered "already processed") would never repair (#3419).
+            if reversal_ref_name:
+                self._flag_donation_over_reversal(over_note, donation_doc.name if donation_doc else None)
+
             # Create standardized result
             if reversal_ref_name and not history_failure:
                 result = standardized_webhook_response(
@@ -2284,112 +2543,6 @@ class UnifiedWebhookWrapperService:
                 f"{reversal_type}_id": reversal_id,
                 "duration_seconds": duration,
             }
-
-    def process_refund_webhook(self, payment_id: str, refund_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process refund webhook - delegates to generic reversal processor.
-
-        Args:
-            payment_id: Mollie payment ID
-            refund_data: Refund data from webhook
-
-        Returns:
-            Dict with processing results
-        """
-        from ..utils.webhook_utilities import (
-            extract_webhook_ids,
-            safe_extract_amount,
-            safe_extract_date,
-        )
-
-        # Same extraction rule as process_chargeback_webhook, for the same reason:
-        # Mollie's top-level `id` is the PAYMENT id, and reading it as the refund id
-        # collapses every refund on a payment onto one reversal key. This method has
-        # no production caller today -- `handle_refund_webhook` calls
-        # `process_reversal_webhook` directly -- but routing the endpoint AROUND a
-        # defect leaves the defect here for the next caller, so it is fixed rather
-        # than left as the twin of a bug this branch removed 40 lines below.
-        refund_id = extract_webhook_ids(refund_data)["refund_id"]
-        if not refund_id:
-            candidate = refund_data.get("id") if isinstance(refund_data, dict) else None
-            refund_id = candidate if candidate and candidate != payment_id else None
-
-        refund_amount = safe_extract_amount(refund_data)
-        refund_date = safe_extract_date(refund_data)
-
-        return self.process_reversal_webhook(
-            payment_id=payment_id,
-            reversal_id=refund_id,
-            amount=refund_amount,
-            reversal_type="refund",
-            reversal_date=refund_date,
-        )
-
-    def process_chargeback_webhook(self, payment_id: str, chargeback_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process chargeback webhook - delegates to generic reversal processor.
-
-        Args:
-            payment_id: Mollie payment ID
-            chargeback_data: Chargeback data from webhook
-
-        Returns:
-            Dict with processing results
-        """
-        from ..utils.webhook_utilities import (
-            extract_webhook_ids,
-            safe_extract_amount,
-            safe_extract_date,
-            standardized_webhook_response,
-        )
-
-        # Do NOT re-derive the chargeback id from the payment id. Mollie's top-level
-        # `id` on this payload is the PAYMENT id, so reading it here collapsed two
-        # chargebacks on one payment onto a single reversal key
-        # ({payment_id}_chargeback_{payment_id}) -- the second is then refused as
-        # already-processed -- and `safe_extract_amount` finds no `amount` on such a
-        # payload, resolving to 0.00, which ERPNext rejects. This is the same defect
-        # `handle_refund_webhook` was routed around in its twin (#370);
-        # `extract_webhook_ids` is the shared extractor that only reads a top-level
-        # `id` as a reversal id when the payload types it that way.
-        chargeback_id = extract_webhook_ids(chargeback_data)["chargeback_id"]
-        if not chargeback_id:
-            # Backstop for payloads `extract_webhook_ids` cannot type (no `resource`,
-            # no nesting): a bare id is usable only if it is not the payment id.
-            candidate = chargeback_data.get("id")
-            chargeback_id = candidate if candidate and candidate != payment_id else None
-
-        if not chargeback_id:
-            # `not_implemented`, following this file's own precedent for the dues
-            # branch: name the missing capability rather than a symptom, because
-            # "payment not found" is what sent this whole bug class unnoticed.
-            #
-            # NOT "there is nothing to book from" -- that would be false. The id is
-            # recoverable with one call the codebase already makes
-            # (`payment.chargebacks.list()`, unified_idempotency_manager.py:381).
-            # It is simply not wired up here, and a 2xx is still right: redelivering
-            # ~10 times over 26h cannot wire it up.
-            message = (
-                f"Cannot process chargeback for payment {payment_id}: the payload carries no "
-                f"chargeback id distinct from the payment id, and resolving one from the "
-                f"Mollie chargebacks list is not implemented on this route"
-            )
-            self.logger.error(message)
-            frappe.log_error(title="Mollie Chargeback Id Missing", message=message)
-            return standardized_webhook_response("not_implemented", message, payment_id=payment_id)
-
-        chargeback_amount = safe_extract_amount(chargeback_data)
-        chargeback_date = safe_extract_date(chargeback_data)
-        reason = chargeback_data.get("reason") or chargeback_data.get("chargeback", {}).get("reason")
-
-        return self.process_reversal_webhook(
-            payment_id=payment_id,
-            reversal_id=chargeback_id,
-            amount=chargeback_amount,
-            reversal_type="chargeback",
-            reversal_date=chargeback_date,
-            reason=reason,
-        )
 
     def _fetch_payment_from_mollie(self, payment_id: str) -> Dict[str, Any]:
         """Fetch payment data from Mollie API."""
@@ -3007,8 +3160,11 @@ class UnifiedWebhookWrapperService:
 
             # Update Mollie IDs if present (requires full save)
             mollie_fields_changed = False
-            if customer_id and donor.mollie_customer_id != customer_id:
-                donor.mollie_customer_id = customer_id
+            # The field may hold a comma-separated list (#2675): an id already listed is present,
+            # and an unlisted one is appended, because overwriting would drop the others.
+            listed_ids = split_mollie_customer_ids(donor.mollie_customer_id)
+            if customer_id and customer_id not in listed_ids:
+                donor.mollie_customer_id = ", ".join(listed_ids + [customer_id])
                 fields_updated.append("mollie_customer_id")
                 mollie_fields_changed = True
 

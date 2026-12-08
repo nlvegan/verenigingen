@@ -134,7 +134,12 @@ _KNOWN_SCRIPTS_FILES_IMPORTED_UNDER_TESTS = {
     "scripts/migration/create_period_closing_vouchers.py",
     "scripts/migration/migrate_fee_overrides_to_dues_schedules.py",
     "scripts/validation/non_resumable_ast.py",
+    "scripts/validation/ast_dotted_name.py",  # #1557: tests/security/test_log_security_event_valid_types.py
     "scripts/validation/savepoint_rollback_validator.py",
+    # #1193: imported by tests/test_no_db_clock_modified_writes.py and
+    # tests/test_no_company_scan_by_currency.py
+    "scripts/validation/db_clock_modified_write_validator.py",
+    "scripts/validation/company_currency_scan_validator.py",
     # #1528/#1539: added by
     # verenigingen/tests/unit/test_performance_profiler_current_chapter_display.py
     "scripts/performance/performance_profiler.py",
@@ -146,12 +151,11 @@ _KNOWN_SCRIPTS_FILES_IMPORTED_UNDER_TESTS = {
     "scripts/monitoring/zabbix_integration.py",  # tests/unit/test_zabbix_churn_metric.py (#1541)
     "scripts/validation/except_order_validator.py",  # tests/test_except_order_validator.py
     "scripts/validation/doctype_name_validator.py",  # tests/test_doctype_name_ratchet.py
+    "scripts/validation/bench_resolution.py",  # tests/test_doctype_name_ratchet.py (#1085 canary)
     "scripts/validation/secure_operation_result_validator.py",  # tests/test_secure_operation_result_validator.py
     "scripts/testing/check_new_test_failures.py",  # tests/test_check_new_test_failures.py
     "scripts/validation/hooks_parser.py",  # tests/backend/validation/test_import_validation_integration.py
     "scripts/validation/test_quality_enforcer.py",  # tests/integration/test_permission_bypass_elimination_validation.py
-    # #2385: tests/api/test_bool_flags_over_http_2385.py
-    "scripts/api_maintenance/fix_workspace.py",
     "scripts/api_maintenance/sepa_integration_setup.py",  # tests/payment/test_sepa_reconciliation.py (#681)
     "scripts/cleanup/cleanup_invalid_member_schedules.py",
 }

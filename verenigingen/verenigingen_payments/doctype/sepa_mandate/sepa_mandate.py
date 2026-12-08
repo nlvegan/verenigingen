@@ -42,6 +42,7 @@ class SEPAMandate(Document):
         enforce_consent_provenance(self)
         self.set_scheme_default()
         self.auto_generate_mandate_id()
+        self.validate_status_transition()
         self.enforce_terminal_status()
         self.validate_dates()
         self.validate_iban()
@@ -50,11 +51,34 @@ class SEPAMandate(Document):
 
         # Also synchronize status and is_active flag during validation
         self.sync_status_is_active()
+        self.stamp_cancelled_date()
 
         # Run last: relies on the normalized IBAN (set by validate_iban) and the
         # final status (set by set_status_based_on_dates / sync_status_is_active).
         self.validate_active_mandate_has_a_purpose()
         self.validate_single_active_mandate_per_purpose()
+
+    def validate_status_transition(self):
+        """Refuse a status change the lifecycle transition map does not allow (#3179).
+
+        Runs BEFORE ``set_status_based_on_dates`` so it judges the status the caller
+        asked for, not one the date rules derive later: otherwise an unrelated save of
+        a date-expired mandate would be blocked by the system's own derivation.
+        A new document is not a transition. ``db_set`` / ``frappe.db.set_value``
+        bypass validate and are not covered.
+        """
+        if self.is_new():
+            return
+        previous_status = frappe.db.get_value("SEPA Mandate", self.name, "status")
+        if not previous_status or previous_status == self.status:
+            return
+        if not sepa_mandate_lifecycle_service._is_valid_status_transition(previous_status, self.status):
+            frappe.throw(
+                _("Invalid SEPA Mandate status transition from {0} to {1}").format(
+                    previous_status, self.status
+                ),
+                title=_("Invalid Status Transition"),
+            )
 
     def enforce_terminal_status(self):
         """Prevent reactivating a mandate that is in a terminal state.
@@ -63,11 +87,16 @@ class SEPAMandate(Document):
         expired mandate must not be reverted to Active/Suspended. The correct
         workflow is to create a NEW mandate. Without this guard the status field
         could be flipped back to Active on a later save, silently resurrecting a
-        revoked authorization. (set_value already treats these states specially.)
+        revoked authorization.
+
+        Expired -> Cancelled is the one allowed exit (maintainer ruling 2026-11-25,
+        #3266): an explicit Cancelled sticks on an expired mandate.
         """
         if self.is_new():
             return
         previous_status = frappe.db.get_value("SEPA Mandate", self.name, "status")
+        if previous_status == "Expired" and self.status == "Cancelled":
+            return
         if previous_status in ("Cancelled", "Expired") and self.status != previous_status:
             # Keep the terminal status; do not allow resurrection. We restore
             # silently (rather than throw) so unrelated saves of a terminal mandate
@@ -260,41 +289,26 @@ class SEPAMandate(Document):
         sepa_mandate_lifecycle_service.sync_status_and_active_flag(self)
 
     def set_status_based_on_dates(self):
-        """Set status based on dates using lifecycle service"""
+        """Set status based on dates using lifecycle service.
+
+        Date-derived changes are exempt from the transition map (#3179 ruling
+        2026-11-24); only the caller-requested status is checked, in
+        ``validate_status_transition``.
+        """
         self.status = sepa_mandate_lifecycle_service.set_status_based_on_dates(self)
 
-    def set_value(self, fieldname, value):
-        """Override set_value for special field handling"""
-        # If setting is_active flag, update status accordingly
-        if fieldname == "is_active":
-            # Only update status if not in these special statuses
-            if self.status not in ["Cancelled", "Expired", "Draft"]:
-                if value:
-                    # When activating, set status to Active
-                    super().set_value(fieldname, value)
-                    super().set_value("status", "Active")
-                else:
-                    # When deactivating, set status to Suspended
-                    super().set_value(fieldname, value)
-                    super().set_value("status", "Suspended")
-            else:
-                # Just set the is_active value without changing status
-                super().set_value(fieldname, value)
-        # If setting status, update is_active flag accordingly
-        elif fieldname == "status":
-            if value == "Active":
-                super().set_value(fieldname, value)
-                super().set_value("is_active", 1)
-            elif value in ["Suspended", "Cancelled", "Expired"]:
-                super().set_value(fieldname, value)
-                super().set_value("is_active", 0)
-            else:
-                # Just set the status without changing is_active
-                super().set_value(fieldname, value)
-        else:
-            # For other fields, just use the parent class implementation
-            super().set_value(fieldname, value)
-        return self
+    def stamp_cancelled_date(self):
+        """Record cancelled_date when this save moves the mandate into Cancelled (#2997).
+
+        The lifecycle service only stamps it in on_update, after the row is written, so a bare
+        status save left it NULL. Runs on the final status; a caller-set date is kept, and a row
+        that was already Cancelled is not re-stamped by a later unrelated save.
+        """
+        if self.status != "Cancelled" or self.cancelled_date:
+            return
+        if not self.is_new() and frappe.db.get_value("SEPA Mandate", self.name, "status") == "Cancelled":
+            return
+        self.cancelled_date = today()
 
     def validate_dates(self):
         """Validate mandate dates using validation service"""

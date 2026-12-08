@@ -71,17 +71,22 @@ class MembershipDuesSchedule(Document):
         that amount on another one (the short application's yearly choice billed monthly)."""
         if not self.is_template or self.is_new() or not self.has_value_changed("billing_frequency"):
             return
-        door = frappe.db.get_value(  # doctype-ok: new in #2127
+        plans = frappe.get_all(
             "Membership Application Door Plan",
-            {"dues_template": self.name, "parenttype": "Membership Application Door"},
-            "parent",
+            filters={"dues_template": self.name, "parenttype": "Membership Application Door"},
+            fields=["parent", "period_anchor"],
+            order_by="parent",
         )
-        if door:
-            frappe.throw(
-                frappe._(
-                    "Billing frequency cannot change while application door {0} offers this template."
-                ).format(door)
+        if plans:
+            doors = ", ".join(sorted({plan.parent for plan in plans}))
+            message = frappe._(
+                "Billing frequency cannot change while application door(s) {0} offer this template."
             )
+            if any(plan.period_anchor == "Fixed date" for plan in plans):
+                message += " " + frappe._(
+                    "A fixed-date plan needs an Annual template, so it must stay Annual."
+                )
+            frappe.throw(message.format(doors))
         applicant = frappe.db.get_value(
             "Member",
             {
@@ -797,40 +802,6 @@ class MembershipDuesSchedule(Document):
             item_name = f"Membership Dues - Custom ({frequency_desc})"
         else:
             item_name = f"Membership Dues - {self.billing_frequency}"
-
-        return item_name
-
-    def ensure_membership_dues_item_exists(self):
-        """Ensure the membership dues item exists - called before transaction starts"""
-        item_name = self.get_membership_dues_item()
-
-        if not DocumentExistenceValidator.check_document_exists("Item", item_name):
-            # Get correct company settings
-            settings = frappe.get_single("Verenigingen Settings")
-            if not settings.company:
-                frappe.throw("Company not configured in Verenigingen Settings")
-
-            # Create item outside of the main transaction to avoid implicit commits
-            item = frappe.new_doc("Item")
-            item.item_code = item_name
-            item.item_name = item_name
-            item.item_group = "Services"
-            item.is_sales_item = 1
-
-            # Set correct default accounts from configuration
-            # Income account from Verenigingen Payments Settings - use the proper P&L income account
-            from verenigingen.utils.settings_utils import get_payments_settings
-
-            payments_settings = get_payments_settings()
-            # dues_income_account is a field on Verenigingen Payments Settings, not this DocType
-            income_acct = (
-                getattr(payments_settings, "dues_income_account", None) if payments_settings else None
-            )
-            if income_acct:
-                item.income_account = income_acct
-
-            item.insert()
-            # Let Frappe handle transaction management automatically
 
         return item_name
 

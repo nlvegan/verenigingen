@@ -653,6 +653,16 @@ NOTIFICATION_KEYS = {
         "priority": PRIORITY_HIGH,
         "recipient_policy": POLICY_ROLE_BASED,
     },
+    "mollie_invoice_payment_unbookable": {
+        "label": "Mollie Invoice Payment Could Not Be Booked (Admin)",
+        "category": CATEGORY_PAYMENT,
+        "description": "Sent when a paid Mollie payment for a Sales Invoice cannot be booked: the invoice is not "
+        "linked to a Member, no longer exists, or the payment is not the invoice's current one (a replaced payment "
+        "that was paid anyway). The payment is NOT booked and Mollie is acknowledged; staff book or refund it by "
+        "hand. Sent once per payment. The mail names the Mollie payment id, the invoice, the amount and the reason.",
+        "priority": PRIORITY_HIGH,
+        "recipient_policy": POLICY_ROLE_BASED,
+    },
     "mollie_ambiguous_party": {
         "label": "Mollie Payment Matches Several Members (Admin)",
         "category": CATEGORY_PAYMENT,
@@ -687,7 +697,7 @@ NOTIFICATION_KEYS = {
         "label": "Lapsed Board Seats Could Not Be Ended (Admin)",
         "category": CATEGORY_ADMIN,
         "description": "Sent when the daily job that ends Chapter Board Member seats past their end date "
-        "cannot end some (the Chapter will not save, or it no longer exists), so those holders keep board "
+        "cannot end some (the Chapter will not save), so those holders keep board "
         "access. The mail names each chapter, its seat rows and the reason. At most once a week per chapter "
         "and reason while the problem lasts.",
         "priority": PRIORITY_HIGH,
@@ -809,15 +819,6 @@ NOTIFICATION_KEYS = {
         # Administrator PROFILE, which a role list cannot name (#2254). A row an admin sets to Fixed or
         # Role-Based still wins.
         "recipient_policy": POLICY_CUSTOM,
-    },
-    "business_logic_alert": {
-        "label": "Business Logic Alert",
-        "category": CATEGORY_SYSTEM,
-        "description": "Alert triggered by business logic monitoring rules detecting anomalies.",
-        "priority": PRIORITY_MEDIUM,
-        "recipient_policy": POLICY_ROLE_BASED,
-        # Seeded roles: System Managers only (#2095).
-        "recipient_roles": "System Manager",
     },
     "system_alert": {
         "label": "System Alert",
@@ -1000,6 +1001,7 @@ REQUIRES_ACTION_KEYS = frozenset(
         "ponto_orphaned_payment",
         "mollie_forward_payment_staff_cancelled",
         "mollie_ambiguous_party",
+        "mollie_invoice_payment_unbookable",
         "door_unavailable",
         "chapter_role_holder_withdrawal_failed",
         "board_seat_expiry_failed",
@@ -1014,7 +1016,6 @@ REQUIRES_ACTION_KEYS = frozenset(
         "mollie_security_alert",
         "audit_alert",
         "auth_monitoring_alert",
-        "business_logic_alert",
         "termination_overdue",
         "termination_pending_approval",
         "expense_approval_request",

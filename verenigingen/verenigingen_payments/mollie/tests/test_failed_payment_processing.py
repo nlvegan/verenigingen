@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.harness_logger import get_harness_logger
 
 
 class TestFailedPaymentProcessing(EnhancedTestCase):
@@ -141,9 +142,10 @@ class TestFailedPaymentProcessing(EnhancedTestCase):
                 frappe.logger().info(f"✅ Webhook service processed payment: {result}")
 
         except Exception as e:
-            frappe.logger().error(f"Webhook service error: {str(e)}")
+            # get_harness_logger, NOT frappe.logger(): the swallowed exception is the only
+            # record of why this test asserted nothing, and a bare logger never reaches CI (#485).
             # Don't fail - document actual service behavior
-            frappe.logger().info(f"Webhook service threw exception (documented): {str(e)}")
+            get_harness_logger("mollie-failed-payment").error(f"Webhook service error: {str(e)}")
 
     def test_database_transaction_integrity_verification(self):
         """Test that database operations maintain ACID properties"""
@@ -179,13 +181,6 @@ class TestFailedPaymentProcessing(EnhancedTestCase):
 
     def tearDown(self):
         """Clean up test data"""
-        try:
-            # Clean up email template if we created it
-            if frappe.db.exists("Email Template", "payment_failure_first"):
-                frappe.delete_doc("Email Template", "payment_failure_first")
-        except Exception:
-            pass  # Ignore cleanup errors
-
         super().tearDown()
 
 
@@ -261,9 +256,9 @@ class TestServiceLayerIntegration(EnhancedTestCase):
                 frappe.logger().info(f"✅ Service layer processed payment successfully")
 
         except Exception as e:
-            frappe.logger().error(f"Service layer error: {str(e)}")
+            # get_harness_logger, NOT frappe.logger() (#485): see the sibling handler above.
             # Document the error but don't fail - we're testing integration
-            frappe.logger().info(f"Service layer integration documented: {str(e)}")
+            get_harness_logger("mollie-failed-payment").error(f"Service layer error: {str(e)}")
 
     # DISABLED: test_service_layer_error_handling - WebhookWrapperService archived
     def _disabled_test_service_layer_error_handling(self):
@@ -287,5 +282,5 @@ class TestServiceLayerIntegration(EnhancedTestCase):
 
         except Exception as e:
             # If service throws, document the behavior
-            frappe.logger().info(f"Service error handling behavior: {str(e)}")
+            get_harness_logger("mollie-failed-payment").warning(f"Service error handling behavior: {str(e)}")
             # This tests that error handling exists, even if it throws

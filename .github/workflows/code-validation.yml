@@ -316,8 +316,9 @@ jobs:
         echo "Baseline did not grow."
 
     # The field-reference validator (#2323) was blind until child_table_patterns and
-    # property_patterns became reachable; the 170 findings it then reported are recorded in
-    # field_reference_baseline.txt so the REQUIRED fast-validation check fails only on NEW ones.
+    # property_patterns became reachable; the 170 false positives it then reported were
+    # removed at the source (#2925), so field_reference_baseline.txt is now empty and the
+    # REQUIRED fast-validation check fails on any finding on this app's own doctypes.
     # Its own run is the `--pre-commit` step in `validation` and `fast-validation`; the two
     # steps below are the same sync / did-not-grow pair as the ratchets above. The validator
     # records only this app's own doctypes, so the baseline is the same here (151 doctypes
@@ -687,6 +688,38 @@ jobs:
     # must stay 0 -- the same reasoning as the vacuous-log-test-ratchet above.
     - name: Savepoint rollback check (whole tree)
       run: python scripts/validation/savepoint_rollback_validator.py
+
+  # Two more zero-tolerance whole-tree AST gates lived ONLY inside the sharded bench
+  # Tests job (#1193, the class sweep of #1189): hand-written `modified = NOW()` SQL
+  # (#453) and resolving a Company by scanning for a currency (#394, regrown three
+  # times). Same recipe as the savepoint job above: the scans moved to stdlib-only
+  # modules under scripts/validation/ that the bench tests import, so this job runs the
+  # SAME scan without a bench or a site. The contract test below fails if a hook or a
+  # step here is removed or points at a renamed script.
+  tests-dir-ast-gates:
+    name: 🧱 Zero-tolerance AST Gates (db clock modified, company-by-currency)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    - name: Unit-test the wiring contract
+      run: |
+        python -m unittest discover -s scripts/validation/tests \
+          -p 'test_tests_dir_gates_are_wired_1193.py' -v
+
+    - name: Hand-written modified from the DB clock (whole tree)
+      run: python scripts/validation/db_clock_modified_write_validator.py
+
+    - name: Company resolved by scanning for a currency (whole tree)
+      run: python scripts/validation/company_currency_scan_validator.py
 
   # frappe.log_error is (title, message) -- frappe/utils/error.py:44. This app calls
   # it the other way round positionally at roughly 1100 sites (#602): the swapped
@@ -1097,6 +1130,139 @@ jobs:
         if [ "$after" -gt "$before" ]; then
           echo "::error file=$BASELINE::Baseline grew from $before to $after entries without a validator change."
           echo "A new harness-super-skip violation was recorded into the baseline instead of fixed."
+          exit 1
+        fi
+        echo "Baseline did not grow."
+
+  # #2774: operation_type=ADMIN gated at HIGH (Staff-reachable). Own job, modelled on
+  # harness-super-skip-ratchet above, so a failure is attributed to this ratchet and not to
+  # the log_error one. Baseline lines are `file::qualname::form` with no `::<count>`, the
+  # same shape as the harness baseline, so the hand-written sync/growth steps apply and
+  # the shared baseline_shrink_gate.py does not (it refuses that shape).
+  admin-label-tier-ratchet:
+    name: 🔐 Admin-label Tier Guard (ratchet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        # Needed by the growth check below, which diffs against the base branch.
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    # Stdlib-only (ast, argparse, pathlib) by design: no bench, no site, no install.
+    - name: Unit-test the validator itself
+      run: python -m unittest discover -s scripts/validation/tests -p 'test_admin_label_tier_validator.py' -v
+
+    - name: Ratchet check (whole tree, no new ADMIN site below CRITICAL)
+      run: python scripts/validation/admin_label_tier_validator.py
+
+    # Self-heal a stale (over-large) committed baseline on pull_request -- nothing
+    # downstream is blocked by a baseline that lists more than the tree currently
+    # produces. Fail on push (nothing merged is blocked either, but this is the
+    # forcing function that keeps the committed file from silently drifting).
+    # A NEW finding not yet in the committed baseline always fails, on either
+    # trigger -- that is real, unfixed debt, not staleness.
+    - name: Baseline is in sync with the tree
+      env:
+        # NOT a bare boolean `FAIL_ON_SHRINK`: `[ -n "false" ]` is true, so the old form failed
+        # any shrink on a PR as well (drift included). #1641.
+        # merge_group: push semantics ON PURPOSE. A queue run is the pre-merge copy of the
+        # develop push, so a stale or grown baseline fails here, before the merge, instead
+        # of turning develop red after it (#2184).
+        IS_PR: ${{ github.event_name == 'pull_request' }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        BASELINE=scripts/validation/admin_label_tier_baseline.txt
+        VALIDATOR=scripts/validation/admin_label_tier_validator.py
+        cp "$BASELINE" "$RUNNER_TEMP/committed.txt"
+        python "$VALIDATOR" --update-baseline "$BASELINE"
+        if diff -q "$RUNNER_TEMP/committed.txt" "$BASELINE" > /dev/null; then
+          echo "Baseline matches the tree."
+          exit 0
+        fi
+        grep -v -e '^#' -e '^$' "$RUNNER_TEMP/committed.txt" | sort -u > "$RUNNER_TEMP/old.txt"
+        grep -v -e '^#' -e '^$' "$BASELINE" | sort -u > "$RUNNER_TEMP/new.txt"
+        appeared=$(comm -13 "$RUNNER_TEMP/old.txt" "$RUNNER_TEMP/new.txt")
+        if [ -n "$appeared" ]; then
+          echo "::error file=$BASELINE::Baseline is out of sync with the tree -- unrecorded finding(s):"
+          echo "$appeared"
+          echo "Fix the violation(s), or commit the regenerated baseline deliberately (state before/after counts in the PR)."
+          exit 1
+        fi
+        if [ "$IS_PR" != "true" ]; then
+          echo "::error file=$BASELINE::Baseline is stale -- these finding(s) were fixed but the file was never regenerated:"
+          comm -23 "$RUNNER_TEMP/old.txt" "$RUNNER_TEMP/new.txt"
+          echo "Regenerate and commit:"
+          echo "    python $VALIDATOR --update-baseline $BASELINE"
+          exit 1
+        fi
+        # #1641: on a PR, fail only what THIS PR removed (present in the BASE tree's census,
+        # absent now); entries already stale at the base are drift it did not cause.
+        # Same policy as baseline_shrink_gate.py --base-sha: an unresolvable base or a base
+        # validator that fails is a hard error (with stderr); only a baseline that did not
+        # exist at the base (validator new in this PR) self-heals.
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit $BASE_SHA does not resolve in this checkout; refusing to guess."
+          exit 1
+        fi
+        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+          echo "::warning file=$BASELINE::Baseline absent at the base (new validator in this PR); the shrink self-heals."
+          exit 0
+        fi
+        git worktree add --detach "$RUNNER_TEMP/base_tree" "$BASE_SHA" >/dev/null
+        if ! (cd "$RUNNER_TEMP/base_tree" && python "$VALIDATOR" --update-baseline "$BASELINE") 2> "$RUNNER_TEMP/base_err.txt"; then
+          echo "::error file=$BASELINE::The base tree's validator failed; refusing to guess whether this PR caused the shrink:"
+          cat "$RUNNER_TEMP/base_err.txt"
+          exit 1
+        fi
+        grep -v -e '^#' -e '^$' "$RUNNER_TEMP/base_tree/$BASELINE" | sort -u > "$RUNNER_TEMP/base_census.txt"
+        caused=$(comm -23 "$RUNNER_TEMP/base_census.txt" "$RUNNER_TEMP/new.txt")
+        if [ -n "$caused" ]; then
+          echo "::error file=$BASELINE::This PR fixes finding(s) but does not commit the shrunk baseline:"
+          echo "$caused"
+          echo "Regenerate and commit:"
+          echo "    python $VALIDATOR --update-baseline $BASELINE"
+          exit 1
+        fi
+        echo "Baseline shrank, but every entry was already stale at the base -- not caused by this PR."
+
+    # The step above cannot catch the abuse that actually defeats this gate: adding
+    # a NEW violation and ALSO committing it straight into the baseline in the same
+    # PR, so the committed file already matches what regenerating produces. Compare
+    # against the PR's BASE branch instead -- growth there can only be legitimate
+    # when the validator's own detection rules changed in this PR.
+    - name: Baseline did not grow
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: |
+        BASELINE=scripts/validation/admin_label_tier_baseline.txt
+        VALIDATOR=scripts/validation/admin_label_tier_validator.py
+        count() { grep -v -e '^#' -e '^$' | wc -l; }
+
+        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+          echo "No baseline on the base branch yet -- nothing to compare."
+          exit 0
+        fi
+        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
+          echo "Validator changed in this PR, so a different baseline count is expected."
+          echo "Review the added entries by hand -- they are new DETECTIONS, not new code."
+          exit 0
+        fi
+
+        before=$(git show "$BASE_SHA:$BASELINE" | count)
+        after=$(count < "$BASELINE")
+        echo "baseline entries: base=$before  head=$after"
+        if [ "$after" -gt "$before" ]; then
+          echo "::error file=$BASELINE::Baseline grew from $before to $after entries without a validator change."
+          echo "A new ADMIN-labelled HIGH-tier site was recorded into the baseline instead of fixed."
           exit 1
         fi
         echo "Baseline did not grow."
@@ -1629,7 +1795,7 @@ jobs:
   order-dependence-ratchet:
     name: 🔀 Order-Dependence Ratchet
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
@@ -1703,8 +1869,12 @@ jobs:
           exit 0
         fi
         if ! git diff --quiet "$BASE_SHA" HEAD -- "$SCANNER"; then
-          echo "Scanner changed in this PR, so a different census is expected."
-          exit 0
+          # #950: a census from scanner A and one from scanner B are not comparable, but
+          # "not comparable" is not "not gated". Re-scan the BASE tree and the HEAD tree with
+          # the SAME scanner (the PR's, then the base's) and compare those. Fails closed.
+          echo "Scanner changed in this PR - comparing both trees under each scanner version."
+          python scripts/validation/order_dependence_scanner_edit_gate.py --base-sha "$BASE_SHA"
+          exit $?
         fi
 
         before=$(git show "$BASE_SHA:$BASELINE" | total)

@@ -391,12 +391,16 @@ class BankTransactionCreator:
         )
 
     def find_mollie_bank_transactions(
-        self, reference_numbers: List[str], config: Optional[Dict[str, any]] = None
+        self,
+        reference_numbers: List[str],
+        config: Optional[Dict[str, any]] = None,
+        docstatus: Optional[int] = None,
     ) -> Dict[str, str]:
         """Batch form of ``find_mollie_bank_transaction``: ``{reference_number: name}``.
 
         Same scope (live row, Mollie bank account and company). A reference with several
-        live rows on that account maps to one of them.
+        live rows on that account maps to one of them. ``docstatus`` restricts to that exact
+        docstatus (e.g. 1: submitted only, so a draft does not count, #822); default: any live row.
         """
         if not reference_numbers:
             return {}
@@ -407,7 +411,7 @@ class BankTransactionCreator:
             "Bank Transaction",
             filters={
                 "reference_number": ["in", list(reference_numbers)],
-                "docstatus": ["!=", 2],
+                "docstatus": ["!=", 2] if docstatus is None else docstatus,
                 "bank_account": config["bank_account"],
                 "company": config["company"],
             },
@@ -515,7 +519,7 @@ class BankTransactionCreator:
 
         Returns:
             dict: {
-                "already_processed": bool,  # True if found non-cancelled document
+                "already_processed": bool,  # True if found a submitted (or, for a Payment Entry, draft) document
                 "bank_transaction": str or None,  # Bank Transaction name if found
                 "payment_entry": str or None,  # Payment Entry name if found (when check_payment_entry=True)
                 "docstatus": int or None,  # 0=Draft, 1=Submitted, 2=Cancelled
@@ -597,7 +601,11 @@ class BankTransactionCreator:
             status_text = {0: "Draft", 1: "Submitted"}.get(bt.docstatus, "Unknown")
             result.update(
                 {
-                    "already_processed": True,
+                    # A DRAFT is an unfinished import (an earlier caller lacked submit permission,
+                    # #383), not a booking (#3379, as #822): it is reported, but not as processed,
+                    # so the callers that offer or process "unprocessed" payments pick it up and
+                    # the creator's resubmit completes it.
+                    "already_processed": bt.docstatus != 0,
                     "bank_transaction": bt.name,
                     "docstatus": bt.docstatus,
                     "document_type": "Bank Transaction",
@@ -923,9 +931,9 @@ class BankTransactionCreator:
                             )
                             return existing_match.name
 
-                        # The unique key also covers CANCELLED rows, which the lookup above
-                        # rightly skips. Say so instead of reporting a race nobody lost (#1803):
-                        # the reference belongs to a Bank Transaction staff cancelled.
+                        # A cancel now frees the unique key (#2626), so a cancelled row holds it
+                        # only if it was cancelled before that fix and the release patch has not
+                        # run. Say so instead of reporting a race nobody lost (#1803).
                         cancelled_bt = frappe.db.get_value(
                             "Bank Transaction", {"reference_number": reference_number, "docstatus": 2}, "name"
                         )
@@ -935,8 +943,8 @@ class BankTransactionCreator:
                                 message=(
                                     f"Not booking {reference_number} again: its Bank Transaction "
                                     f"{cancelled_bt} was cancelled and still holds the unique "
-                                    f"reference (bank_account={bank_account}). Staff decide whether "
-                                    f"to book it by hand."
+                                    f"reference (bank_account={bank_account}); run the migrate patch "
+                                    f"release_cancelled_bank_transaction_reference_keys_2626."
                                 ),
                             )
                             return None

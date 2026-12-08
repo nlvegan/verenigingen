@@ -18,6 +18,7 @@ class TestShortApplicationValidation(ApplicationDoorMixin, VereningingenUnitTest
     def setUp(self):
         super().setUp()
         self.membership_type = self.create_test_membership_type()
+        self.set_home_country()
         template = frappe.db.get_value(
             "Membership Dues Schedule",
             {"is_template": 1, "membership_type": self.membership_type.name},
@@ -151,6 +152,42 @@ class TestShortApplicationValidation(ApplicationDoorMixin, VereningingenUnitTest
         cleaned = sav.validate_short_application(self.door, self._validation_data(country="Belgium"))
         self.assertEqual(cleaned["country"], "Belgium")
 
+    def test_paper_delivery_follows_the_home_country_setting_3438(self):
+        self.set_home_country("Belgium")
+        cleaned = sav.validate_short_application(
+            self.door, self._validation_data(country="Belgium", magazine_delivery="Papier")
+        )
+        self.assertEqual(cleaned["magazine_delivery"], "Papier")
+        # Control: the former hardcoded country is now abroad, and refused.
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(
+                self.door, self._validation_data(country="Netherlands", magazine_delivery="Papier")
+            )
+
+    def test_paper_delivery_in_netherlands_unchanged_when_it_is_the_home_country_3438(self):
+        self.set_home_country("Netherlands")
+        cleaned = sav.validate_short_application(
+            self.door, self._validation_data(country="Netherlands", starter_guide_delivery="Beide")
+        )
+        self.assertEqual(cleaned["starter_guide_delivery"], "Beide")
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(
+                self.door, self._validation_data(country="Belgium", starter_guide_delivery="Beide")
+            )
+
+    def test_paper_delivery_refused_everywhere_without_a_home_country_3438(self):
+        self.set_home_country("")
+        for country in ("Netherlands", "Belgium"):
+            with self.subTest(country=country):
+                with self.assertRaises(frappe.ValidationError) as ctx:
+                    sav.validate_short_application(
+                        self.door, self._validation_data(country=country, magazine_delivery="Papier")
+                    )
+                self.assertIn("home country", str(ctx.exception))
+        # Control: digital delivery needs no home country.
+        cleaned = sav.validate_short_application(self.door, self._validation_data(country="Belgium"))
+        self.assertEqual(cleaned["magazine_delivery"], "Digitaal")
+
     def test_unanswered_delivery_question_refused(self):
         # #1968: a missing answer used to become "Geen", and approval wrote it over a reapplying Member's
         # delivery. Delivery also sets the fee minimum, so an unanswered question is refused, never guessed.
@@ -232,6 +269,67 @@ class TestShortApplicationValidation(ApplicationDoorMixin, VereningingenUnitTest
         self.assertNotIn("birth_year", cleaned)
         # Control: a door that hides nothing keeps it.
         self.assertEqual(sav.validate_short_application(self.door, self._validation_data(birth_year=1990))["birth_year"], 1990)
+
+    def test_preset_referral_source_is_stored_and_submitted_answers_dropped(self):
+        """#3451: a door that presets the source stores it and drops what the form posted, as a hidden
+        question drops its values."""
+        preset = self._master("Membership Referral Source", "source")
+        door = self._door(monthly_dues_template=self.template, preset_referral_source=preset)
+        posted = self._validation_data(referral_source=self.source, referral_source_other="een vriend")
+
+        cleaned = sav.validate_short_application(door, posted)
+
+        self.assertEqual(cleaned["referral_source"], preset)
+        self.assertNotIn("referral_source_other", cleaned)
+        # Control: the same post on a door without a preset keeps both answers.
+        control = sav.validate_short_application(self.door, posted)
+        self.assertEqual(control["referral_source"], self.source)
+        self.assertEqual(control["referral_source_other"], "een vriend")
+
+    def test_preset_door_drops_an_unknown_or_disabled_posted_source(self):
+        """#3465 (maintainer ruling 2026-12-04): a stale or forged posted source on a preset door is dropped
+        silently and the application is accepted with the preset stored."""
+        preset = self._master("Membership Referral Source", "source")
+        disabled = self._master("Membership Referral Source", "source", enabled=0)
+        door = self._door(monthly_dues_template=self.template, preset_referral_source=preset)
+        for stale in ("Bestaat niet", disabled):
+            cleaned = sav.validate_short_application(
+                door, self._validation_data(referral_source=stale, referral_source_other="een vriend")
+            )
+            self.assertEqual(cleaned["referral_source"], preset)
+            self.assertNotIn("referral_source_other", cleaned)
+        # Control: a door without a preset still refuses the same unknown value (row exists: disabled).
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(self.door, self._validation_data(referral_source=disabled))
+
+    def test_preset_referral_source_wins_over_a_hidden_question(self):
+        preset = self._master("Membership Referral Source", "source")
+        door = self._door(
+            monthly_dues_template=self.template,
+            preset_referral_source=preset,
+            hidden_questions=[{"question": "referral_source"}],
+        )
+        cleaned = sav.validate_short_application(door, self._validation_data(referral_source=self.source))
+        self.assertEqual(cleaned["referral_source"], preset)
+
+    def test_preset_referral_source_must_be_enabled_on_the_door(self):
+        disabled = self._master("Membership Referral Source", "source", enabled=0)
+        with self.assertRaises(frappe.ValidationError):
+            self._door(monthly_dues_template=self.template, preset_referral_source=disabled)
+
+    def test_require_iban_refuses_a_non_monthly_plan_without_iban(self):
+        annual = self._plan_template(frequency="Annual")
+        plans = [{"dues_template": annual, "is_default": 1}]
+        strict = self._door(plans=plans, require_iban=1)
+        lenient = self._door(plans=plans)
+        data = self._validation_data(frequency="Annual", iban="")
+
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(strict, data)
+        # Controls: the same Annual post is accepted without the setting, and with an IBAN under it.
+        self.assertEqual(sav.validate_short_application(lenient, data)["iban"], "")
+        iban = self._validation_data(frequency="Annual")["iban"]
+        self.assertEqual(sav.validate_short_application(strict, self._validation_data(frequency="Annual"))["iban"], iban)
 
     def test_hidden_question_is_not_validated(self):
         door = self._door(

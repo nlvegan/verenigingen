@@ -307,15 +307,12 @@ class TestOverduePaymentsReportIntegration(EnhancedTestCase):
             self.skipTest("Member has no customer - cannot test invoice linkage")
 
         # Create an overdue sales invoice
-        try:
-            invoice = self.create_test_sales_invoice(
-                customer=member.customer,
-                posting_date=add_days(today(), -45),
-                due_date=add_days(today(), -30),  # 30 days overdue
-            )
-            invoice.submit()
-        except Exception as e:
-            self.skipTest(f"Cannot create test invoice: {e}")
+        invoice = self.create_test_sales_invoice(
+            customer=member.customer,
+            posting_date=add_days(today(), -45),
+            due_date=add_days(today(), -30),  # 30 days overdue
+        )
+        invoice.submit()
 
         # Run the report
         columns, data, message, chart, summary = execute({})

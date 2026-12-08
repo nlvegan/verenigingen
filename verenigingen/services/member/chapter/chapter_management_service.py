@@ -24,7 +24,9 @@ from typing import Any, Dict, List
 import frappe
 from frappe import _
 
+from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.utils.transaction_errors import DATABASE_ERROR
 
 
@@ -39,7 +41,6 @@ class ChapterManagementService(StatelessService):
     scattered across member.py and member_utils.py.
 
     Methods:
-        - is_chapter_management_enabled: Check if chapter system is enabled
         - get_board_memberships: Get active board positions for member
         - get_member_chapters: Get current chapter affiliations
         - get_chapter_names: Get simple list of chapter names
@@ -54,30 +55,6 @@ class ChapterManagementService(StatelessService):
     def __init__(self) -> None:
         """Initialize the chapter management service."""
         super().__init__(service_name="ChapterManagementService")
-
-    def is_chapter_management_enabled(self) -> bool:
-        """
-        Check if chapter management is enabled in Verenigingen Settings.
-
-        Returns:
-            bool: True if enabled, False otherwise. Defaults to True if settings not found.
-
-        Raises:
-            frappe.ValidationError: If settings cannot be accessed
-
-        Example:
-            >>> if ChapterManagementService.is_chapter_management_enabled():
-            >>>     chapters = ChapterManagementService.get_member_chapters(member_name)
-        """
-        try:
-            return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        except (frappe.DoesNotExistError, frappe.ValidationError) as e:
-            self.logger.warning(f"Settings access error in chapter management check: {str(e)}")
-            # Default to enabled for backward compatibility
-            return True
-        except DATABASE_ERROR as e:
-            self.logger.error(f"Database error in chapter management check: {str(e)}")
-            return True
 
     def _validate_member_exists(self, member_name: str) -> None:
         """Raise if member does not exist in the database."""
@@ -111,7 +88,7 @@ class ChapterManagementService(StatelessService):
             >>> for membership in memberships:
             >>>     print(f"{membership['role']} at {membership['chapter']}")
         """
-        if not self.is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return []
 
         # Validate input
@@ -202,11 +179,13 @@ class ChapterManagementService(StatelessService):
                     AND cbm.volunteer = v.name
                     AND cbm.is_active = 1
                 WHERE cm.member = %s AND cm.enabled = 1
-                ORDER BY cm.chapter_join_date DESC
                 """,
                 (member_name, member_name),
                 as_dict=True,
             )
+            # Date ties (approval activates the applied and the reviewer's chapter together) resolve to
+            # the applied chapter, so is_primary agrees with the invoice attribution (#2966).
+            chapters_data = order_chapters_primary_first(member_name, chapters_data, chapter_key="chapter")
 
             chapters = []
             for idx, chapter_data in enumerate(chapters_data):
@@ -287,8 +266,8 @@ class ChapterManagementService(StatelessService):
                 "Chapter Member",
                 filters={"member": member_name, "enabled": 1},
                 fields=["parent", "chapter_join_date", "status"],
-                order_by="chapter_join_date desc",
             )
+            chapter_members = order_chapters_primary_first(member_name, chapter_members)
 
             if not chapter_members:
                 return []
@@ -514,6 +493,6 @@ def get_chapter_management_service() -> ChapterManagementService:
 
     Example:
         >>> service = get_chapter_management_service()
-        >>> enabled = service.is_chapter_management_enabled()
+        >>> boards = service.get_board_memberships(member_name)
     """
     return ChapterManagementService()

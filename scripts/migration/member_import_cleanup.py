@@ -238,9 +238,9 @@ def force_cleanup_orphaned_schedules_and_invoices(dry_run=True):
             results["summary"] = "\n".join(summary_lines)
             return results
 
-        # ACTUAL DELETION
-        frappe.db.begin()
-
+        # ACTUAL DELETION. No begin(): it raises ImplicitCommitError once the
+        # request has written anything (any caller with pending writes), and the ambient
+        # transaction is released by the commit()/rollback() below (#1169).
         try:
             # Delete orphaned invoices first (with proper GL cleanup)
             # Note: We manually delete GL entries instead of using doc.cancel() because:
@@ -587,8 +587,7 @@ def cleanup_orphaned_addresses_and_contacts(dry_run=True):
             return results
 
         # Security: Orphan cleanup protected by @critical_api + validate_cleanup_permissions()
-        frappe.db.begin()
-
+        # No begin(): see #1169 -- the ambient transaction ends at the commit()/rollback() below.
         try:
             for parenttype, bucket in (("Address", "addresses"), ("Contact", "contacts")):
                 for name in orphaned[parenttype]:
@@ -657,6 +656,21 @@ def _count_shared_parents_with_dead_links(dead_members):
 # '%test%' matches 'Test' and 'TEST' too -- the old '%Test%' OR '%TEST%'
 # branches were redundant and are gone.
 # ---------------------------------------------------------------------------
+
+# Every child table of Member (Member's Table fields), for the raw-SQL PHASE 8 delete.
+MEMBER_CHILD_DOCTYPES = frozenset(
+    {
+        "Member Volunteer Expenses",
+        "Member Payment History",
+        "Member IBAN History",
+        "Member SEPA Mandate Link",
+        "Chapter Membership History",
+        "Member Fee Change History",
+        "Member Join Reason",
+        "Membership Type History Entry",
+        "Procurios Member Data",
+    }
+)
 
 # Reserved / factory-only email domains, matched as SUFFIXES on the whole
 # address rather than as '%@example.%'. Multi-label test hosts really occur
@@ -1202,18 +1216,15 @@ def _execute_cleanup(sets, results, dry_run, label):
         # cleanup's own transaction.
         #
         # frappe.db.begin() issues START TRANSACTION, which Frappe treats as an
-        # implicit-commit statement and REFUSES when transaction_writes > 0. The
-        # @critical_api decorator on every entry point writes an API Audit Log row
-        # before the function body runs, so transaction_writes is always >= 1 by
-        # the time we get here -- meaning the live path raised ImplicitCommitError
-        # 100% of the time when invoked from the admin_tools UI, while dry runs
-        # (which never call begin) looked perfectly healthy.
+        # implicit-commit statement and REFUSES when transaction_writes > 0, i.e.
+        # for any caller arriving with pending writes (e.g. bench execute after
+        # other writes). Dry runs never call begin, so they looked healthy.
         #
-        # Committing here also keeps the audit row: it records that the operation
-        # was attempted, and must survive a rollback of the cleanup itself.
+        # Committing here also keeps whatever the caller already wrote (such as an
+        # audit row): it must survive a rollback of the cleanup itself.
+        # No begin() afterwards: commit() already starts the next transaction.
         frappe.db.commit()
 
-        frappe.db.begin()
         try:
             _run_cleanup_phases(sets, results, dry_run=False)
             frappe.db.commit()
@@ -1558,15 +1569,12 @@ def _run_cleanup_phases(sets, results, dry_run):
     _step(results, "users", "User", "name", users, dry_run)
 
     # --- PHASE 8: members last ------------------------------------------------
-    from verenigingen.services.member.lifecycle.member_cleanup_service import MemberCleanupService
-
-    # Not every entry in VALID_CHILD_TABLES is a true child table: Member Contact
-    # Request is a standalone doctype carrying a `member` Link, so it has no
-    # `parent` column to match on.
+    # Raw SQL bypasses delete_doc, so every child table of Member is listed here (#3351). A test
+    # pins MEMBER_CHILD_DOCTYPES to Member's Table fields. Member Contact Request is not a child
+    # table: it is a standalone doctype carrying a `member` Link, so it has no `parent` column.
     standalone_member_tables = {"Member Contact Request"}
     child_table_buckets = {"Member Payment History": "payment_history"}
-    for table in sorted(MemberCleanupService.VALID_CHILD_TABLES):
-        doctype = table[3:] if table.startswith("tab") else table
+    for doctype in sorted(MEMBER_CHILD_DOCTYPES | standalone_member_tables):
         _step(
             results,
             child_table_buckets.get(doctype, "member_child_rows"),
@@ -2014,8 +2022,8 @@ def nuclear_truncate_member_tables(confirm_nuclear_truncate=False, dry_run=True)
             return results
 
         # ========== ACTUAL TRUNCATE OPERATION ==========
-        frappe.db.begin()
-
+        # No begin(): raises ImplicitCommitError for any caller with pending writes (#1169).
+        # The ambient transaction ends at the commit()/rollback() below.
         try:
             # PHASE 1: Clear references in related tables first
             frappe.logger().info("Phase 1: Clearing foreign key references...")
@@ -2174,8 +2182,8 @@ def nuclear_truncate_member_tables(confirm_nuclear_truncate=False, dry_run=True)
             # Re-enable foreign key checks
             frappe.db.sql_ddl("SET FOREIGN_KEY_CHECKS = 1")
 
-            # Start new transaction for remaining cleanup
-            frappe.db.begin()
+            # sql_ddl() committed, and commit() starts the next transaction, so the
+            # remaining cleanup already runs in a fresh one (no begin() needed; #1169).
 
             # PHASE 7: Special handling for Membership Dues Schedule (preserve templates)
             frappe.logger().info("Phase 7: Cleaning Membership Dues Schedules (preserving templates)...")

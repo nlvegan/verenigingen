@@ -19,7 +19,6 @@ scripts/debug/fix_expense_claim_accounts.py::run_expense_account_setup::1
 scripts/deployment/deploy_phase_1_final.py::deploy_phase_1_complete::1
 scripts/deployment/post_deploy_checks.py::PostDeploymentChecker.check_version_deployed::1
 scripts/field_rename_safety.py::FieldRenameSafety.perform_safe_field_rename::1
-scripts/fix_eboekhouden_workspace.py::install_eboekhouden_workspace::1
 scripts/install_sepa_schemas.py::download_sepa_xsd_schema::1
 scripts/maintenance/rename_roles_with_prefix.py::get_role_usage_count::1
 scripts/migration/create_missing_item_mappings.py::verify_mappings::1
@@ -101,7 +100,6 @@ verenigingen/e_boekhouden/utils/payment_processing/payment_entry_handler.py::Pay
 verenigingen/e_boekhouden/utils/processors/payment_processor.py::PaymentProcessor._create_bank_transaction_for_journal_entry::1
 verenigingen/e_boekhouden/utils/processors/transaction_coordinator.py::TransactionCoordinator.process_mutation::1
 verenigingen/e_boekhouden/utils/smart_tegenrekening_mapper.py::SmartTegenrekeningMapper._create_dynamic_item::1
-verenigingen/e_boekhouden/utils/transaction_utils.py::get_suspense_account_impl::1
 verenigingen/e_boekhouden/utils/uom_manager.py::UOMManager._create_custom_uom::1
 verenigingen/mijnrood_sync/services/document_reclassify_service.py::reclassify_documents.get_folder_tree::1
 verenigingen/mijnrood_sync/services/event_application/related_records_orchestrator.py::MijnRoodRelatedRecordsOrchestrator._assign_chapter_from_division::1
@@ -135,13 +133,10 @@ verenigingen/services/chapter/chapter_provisioning_service.py::ensure_chapter::1
 verenigingen/services/chapter/chapter_reference_manager.py::ChapterReferenceManager.cleanup_invalid_chapter_references::2
 verenigingen/services/chapter/chapter_reference_manager.py::cleanup_member_chapter_references::1
 verenigingen/services/chapter/chapter_utils.py::get_user_board_positions::1
-verenigingen/services/chapter/optimized_chapter_lookup.py::OptimizedChapterLookup.is_chapter_management_enabled::1
-verenigingen/services/communication/compatibility.py::get_segment_recipients::1
 verenigingen/services/communication/email_configuration_service.py::EmailConfigurationService.get_notification_config::1
 verenigingen/services/communication/email_service.py::EmailService._create_communication_record::1
 verenigingen/services/communication/email_service.py::EmailService._get_template::1
 verenigingen/services/communication/email_service.py::EmailService._has_active_email_account::1
-verenigingen/services/csv_import/membership_import_service.py::MembershipImportService.create_membership_from_csv::1
 verenigingen/services/customer_handling_service.py::CustomerHandlingService.update_member_customer_reference::1
 verenigingen/services/customer_handling_service.py::CustomerHandlingService.validate_configuration::1
 verenigingen/services/donation/donor_service.py::DonationDonorService.link_donor_to_customer::1
@@ -152,9 +147,7 @@ verenigingen/services/member/account/user_role_profile_calculator.py::auto_sync_
 verenigingen/services/member/account/user_role_profile_calculator.py::is_active_board_member::1
 verenigingen/services/member/account/user_role_profile_calculator.py::is_active_volunteer::1
 verenigingen/services/member/account/user_role_profile_calculator.py::is_team_leader::1
-verenigingen/services/member/approval/application_helpers.py::activate_pending_chapter_membership::1
 verenigingen/services/member/approval/application_helpers.py::create_active_chapter_membership::1
-verenigingen/services/member/approval/application_helpers.py::create_pending_chapter_membership::1
 verenigingen/services/member/approval/application_helpers.py::create_volunteer_record::1
 verenigingen/services/member/approval/application_helpers.py::get_form_data::1
 verenigingen/services/member/approval/application_payments.py::create_contact_for_customer::1
@@ -317,7 +310,6 @@ verenigingen/verenigingen/doctype/chapter/chapter.py::get_board_memberships::1
 verenigingen/verenigingen/doctype/chapter/chapter.py::get_chapter_board_history::1
 verenigingen/verenigingen/doctype/chapter/chapter.py::get_chapter_stats::1
 verenigingen/verenigingen/doctype/chapter/chapter.py::get_user_accessible_chapters_optimized::1
-verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager._dispatch_board_lifecycle_notification::1
 verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager._send_templated_email::1
 verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager.create_email_communication::1
 verenigingen/verenigingen/doctype/chapter/managers/communication_manager.py::CommunicationManager.get_communication_history::1
@@ -409,8 +401,6 @@ verenigingen/verenigingen_payments/services/mollie_payment_orchestrator.py::Moll
 verenigingen/verenigingen_payments/services/mollie_payment_orchestrator.py::MolliePaymentOrchestrator._find_or_create_customer_from_mollie::1
 verenigingen/verenigingen_payments/services/mollie_payment_orchestrator.py::MolliePaymentOrchestrator._get_or_create_orphan_customer::1
 verenigingen/verenigingen_payments/services/sepa_batch_processor.py::SEPABatchProcessor.member_has_sepa_enabled::1
-verenigingen/verenigingen_payments/services/sepa_batch_processor.py::SEPABatchProcessor.parse_sepa_return_file::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._create_payment_entry::1
 verenigingen/verenigingen_payments/utils/bank_transaction_reconciliation.py::PaymentReconciliationManager._batch_fetch_invoice_data::1
 verenigingen/verenigingen_payments/utils/bank_transaction_reconciliation.py::PaymentReconciliationManager.create_reconciliation::3
 verenigingen/verenigingen_payments/utils/payment_alert_service.py::PaymentAlertService._send_email_alert::1

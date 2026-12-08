@@ -358,6 +358,16 @@ class MijnRoodSyncSettings(Document):
                     ).format(row.idx, row.mijnrood_role)
                 )
 
+            if row.role_profile and not row.create_volunteer:
+                # #3731: the sync only hands role_profile to the account created for the
+                # Volunteer, so with the switch off the profile would silently do nothing.
+                frappe.throw(
+                    _(
+                        "Row {0} ({1}): Rolprofiel is set but 'Maak Vrijwilliger Aan' is not checked. "
+                        "A user account (via Volunteer creation) is needed to assign a role profile."
+                    ).format(row.idx, row.mijnrood_role)
+                )
+
             if row.verenigingen_role and not frappe.db.exists("Role", row.verenigingen_role):
                 frappe.throw(
                     _("Row {0} ({1}): Verenigingen Rol '{2}' does not exist").format(
@@ -780,15 +790,24 @@ class MijnRoodSyncSettings(Document):
                 ),
             }
 
-        frappe.enqueue(
-            "verenigingen.mijnrood_sync.services.document_import_service.import_all",
-            queue="long",
-            timeout=3600,
-            job_name="mijnrood_document_import",
-        )
-
+        # Status first, committed, THEN enqueue: a worker that fails fast writes "Import failed: ..." and
+        # a later "enqueued" write from this request would bury it. (enqueue_after_commit would not fix
+        # a status write placed after it.)
         self.db_set("document_import_status", _("Import job enqueued"))
         frappe.db.commit()
+
+        try:
+            frappe.enqueue(
+                "verenigingen.mijnrood_sync.services.document_import_service.import_all",
+                queue="long",
+                timeout=3600,
+                job_name="mijnrood_document_import",
+            )
+        except Exception as e:
+            # The status already says "enqueued"; without this it would say so forever.
+            self.db_set("document_import_status", _("Import failed to enqueue: {0}").format(e)[:1000])
+            frappe.db.commit()
+            raise
         return {
             "success": True,
             "message": _("Document import job enqueued. Check progress in the Import Status field."),

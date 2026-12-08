@@ -479,14 +479,21 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     if (r.message) {
                         // Handle OperationResult response format
-                        // OperationResult returns: { success, data: {...}, timestamp, message }
+                        // OperationResult (nested): success {success, data, meta: {message}},
+                        // failure {success: false, error: {message}, meta: {extracted_iban?}} (#3381)
                         let result;
-                        if (r.message.success !== undefined && r.message.data !== undefined) {
+                        if (r.message.success === true && r.message.data !== undefined) {
                             // OperationResult format - unwrap to match showResults expectations
                             result = {
-                                success: r.message.success,
+                                success: true,
                                 ...r.message.data,
-                                message: r.message.message || r.message.data.message
+                                message: getSuccessMessage(r.message, r.message.data.message)
+                            };
+                        } else if (r.message.success === false) {
+                            result = {
+                                success: false,
+                                message: getErrorMessage(r.message, 'Unknown error occurred'),
+                                extracted_iban: (r.message.meta || {}).extracted_iban
                             };
                         } else {
                             // Legacy format
@@ -852,10 +859,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function formatErrorResults(result) {
         let html = '<h4><i class="fa fa-exclamation-circle"></i> Import Failed</h4>';
-        html += '<p><strong>Error:</strong> ' + (result.message || 'Unknown error occurred') + '</p>';
+        html += '<p><strong>Error:</strong> ' + escapeHtml(result.message || 'Unknown error occurred') + '</p>';
 
         if (result.extracted_iban) {
-            html += '<p><strong>Extracted IBAN:</strong> ' + result.extracted_iban + '</p>';
+            html += '<p><strong>Extracted IBAN:</strong> ' + escapeHtml(result.extracted_iban) + '</p>';
             html += '<p class="text-info">You may need to create a Bank Account record with this IBAN, or use manual mode to select an existing account.</p>';
         }
 
@@ -1122,8 +1129,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
         if (result.import_status === 'Completed') {
             mollieResultsAlert.className = 'alert alert-success';
-            html += '<p><strong>Status:</strong> ' + result.import_status + '</p>';
-            html += '<p><strong>Import Summary:</strong> ' + (result.import_summary || 'Import completed successfully') + '</p>';
+            html += '<p><strong>Status:</strong> ' + escapeHtml(result.import_status) + '</p>';
+            html += '<p><strong>Import Summary:</strong> ' + escapeHtml(result.import_summary || 'Import completed successfully') + '</p>';
 
             if (result.transactions_created) {
                 html += '<p><strong>Transactions Created:</strong> ' + result.transactions_created + '</p>';
@@ -1135,12 +1142,28 @@ document.addEventListener('DOMContentLoaded', function() {
 
             html += '<p class="text-muted"><strong>Next Step:</strong> Review and reconcile the imported transactions.</p>';
             html += '<a href="/app/bank-transaction" class="btn btn-default">View Bank Transactions</a>';
-            html += ' <a href="/app/mt940-import/' + result.name + '" class="btn btn-info">View Import Details</a>';
+            html += ' <a href="/app/mt940-import/' + encodeURIComponent(result.name) + '" class="btn btn-info">View Import Details</a>';
+
+        } else if (result.import_status === 'Completed With Errors' || result.import_status === 'Completed With Warnings') {
+            // Partial run (#3106): finished, but some rows had errors/warnings; neither success nor failure.
+            mollieResultsAlert.className = 'alert alert-warning';
+            html += '<p><strong>Status:</strong> ' + escapeHtml(result.import_status) + '</p>';
+            html += '<p><strong>Import Summary:</strong> ' + escapeHtml(result.import_summary || 'Import completed with issues') + '</p>';
+            if (result.transactions_created) {
+                html += '<p><strong>Transactions Created:</strong> ' + result.transactions_created + '</p>';
+            }
+            if (result.transactions_skipped) {
+                html += '<p><strong>Transactions Skipped:</strong> ' + result.transactions_skipped + '</p>';
+            }
+            html += '<p class="text-muted"><strong>Next Step:</strong> Review the import details for the rows that had issues.</p>';
+            html += '<a href="/app/bank-transaction" class="btn btn-default">View Bank Transactions</a>';
+            html += ' <a href="/app/mt940-import/' + encodeURIComponent(result.name) + '" class="btn btn-info">View Import Details</a>';
 
         } else {
+            // Failed, or submit_import returned {success: false, error} with no import_status (#3165).
             mollieResultsAlert.className = 'alert alert-danger';
-            html += '<p><strong>Status:</strong> ' + result.import_status + '</p>';
-            html += '<p><strong>Error:</strong> ' + (result.import_summary || 'Import failed') + '</p>';
+            html += '<p><strong>Status:</strong> ' + escapeHtml(result.import_status || 'Failed') + '</p>';
+            html += '<p><strong>Error:</strong> ' + escapeHtml(result.import_summary || result.error || 'Import failed') + '</p>';
         }
 
         mollieResultsContent.innerHTML = html;
@@ -1170,7 +1193,7 @@ document.addEventListener('DOMContentLoaded', function() {
         let html = '';
         for (let imp of imports.slice(0, 10)) { // Show last 10 imports
             const dateRange = imp.mollie_from_date && imp.mollie_to_date ?
-                imp.mollie_from_date + ' to ' + imp.mollie_to_date : 'N/A';
+                escapeHtml(imp.mollie_from_date) + ' to ' + escapeHtml(imp.mollie_to_date) : 'N/A';
 
             let statusClass = '';
             if (imp.import_status === 'Completed') statusClass = 'success';
@@ -1180,11 +1203,11 @@ document.addEventListener('DOMContentLoaded', function() {
             else statusClass = 'default';
 
             html += '<tr>';
-            html += '<td>' + (imp.descriptive_name || imp.name) + '</td>';
+            html += '<td>' + escapeHtml(imp.descriptive_name || imp.name) + '</td>';
             html += '<td>' + dateRange + '</td>';
-            html += '<td><span class="label label-' + statusClass + '">' + imp.import_status + '</span></td>';
-            html += '<td>' + (imp.transactions_created || 0) + ' created, ' + (imp.transactions_skipped || 0) + ' skipped</td>';
-            html += '<td><a href="/app/mt940-import/' + imp.name + '" class="btn btn-xs btn-default">View</a></td>';
+            html += '<td><span class="label label-' + statusClass + '">' + escapeHtml(imp.import_status) + '</span></td>';
+            html += '<td>' + escapeHtml(imp.transactions_created || 0) + ' created, ' + escapeHtml(imp.transactions_skipped || 0) + ' skipped</td>';
+            html += '<td><a href="/app/mt940-import/' + encodeURIComponent(imp.name) + '" class="btn btn-xs btn-default">View</a></td>';
             html += '</tr>';
         }
 

@@ -21,9 +21,12 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import add_days, get_system_timezone, now_datetime
+from freezegun import freeze_time
 
 from verenigingen.mijnrood_sync.services import document_reclassify_service as recl_mod
 from verenigingen.mijnrood_sync.services.document_import_service import DocumentImportService
+from verenigingen.mijnrood_sync.services.error_log_once import log_error_once_per_day
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 # A minimal but structurally valid PDF (Frappe runs bytes through pypdf on save).
@@ -429,6 +432,318 @@ class TestImportAllOrchestration(EnhancedTestCase):
 
 
 # ──────────────────────────────────────────────────────────────────────────
+# #3431: skip categories on the status, once-per-day config Error Log, zero-document run
+# ──────────────────────────────────────────────────────────────────────────
+class TestImportAllSkipCategories3431(EnhancedTestCase):
+    """Drives the module-level ``import_all`` the enqueued job runs, with REAL mapping rows.
+
+    The rows are appended in memory to the real MijnRood Sync Settings single and loaded by the real
+    ``_load_folder_mapping`` (never saved). Stubbed boundary: the MijnRood DB client and the SFTP client.
+    Probe shortcut, stated: ``document_import_status`` / ``last_document_import`` are reset in setUp to the
+    values ``import_documents`` leaves at enqueue time instead of calling that endpoint.
+    """
+
+    MARK = "ZZ3431"
+    CONFIG_PREFIX = "MijnRood document import config"
+    GONE_A = "ZZ3431 Gone Chapter A"
+    GONE_B = "ZZ3431 Gone Chapter B"
+    FOLDERS = [
+        {"id": 1, "name": "Landelijk", "parent_id": None},
+        {"id": 2, "name": "ZZ3431 NoEntity", "parent_id": None},
+        {"id": 3, "name": "ZZ3431 GoneA", "parent_id": None},
+        {"id": 4, "name": "ZZ3431 Unmapped", "parent_id": None},
+        {"id": 5, "name": "ZZ3431 GoneB", "parent_id": None},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.chapter = self.create_test_chapter()
+        self._orig = {
+            f: frappe.db.get_single_value("MijnRood Sync Settings", f)
+            for f in ("document_import_status", "last_document_import")
+        }
+        frappe.db.set_single_value("MijnRood Sync Settings", "document_import_status", "Import job enqueued")
+        frappe.db.set_single_value("MijnRood Sync Settings", "last_document_import", None)
+        self._stamp_at_enqueue = self._stamp()
+        self._purge_logs()
+        self.addCleanup(self._purge_logs)
+        self.addCleanup(self._restore_settings)
+
+    def _restore_settings(self):
+        for field, value in self._orig.items():
+            frappe.db.set_single_value("MijnRood Sync Settings", field, value)
+
+    def _purge_logs(self):
+        frappe.db.delete("Error Log", {"method": ["like", f"{self.CONFIG_PREFIX}%"]})
+
+    def _status(self):
+        return frappe.db.get_single_value("MijnRood Sync Settings", "document_import_status")
+
+    def _stamp(self):
+        return frappe.db.get_single_value("MijnRood Sync Settings", "last_document_import")
+
+    def _config_logs(self):
+        return frappe.get_all(
+            "Error Log",
+            filters={"method": ["like", f"{self.CONFIG_PREFIX}%"]},
+            fields=["name", "method", "error"],
+        )
+
+    def _run_job_3431(self, mapping_rows, documents, files=None, dry_run=False):
+        """Run the module-level job body. mapping_rows: (folder_id, org_type, entity, document_type)."""
+        settings = frappe.get_single("MijnRood Sync Settings")
+        settings.set("document_folder_mapping", [])
+        for fid, org_type, entity, doc_type in mapping_rows:
+            settings.append(
+                "document_folder_mapping",
+                {
+                    "mijnrood_folder_id": fid,
+                    "folder_name": f"folder {fid}",
+                    "organization_type": org_type,
+                    "chapter": entity,
+                    "document_type": doc_type,
+                },
+            )
+        service = DocumentImportService(settings=settings)
+        with (
+            _patch_db_client(_FakeDBClient(folders=self.FOLDERS, documents=documents)),
+            patch(
+                "verenigingen.mijnrood_sync.sftp_client.MijnRoodSFTPClient",
+                return_value=_FakeSFTPClient(files or {}),
+            ),
+            patch.object(frappe, "publish_realtime"),
+        ):
+            return service.import_all(dry_run=dry_run)
+
+    def _doc_file_3431(self, doc_id, folder_id, marker=b"", upload=True):
+        name = f"d{doc_id}.pdf"
+        return {
+            "id": doc_id,
+            "folder_id": folder_id,
+            "name": name,
+            "upload_file_name": name if upload else "",
+        }, {name: _pdf(marker or f"3431-{doc_id}".encode())}
+
+    def _run_expecting_config_logs(self, *args, **kwargs):
+        """Run the job; the config Error Log it writes is the behaviour under test, so assert it."""
+        self.expectErrorLog(self.CONFIG_PREFIX)
+        with self.assertErrorLog(self.CONFIG_PREFIX):
+            return self._run_job_3431(*args, **kwargs)
+
+    def _mixed(self):
+        """1 imported, 1 hash-duplicate, 3 config (2 distinct problems), 1 unmapped."""
+        specs = [
+            self._doc_file_3431(1, 1, b"3431-shared"),
+            self._doc_file_3431(2, 1, b"3431-shared"),
+            self._doc_file_3431(3, 2),
+            self._doc_file_3431(4, 3),
+            self._doc_file_3431(5, 3),
+            self._doc_file_3431(6, 4),
+        ]
+        docs = [d for d, _f in specs]
+        files = {k: v for _d, f in specs for k, v in f.items()}
+        rows = [
+            (1, "Chapter", self.chapter.name, "Other"),
+            (2, "Chapter", "", "Other"),
+            (3, "Chapter", self.GONE_A, "Other"),
+        ]
+        return rows, docs, files
+
+    def test_status_separates_duplicate_config_and_unmapped_skips(self):
+        rows, docs, files = self._mixed()
+        result = self._run_expecting_config_logs(rows, docs, files)
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self._status(),
+            "Imported: 1, Skipped (duplicate): 1, Skipped (config): 3, Unmapped: 1, Errors: 0",
+        )
+        self.assertEqual(
+            (result["imported"], result["skipped_duplicate"], result["skipped_config"], result["unmapped"]),
+            (1, 1, 3, 1),
+        )
+
+    def test_config_skips_write_one_error_log_per_distinct_problem(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        logs = self._config_logs()
+        # Three config-skipped documents, but only two distinct problems (folder 3 has two documents).
+        self.assertEqual(len(logs), 2)
+        titles = " | ".join(entry.method for entry in logs)
+        self.assertIn(self.GONE_A, titles)
+        self.assertIn("NoEntity", titles)
+        self.assertTrue(all(entry.error for entry in logs))
+
+    def test_same_problem_the_same_day_writes_no_new_row(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        before = {entry.name for entry in self._config_logs()}
+        with self.assertNoErrorLog():
+            self._run_job_3431(rows, docs, files)
+        self.assertEqual({entry.name for entry in self._config_logs()}, before)
+
+    def test_a_different_problem_writes_a_new_row(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        before = len(self._config_logs())
+        extra, extra_files = self._doc_file_3431(7, 5)
+        self._run_expecting_config_logs(
+            rows + [(5, "Chapter", self.GONE_B, "Other")], docs + [extra], {**files, **extra_files}
+        )
+        logs = self._config_logs()
+        self.assertEqual(len(logs), before + 1)
+        self.assertIn(self.GONE_B, " | ".join(entry.method for entry in logs))
+
+    def test_the_same_problem_logs_again_on_a_later_day(self):
+        rows, docs, files = self._mixed()
+        self._run_expecting_config_logs(rows, docs, files)
+        for entry in self._config_logs():
+            frappe.db.set_value("Error Log", entry.name, "creation", add_days(now_datetime(), -1))
+        self._run_expecting_config_logs(rows, docs, files)
+        self.assertEqual(len(self._config_logs()), 4)
+
+    def test_unmapped_root_folders_are_counted_and_never_logged(self):
+        specs = [self._doc_file_3431(10, 4), self._doc_file_3431(11, 4)]
+        docs = [d for d, _f in specs]
+        with self.assertNoErrorLog():
+            self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], docs, {})
+        self.assertEqual(
+            self._status(),
+            "Imported: 0, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 2, Errors: 0",
+        )
+        self.assertEqual(self._config_logs(), [])
+
+    def test_hash_duplicates_stay_duplicates_and_log_nothing(self):
+        """Control: a real, already-imported hash match is a duplicate, not a config problem."""
+        specs = [self._doc_file_3431(20, 1, b"3431-dup"), self._doc_file_3431(21, 1, b"3431-dup")]
+        docs = [d for d, _f in specs]
+        files = {k: v for _d, f in specs for k, v in f.items()}
+        with self.assertNoErrorLog():
+            self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], docs, files)
+        self.assertEqual(
+            self._status(),
+            "Imported: 1, Skipped (duplicate): 1, Skipped (config): 0, Unmapped: 0, Errors: 0",
+        )
+        self.assertEqual(self._config_logs(), [])
+
+    def test_a_clean_import_reports_only_imported(self):
+        doc, files = self._doc_file_3431(30, 1, b"3431-clean")
+        result = self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [doc], files)
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self._status(),
+            "Imported: 1, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 0, Errors: 0",
+        )
+        self.assertEqual(self._config_logs(), [])
+
+    def test_a_document_without_a_file_is_not_counted_as_a_duplicate(self):
+        doc, _files = self._doc_file_3431(40, 1, upload=False)
+        self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [doc])
+        self.assertEqual(
+            self._status(),
+            "Imported: 0, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 0, Errors: 0,"
+            " Skipped (no file): 1",
+        )
+
+    def test_a_zero_document_run_writes_the_zero_status_and_timestamp(self):
+        result = self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [])
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self._status(),
+            "Imported: 0, Skipped (duplicate): 0, Skipped (config): 0, Unmapped: 0, Errors: 0",
+        )
+        self.assertNotEqual(self._stamp(), self._stamp_at_enqueue)
+
+    def test_a_zero_document_dry_run_leaves_the_status_alone(self):
+        """Control: a dry run is interactive; it must not stamp the status or the timestamp."""
+        self._run_job_3431([(1, "Chapter", self.chapter.name, "Other")], [], dry_run=True)
+        self.assertEqual(self._status(), "Import job enqueued")
+        self.assertEqual(self._stamp(), self._stamp_at_enqueue)
+
+
+class TestLogErrorOncePerDayHelper3431(EnhancedTestCase):
+    """The shared once-per-day Error Log helper: title shape and the site-timezone day boundary."""
+
+    MARK = "ZZ3431H"
+
+    def setUp(self):
+        super().setUp()
+        self.expectErrorLog(self.MARK)
+        self._pin_site_timezone_3431()
+        self._purge_helper_logs_3431()
+        self.addCleanup(self._purge_helper_logs_3431)
+
+    def _pin_site_timezone_3431(self, zone="Asia/Kolkata"):
+        """Pin the site timezone the day-boundary tests are written for, whatever the site is set to.
+
+        Same lever as ``site_timezone_diverging_from_process`` in tests/test_site_timezone_today.py:
+        ``frappe.local.system_settings`` is consulted first by ``get_system_settings``. Restored in cleanup.
+        """
+        original = getattr(frappe.local, "system_settings", None)
+
+        def restore():
+            frappe.local.system_settings = original
+
+        self.addCleanup(restore)
+        settings = frappe.get_doc("System Settings")
+        settings.time_zone = zone
+        frappe.local.system_settings = settings
+        if get_system_timezone() != zone:
+            raise RuntimeError(f"site timezone pin did not take: {get_system_timezone()}")
+
+    def _purge_helper_logs_3431(self):
+        frappe.db.delete("Error Log", {"method": ["like", f"%{self.MARK}%"]})
+        frappe.db.delete("Error Log", {"error": ["like", f"%{self.MARK}%"]})
+
+    def _helper_rows_3431(self):
+        return frappe.get_all(
+            "Error Log",
+            filters={"error": ["like", f"%{self.MARK}%"]},
+            fields=["name", "method", "error"],
+        )
+
+    def test_a_title_over_140_characters_still_dedupes(self):
+        title = f"{self.MARK} " + "x" * 200
+        log_error_once_per_day(title, f"{self.MARK} body")
+        log_error_once_per_day(title, f"{self.MARK} body")
+        self.assertEqual(len(self._helper_rows_3431()), 1)
+
+    def test_a_newline_in_the_title_does_not_swap_title_and_message(self):
+        title = f"{self.MARK} folder\nwith newline"
+        log_error_once_per_day(title, f"{self.MARK} the cause")
+        log_error_once_per_day(title, f"{self.MARK} the cause")
+        rows = self._helper_rows_3431()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].method, f"{self.MARK} folder with newline")
+        self.assertIn("the cause", rows[0].error)
+
+    def test_a_new_site_day_logs_again_even_while_it_is_still_yesterday_in_utc(self):
+        """01:00 IST on 12-03 (still 12-02 in UTC) with a 12-02 22:00 IST row already written."""
+        title = f"{self.MARK} boundary"
+        with self.assertErrorLog(self.MARK):
+            log_error_once_per_day(title, f"{self.MARK} earlier row")
+        (earlier,) = self._helper_rows_3431()
+        frappe.db.set_value("Error Log", earlier.name, "creation", "2026-12-02 22:00:00")
+        with freeze_time("2026-12-02 19:30:00"):
+            self.assertEqual(str(now_datetime().date()), "2026-12-03", "site timezone is not IST")
+            with self.assertErrorLog(self.MARK):
+                log_error_once_per_day(title, f"{self.MARK} next site day")
+        self.assertEqual(len(self._helper_rows_3431()), 2)
+
+    def test_the_same_site_day_does_not_log_again(self):
+        """Control with a real row: 23:00 IST the same day must dedupe against the 22:00 IST row."""
+        title = f"{self.MARK} same day"
+        with self.assertErrorLog(self.MARK):
+            log_error_once_per_day(title, f"{self.MARK} earlier row")
+        (earlier,) = self._helper_rows_3431()
+        frappe.db.set_value("Error Log", earlier.name, "creation", "2026-12-02 22:00:00")
+        with freeze_time("2026-12-02 17:30:00"):
+            self.assertEqual(str(now_datetime()), "2026-12-02 23:00:00")
+            with self.assertNoErrorLog():
+                log_error_once_per_day(title, f"{self.MARK} later same day")
+        self.assertEqual(len(self._helper_rows_3431()), 1)
+
+
+# ──────────────────────────────────────────────────────────────────────────
 # _load_folder_mapping
 # ──────────────────────────────────────────────────────────────────────────
 class TestLoadFolderMapping(EnhancedTestCase):
@@ -624,3 +939,171 @@ class TestReclassifyDocuments(EnhancedTestCase):
         # dry_run coerced from "true" -> no write, but a change is detected
         self.assertTrue(result["dry_run"])
         self.assertEqual(len(result["changes"]), 1)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# #2512: a failure BEFORE the SFTP loop must reach the status staff look at
+# ──────────────────────────────────────────────────────────────────────────
+class TestImportAllEarlyFailureReachesStatus(EnhancedTestCase):
+    """Drives the module-level ``import_all`` the enqueued job runs (its return value is discarded).
+
+    Probe shortcut, stated: ``document_import_status`` is set to what ``import_documents`` writes at enqueue
+    time instead of calling that endpoint, and ``_load_folder_mapping`` is patched to inject the mapping
+    (as the neighbouring tests do). Stubbed boundary: ``MijnRoodDatabaseClient`` (the SSH/DB connection).
+    """
+
+    FAILED_TITLE = "MijnRood Document Import Failed"
+
+    def setUp(self):
+        super().setUp()
+        self._orig_status = frappe.db.get_single_value("MijnRood Sync Settings", "document_import_status")
+        frappe.db.set_single_value("MijnRood Sync Settings", "document_import_status", "Import job enqueued")
+
+    def tearDown(self):
+        frappe.db.set_single_value("MijnRood Sync Settings", "document_import_status", self._orig_status)
+        super().tearDown()
+
+    def _status(self):
+        return frappe.db.get_single_value("MijnRood Sync Settings", "document_import_status")
+
+    def _failed_logs(self):
+        return frappe.get_all("Error Log", filters={"method": self.FAILED_TITLE}, pluck="name")
+
+    def _run_job(self, dry_run=False):
+        from verenigingen.mijnrood_sync.services import document_import_service as mod
+
+        return mod.import_all(dry_run=dry_run)
+
+    def test_unreachable_mijnrood_db_is_reported_on_the_status_and_error_log(self):
+        before = len(self._failed_logs())
+        with (
+            patch.object(
+                DocumentImportService,
+                "_load_folder_mapping",
+                lambda s: setattr(s, "folder_mapping", {1: {}}),
+            ),
+            _patch_db_client(_FakeDBClient(raise_on_enter=True)),
+        ):
+            result = self._run_job()
+        self.assertFalse(result["success"])
+        self.assertIn("DB unreachable", self._status())
+        self.assertNotEqual(self._status(), "Import job enqueued")
+        self.assertEqual(len(self._failed_logs()), before + 1)
+
+    def test_no_folder_mappings_is_reported_on_the_status(self):
+        with patch.object(
+            DocumentImportService, "_load_folder_mapping", lambda s: setattr(s, "folder_mapping", {})
+        ):
+            result = self._run_job()
+        self.assertFalse(result["success"])
+        self.assertIn("No folder mappings configured", self._status())
+
+    def test_dry_run_failure_leaves_the_status_alone(self):
+        """Control: a dry run is interactive (bench execute prints the dict); it must not stamp the status."""
+        before = len(self._failed_logs())
+        with (
+            patch.object(
+                DocumentImportService,
+                "_load_folder_mapping",
+                lambda s: setattr(s, "folder_mapping", {1: {}}),
+            ),
+            _patch_db_client(_FakeDBClient(raise_on_enter=True)),
+        ):
+            result = self._run_job(dry_run=True)
+        self.assertFalse(result["success"])
+        self.assertEqual(self._status(), "Import job enqueued")
+        self.assertEqual(len(self._failed_logs()), before)
+
+    # ---- round 2 -------------------------------------------------------
+
+    def test_a_job_that_fails_instantly_is_not_overwritten_by_the_enqueue_status(self):
+        """Simulates the job finishing synchronously AT enqueue time (no real worker: bench RQ workers run
+        develop's code). The request must have written "enqueued" BEFORE enqueueing, or its later write
+        would bury the job's "Import failed" and bring back the stuck-status symptom.
+        """
+        settings = frappe.get_single("MijnRood Sync Settings")
+        settings.document_folder_mapping = [frappe._dict(organization_type="Chapter", document_type="Other")]
+
+        def run_job_now(*args, **kwargs):
+            with (
+                patch.object(
+                    DocumentImportService,
+                    "_load_folder_mapping",
+                    lambda s: setattr(s, "folder_mapping", {1: {}}),
+                ),
+                _patch_db_client(_FakeDBClient(raise_on_enter=True)),
+            ):
+                self._run_job()
+
+        with patch.object(frappe, "enqueue", side_effect=run_job_now):
+            result = settings.import_documents()
+        self.assertTrue(result["success"])
+        self.assertIn("Import failed", self._status())
+
+    def test_exception_before_the_sftp_try_is_reported_on_the_status(self):
+        """SFTP client construction sits outside import_all's own try."""
+        folders = [{"id": 1, "name": "Landelijk", "parent_id": None}]
+        documents = [{"id": 10, "folder_id": 1, "name": "a.pdf", "upload_file_name": "a.pdf"}]
+        with (
+            patch.object(
+                DocumentImportService,
+                "_load_folder_mapping",
+                lambda s: setattr(s, "folder_mapping", {1: {}}),
+            ),
+            _patch_db_client(_FakeDBClient(folders=folders, documents=documents)),
+            patch(
+                "verenigingen.mijnrood_sync.sftp_client.MijnRoodSFTPClient",
+                side_effect=RuntimeError("sftp settings broken"),
+            ),
+        ):
+            result = self._run_job()
+        self.assertFalse(result["success"])
+        self.assertIn("sftp settings broken", self._status())
+        self.assertNotEqual(self._status(), "Import job enqueued")
+
+    def test_malformed_folder_row_is_reported_on_the_status(self):
+        """Folder-tree build (step 3) is also outside the try."""
+        with (
+            patch.object(
+                DocumentImportService,
+                "_load_folder_mapping",
+                lambda s: setattr(s, "folder_mapping", {1: {}}),
+            ),
+            _patch_db_client(_FakeDBClient(folders=[{"name": "no id"}], documents=[{"id": 1}])),
+        ):
+            result = self._run_job()
+        self.assertFalse(result["success"])
+        self.assertIn("Import failed", self._status())
+
+    # ---- round 3 -------------------------------------------------------
+
+    def test_a_deadlock_is_recorded_on_the_status_and_then_re_raised(self):
+        """A 1213 destroys the transaction state; swallowing it into a dict hides it from the job runner.
+        Fault injected at ``_import_all`` (the whole body), not at a real lock conflict.
+        """
+        before = len(self._failed_logs())
+        # Mock justified: injects a lock-wait fault; a real 1213 needs two contending connections.
+        with patch.object(
+            DocumentImportService, "_import_all", side_effect=frappe.QueryDeadlockError("1213")
+        ):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                self._run_job()
+        self.assertIn("Import failed", self._status())
+        self.assertNotEqual(self._status(), "Import job enqueued")
+        self.assertEqual(len(self._failed_logs()), before + 1)
+
+    def test_a_lock_wait_timeout_is_also_re_raised(self):
+        # Mock justified: injects a 1205 lock-wait fault (see the deadlock test).
+        with patch.object(DocumentImportService, "_import_all", side_effect=frappe.QueryTimeoutError("1205")):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._run_job()
+        self.assertIn("Import failed", self._status())
+
+    def test_enqueue_failure_is_written_to_the_status_and_re_raised(self):
+        settings = frappe.get_single("MijnRood Sync Settings")
+        settings.document_folder_mapping = [frappe._dict(organization_type="Chapter", document_type="Other")]
+        # Mock justified: seam at the queue boundary; Redis being down cannot be provoked in a test.
+        with patch.object(frappe, "enqueue", side_effect=RuntimeError("redis is down")):
+            with self.assertRaises(RuntimeError):
+                settings.import_documents()
+        self.assertEqual(self._status(), "Import failed to enqueue: redis is down")

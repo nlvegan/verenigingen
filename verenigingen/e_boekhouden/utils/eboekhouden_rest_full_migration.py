@@ -459,6 +459,7 @@ def _get_or_create_company_party(party_type, company, debug_info):
             party_name=internal_name,
             party_type=party_type,
             iban=None,
+            exact_only=True,  # #3487
         )
 
         action = "Created" if created else "Found existing"
@@ -681,6 +682,10 @@ def _classify_opening_balance_account(account, company, debug_info):
         result["skip"] = True
         result["skip_reason"] = "not_found"
         return result
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3060: a lock error is not "skip this account"; the import would succeed with the
+        # balance parked in the temporary-difference account.
+        raise
     except Exception as e:
         debug_info.append(f"Error accessing account {account}: {str(e)}, skipping")
         result["skip"] = True
@@ -815,6 +820,10 @@ def _build_opening_balance_je(
 
         fiscal_year = ensure_fiscal_year_exists(opening_date, company, debug_info)
         debug_info.append(f"Fiscal year {fiscal_year} verified/created for opening balance date")
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3060: a lock error is not "could not ensure the fiscal year"; carrying on would save
+        # the opening Journal Entry against a transaction the server may have rolled back.
+        raise
     except Exception as fy_error:
         debug_info.append(f"WARNING: Could not ensure fiscal year for {opening_date}: {str(fy_error)}")
 
@@ -950,6 +959,8 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
                     frappe.delete_doc("Journal Entry", existing_opening_balance, force=True)
                     debug_info.append(f"Deleted Journal Entry {existing_opening_balance}")
                     frappe.db.commit()
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise  # #3060: a lock error is not a "cancel it manually" failure
                 except Exception as e:
                     return {
                         "success": False,
@@ -1023,8 +1034,7 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
             }
         else:
             try:
-                je.save()
-                je.submit()
+                _save_and_submit_opening_je(je)
                 debug_info.append(f"Successfully created opening balance journal entry: {je.name}")
 
                 # Handle stock accounts via Stock Reconciliation
@@ -1053,6 +1063,10 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
                                 f"Stock reconciliation failed: {stock_result.get('error', 'Unknown error')}"
                             )
 
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # #3060: the opening JE is already written; a lock error here must
+                        # abort the whole import, not become a debug_info line.
+                        raise
                     except Exception as e:
                         debug_info.append(f"Error importing stock reconciliations: {str(e)}")
 
@@ -1081,10 +1095,14 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
                     "skipped_accounts": skipped_accounts,
                     "accounts_processed": len(processed_accounts),
                 }
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # #3060: re-raise so the caller owns the (possibly rolled back) transaction
             except Exception as e:
                 debug_info.append(f"Failed to save opening balance journal entry: {str(e)}")
                 return {"success": False, "error": f"Failed to create journal entry: {str(e)}"}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # #3060
     except Exception as e:
         import traceback
 
@@ -1145,8 +1163,7 @@ def _import_opening_balances_from_data(mutations_data, company, cost_center, deb
             }
 
         try:
-            je.save()
-            je.submit()
+            _save_and_submit_opening_je(je)
             debug_info.append(f"Created and submitted Journal Entry {je.name}")
             return {
                 "success": True,
@@ -1154,16 +1171,47 @@ def _import_opening_balances_from_data(mutations_data, company, cost_center, deb
                 "message": "Opening balances imported successfully",
                 "accounts_processed": len(processed_accounts),
             }
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # #3060: re-raise so the caller owns the (possibly rolled back) transaction
         except Exception as e:
             debug_info.append(f"Failed to save opening balance journal entry: {str(e)}")
             return {"success": False, "error": f"Failed to create journal entry: {str(e)}"}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # #3060
     except Exception as e:
         import traceback
 
         debug_info.append(f"Error in _import_opening_balances_from_data: {str(e)}")
         debug_info.append(f"Traceback: {traceback.format_exc()}")
         return {"success": False, "error": str(e)}
+
+
+def _save_and_submit_opening_je(je):
+    """Save and submit the opening Journal Entry as one unit: all of it or none of it (#3193).
+
+    ``save()`` writes the draft before ``submit()`` runs. If submit() then fails, the draft
+    stays in the open transaction, and the next commit anyone issues (the abort handler in
+    start_full_rest_import commits after a 1205/1213) makes it permanent. The rerun's
+    existence check has no docstatus filter, so it reports "already imported" for the draft
+    and never books the opening balance; the global unique index on
+    ``eboekhouden_mutation_nr`` also stops a second draft being inserted.
+
+    A savepoint is the unit-of-work boundary. ``rollback_to_savepoint`` tolerates the 1305 a
+    1213 produces (the server already discarded the whole transaction, savepoints included),
+    so the original error is what propagates. Every failure rolls back, not only lock errors:
+    an ordinary submit() failure returns ``success: False`` and would otherwise strand the
+    same draft for the next commit.
+    """
+    savepoint_name = f"eb_opening_{frappe.generate_hash(length=10)}"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        je.save()
+        je.submit()
+    except Exception:
+        rollback_to_savepoint(savepoint_name)
+        raise
+    release_savepoint_if_present(savepoint_name)
 
 
 def _get_or_create_temporary_diff_account(company, debug_info):
@@ -1280,6 +1328,8 @@ def _get_or_create_temporary_diff_account(company, debug_info):
         debug_info.append(f"Created temporary difference account: {account.name}")
         return account.name
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # #3060: the fallbacks below would carry on against a rolled-back transaction
     except Exception as e:
         debug_info.append(f"Failed to create temporary difference account: {str(e)}")
 
@@ -1909,6 +1959,10 @@ def _get_ledger_code_from_id(ledger_id, company, debug_info):
                     f"Created missing mapping and resolved ledger_id {ledger_id} to ledger_code {ledger_code}"
                 )
                 return ledger_code
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3199: a 1213/1205 is not "mapping missing"; the throw below would raise a
+            # ValidationError on a transaction the server may already have rolled back.
+            raise
         except Exception as e:
             debug_info.append(f"Failed to create missing ledger mapping: {str(e)}")
 
@@ -2061,6 +2115,8 @@ def _fetch_and_create_missing_ledger_mapping(ledger_id, company, debug_info):
         else:
             debug_info.append(f"API error fetching ledger {ledger_id}: {response.status_code}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # #3060: None here reads as "skipping" in _build_opening_balance_je
     except Exception as e:
         debug_info.append(f"Error fetching ledger {ledger_id}: {str(e)}")
 
@@ -2973,7 +3029,10 @@ def start_full_rest_import(migration_name, mutation_types=None):
         frappe.db.commit()
 
         # Use the simpler REST iterator approach
-        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+            EBoekhoudenRESTIterator,
+            IncompleteMutationFetchError,
+        )
 
         iterator = EBoekhoudenRESTIterator()
 
@@ -3078,7 +3137,7 @@ def start_full_rest_import(migration_name, mutation_types=None):
                         # Use the specialized opening balance import function
                         debug_info = []
                         company = settings.default_company
-                        cost_center = get_default_cost_center(company)
+                        cost_center = get_default_cost_center(company, use_eboekhouden_setting=True)
 
                         # Call the advanced opening balance import function
                         result = _import_opening_balances(company, cost_center, debug_info, dry_run=False)
@@ -3153,6 +3212,9 @@ def start_full_rest_import(migration_name, mutation_types=None):
                 if not (isinstance(abort_error, NON_RESUMABLE_DB_ERRORS) or _is_connection_lost(abort_error)):
                     errors.append(f"Error importing mutation type {mutation_type}: {str(abort_error)}")
                     total_failed += 1
+                    if isinstance(abort_error, IncompleteMutationFetchError):
+                        # #3896: a partial fetch must not end as a plain "Import completed"
+                        aborted_type_names.append(type_name)
                 else:
                     # _import_rest_mutations_batch_enhanced already aborted its own batch
                     # and logged the operator-visible report (_report_batch_abort); it
@@ -3201,9 +3263,20 @@ def start_full_rest_import(migration_name, mutation_types=None):
         migration_doc.db_set("total_records", total_records)
         frappe.db.commit()
 
-        # Return results in expected format
+        # An import with an aborted type is only partly imported (#3896): report it as
+        # failed, not as success, so callers (enhanced migration, the migration form)
+        # do not tell the operator the period was imported.
         return {
-            "success": True,
+            "success": not aborted_type_names,
+            **(
+                {
+                    "error": f"Import incomplete, aborted mutation types: {', '.join(aborted_type_names)}"
+                    f" -- see Error Log"
+                }
+                if aborted_type_names
+                else {}
+            ),
+            "aborted_types": aborted_type_names,
             "stats": {
                 "total_mutations": total_imported + total_failed + total_skipped,
                 "invoices_created": total_imported,  # Simplified - actual breakdown would need more detail
@@ -3729,7 +3802,7 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
     debug_info.append(f"Company: {company}")
 
     # Get cost center
-    cost_center = get_default_cost_center(company)
+    cost_center = get_default_cost_center(company, use_eboekhouden_setting=True)
     debug_info.append(f"Cost center found: {cost_center}")
 
     if not cost_center:

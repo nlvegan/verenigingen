@@ -139,7 +139,9 @@ class CustomerHandlingService(StatefulService):
             # (Contact is required by ERPNext for email/phone via fetch_from)
             from verenigingen.utils.application_payments import create_customer_for_member as _create_customer
 
-            customer = _create_customer(member_doc)
+            # suppress_error_log: the except below owns the single Error Log row for
+            # every failure type (#1299), so the helper's own row would be a duplicate.
+            customer = _create_customer(member_doc, suppress_error_log=True)
 
             self.logger.info(f"Created customer {customer.name} for member {member_doc.name}")
             self._end_operation(operation_name, start_time, success=True)
@@ -148,9 +150,12 @@ class CustomerHandlingService(StatefulService):
         except Exception as e:
             self._end_operation(operation_name, start_time, success=False)
             # Re-raise if it's already a ValidationError or similar, otherwise wrap
-            if isinstance(e, (frappe.ValidationError, frappe.DoesNotExistError)):
-                raise
             member_name = getattr(member_doc, "name", "Unknown")
+            if isinstance(e, (frappe.ValidationError, frappe.DoesNotExistError)):
+                # Keep the original type for the caller, but still write the one row
+                # the suppressed inner log no longer provides (#1299).
+                self.handle_error(e, operation_name, {"member": member_name}, raise_error=False)
+                raise
             self.logger.error(
                 f"Customer creation failed for member {member_name}: {type(e).__name__}: {str(e)}"
             )
@@ -297,73 +302,6 @@ class CustomerHandlingService(StatefulService):
         except Exception as e:
             self._end_operation(operation_name, start_time, success=False)
             return self.handle_error(e, operation_name, {"donor_name": donor_name}, raise_error=False)
-
-    def link_customer_to_mollie(
-        self, customer_name: str, mollie_ids: Dict[str, Optional[str]]
-    ) -> Dict[str, Any]:
-        """
-        Link customer to Mollie IDs (customer_id, mandate_id)
-
-        Args:
-            customer_name: ERPNext customer name
-            mollie_ids: Dict with mollie customer and mandate IDs
-
-        Returns:
-            Processing result dict
-        """
-        try:
-            if not customer_name:
-                return {"status": "skipped", "message": "No customer provided"}
-
-            customer_id = mollie_ids.get("customer_id")
-            mandate_id = mollie_ids.get("mandate_id")
-
-            if not customer_id and not mandate_id:
-                return {"status": "skipped", "message": "No Mollie IDs to link"}
-
-            customer = frappe.get_doc("Customer", customer_name)
-            updated = False
-
-            # Link Mollie customer ID (custom field on Customer)
-            if customer_id and (
-                not hasattr(customer, "custom_mollie_customer_id")
-                or customer.custom_mollie_customer_id != customer_id
-            ):
-                customer.custom_mollie_customer_id = customer_id
-                updated = True
-                self.logger.info(
-                    f"🔗 [{self.debug_context}] Linked customer {customer_name} to Mollie customer {customer_id}"
-                )
-
-            # Link Mollie mandate ID
-            if mandate_id and (
-                not hasattr(customer, "custom_mollie_dues_mandate")
-                or customer.custom_mollie_dues_mandate != mandate_id
-            ):
-                customer.custom_mollie_dues_mandate = mandate_id
-                updated = True
-                self.logger.info(
-                    f"🔗 [{self.debug_context}] Linked customer {customer_name} to Mollie mandate {mandate_id}"
-                )
-
-            if updated:
-                customer.save()
-                return {
-                    "status": "success",
-                    "message": f"Customer {customer_name} linked to Mollie IDs",
-                    "customer": customer_name,
-                    "linked_ids": {k: v for k, v in mollie_ids.items() if v},
-                }
-            else:
-                return {
-                    "status": "skipped",
-                    "message": f"Customer {customer_name} already linked to these Mollie IDs",
-                }
-
-        except Exception as e:
-            error_msg = f"Failed to link customer to Mollie: {str(e)}"
-            self.logger.error(f"❌ [{self.debug_context}] {error_msg}")
-            return {"status": "error", "message": error_msg}
 
     def validate_customer_setup(self, customer_name: str) -> Dict[str, Any]:
         """

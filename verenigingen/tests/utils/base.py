@@ -45,10 +45,16 @@ from verenigingen.tests.utils.error_log_guard import ErrorLogGuardMixin
 from verenigingen.tests.utils.force_delete import (
     chapters_last,
     delete_role_and_grants,
+    delete_side_rows,
     release_single_links_to_chapter,
+    side_rows_of,
 )
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
@@ -115,6 +121,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #1758: CI's site config provides an outgoing mail account; local sites may not.
         ensure_outgoing_mail_account(cls)
+        deliver_to_reserved_test_domains(cls)  # #3823: frappe drops .invalid recipients since f387e07ca4
 
         cls._ensure_test_environment()
         cls._track_created_docs = []
@@ -237,6 +244,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         guard_form_dict(self)
         # #1983: frappe.local.response too (a bare `_dict()` has no `docs`).
         guard_local_response(self)
+        # #3478: pending MijnRood staff alerts left by a test that skipped apply_event.
+        discard_pending_mijnrood_alerts()
+        self.addCleanup(discard_pending_mijnrood_alerts)
         # #2256: Frappe's User-creation throttle (>60/hour) is armed unless raised; see throttle_guard.
         raise_throttle_user_limit(self)
 
@@ -293,6 +303,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             print(f"Volunteer assignment cache reset failed: {e}")
 
         self._test_docs = []
+        # #1886: Employees that predate this test are not its to delete (see
+        # _track_employees_of_tracked_users).
+        self._employees_before_test = set(frappe.get_all("Employee", filters={"user_id": ["is", "set"]}, pluck="name"))
         self._original_session_user = frappe.session.user
         # Track test start time for error monitoring
         self._test_start_time = frappe.utils.now()
@@ -321,8 +334,10 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # an uncommitted frappe.log_error() row is erased by the rollbacks below.
         self._capture_test_error_logs()
 
-        # Restore original session user
-        frappe.session.user = self._original_session_user
+        # Restore original session user through set_user, not a bare assignment: it also
+        # resets role_permissions/user_perms/cache/session.sid so the last user's state
+        # cannot leak into the next test (#1600).
+        frappe.set_user(self._original_session_user)
 
         # Rollback FIRST, then cleanup. The other order silently undoes the
         # customer cleanup: it deletes an invoice, the rollback puts it back, and
@@ -332,6 +347,8 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # Clean up customers linked to members BEFORE deleting members
         self._cleanup_member_customers()
+
+        self._track_employees_of_tracked_users()
 
         # Clean up test docs with retry logic for lock timeouts
         for doc_info in chapters_last(reversed(self._test_docs)):
@@ -384,6 +401,27 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             f"{getattr(self, '_testMethodName', '?')}"
         )
         report_leaks(rows, test_id)
+
+    def _track_employees_of_tracked_users(self):
+        """Track Employees this test caused for the Users it tracks (#1886).
+
+        Role-profile assignment inserts a stub Employee for a User whose profile carries
+        the Employee role (`_ensure_employee_for_profile`). Once a commit follows, the
+        Employee survives the rollback and, with its User deleted, dangles on `user_id`
+        (HRMS later dies with "Could not find From User", #1689/#1694). Registered AFTER
+        its User, so the reverse-order drain deletes the Employee first. Runs after the
+        rollback, so only committed rows are seen; Employees that existed before setUp
+        are left alone. Sees only Users tracked per test (`_test_docs`); a User tracked at
+        class level is invisible to it.
+        """
+        before = getattr(self, "_employees_before_test", None)
+        users = [d["name"] for d in self._test_docs if d["doctype"] == "User"]
+        if before is None or not users:
+            return
+        rows = frappe.get_all("Employee", filters={"user_id": ["in", users]}, fields=["name", "user_id"])
+        for row in rows:
+            if row.name not in before:
+                self.track_doc("Employee", row.name, depends_on=("User", row.user_id))
 
     def _report_cleanup_summary(self):
         """Report summary of cleanup results, highlighting any failures."""
@@ -549,7 +587,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doc_info["doctype"] == "Chapter":
                             release_single_links_to_chapter(doc_info["name"])
+                        side_rows = side_rows_of(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
+                        delete_side_rows(side_rows)  # #2209
                     # Commit the deletion to release locks
                     frappe.db.commit()
                     doc_info["cleanup_status"] = "success"
@@ -1046,7 +1086,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doctype == "Chapter":
                             release_single_links_to_chapter(name)
+                        side_rows = side_rows_of(doctype, name)
                         frappe.delete_doc(doctype, name, force=True)
+                        delete_side_rows(side_rows)  # #2209
             except (frappe.DoesNotExistError, frappe.ValidationError, frappe.LinkExistsError) as e:
                 print(f"Error cleaning up {doc_info['doctype']} {doc_info['name']}: {e}")
 
