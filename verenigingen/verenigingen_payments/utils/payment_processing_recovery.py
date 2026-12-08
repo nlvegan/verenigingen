@@ -194,6 +194,11 @@ def get_payment_processing_status(payment_id: str) -> Dict[str, any]:
         status["status"] = "unprocessed"
         status["missing_documents"] = ["Bank Transaction", "Payment Entry", "Sales Invoice"]
 
+    # A DRAFT Bank Transaction is not a booking (#3379, as #822); see get_processing_status.
+    if bt and bt.docstatus == 0:
+        status["status"] = "partial"
+        status["missing_documents"].append("Bank Transaction (still a draft)")
+
     return status
 
 

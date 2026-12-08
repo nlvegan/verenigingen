@@ -443,35 +443,104 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         self.assertEqual(len(payment_entries), 1,
                          "Race condition should create exactly one payment entry")
                            
-    def test_payment_reconciliation_accuracy(self):
-        """Test accuracy of payment reconciliation"""
-        test_scenarios = [
-            {"invoice_amount": 50.00, "payment_amount": 50.00, "expected_status": "Paid"},
-            {"invoice_amount": 50.00, "payment_amount": 25.00, "expected_status": "Partly Paid"},
-            {"invoice_amount": 50.00, "payment_amount": 75.00, "expected_status": "Paid"},  # Overpayment
-        ]
-        
-        for i, scenario in enumerate(test_scenarios):
-            invoice_name = self._create_test_invoice(scenario["invoice_amount"])
-            gateway = self._create_mock_mollie_gateway(scenario["payment_amount"])
-            
-            try:
-                result = _process_subscription_payment(
-                    gateway, self.member.name, self.customer.name,
-                    f"tr_reconcile_test_{i}", f"sub_reconcile_test_{i}"
-                )
-                
-                if result.get("status") == "success":
-                    # Check invoice status
-                    invoice = frappe.get_doc("Sales Invoice", invoice_name)
-                    
-                    # Note: In test environment, invoice status updates might not work
-                    # due to missing ERPNext account configurations
-                    print(f"Reconciliation test {i}: Invoice status: {invoice.status}")
-                    
-            except Exception as e:
-                print(f"Reconciliation test {i} failed in test environment: {e}")
-                
+    # --- Payment reconciliation (#1135) ---------------------------------
+    # Contract (maintainer, 2026-12-04, corrected): with exactly ONE open
+    # invoice the payment is booked against it whatever the amount (partial ->
+    # Partly Paid, overpayment -> Paid with the surplus left on account). With
+    # 2+ open invoices the amount must match one exactly, else the payment is
+    # refused and nothing is booked. setUp's invoice is the ONLY open invoice
+    # for this member's customer in the single-invoice tests (no extra invoices
+    # are created, so nothing is ambiguous by accident).
+
+    def _reconcile_1135(self, payment_amount: float, payment_id: str) -> dict:
+        gateway = self._create_mock_mollie_gateway(payment_amount)
+        return _process_subscription_payment(
+            gateway, self.member.name, self.customer.name, payment_id, f"sub_{payment_id}"
+        )
+
+    def _invoice_state_1135(self, invoice_name: str):
+        return frappe.db.get_value(
+            "Sales Invoice", invoice_name, ["status", "outstanding_amount"], as_dict=True
+        )
+
+    def _payment_entries_1135(self, payment_id: str) -> list:
+        return frappe.get_all(
+            "Payment Entry",
+            filters={"reference_no": payment_id, "docstatus": 1},
+            fields=["name", "paid_amount", "unallocated_amount"],
+        )
+
+    def test_reconcile_exact_amount_single_open_invoice_is_paid(self):
+        outstanding = float(self._invoice_state_1135(self.test_invoice).outstanding_amount)
+        result = self._reconcile_1135(outstanding, "tr_recon_exact_1135")
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("invoice"), self.test_invoice)
+        state = self._invoice_state_1135(self.test_invoice)
+        self.assertEqual(state.status, "Paid")
+        self.assertEqual(float(state.outstanding_amount), 0.0)
+
+    def test_reconcile_partial_amount_single_open_invoice_is_partly_paid(self):
+        outstanding = float(self._invoice_state_1135(self.test_invoice).outstanding_amount)
+        partial = outstanding / 2
+        result = self._reconcile_1135(partial, "tr_recon_partial_1135")
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("invoice"), self.test_invoice)
+        state = self._invoice_state_1135(self.test_invoice)
+        self.assertEqual(state.status, "Partly Paid")
+        self.assertEqual(float(state.outstanding_amount), outstanding - partial)
+
+    def test_reconcile_overpayment_single_open_invoice_is_paid_surplus_on_account(self):
+        outstanding = float(self._invoice_state_1135(self.test_invoice).outstanding_amount)
+        surplus = 25.0
+        result = self._reconcile_1135(outstanding + surplus, "tr_recon_over_1135")
+
+        self.assertEqual(result.get("status"), "success", result)
+        state = self._invoice_state_1135(self.test_invoice)
+        self.assertEqual(state.status, "Paid")
+        self.assertEqual(float(state.outstanding_amount), 0.0)
+        entries = self._payment_entries_1135("tr_recon_over_1135")
+        self.assertEqual(len(entries), 1)
+        # The surplus is not allocated to the invoice: it stays unallocated on
+        # the Payment Entry for staff to place.
+        self.assertEqual(float(entries[0].paid_amount), outstanding + surplus)
+        self.assertEqual(float(entries[0].unallocated_amount), surplus)
+
+    def test_reconcile_amount_matching_no_invoice_of_several_is_refused(self):
+        other_invoice = self._create_test_invoice(80.00)
+        before = {n: self._invoice_state_1135(n) for n in (self.test_invoice, other_invoice)}
+        # Matches neither open invoice's outstanding amount.
+        result = self._reconcile_1135(25.00, "tr_recon_nomatch_1135")
+
+        self.assertIn(result.get("status"), ("no_invoice", "ambiguous_invoice"), result)
+        self.assertEqual(self._payment_entries_1135("tr_recon_nomatch_1135"), [])
+        for name, state in before.items():
+            self.assertEqual(self._invoice_state_1135(name), state, name)
+
+    def test_reconcile_exact_match_among_several_pays_that_invoice_only(self):
+        # Target is the NEWER invoice; the older one is the decoy.
+        self._assert_exact_match_among_several_1135(
+            target=self._create_test_invoice(80.00), decoy=self.test_invoice
+        )
+
+    def test_reconcile_exact_match_among_several_pays_the_older_invoice(self):
+        # Target is the OLDER invoice, so a pick-newest or pick-first rule cannot pass both.
+        self._assert_exact_match_among_several_1135(
+            target=self.test_invoice, decoy=self._create_test_invoice(80.00)
+        )
+
+    def _assert_exact_match_among_several_1135(self, target: str, decoy: str):
+        target_outstanding = float(self._invoice_state_1135(target).outstanding_amount)
+        untouched = self._invoice_state_1135(decoy)
+        payment_id = f"tr_recon_pick_{target}_1135"
+        result = self._reconcile_1135(target_outstanding, payment_id)
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("invoice"), target)
+        self.assertEqual(self._invoice_state_1135(target).status, "Paid")
+        self.assertEqual(self._invoice_state_1135(decoy), untouched)
+
     def test_idempotency_protection(self):
         """Test idempotency of payment processing operations"""
         payment_id = "tr_idempotent_test_001"

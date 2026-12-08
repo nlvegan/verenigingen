@@ -11,13 +11,14 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import flt, get_url
+from frappe.utils import get_url
 
 from verenigingen.utils.member_utils import get_current_user_member_name, member_solely_holds_customer
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
 from verenigingen.verenigingen_payments.ing_checkout.api.mandate import _is_staff, _refuse_mandate_access
 from verenigingen.verenigingen_payments.ing_checkout.client import PayNLError, get_client
+from verenigingen.verenigingen_payments.utils import charge_amount
 
 # Namespace of the return token minted into the ING return URL and checked by
 # templates/pages/payment_success.py (#2038); distinct from "payment_success" (Mollie).
@@ -366,14 +367,20 @@ def _ing_amount_to_charge(ref_doc, caller_amount):
     Checkout Transaction, so a caller amount below the outstanding left the invoice "Partly
     Paid" and one above it booked an unallocated credit (#3023). A draft is refused because its
     outstanding mirrors grand_total (#209/#856); a settled or over-credited invoice has nothing
-    left. Other reference doctypes have no server-side amount source and keep the caller's.
+    left. A Payment Plan Payment charges its own ``amount`` through the same
+    ``_resolve_reference_amount`` the guest PaymentHook route uses (#3076); the paid webhook
+    books that row amount, so a lower caller figure was booked as paid in full. A row with no
+    positive amount is refused. Other reference doctypes (Member) have no server-side amount
+    source and keep the caller's: a product decision, not settled here.
     """
+    if ref_doc.doctype == "Payment Plan Payment":
+        from verenigingen.verenigingen_payments.hooks.api import _resolve_reference_amount
+
+        row_amount = _resolve_reference_amount("Payment Plan Payment", ref_doc)
+        return row_amount if row_amount > 0 else None
     if ref_doc.doctype != "Sales Invoice":
         return caller_amount
-    if ref_doc.docstatus != 1:
-        return None
-    outstanding = flt(ref_doc.outstanding_amount)
-    return outstanding if outstanding > 0 else None
+    return charge_amount.sales_invoice_charge_amount(ref_doc)
 
 
 def build_default_return_url(reference_doctype: str, reference_name: str) -> str:

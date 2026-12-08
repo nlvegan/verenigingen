@@ -13,6 +13,11 @@ from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
@@ -38,6 +43,7 @@ from verenigingen.verenigingen_payments.mollie.utils.subscription_activation_rea
     MISSING_SUBSCRIPTION_DETAILS,
     MOLLIE_BAD_REQUEST,
 )
+from verenigingen.verenigingen_payments.utils import charge_amount
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -264,7 +270,7 @@ class MollieGateway(PaymentGateway):
                 # Note this method is NOT the public donation form's path: donate.html
                 # reaches Mollie through CompletePaymentService, which validates the same
                 # value at its own metadata write. This branch serves the mollie_checkout
-                # guest endpoint and PaymentService.create_recurring_first_payment.
+                # guest endpoint.
                 subscription_interval = validate_mollie_interval(
                     form_data.get("subscription_interval", "1 month"),
                     context=f"donation {donation.name}",
@@ -598,10 +604,7 @@ class MollieGateway(PaymentGateway):
         """
         if getattr(doc, "doctype", None) != "Sales Invoice":
             return doc.amount
-        if doc.docstatus != 1:
-            return None
-        outstanding = flt(doc.outstanding_amount)
-        return outstanding if outstanding > 0 else None
+        return charge_amount.sales_invoice_charge_amount(doc)
 
     @staticmethod
     def _has_field(doc, fieldname):
@@ -991,32 +994,60 @@ class SEPAGateway(PaymentGateway):
                 # member's membership collections.
                 # Donations only: a member's membership mandate is a different
                 # collection and must not be cancelled by donating (#584).
-                superseded = cancel_active_mandates(
-                    donor.member,
-                    f"Replaced by a donation mandate for donation {donation.name}",
-                    purposes=["used_for_donations"],
-                )
-                carry_forward_purposes(mandate, superseded["purposes"])
-                mandate.used_for_donations = 1
+                return self._supersede_and_insert_mandate(donation, donor, mandate, form_data)
 
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-            mandate_result = secure_document_operation(
-                operation="insert",
-                doc=mandate,
-                justification=f"Create SEPA mandate for donation {donation.name} - {mandate.mandate_type} mandate for donor {form_data.get('donor_name', donor.donor_name)}",
-                required_permissions=["SEPA Mandate:create"],
-            )
-            if not mandate_result.success:
-                frappe.log_error(
-                    f"Failed to create SEPA mandate for donation {donation.name}: {'; '.join(mandate_result.errors)}",
-                    "SEPA Gateway Error",
-                )
-                return None
-            return mandate
+            return self._insert_donation_mandate(donation, donor, mandate, form_data)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock/lock wait leaves no transaction to carry on in; returning None
+            # would report "Failed to create SEPA mandate" over discarded state.
+            raise
         except Exception as e:
             frappe.log_error(f"SEPA mandate creation failed: {str(e)}", "SEPA Gateway Error")
             return None
+
+    def _supersede_and_insert_mandate(self, donation, donor, mandate, form_data):
+        """Cancel the member's Active donation mandate and insert its replacement, or neither.
+
+        Cancel-first is deliberate (#584); the savepoint is what makes the pair atomic (#3252):
+        secure_document_operation reports a failed insert as success=False instead of raising,
+        so without the rollback the member kept a Cancelled mandate and no replacement.
+        """
+        save_point = safe_savepoint_name("sepa_donation_mandate", donation.name)
+        frappe.db.savepoint(save_point)
+        try:
+            superseded = cancel_active_mandates(
+                donor.member,
+                f"Replaced by a donation mandate for donation {donation.name}",
+                purposes=["used_for_donations"],
+            )
+            carry_forward_purposes(mandate, superseded["purposes"])
+            mandate.used_for_donations = 1
+            created = self._insert_donation_mandate(donation, donor, mandate, form_data)
+            if created is None:
+                rollback_to_savepoint(save_point)
+            return created
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            rollback_to_savepoint(save_point)
+            raise
+
+    def _insert_donation_mandate(self, donation, donor, mandate, form_data):
+        """Insert the mandate through the secure path; None (and a logged error) on refusal."""
+        mandate_result = secure_document_operation(
+            operation="insert",
+            doc=mandate,
+            justification=f"Create SEPA mandate for donation {donation.name} - {mandate.mandate_type} mandate for donor {form_data.get('donor_name', donor.donor_name)}",
+            required_permissions=["SEPA Mandate:create"],
+        )
+        if not mandate_result.success:
+            frappe.log_error(
+                title="SEPA Gateway Error",
+                message=f"Failed to create SEPA mandate for donation {donation.name}: {'; '.join(mandate_result.errors)}",
+            )
+            return None
+        return mandate
 
     def _calculate_collection_date(self, donation):
         """Calculate SEPA collection date (usually T+2 for first collection)"""

@@ -28,7 +28,10 @@ from frappe.email.doctype.email_account.email_account import EmailAccount
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 
 _NO_ACCOUNT = "frappe.email.doctype.email_account.email_account.EmailAccount.find_default_outgoing"
 
@@ -121,6 +124,72 @@ class TestEnsureOutgoingMailAccount(unittest.TestCase):
         self.assertIsNone(frappe.conf.get("mail_server"))
 
 
+def _queued_for_3823(address):
+    return frappe.db.count("Email Queue Recipient", {"recipient": address})
+
+
+def _send_to_3823(address):
+    frappe.sendmail(recipients=[address], subject="reserved domain probe 3823", message="probe", delayed=True)
+
+
+class TestDeliverToReservedTestDomains3823(unittest.TestCase):
+    """frappe f387e07ca4 (version-16) never queues mail for ``@*.invalid``; tests address people there (#3823)."""
+
+    def setUp(self):
+        self.addCleanup(frappe.db.rollback)
+
+        class Probe(unittest.TestCase):
+            def test_noop(self):
+                pass
+
+        self.Probe = Probe
+        ensure_outgoing_mail_account(Probe)  # the account is not what is under test
+        self.addCleanup(self._run_class_cleanups)
+
+    def _run_class_cleanups(self):
+        unittest.TestLoader().loadTestsFromTestCase(self.Probe).run(unittest.TestResult())
+
+    def _address(self, domain):
+        return f"probe.3823.{frappe.generate_hash(length=8)}@{domain}"
+
+    def test_a_reserved_domain_recipient_is_queued_with_the_guard(self):
+        deliver_to_reserved_test_domains(self.Probe)
+        address = self._address("test.invalid")
+        _send_to_3823(address)
+        self.assertEqual(_queued_for_3823(address), 1)
+
+    def test_control_a_deliverable_domain_is_queued_either_way(self):
+        deliver_to_reserved_test_domains(self.Probe)
+        address = self._address("example.org")
+        _send_to_3823(address)
+        self.assertEqual(_queued_for_3823(address), 1)
+
+    def test_control_a_really_unsubscribed_reserved_address_is_still_dropped(self):
+        deliver_to_reserved_test_domains(self.Probe)
+        address = self._address("test.invalid")
+        frappe.get_doc({"doctype": "Email Unsubscribe", "email": address, "global_unsubscribe": 1}).insert()
+        _send_to_3823(address)
+        self.assertEqual(_queued_for_3823(address), 0)
+
+    def test_control_a_really_unsubscribed_deliverable_address_is_still_dropped(self):
+        # The guard must only re-admit .invalid addresses frappe drops by domain; a real
+        # unsubscribe of an ordinary address must still win (review of #3823, mutant M4).
+        deliver_to_reserved_test_domains(self.Probe)
+        address = self._address("example.org")
+        frappe.get_doc({"doctype": "Email Unsubscribe", "email": address, "global_unsubscribe": 1}).insert()
+        _send_to_3823(address)
+        self.assertEqual(_queued_for_3823(address), 0)
+
+    def test_the_cleanup_removes_the_patch(self):
+        from frappe.email.doctype.email_queue.email_queue import QueueBuilder
+
+        before = QueueBuilder.get_unsubscribed_user_emails
+        deliver_to_reserved_test_domains(self.Probe)
+        self.assertIsNot(QueueBuilder.get_unsubscribed_user_emails, before)
+        self._run_class_cleanups()
+        self.assertIs(QueueBuilder.get_unsubscribed_user_emails, before)
+
+
 class TestBaseClassesCallTheGuard(unittest.TestCase):
     """Each harness base class must apply the guard in ``setUpClass`` and undo it after."""
 
@@ -152,3 +221,28 @@ class TestBaseClassesCallTheGuard(unittest.TestCase):
         before = frappe.conf.get("mail_server")
         self.assertEqual(self._observed_conf(VereningingenTestCase)["mail_server"], "localhost")
         self.assertEqual(frappe.conf.get("mail_server"), before)
+
+    def _reserved_domain_patch_seen_by(self, base):
+        """Whether a ``base`` class's tests see the guard's patch on QueueBuilder, and whether it is undone."""
+        from frappe.email.doctype.email_queue.email_queue import QueueBuilder
+
+        before = QueueBuilder.get_unsubscribed_user_emails
+        seen = {}
+
+        class Inner(base):
+            def test_probe(self):
+                seen["patch"] = QueueBuilder.get_unsubscribed_user_emails.__qualname__
+
+        result = unittest.TestResult()
+        unittest.TestLoader().loadTestsFromTestCase(Inner).run(result)
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertIs(QueueBuilder.get_unsubscribed_user_emails, before, "the class cleanup undoes it")
+        return seen["patch"]
+
+    def test_enhanced_test_case_applies_the_reserved_domain_guard(self):
+        self.assertIn("deliver_to_reserved_test_domains", self._reserved_domain_patch_seen_by(EnhancedTestCase))
+
+    def test_vereniging_test_case_applies_the_reserved_domain_guard(self):
+        self.assertIn(
+            "deliver_to_reserved_test_domains", self._reserved_domain_patch_seen_by(VereningingenTestCase)
+        )

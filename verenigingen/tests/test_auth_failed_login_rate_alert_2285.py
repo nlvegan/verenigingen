@@ -162,3 +162,33 @@ class TestAuthFailedLoginRateAlert2285(EnhancedTestCase):
         before = frappe.db.count("Error Log", {"method": ["like", "%auth_monitoring%"]})
         alert_if_auth_issues()
         self.assertEqual(frappe.db.count("Error Log", {"method": ["like", "%auth_monitoring%"]}), before + 1)
+
+    def _auth_error_log_count(self):
+        return frappe.db.count("Error Log", {"method": ["like", "%failed-login alert crashed%"]})
+
+    def test_a_deadlock_or_lock_timeout_is_re_raised_not_swallowed(self):
+        """#2277 item 2 / #3002 ruling: 1213/1205 must reach the transaction owner, not become an Error Log row.
+
+        Fault injection: the exception is raised from the two real call sites the outer ``except`` covers
+        (the Activity Log count and the mail send); the real Error Log table is the observed channel.
+        """
+        self._failures(FAILED_LOGIN_ALERT_THRESHOLD)
+        for exc in (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+            for target, kwargs in (
+                (auth_monitoring, {"target": "count_recent_failed_logins"}),
+                (self.mail, {"target": "send_simple_email"}),
+            ):
+                with self.subTest(exc=exc.__name__, site=kwargs["target"]):
+                    before = self._auth_error_log_count()
+                    with patch.object(target, kwargs["target"], side_effect=exc()):
+                        with self.assertRaises(exc):
+                            alert_if_auth_issues()
+                    self.assertEqual(self._auth_error_log_count(), before, "must not be logged-and-swallowed")
+
+    def test_an_ordinary_crash_still_leaves_an_error_log_row(self):
+        """Control: only 1213/1205 propagate; any other failure keeps the visible Error Log trace."""
+        self._failures(FAILED_LOGIN_ALERT_THRESHOLD)
+        before = self._auth_error_log_count()
+        with patch.object(self.mail, "send_simple_email", side_effect=RuntimeError("smtp down")):
+            alert_if_auth_issues()
+        self.assertEqual(self._auth_error_log_count(), before + 1)

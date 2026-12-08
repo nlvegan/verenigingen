@@ -30,6 +30,7 @@ import frappe
 from verenigingen.services.member.chapter.chapter_management_service import ChapterManagementService
 from verenigingen.services.payment.sepa_mandate_manager import SEPAMandateManager
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.verenigingen.doctype.member import member_utils
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -61,42 +62,28 @@ class _LoggedErrors:
 
 
 class TestChapterManagementEnabledCheck(EnhancedTestCase):
-    """member_utils.py:68 and chapter_management_service.py:77 -- both default to enabled."""
+    """settings_utils.is_chapter_management_enabled -- the one reader (#3906).
 
-    def _callers(self):
-        service = ChapterManagementService()
-        return {
-            "member_utils": member_utils._chapter_management_enabled,
-            "service": service.is_chapter_management_enabled,
-        }
+    #2711 asserted the two former copies defaulted to ENABLED on a SQL error and rethrew a
+    non-database error. The maintainer ruled on 2026-12-05 that every reader fails CLOSED and
+    logs on any failed read (matching #733), so those two premises are superseded; what #2711
+    protects is kept: a deadlock or lock-wait timeout still escapes with its own class and is
+    not logged as a settings failure.
+    """
 
-    def test_sql_error_defaults_to_enabled(self):
-        for name, fn in self._callers().items():
-            with self.subTest(name), _LoggedErrors():
-                with patch.object(frappe.db, "get_single_value", side_effect=_driver_sql_error_2711()):
-                    self.assertIs(fn(), True)
-
-    def test_member_utils_logs_the_database_branch(self):
-        with patch.object(frappe.db, "get_single_value", side_effect=_driver_sql_error_2711()), _LoggedErrors() as logged:
-            member_utils._chapter_management_enabled()
-        self.assertTrue(any("Database error" in m for m in logged.messages), logged.messages)
+    def test_sql_error_defaults_to_disabled_and_logs(self):
+        with _LoggedErrors() as logged:
+            with patch.object(frappe.db, "get_single_value", side_effect=_driver_sql_error_2711()):
+                self.assertIs(is_chapter_management_enabled(), False)
+        self.assertEqual(len(logged.messages), 1, logged.messages)
 
     def test_deadlock_and_timeout_escape_with_their_own_class(self):
         for exc in NON_RESUMABLE:
-            for name, fn in self._callers().items():
-                with self.subTest(name, exc=type(exc).__name__), _LoggedErrors() as logged:
-                    with patch.object(frappe.db, "get_single_value", side_effect=exc):
-                        with self.assertRaises(type(exc)):
-                            fn()
-                    self.assertEqual(logged.messages, [])
-
-    def test_a_non_database_error_is_not_swallowed(self):
-        """Control: this is a DB-error handler, not a catch-all."""
-        for name, fn in self._callers().items():
-            with self.subTest(name):
-                with patch.object(frappe.db, "get_single_value", side_effect=ValueError("not a db error")):
-                    with self.assertRaises(ValueError):
-                        fn()
+            with self.subTest(type(exc).__name__), _LoggedErrors() as logged:
+                with patch.object(frappe.db, "get_single_value", side_effect=exc):
+                    with self.assertRaises(type(exc)):
+                        is_chapter_management_enabled()
+                self.assertEqual(logged.messages, [])
 
 
 class TestOptimizedChapterQueryFallback(EnhancedTestCase):

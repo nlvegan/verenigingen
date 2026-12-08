@@ -53,6 +53,12 @@ class TestWhitelistAdapterWrappedMethods2895(FrappeTestCase):
         self._untrack_on_teardown_2895(inner_2895)
         return inner_2895
 
+    def _assert_get_only_2895(self, methods):
+        """GET-only, not the POST default. frappe registers a tuple and, since version-16, adds QUERY after
+        GET (#3823), so the fixture's own registration is the reference, not a hard-coded ["GET"]."""
+        self.assertIn("GET", methods)
+        self.assertNotIn("POST", methods)
+
     def test_wrapped_registered_inner_methods_are_returned(self):
         inner = self._whitelisted_get_only()
         outer = _plain_wrap_2895(inner)
@@ -60,7 +66,10 @@ class TestWhitelistAdapterWrappedMethods2895(FrappeTestCase):
 
         self.assertIs(outer.__wrapped__, inner)
         self.assertNotIn(outer, frappe.allowed_http_methods_for_whitelisted_func)
-        self.assertEqual(self.adapter.get_allowed_http_methods(outer), ["GET"])
+        self.assertEqual(
+            self.adapter.get_allowed_http_methods(outer), frappe.allowed_http_methods_for_whitelisted_func[inner]
+        )
+        self._assert_get_only_2895(self.adapter.get_allowed_http_methods(outer))
 
     def test_wrapped_unregistered_inner_returns_none(self):
         def bare_2895():
@@ -89,6 +98,6 @@ class TestWhitelistAdapterWrappedMethods2895(FrappeTestCase):
         self._untrack_on_teardown_2895(security_wrapper_2895)
         self.adapter.register_http_methods(security_wrapper_2895, outer)
 
-        self.assertEqual(
-            frappe.allowed_http_methods_for_whitelisted_func[security_wrapper_2895], ["GET"]
-        )
+        registered = frappe.allowed_http_methods_for_whitelisted_func[security_wrapper_2895]
+        self.assertEqual(registered, frappe.allowed_http_methods_for_whitelisted_func[inner])
+        self._assert_get_only_2895(registered)
