@@ -437,15 +437,35 @@ class TestCleanupChartOfAccountsForceMode(_CleanupTestBase):
                 msg=f"protected system account {root_name} was deleted",
             )
 
-    def test_insufficient_permissions_raises_handled(self):
-        # Run as a user WITHOUT Account delete permission -> the upfront permission
-        # check throws, caught and returned as {"success": False}.
+    def test_non_system_manager_is_refused(self):
+        # The System Manager gate runs before the handled-error block, so a caller without
+        # the role gets a PermissionError rather than a {"success": False} dict (the old
+        # in-try Account-delete check returned a dict). Control: Administrator succeeds in
+        # the sibling tests above, so the refusal is about the role, not a broken function.
         with self.set_user("Guest"):
+            with self.assertRaises(frappe.PermissionError):
+                cleanup_chart_of_accounts(self.company, delete_all_accounts=0, force_delete=0)
+
+
+    def _persist_pure_system_manager(self, email):
+        if not frappe.db.exists("User", email):
+            user = frappe.new_doc("User")
+            user.email = email
+            user.first_name = "PureSysMgr"
+            user.send_welcome_email = 0
+            user.append("roles", {"role": "System Manager"})
+            user.insert(ignore_permissions=True)
+        return email
+
+    def test_system_manager_without_account_delete_gets_handled_error(self):
+        # ERPNext grants Account delete only to Accounts User/Manager, so a pure System Manager
+        # passes the role gate and then hits the in-try has_permission check: a handled
+        # {"success": False} dict, not an exception.
+        email = self._persist_pure_system_manager("ebkh-cleanup-pure-sysmgr@example.com")
+        with self.set_user(email):
             result = cleanup_chart_of_accounts(self.company, delete_all_accounts=0, force_delete=0)
         self.assertFalse(result["success"])
-        self.assertIn("error", result)
-        # The failure must specifically be the permission gate, not an unrelated crash.
-        self.assertIn("ermission", result["error"])
+        self.assertIn("Insufficient permissions", result["error"])
 
 
 class TestCleanupOrphanedReferences(_CleanupTestBase):

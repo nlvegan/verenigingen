@@ -344,7 +344,15 @@ class PaymentPlan(Document):
         # Get member's customer record
         member = frappe.get_doc("Member", self.member)
         if not member.customer:
-            return  # Skip if no customer record
+            # Not a skip (#3894): returning here let process_payment() release its
+            # savepoint with the installment Paid and no Payment Entry. Raising rolls
+            # the installment mutation back, and the webhook finalizer turns it into
+            # an error result + finance alert instead of a silent Paid.
+            frappe.throw(
+                _("Cannot book payment for Payment Plan {0}: member {1} has no Customer record.").format(
+                    self.name, self.member
+                )
+            )
 
         # Create payment entry
         payment_entry = frappe.new_doc("Payment Entry")

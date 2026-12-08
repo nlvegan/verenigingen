@@ -1,0 +1,26 @@
+{% extends "templates/web.html" %}
+
+{% block title %}{{ title|e }}{% endblock %}
+
+{% block head_include %}
+<meta name="referrer" content="no-referrer">
+{% endblock %}
+
+{% block page_content %}
+<div class="max-w-xl mx-auto px-4 py-12 text-center">
+    <h1 class="text-2xl font-bold mb-4">{{ _("Confirm your volunteer application") }}</h1>
+    <p class="mb-6">{{ _("Press the button to confirm your email address and complete your application.") }}</p>
+    <form id="confirm-form" data-request="{{ request_name | e }}" data-token="{{ token | e }}">
+        <button type="submit" class="btn btn-primary" id="confirm-button">{{ _("Confirm") }}</button>
+    </form>
+    <p class="mt-6" id="confirm-result" role="status"></p>
+</div>
+{% endblock %}
+
+{% block script %}
+<script>
+frappe.ready(function() {
+    frappe.require(['/assets/verenigingen/js/volunteer_reapply_confirm.js']);
+});
+</script>
+{% endblock %}

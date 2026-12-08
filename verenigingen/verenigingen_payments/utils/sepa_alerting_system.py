@@ -45,6 +45,18 @@ AlertSeverity = Severity
 SEPA_ALERT_NOTIFICATION_KEY = "sepa_monitoring_alert"
 
 
+def _batch_reference(details):
+    """Mail reference for an alert (#3656): its Direct Debit Batch when it carries one, else none.
+
+    There is no 'SEPA Alert' DocType (alerts live in memory), so referencing one made every alert
+    mail fail with 'Could not find Reference Document Type'. Maintainer ruling 2026-12-02.
+    """
+    batch_name = (details or {}).get("batch_name")
+    if batch_name:
+        return {"reference_doctype": "Direct Debit Batch", "reference_name": batch_name}
+    return {}
+
+
 def _cooldown_scope(alert_id, escalation_level):
     """The key's per-recipient cooldown (60 min) is shared with the batch scheduler: scope it so each
     alert, and each escalation level of it, has its own window and is not swallowed by another send."""
@@ -707,7 +719,7 @@ Please investigate and acknowledge this alert when resolved.
 
         Routed through ``get_email_service().send_simple_email`` to match the rest
         of the cluster (notification_manager / rollback_manager). Same recipient,
-        subject, body, and SEPA-Alert reference tracking as the previous
+        subject and body as the previous
         ``frappe...email.make`` call -- the email is queued, not sent inline.
         """
         try:
@@ -715,8 +727,7 @@ Please investigate and acknowledge this alert when resolved.
                 recipients=[recipient],
                 subject=notification_data["subject"],
                 message=notification_data["message"],
-                reference_doctype="SEPA Alert",
-                reference_name=notification_data["alert_data"]["alert_id"],
+                **_batch_reference(notification_data["alert_data"].get("details")),
                 notification_key=SEPA_ALERT_NOTIFICATION_KEY,
                 cooldown_scope=_cooldown_scope(
                     notification_data["alert_data"]["alert_id"],
@@ -801,8 +812,7 @@ Please take immediate action to resolve this issue.
                     recipients=[recipient],
                     subject=f"🚨 ESCALATED: {alert.title}",
                     message=escalation_message,
-                    reference_doctype="SEPA Alert",
-                    reference_name=alert.alert_id,
+                    **_batch_reference(alert.details),
                     notification_key=SEPA_ALERT_NOTIFICATION_KEY,
                     cooldown_scope=_cooldown_scope(alert.alert_id, alert.escalation_level),
                 )

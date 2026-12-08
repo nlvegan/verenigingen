@@ -87,6 +87,100 @@ class TestSEPAMandateTransitionEnforcement(EnhancedTestCase):
         mandate.save()
         self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Expired")
 
+    def _expired_mandate_3266(self):
+        """A real Expired row: a valid Active mandate whose expiry date then passes.
+
+        Probe shortcut: the past dates are written with db.set_value to stand in for
+        time passing; the Expired status itself is then derived by a REAL save.
+        """
+        mandate = self._mandate_in_status("Active")
+        frappe.db.set_value(
+            "SEPA Mandate",
+            mandate.name,
+            {
+                "sign_date": frappe.utils.add_days(today(), -30),
+                "expiry_date": frappe.utils.add_days(today(), -1),
+            },
+        )
+        mandate.reload()
+        mandate.notes = "let the date rule derive Expired"
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Expired")
+        mandate.reload()
+        return mandate
+
+    def test_expired_to_cancelled_sticks(self):
+        """#3266 (ruling 2026-11-25): an explicit Cancelled on an Expired mandate persists."""
+        mandate = self._expired_mandate_3266()
+        mandate.status = "Cancelled"
+        mandate.save()
+        row = frappe.db.get_value(
+            "SEPA Mandate", mandate.name, ["status", "is_active", "cancelled_date"], as_dict=True
+        )
+        self.assertEqual(row.status, "Cancelled")
+        self.assertEqual(row.is_active, 0)
+        self.assertEqual(str(row.cancelled_date), today())
+
+    def test_expired_to_active_and_suspended_stay_refused(self):
+        """Control: any other change away from Expired is still refused, status unchanged."""
+        for target in ("Active", "Suspended", "Draft"):
+            mandate = self._expired_mandate_3266()
+            mandate.status = target
+            with self.assertRaises(frappe.ValidationError):
+                mandate.save()
+            self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Expired", target)
+
+    def test_active_with_past_expiry_cancelled_sticks(self):
+        """A mandate past its expiry date must not be re-derived to Expired over an explicit Cancelled."""
+        mandate = self._mandate_in_status("Active")
+        frappe.db.set_value(
+            "SEPA Mandate",
+            mandate.name,
+            {
+                "sign_date": frappe.utils.add_days(today(), -30),
+                "expiry_date": frappe.utils.add_days(today(), -1),
+            },
+        )
+        mandate.reload()
+        mandate.status = "Cancelled"
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Cancelled")
+
+    def test_suspended_with_past_expiry_is_still_derived_to_expired(self):
+        """Control for the Cancelled carve-out: only Cancelled wins over the date rule.
+
+        Probe shortcut: past dates via db.set_value stand in for time passing.
+        """
+        mandate = self._mandate_in_status("Active")
+        mandate.status = "Suspended"
+        mandate.save()
+        frappe.db.set_value(
+            "SEPA Mandate",
+            mandate.name,
+            {
+                "sign_date": frappe.utils.add_days(today(), -30),
+                "expiry_date": frappe.utils.add_days(today(), -1),
+            },
+        )
+        mandate.reload()
+        mandate.notes = "unrelated edit"
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Expired")
+
+    def test_cancelled_row_with_past_expiry_stays_cancelled_on_unrelated_save(self):
+        mandate = self._expired_mandate_3266()
+        mandate.status = "Cancelled"
+        mandate.save()
+        mandate.notes = "later edit"
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Cancelled")
+
+    def test_broken_set_value_override_is_gone(self):
+        """#3266 item 2: the override called a nonexistent super().set_value; nothing called it."""
+        mandate = self._mandate_in_status("Active")
+        self.assertFalse(hasattr(frappe.model.document.Document, "set_value"))
+        self.assertNotIn("set_value", vars(type(mandate)))
+
     def test_future_sign_date_keeps_draft_not_pending(self):
         """Pending is not a SEPA Mandate status option (ruling 2026-11-24): a future
         sign_date used to force "Pending" through set_status_based_on_dates.

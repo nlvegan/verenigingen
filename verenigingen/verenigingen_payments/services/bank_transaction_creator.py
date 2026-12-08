@@ -519,7 +519,7 @@ class BankTransactionCreator:
 
         Returns:
             dict: {
-                "already_processed": bool,  # True if found non-cancelled document
+                "already_processed": bool,  # True if found a submitted (or, for a Payment Entry, draft) document
                 "bank_transaction": str or None,  # Bank Transaction name if found
                 "payment_entry": str or None,  # Payment Entry name if found (when check_payment_entry=True)
                 "docstatus": int or None,  # 0=Draft, 1=Submitted, 2=Cancelled
@@ -601,7 +601,11 @@ class BankTransactionCreator:
             status_text = {0: "Draft", 1: "Submitted"}.get(bt.docstatus, "Unknown")
             result.update(
                 {
-                    "already_processed": True,
+                    # A DRAFT is an unfinished import (an earlier caller lacked submit permission,
+                    # #383), not a booking (#3379, as #822): it is reported, but not as processed,
+                    # so the callers that offer or process "unprocessed" payments pick it up and
+                    # the creator's resubmit completes it.
+                    "already_processed": bt.docstatus != 0,
                     "bank_transaction": bt.name,
                     "docstatus": bt.docstatus,
                     "document_type": "Bank Transaction",
