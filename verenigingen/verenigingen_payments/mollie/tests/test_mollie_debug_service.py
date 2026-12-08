@@ -34,6 +34,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_sdk_pages import SdkPage
 
 # ---------------------------------------------------------------------------
 # Patch seam (proven). MollieClient.__init__ reads the API key directly, and
@@ -154,7 +155,7 @@ class _MandateCollection:
         self._mandates = mandates
 
     def list(self):
-        return list(self._mandates)
+        return SdkPage(self._mandates)
 
     def get(self, mandate_id):
         for m in self._mandates:
