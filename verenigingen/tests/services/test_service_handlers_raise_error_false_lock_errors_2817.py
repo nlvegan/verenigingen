@@ -73,7 +73,7 @@ class TestServiceHandlersRaiseErrorFalseLockErrors2817(EnhancedTestCase):
         self.assertEqual(result["error"], "ordinary")
 
     def test_a_caller_with_a_recorded_reason_can_opt_out_and_keep_the_envelope(self):
-        """EmailService (#2996) opts out for 1205; the opt-out must still return the envelope."""
+        """The opt-out (no production caller since #3659) must still return the envelope."""
         self.expectErrorLog("svc_2817_optout Error")
         result = handle_service_error(
             frappe.QueryTimeoutError("(1205, 'injected')"),
@@ -215,20 +215,20 @@ class TestServiceHandlersRaiseErrorFalseLockErrors2817(EnhancedTestCase):
         self.assertTrue(hits, "the ordinary-error injection never fired")
         self.assertFalse(result.success)
 
-    # -- EmailService keeps its recorded #2996 choice: 1205 stays a failure result ---------------
+    # -- EmailService propagates 1205 too (#3659, maintainer ruling 2026-12-02) ----------------
 
-    def test_email_service_still_returns_a_failure_result_for_a_lock_timeout(self):
-        """#2996: a best-effort send must not abort its caller on 1205 (deadlock still escapes).
+    def test_email_service_propagates_a_lock_timeout(self):
+        """#3659 flipped this from "still returns a failure result": the #2996 premise (a
+        best-effort send must not abort its caller on 1205) was superseded by the maintainer's
+        uniform #3002 ruling.
 
         The 1205 is injected inside template RENDERING (a cached template whose Jinja reads
         ``tabTag``). ``_render_template`` re-raises, ``_get_template``/``_get_default_context``/
         ``_send_email_internal`` do not swallow it past that point, so it reaches the OUTER
-        ``handle_service_error`` of send_templated_email/send_notification, where the
-        ``propagate_non_resumable=False`` opt-out decides its fate. (An injection into a statement
-        a helper swallows itself never reaches the opt-out and proves nothing.)
-        send_bulk_emails and send_simple_email carry the same clause and are not pinned here.
+        handler of send_templated_email/send_notification, the layer that used to turn it into a
+        failure result. (An injection into a statement a helper swallows itself never reaches
+        that handler and proves nothing.)
         """
-        self.expectErrorLog("EmailService Error")
         recipient = f"t2817.{frappe.generate_hash(length=8)}@test.invalid"
         reading_template = {
             "subject": "s2817",
@@ -248,6 +248,6 @@ class TestServiceHandlersRaiseErrorFalseLockErrors2817(EnhancedTestCase):
                 hits = []
                 with patch.object(EmailService, "_has_active_email_account", return_value=True):
                     with self._lock_fault_at_driver_2817(1205, "SELECT", "`tabTag`", hits):
-                        result = call()
+                        with self.assertRaises(frappe.QueryTimeoutError):
+                            call()
                 self.assertTrue(hits, f"{name}: the 1205 injection never fired")
-                self.assertFalse(result.success)

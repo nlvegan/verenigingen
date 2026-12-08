@@ -96,14 +96,14 @@ class TestChapterMemberEnhanced(EnhancedTestCase):
         frappe.db.sql("""
             DELETE FROM `tabVolunteer`
             WHERE volunteer_name LIKE 'ChapterTest%'
-               OR email LIKE 'TEST\\_volunteer\\_%@test.invalid'
+               OR email LIKE 'TEST\\_volunteer\\_%@example.com'
         """)
 
         # Clean up test members
         frappe.db.sql("""
             DELETE FROM `tabMember`
             WHERE first_name LIKE 'ChapterTest%'
-               OR email LIKE 'TEST\\_member\\_%@test.invalid'
+               OR email LIKE 'TEST\\_member\\_%@example.com'
         """)
 
         # Note: No commit in test context - FrappeTestCase handles rollback

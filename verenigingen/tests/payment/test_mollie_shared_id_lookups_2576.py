@@ -57,7 +57,6 @@ class SharedIdBase(AmbiguousPartyBase):
         # update_modified=False is invisible to that fingerprint.
         reset_member_payment_matcher()
         self.addCleanup(reset_member_payment_matcher)
-        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": SUB_LOG_TITLE}))
 
     def _act_as_admin(self):
         """The factory's admin user (Verenigingen Administrator role AND profile: the CRITICAL gate
