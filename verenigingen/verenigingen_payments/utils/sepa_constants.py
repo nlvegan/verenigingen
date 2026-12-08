@@ -161,14 +161,76 @@ def stranded_batch_exclusion(alias="ddb"):
 # nothing, so each invoice must stay collectable in a new batch (#1217, #3055). A
 # Rolled Back batch belongs here: its Payment Entries are cancelled and its rows are
 # back to Pending, and re-collection is only via a NEW batch.
-NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Failed", "Rolled Back")
+NON_LOCKING_BATCH_STATUSES = ("Cancelled", "Rolled Back")
+
+# "Failed" LOCKS its invoices at docstatus 0 and 1 (#2946; maintainer ruling 2026-12-01 on
+# #2946 and #1222, reversing the earlier "submitted Failed is re-collectable" ruling). A DRAFT
+# Failed batch failed VALIDATION (handle_automated_batch_validation) and can still be
+# submitted. A SUBMITTED Failed batch is written by
+# batch_processing_service._update_batch_status_after_processing when NO Payment Entry was
+# booked, AFTER the SEPA file went to the bank, so re-offering the invoice could collect it
+# twice. How staff RESOLVE a submitted Failed batch is a separate, undecided question. Only a
+# cancelled (docstatus 2) Failed batch is non-locking; on_cancel rewrites its status to
+# Cancelled anyway.
+FAILED_BATCH_STATUS = "Failed"
 
 
-def batch_status_locks_invoices(status) -> bool:
-    """True when a batch in this status still holds its invoices out of new batches."""
-    return status not in NON_LOCKING_BATCH_STATUSES
+def batch_status_locks_invoices(status, docstatus) -> bool:
+    """True when a batch in this status/docstatus still holds its invoices out of new batches.
+
+    Keep in step with `non_locking_batch_sql_condition`, its SQL twin.
+    """
+    if status in NON_LOCKING_BATCH_STATUSES:
+        return False
+    return not (status == FAILED_BATCH_STATUS and docstatus == 2)
 
 
-def non_locking_batch_status_sql_list() -> str:
-    """The statuses above as a SQL list body, for `status NOT IN (...)`. Constants only."""
-    return ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
+def non_locking_batch_sql_condition(alias="ddb") -> str:
+    """SQL boolean fragment, TRUE when the batch `alias` no longer holds its invoices.
+
+    Use as `AND NOT {fragment}`. SQL twin of `batch_status_locks_invoices`. Constants only.
+    """
+    statuses = ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
+    return (
+        f"({alias}.status IN ({statuses}) "
+        f"OR ({alias}.status = '{FAILED_BATCH_STATUS}' AND {alias}.docstatus = 2))"
+    )
+
+
+# A batch counts as SUBMITTED (sent to the bank) when its status says so, or when it is a
+# shortfall batch that kept "Partially Collected" through submission (#3797): process_batch
+# no longer overwrites that status and records the submission in `submitted_on` instead.
+# One definition, with an SQL twin and Python twin; every reader of "is this batch
+# submitted?" uses these rather than listing statuses itself. Two hand-written JS copies
+# cannot import them: direct_debit_batch.js (`sent_shortfall` ~:173, `is_generated` ~:979);
+# keep them in step by hand.
+SUBMITTED_BATCH_STATUSES = ("Submitted", "Processed")
+SHORTFALL_BATCH_STATUS = "Partially Collected"
+
+
+def batch_is_submitted(batch) -> bool:
+    """Status-level "submitted": the batch is awaiting or has completed collection.
+
+    `batch` is a doc, frappe._dict or dict with status/submitted_on. This is NOT "was
+    this batch ever sent": a batch that was sent and then went Failed / Partially
+    Processed / Partially Failed returns False even with `submitted_on` set. For "ever
+    sent", read `submitted_on` / docstatus directly.
+
+    Keep in step with `batch_submitted_sql_condition`, its SQL twin.
+    """
+    getter = batch.get if hasattr(batch, "get") else lambda key: getattr(batch, key, None)
+    status = getter("status")
+    if status in SUBMITTED_BATCH_STATUSES:
+        return True
+    return status == SHORTFALL_BATCH_STATUS and bool(getter("submitted_on"))
+
+
+def batch_submitted_sql_condition(alias="ddb") -> str:
+    """SQL boolean fragment, TRUE when the batch `alias` is submitted. SQL twin of
+    `batch_is_submitted`. Constants only."""
+    statuses = ", ".join(f"'{status}'" for status in SUBMITTED_BATCH_STATUSES)
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"({prefix}status IN ({statuses}) "
+        f"OR ({prefix}status = '{SHORTFALL_BATCH_STATUS}' AND {prefix}submitted_on IS NOT NULL))"
+    )

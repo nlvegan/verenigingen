@@ -17,6 +17,7 @@ Architecture:
 - Pure calculation functions with no database side effects
 """
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
@@ -26,6 +27,49 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
+
+
+# What a template row that predates the min/max fields (NULL) is read as; new rows carry the field
+# default, which is the same pair.
+DEFAULT_MIN_PERCENTAGE = 0.5
+DEFAULT_MAX_PERCENTAGE = 1.0
+
+# Months covered by one period, per Membership Dues Schedule billing_frequency. Weekly, Daily and
+# Custom are deliberately absent (#2129): the income suggestion is a monthly percentage scaled to a
+# whole number of months, so a frequency with no such number gets NO suggestion rather than being
+# priced as some other frequency (it used to fall back to quarterly).
+FREQUENCY_MONTHS = {
+    "Monthly": 1,
+    "Quarterly": 3,
+    "Semi-Annual": 6,
+    "Annual": 12,
+    "Annually": 12,
+}
+
+
+class UnsupportedBillingFrequency(ValueError):
+    """The billing frequency has no whole-month length, so no income suggestion can be priced."""
+
+
+class InvalidProgressiveConfiguration(ValueError):
+    """The template itself is unusable (reference income <= lower threshold): an admin error, not input."""
+
+
+# Upper bound on a monthly income the suggestion will price. Far above any real net income, low enough
+# that amount = income * pct * months stays a small finite number a browser can print (a guest can send
+# "1e308"; "inf" and "nan" are refused as non-finite).
+MAX_MONTHLY_INCOME = 1_000_000
+
+
+@dataclass
+class IncomeSuggestion:
+    """The suggested contribution for one monthly income on one dues template (#2129)."""
+
+    percentage: float
+    amount: float
+    position: float
+    months: int
+    billing_frequency: str
 
 
 @dataclass
@@ -116,6 +160,68 @@ class ProgressiveDuesService(StatelessService):
             base_dues=base_dues,
         )
 
+    def calculate_income_suggestion(
+        self,
+        schedule_doc: "Document",
+        monthly_income: float,
+        billing_frequency: Optional[str] = None,
+    ) -> IncomeSuggestion:
+        """The ONE server rule for an income-based suggestion (#2129).
+
+        Progressive: the percentage of monthly income runs linearly from
+        ``progressive_min_percentage`` (income at or below the lower threshold) to
+        ``progressive_max_percentage`` (income at or above the reference income). Percentage mode
+        uses ``income_percentage`` flat. The monthly amount is scaled by the months in the period.
+
+        Args:
+            schedule_doc: the dues template
+            monthly_income: applicant's monthly net income (must be > 0)
+            billing_frequency: defaults to the template's own billing_frequency
+
+        Raises:
+            UnsupportedBillingFrequency: Weekly/Daily/Custom/unknown frequency
+            ValueError: non-positive income or an unusable progressive configuration
+        """
+        income = float(monthly_income or 0)
+        if not math.isfinite(income) or income <= 0 or income > MAX_MONTHLY_INCOME:
+            raise ValueError(f"monthly income must be between 0 and {MAX_MONTHLY_INCOME}")
+
+        frequency = billing_frequency or schedule_doc.billing_frequency
+        months = FREQUENCY_MONTHS.get(frequency)
+        if not months:
+            raise UnsupportedBillingFrequency(f"No income suggestion for billing frequency {frequency!r}")
+
+        if (getattr(schedule_doc, "income_calculation_type", None) or "Percentage") == "Progressive":
+            percentage, position = self._progressive_percentage(schedule_doc, income)
+        else:
+            percentage, position = float(getattr(schedule_doc, "income_percentage", 0) or 0), 0.0
+
+        return IncomeSuggestion(
+            percentage=percentage,
+            amount=round(income * percentage / 100 * months, 2),
+            position=position,
+            months=months,
+            billing_frequency=frequency,
+        )
+
+    def _progressive_percentage(self, schedule_doc: "Document", income: float) -> tuple:
+        reference_income = float(getattr(schedule_doc, "progressive_reference_income", 0) or 0)
+        lower_threshold = float(getattr(schedule_doc, "progressive_lower_threshold", 0) or 0)
+        if reference_income <= lower_threshold:
+            raise InvalidProgressiveConfiguration(
+                "progressive reference income must exceed the lower threshold"
+            )
+
+        # `is None`, not `or`: 0 is a legitimate minimum. A NULL means the row predates the fields.
+        low = getattr(schedule_doc, "progressive_min_percentage", None)
+        high = getattr(schedule_doc, "progressive_max_percentage", None)
+        low = DEFAULT_MIN_PERCENTAGE if low is None else float(low)
+        high = DEFAULT_MAX_PERCENTAGE if high is None else float(high)
+
+        ratio = (income - lower_threshold) / (reference_income - lower_threshold)
+        clamped = min(1.0, max(0.0, ratio))
+        return low + clamped * (high - low), round(clamped * 100, 2)
+
     def validate_progressive_configuration(self, schedule_doc: "Document") -> None:
         """
         Validate progressive contribution mode settings.
@@ -159,6 +265,15 @@ class ProgressiveDuesService(StatelessService):
                 frappe.throw(
                     f"Lower Income Threshold (€{lower_threshold:,.2f}) must be less than "
                     f"Reference Income (€{reference_income:,.2f})"
+                )
+
+            low = getattr(schedule_doc, "progressive_min_percentage", None)
+            high = getattr(schedule_doc, "progressive_max_percentage", None)
+            low = DEFAULT_MIN_PERCENTAGE if low is None else low
+            high = DEFAULT_MAX_PERCENTAGE if high is None else high
+            if low < 0 or low > high:
+                frappe.throw(
+                    f"Minimum percentage ({low}%) must be between 0 and the maximum percentage ({high}%)"
                 )
 
     def get_income_bracket_description(

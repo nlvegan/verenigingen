@@ -25,7 +25,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 import frappe
-from frappe.utils import cint
+
+from verenigingen.utils.settings_utils import read_chapter_management_flag
 
 
 class OptimizedChapterLookup:
@@ -40,14 +41,13 @@ class OptimizedChapterLookup:
     def is_chapter_management_enabled(self) -> bool:
         """Cached check for chapter management feature status"""
         if self._chapter_management_enabled is None:
-            try:
-                settings = frappe.get_single("Verenigingen Settings")
-                self._chapter_management_enabled = cint(getattr(settings, "enable_chapter_management", 0))
-            except Exception:
-                frappe.log_error("Failed to check chapter management setting")
-                # Disabled for THIS call only; caching False would switch the
-                # feature off for the life of the object (#733).
+            flag = read_chapter_management_flag()
+            if flag is None:
+                # The read failed (already logged, fail closed, #3906). Disabled for THIS
+                # call only; caching False would switch the feature off for the life of
+                # the object (#733).
                 return False
+            self._chapter_management_enabled = flag
 
         return self._chapter_management_enabled
 

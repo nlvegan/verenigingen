@@ -415,3 +415,87 @@ class TestCreatePaymentEntryPropagatesFailure(VereningingenTestCase):
             "create_payment_entry()'s failure must reach process_payment() (which "
             "then rolls back the Paid mutation), not be swallowed inside it",
         )
+
+
+class TestMemberWithoutCustomerRefusesPayment(EnhancedTestCase):
+    """#3894 (ruled by #1288): a member with no Customer cannot get a Payment Entry,
+    so process_payment() must refuse -- not mark the installment Paid with no PE.
+
+    create_payment_entry() used to `return` silently when `member.customer` was
+    empty: process_payment() then released its savepoint with the installment
+    Paid, no Payment Entry and no retry signal -- the exact #1288 failure with a
+    different trigger.
+    """
+
+    def setUp(self):
+        super().setUp()
+        frappe.set_user("Administrator")
+        self.company = get_eur_test_company()
+
+    def _member_without_customer(self):
+        member = member_with_customer(self, "NoCust")
+        frappe.db.set_value("Member", member.name, "customer", None, update_modified=False)
+        member.reload()
+        self.assertFalse(member.customer, "fixture must have no Customer for this test to mean anything")
+        return member
+
+    def _payment_entries(self, reference):
+        return frappe.get_all("Payment Entry", filters={"reference_no": reference}, pluck="name")
+
+    def test_no_customer_raises_and_leaves_installment_unpaid(self):
+        member = self._member_without_customer()
+        plan = _create_pp1288_plan(self, member.name)
+        amount = plan.installments[0].amount
+
+        with self.assertRaises(frappe.ValidationError) as cm:
+            plan.process_payment(
+                installment_number=1,
+                payment_amount=amount,
+                payment_reference="NOCUST-REF-1",
+                payment_date=today(),
+            )
+        self.assertIn(member.name, str(cm.exception), "the refusal must name the member")
+
+        first = frappe.get_doc("Payment Plan", plan.name).installments[0]
+        self.assertEqual(first.status, "Pending", "installment must stay unpaid")
+        self.assertFalse(first.payment_reference)
+        self.assertEqual(self._payment_entries("NOCUST-REF-1"), [])
+
+    def test_no_customer_partial_payment_leaves_amount_untouched(self):
+        member = self._member_without_customer()
+        plan = _create_pp1288_plan(self, member.name)
+        amount = plan.installments[0].amount
+
+        with self.assertRaises(frappe.ValidationError):
+            plan.process_payment(
+                installment_number=1, payment_amount=amount / 2, payment_reference="NOCUST-PARTIAL-1"
+            )
+
+        first = frappe.get_doc("Payment Plan", plan.name).installments[0]
+        self.assertEqual(first.amount, amount)
+        self.assertFalse(first.notes)
+
+    def test_member_with_customer_still_gets_payment_entry_and_paid_installment(self):
+        """Control: the same call for a member WITH a Customer succeeds."""
+        member = member_with_customer(self, "HasCust")
+        self.assertTrue(member.customer)
+        plan = _create_pp1288_plan(self, member.name)
+        amount = plan.installments[0].amount
+
+        with singleton_backup("Verenigingen Settings"):
+            settings = frappe.get_single("Verenigingen Settings")
+            settings.company = self.company
+            settings.save()
+            plan.process_payment(
+                installment_number=1,
+                payment_amount=amount,
+                payment_reference="HASCUST-REF-1",
+                payment_date=today(),
+            )
+
+        entries = self._payment_entries("HASCUST-REF-1")
+        self.assertEqual(len(entries), 1)
+        for name in entries:
+            self.factory.track_document("Payment Entry", name, priority=6)
+        first = frappe.get_doc("Payment Plan", plan.name).installments[0]
+        self.assertEqual(first.status, "Paid")

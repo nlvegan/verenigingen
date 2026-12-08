@@ -97,8 +97,8 @@ FIXTURE_FILES = (
 # is ticked BY NAME from _self_retry_limit_exceeded (verenigingen/api/
 # payment_dashboard.py), not by a decorator, because the decorator runs before
 # the endpoint knows whose invoice it is. So it has a real reader but no def of
-# that name. AllowlistReadersExistTest pins that the literal stays in non-test
-# code, so this entry cannot outlive its reader.
+# that name. AllowlistReadersExistTest pins that the name stays a rate-limit tick key in non-test
+# code (#3276), so this entry cannot outlive its reader.
 ALLOWLIST = {"_generic_api_fallback", "retry_failed_payment_self"}
 
 # The roots that can define a function `frappe.get_attr`/an operation_key can
