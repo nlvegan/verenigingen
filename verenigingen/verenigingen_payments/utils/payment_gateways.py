@@ -1309,6 +1309,16 @@ class PaymentGatewayFactory:
         return list(cls._gateways.keys())
 
 
+def member_has_active_mollie_subscription(subscription_id, subscription_status):
+    """True when a member already holds a live Mollie subscription.
+
+    Member.subscription_status is a Select whose options, and the value stored from
+    Mollie's own status, are lowercase ("active", "pending", ...). Three guards compared
+    it to "Active", so none could ever fire (#4010); they all go through here now.
+    """
+    return bool(subscription_id) and subscription_status == "active"
+
+
 def _activate_subscription_after_first_payment(gateway, member_name, member_customer, payment_id):
     """
     Activate subscription after first payment establishes a mandate
@@ -1327,7 +1337,7 @@ def _activate_subscription_after_first_payment(gateway, member_name, member_cust
         member = frappe.get_doc("Member", member_name)
 
         # Skip if member already has an active subscription
-        if member.mollie_subscription_id and member.subscription_status == "Active":
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {"status": "skipped", "reason": "Member already has active subscription"}
 
         # Find any Membership Dues Schedule for this member to determine subscription details
@@ -1440,7 +1450,9 @@ def retry_failed_subscription_activations():
             member = members[0]
 
             # Skip if member already has active subscription
-            if member["mollie_subscription_id"] and member["subscription_status"] == "Active":
+            if member_has_active_mollie_subscription(
+                member["mollie_subscription_id"], member["subscription_status"]
+            ):
                 continue
 
             retry_results["members_without_subscriptions"] += 1
@@ -2762,10 +2774,8 @@ def create_member_subscription(member_id: str, amount, interval="1 month", descr
     try:
         member = frappe.get_doc("Member", member_id)
 
-        # Check if member already has an active subscription. The
-        # subscription_status Select field stores lowercase values
-        # ("active"/"pending"/...), so the comparison must be lowercase too.
-        if member.mollie_subscription_id and member.subscription_status == "active":
+        # Check if member already has an active subscription
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {
                 "status": "error",
                 "message": _(
