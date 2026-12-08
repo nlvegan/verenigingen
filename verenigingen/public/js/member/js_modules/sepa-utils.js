@@ -441,7 +441,20 @@ function check_sepa_mandate_status(frm) {
 
 				// Handle OperationResult format
 				const mandateData = unwrapOperationResult(r.message);
-				if (mandateData) {
+				if (mandateData && mandateData.mandate_ambiguous) {
+					// Several Active mandates: collection refuses to debit any of them,
+					// so neither pick one nor offer to create another (#2405).
+					frm.dashboard.add_indicator(__('Multiple active SEPA mandates'), 'orange');
+					(mandateData.mandates || []).forEach((mandate_name) => {
+						frm.add_custom_button(
+							__('View SEPA Mandate {0}', [frappe.utils.escape_html(mandate_name)]),
+							() => {
+								frappe.set_route('Form', 'SEPA Mandate', mandate_name);
+							},
+							__('SEPA')
+						);
+					});
+				} else if (mandateData) {
 					currentMandate = mandateData;
 
 					// Add mandate indicator
@@ -453,8 +466,11 @@ function check_sepa_mandate_status(frm) {
 					const color = status_colors[currentMandate.status] || 'red';
 					const indicator_text =
 						currentMandate.status === 'Active'
-							? __('SEPA Mandate: {0}', [currentMandate.mandate_id])
-							: __('SEPA Mandate: {0} ({1})', [currentMandate.mandate_id, currentMandate.status]);
+							? __('SEPA Mandate: {0}', [frappe.utils.escape_html(currentMandate.mandate_id)])
+							: __('SEPA Mandate: {0} ({1})', [
+									frappe.utils.escape_html(currentMandate.mandate_id),
+									frappe.utils.escape_html(currentMandate.status)
+								]);
 
 					frm.dashboard.add_indicator(indicator_text, color);
 

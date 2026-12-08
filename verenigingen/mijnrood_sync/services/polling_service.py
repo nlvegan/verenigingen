@@ -19,7 +19,7 @@ from typing import Any, Optional
 import frappe
 import pymysql
 from frappe import _
-from frappe.utils import now_datetime, today
+from frappe.utils import now_datetime
 
 from verenigingen.mijnrood_sync.client import MijnRoodDatabaseClient
 from verenigingen.mijnrood_sync.field_mapping import (
@@ -31,6 +31,7 @@ from verenigingen.mijnrood_sync.field_mapping import (
 from verenigingen.mijnrood_sync.services.application_approval_correlator import (
     ApplicationApprovalCorrelator,
 )
+from verenigingen.mijnrood_sync.services.error_log_once import log_error_once_per_day
 from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
@@ -170,15 +171,8 @@ class MijnRoodPollingService(StatefulService):
         self._log_once_per_day(f"MijnRood row skipped: {table} {row_id}")
 
     def _log_once_per_day(self, title: str) -> None:
-        """Error Log (current traceback) unless one with this exact title exists today.
-
-        Error Log is MyISAM, so the row survives a savepoint rollback, and its own
-        rows are the dedup record. Deliberately NOT wrapped in try/except: if the Error
-        Log write itself fails the scan aborts loudly rather than skipping silently.
-        """
-        if frappe.db.exists("Error Log", {"method": title, "creation": (">=", today())}):
-            return
-        frappe.log_error(title=title, message=frappe.get_traceback())
+        """Error Log (current traceback) unless one with this exact title exists today."""
+        log_error_once_per_day(title, frappe.get_traceback())
 
     def run_sync(self) -> dict:
         """Main entry point. Called by scheduler or manual trigger.

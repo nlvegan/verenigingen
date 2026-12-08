@@ -31,6 +31,7 @@ from frappe.utils import today
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.document_categories import _format_category_options, get_category_icon
+from verenigingen.utils.jinja_safe_url import safe_url
 
 
 @dataclass
@@ -290,12 +291,9 @@ class DocumentPortalService(StatelessService):
         if not volunteer_name:
             return False
 
-        return bool(
-            frappe.db.exists(
-                "Chapter Board Member",
-                {"parent": chapter_name, "volunteer": volunteer_name, "is_active": 1},
-            )
-        )
+        from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
+
+        return volunteer_has_active_board_seat(volunteer_name, chapter_name)
 
     def _is_team_member(self, volunteer_name: str, team_name: str) -> bool:
         """Check if volunteer is an active member of the team"""
@@ -917,6 +915,8 @@ class DocumentPortalService(StatelessService):
             # Group by category and year
             grouped = {}
             for doc in documents:
+                # Vue binds this into an href; blank a legacy script-scheme value (#3380)
+                doc["document_file"] = safe_url(doc.document_file)
                 category = doc.document_type or "Other"
                 year = self._extract_year(doc.document_name)
 
@@ -1099,6 +1099,7 @@ class DocumentPortalService(StatelessService):
 
             # Add organization name and icon to each document
             for doc in documents:
+                doc["document_file"] = safe_url(doc.get("document_file"))  # #3380
                 doc["organization_name"] = doc.get(doc["organization_type"].lower()) or ""
                 doc["category_icon"] = get_category_icon(doc.get("document_type") or "Other")
 
