@@ -431,6 +431,88 @@ class TestMatchByBatchReference(BTRBase):
         self.assertIsNone(self.mgr.match_by_batch_reference(self._txn_dict(bt)))
 
 
+class TestEmittedBatchMessageId4004(BTRBase):
+    """#4004: the generator emits MsgId ``BATCH-<batch>-<rand8>``; the matcher must key on it.
+
+    Probe shortcut (stated): the id is stored with ``db.set_value`` from the generator's own
+    ``build_message_id`` instead of running a full pain.008 generation, which needs org SEPA
+    settings. The id's FORMAT is the generator's, not hand-built here.
+    """
+
+    def _emitted_description(self, batch):
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            build_message_id,
+        )
+
+        message_id = build_message_id(batch.name)
+        frappe.db.set_value("Direct Debit Batch", batch.name, "sepa_message_id", message_id)
+        return f"Incasso {message_id} SEPA"
+
+    def test_emitted_message_id_matches_batch(self):
+        it = self._make_member_with_invoice(first_name="EmitMsgId", grand_total=30.0)
+        batch = self._make_batch([it])
+        bt = self._make_bank_transaction(
+            deposit=batch.total_amount, description=self._emitted_description(batch)
+        )
+        match = self.mgr.match_by_batch_reference(self._txn_dict(bt))
+        self.assertIsNotNone(match)
+        self.assertEqual(match["reference"], batch.name)
+        self.assertEqual(match["confidence"], 1.0)
+
+    def test_emitted_message_id_of_other_batch_is_not_matched(self):
+        """Control with a real row: another batch exists with the same total, but the id
+        quoted is a never-stored one, so nothing may match."""
+        it = self._make_member_with_invoice(first_name="EmitOther", grand_total=30.0)
+        batch = self._make_batch([it])
+        self._emitted_description(batch)
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            build_message_id,
+        )
+
+        bt = self._make_bank_transaction(
+            deposit=batch.total_amount, description=f"Incasso {build_message_id('BATCH-99-99-9999')}"
+        )
+        self.assertIsNone(self.mgr.match_by_batch_reference(self._txn_dict(bt)))
+
+    def test_emitted_message_id_of_never_generated_batch_not_matched(self):
+        it = self._make_member_with_invoice(first_name="EmitNoGen", grand_total=30.0)
+        batch = self._make_batch([it], sepa_file_generated=False)
+        bt = self._make_bank_transaction(
+            deposit=batch.total_amount, description=self._emitted_description(batch)
+        )
+        self.assertIsNone(self.mgr.match_by_batch_reference(self._txn_dict(bt)))
+
+
+class TestDescriptionInvoiceWordings4004(BTRBase):
+    """#4004: Dutch wordings name the invoice too; each case has a real submitted invoice."""
+
+    def _match(self, text_template):
+        it = self._make_member_with_invoice(first_name="Wording", grand_total=25.0)
+        bt = self._make_bank_transaction(deposit=25.0, description=text_template.format(it["invoice"].name))
+        return it["invoice"].name, self.mgr.match_by_description(self._txn_dict(bt))
+
+    def test_each_listed_wording_resolves_the_invoice(self):
+        for template in (
+            "factuur {}",
+            "Factuurnummer: {}",
+            "Contributie 2026 {}",
+            "Contributie {}",
+            "Invoice:{}",
+            "Invoice {}.",
+        ):
+            with self.subTest(template=template):
+                name, match = self._match(template)
+                self.assertIsNotNone(match)
+                self.assertEqual((match["type"], match["reference"]), ("invoice", name))
+
+    def test_wording_without_an_invoice_name_matches_nothing_by_invoice(self):
+        it = self._make_member_with_invoice(first_name="WordingNone", grand_total=25.0)
+        bt = self._make_bank_transaction(deposit=25.0, description="Factuur 2026 betaald")
+        match = self.mgr.match_by_description(self._txn_dict(bt))
+        self.assertTrue(match is None or match["type"] != "invoice")
+        self.assertTrue(it["invoice"].name)
+
+
 # =============================================================================
 # match_by_amount_and_reference
 # =============================================================================

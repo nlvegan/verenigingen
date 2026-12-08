@@ -120,7 +120,12 @@ class PaymentReconciliationManager:
     NEAR_MISS_COMMENT_MARKER = "Near-miss reconciliation candidate"
     # #2520: the Comment left when a description names a draft/cancelled invoice.
     NON_SUBMITTED_INVOICE_COMMENT_MARKER = "names a Sales Invoice that is not submitted"
-    DESCRIPTION_INVOICE_PATTERN = r"INVOICE\s+([A-Z0-9-]+)"
+    # What a payer types before the invoice number: English plus the Dutch wordings (#4004).
+    # Matched against the UPPERCASED description; FACTUURNUMMER must precede FACTUUR, and the
+    # separator is a colon or whitespace so "INVOICES" does not read as a reference.
+    DESCRIPTION_INVOICE_PATTERN = (
+        r"(?:INVOICE|FACTUURNUMMER|FACTUUR|CONTRIBUTIE(?:\s+\d{4})?)(?:\s*:\s*|\s+)([A-Z0-9-]+)"
+    )
     # #2086: the Comment left when a description names a partly paid invoice (held for staff).
     PARTLY_PAID_HOLD_COMMENT_MARKER = "names a partly paid Sales Invoice"
 
@@ -478,44 +483,66 @@ class PaymentReconciliationManager:
             )
         )
 
+    def _batch_by_emitted_message_id(self, description):
+        """The generated batch whose stored pain.008 MsgId the description quotes, else None."""
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            MESSAGE_ID_PREFIX,
+        )
+
+        for token in re.findall(rf"{re.escape(MESSAGE_ID_PREFIX)}[A-Za-z0-9-]+", description, re.IGNORECASE):
+            batch = frappe.db.exists(
+                "Direct Debit Batch", {"sepa_message_id": token, "sepa_file_generated": 1}
+            )
+            if batch:
+                return batch
+        return None
+
+    def _batch_by_name_fragment(self, description):
+        """The generated batch whose name contains the BATCH-<fragment> the description quotes."""
+        match = re.search(r"BATCH-([A-Z0-9-]+)", description)
+        if not match:
+            return None
+        batch_ref = match.group(1)
+        # Find matching batch. #1253: same gap #1246 fixed on the sibling
+        # find_original_sepa_batch_for_return() -- a batch whose SEPA file
+        # generation was deferred (Staff-submit path, PR #1231) can still be
+        # docstatus=1/status="Draft"/sepa_file_generated=0, i.e. no file was
+        # ever produced for it to have reached a bank. Unlike that sibling
+        # (which only builds a display list), a match here feeds
+        # create_reconciliation() -> create_payment_entries_from_batch(), a
+        # live Payment Entry writer, at the highest confidence (1.0) of any
+        # strategy in match_transaction. sepa_file_generated is a proxy, not
+        # proof of transmission (see #1246's comment on the sibling filter),
+        # but a batch with no generated file cannot have reached a bank, so
+        # it must not be treated as an exact reference match.
+        return frappe.db.exists(
+            "Direct Debit Batch",
+            {"name": ["like", f"%{batch_ref}%"], "sepa_file_generated": 1},
+        )
+
     def match_by_batch_reference(self, transaction):
         """Match transaction by SEPA batch reference"""
 
-        # Look for batch reference in transaction description
-        batch_pattern = r"BATCH-([A-Z0-9-]+)"
-        match = re.search(batch_pattern, transaction.get("description") or "")
+        description = transaction.get("description") or ""
 
-        if match:
-            batch_ref = match.group(1)
+        # The MsgId the generator emits is BATCH-<batch name>-<rand8>; the batch stores it, so
+        # an exact lookup on that is the real key (#4004). The name-fragment fallback below
+        # reads a description that quotes only the batch name.
+        batch = self._batch_by_emitted_message_id(description)
+        if not batch:
+            batch = self._batch_by_name_fragment(description)
 
-            # Find matching batch. #1253: same gap #1246 fixed on the sibling
-            # find_original_sepa_batch_for_return() -- a batch whose SEPA file
-            # generation was deferred (Staff-submit path, PR #1231) can still be
-            # docstatus=1/status="Draft"/sepa_file_generated=0, i.e. no file was
-            # ever produced for it to have reached a bank. Unlike that sibling
-            # (which only builds a display list), a match here feeds
-            # create_reconciliation() -> create_payment_entries_from_batch(), a
-            # live Payment Entry writer, at the highest confidence (1.0) of any
-            # strategy in match_transaction. sepa_file_generated is a proxy, not
-            # proof of transmission (see #1246's comment on the sibling filter),
-            # but a batch with no generated file cannot have reached a bank, so
-            # it must not be treated as an exact reference match.
-            batch = frappe.db.exists(
-                "Direct Debit Batch",
-                {"name": ["like", f"%{batch_ref}%"], "sepa_file_generated": 1},
-            )
+        if batch:
+            batch_doc = frappe.get_doc("Direct Debit Batch", batch)
 
-            if batch:
-                batch_doc = frappe.get_doc("Direct Debit Batch", batch)
-
-                # Verify amount matches
-                if flt(transaction["deposit"]) == flt(batch_doc.total_amount):
-                    return {
-                        "type": "batch",
-                        "reference": batch,
-                        "confidence": 1.0,
-                        "match_reason": "Exact batch reference match",
-                    }
+            # Verify amount matches
+            if flt(transaction["deposit"]) == flt(batch_doc.total_amount):
+                return {
+                    "type": "batch",
+                    "reference": batch,
+                    "confidence": 1.0,
+                    "match_reason": "Exact batch reference match",
+                }
 
         return None
 
