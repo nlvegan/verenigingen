@@ -760,7 +760,9 @@ def main():
     """Main entry point with enhanced configuration"""
     import sys
     
-    app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/archived/ -> repo root); the old hardcoded
+    # bench path (a different user's home) exists on no bench here or in CI (#3844, #1062, #2955).
+    app_path = str(Path(__file__).resolve().parents[3])
     
     # Parse arguments
     verbose = '--verbose' in sys.argv

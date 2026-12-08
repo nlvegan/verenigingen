@@ -441,7 +441,6 @@ verenigingen/verenigingen/doctype/donor/donor.py::Donor.validate_bsn_eleven_proo
 verenigingen/verenigingen/doctype/donor/donor.py::Donor.validate_rsin_eleven_proof::1
 verenigingen/verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py::ExpulsionReportEntry.notify_governance_team::1
 verenigingen/verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py::ExpulsionReportEntry.send_reversal_notification::1
-verenigingen/verenigingen/doctype/member/member_utils.py::_chapter_management_enabled::2
 verenigingen/verenigingen/doctype/member/member_utils.py::add_manual_payment_record::3
 verenigingen/verenigingen/doctype/member/member_utils.py::create_sepa_mandate_from_bank_details::3
 verenigingen/verenigingen/doctype/member/member_utils.py::update_member_payment_history::5
@@ -588,7 +587,6 @@ verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.get_paymen
 verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.initiate_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::_validate_payment_amount::5
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::create_payment_entry_for_donation::1
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::process_successful_member_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::update_donation_payment_history::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::_handle_subscription_status_change::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::bulk_sync_recent_payments::2
@@ -647,7 +645,7 @@ verenigingen/verenigingen_payments/utils/payment_gateways.py::MollieGateway.crea
 verenigingen/verenigingen_payments/utils/payment_gateways.py::MollieGateway.get_payment_status::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::MollieGateway.process_payment::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::MollieGateway.update_subscription::1
-verenigingen/verenigingen_payments/utils/payment_gateways.py::SEPAGateway._create_sepa_mandate::2
+verenigingen/verenigingen_payments/utils/payment_gateways.py::SEPAGateway._create_sepa_mandate::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::_activate_direct_subscription_after_first_payment::2
 verenigingen/verenigingen_payments/utils/payment_gateways.py::_activate_donation_subscription_after_first_payment::2
 verenigingen/verenigingen_payments/utils/payment_gateways.py::_activate_subscription_after_first_payment::1

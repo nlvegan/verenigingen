@@ -78,8 +78,6 @@
 | test_membership_utilities.py | 0 | 0 | 0 | 0 | 0 |
 | test_payment_reports_runner.py | 0 | 0 | 0 | 0 | 0 |
 | test_setup.py | 0 | 0 | 0 | 0 | 0 |
-| test_termination_display.py | 0 | 0 | 0 | 0 | 0 |
-| test_termination_impact.py | 0 | 0 | 0 | 0 | 0 |
 | **DOMAIN TOTALS** | **950** | **538** | **93** | **288** | **31** |
 
 ## Observations
@@ -101,8 +99,6 @@ These matched `test_*.py` but contain **no class-level `def test_*`** (Total = 0
 - `test_approval_workflow.py` — single module-level debug script `test_approval_fix()` (not a TestCase method).
 - `test_fee_logic.py` — module-level debug functions (`test_new_application_with_custom_amount`, `run_all_tests`), script-style, no asserting TestCase.
 - `test_payment_reports_runner.py` — a test *runner* plus module-level `run_*`/`test_*_import` script functions.
-- `test_termination_display.py` — single module-level `test_termination_display()` print/debug script.
-- `test_termination_impact.py` — single module-level `test_termination_impact()` print/debug script.
 
 ## Notes on prior spot-checks
 

@@ -286,6 +286,22 @@ class TestShortApplicationValidation(ApplicationDoorMixin, VereningingenUnitTest
         self.assertEqual(control["referral_source"], self.source)
         self.assertEqual(control["referral_source_other"], "een vriend")
 
+    def test_preset_door_drops_an_unknown_or_disabled_posted_source(self):
+        """#3465 (maintainer ruling 2026-12-04): a stale or forged posted source on a preset door is dropped
+        silently and the application is accepted with the preset stored."""
+        preset = self._master("Membership Referral Source", "source")
+        disabled = self._master("Membership Referral Source", "source", enabled=0)
+        door = self._door(monthly_dues_template=self.template, preset_referral_source=preset)
+        for stale in ("Bestaat niet", disabled):
+            cleaned = sav.validate_short_application(
+                door, self._validation_data(referral_source=stale, referral_source_other="een vriend")
+            )
+            self.assertEqual(cleaned["referral_source"], preset)
+            self.assertNotIn("referral_source_other", cleaned)
+        # Control: a door without a preset still refuses the same unknown value (row exists: disabled).
+        with self.assertRaises(frappe.ValidationError):
+            sav.validate_short_application(self.door, self._validation_data(referral_source=disabled))
+
     def test_preset_referral_source_wins_over_a_hidden_question(self):
         preset = self._master("Membership Referral Source", "source")
         door = self._door(
