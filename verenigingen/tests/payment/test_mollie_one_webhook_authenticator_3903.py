@@ -219,3 +219,19 @@ class TestSubscriptionRefusalChannels(_Webhook3903Case):
             {tuple(bad_signature["keys"])},
             "refusals differ in response shape",
         )
+
+    def test_a_repeated_bad_signature_is_recorded_identically_every_time(self):
+        """The row count of a refusal must not depend on an open once-per-hour dedupe window.
+
+        Two refusals for the same reason used to write 2 rows then 1, so a non-ASCII and a
+        wrong ASCII signature (#1164) differed by call order alone. Same IP, same reason.
+        """
+        frappe.cache.delete_keys("mollie_signature_failed:")
+        bad = sign_payload(PING_3903, "wrong")
+        rows = [
+            self._probe_channels_3903(f"bad_signature_{i}", signature=bad)["error_log_titles"]
+            for i in range(3)
+        ]
+        self.assertTrue(rows[0], "control: a refusal writes at least one Error Log row")
+        self.assertEqual(rows[1], rows[0])
+        self.assertEqual(rows[2], rows[0])

@@ -2093,9 +2093,12 @@ def _authenticate_and_parse_subscription_payload():
         authenticate_mollie_webhook,
     )
 
-    # Authenticate webhook
+    # Authenticate webhook. The failure event below is written on EVERY refusal, so the
+    # authenticator's own once-per-hour signature row is skipped: with both, the Error Log
+    # row count of a refusal depended on whether that window was open, and a non-ASCII and a
+    # wrong ASCII signature were told apart by call order alone (#1164, #3903).
     try:
-        payload = authenticate_mollie_webhook()
+        payload = authenticate_mollie_webhook(log_signature_failure=False)
         log_webhook_security_event(
             "success", {"event": "webhook_authenticated", "payload_length": len(payload)}
         )
