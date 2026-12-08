@@ -1169,7 +1169,8 @@ def start_migration(migration_name: str, setup_only: bool = False):
 @frappe.whitelist(methods=["POST"])
 # NOTE: @critical_api decorator removed because JavaScript UI already provides
 # comprehensive confirmation dialogs including "Type DELETE ALL" safeguard (see e_boekhouden_migration.js:1158-1184)
-# Removing decorator prevents double-confirmation validation conflicts
+# Removing decorator prevents double-confirmation validation conflicts. The JS dialog is client-side only, so
+# the System Manager gate lives in cleanup_utils.cleanup_chart_of_accounts (delegated below); POST-only here.
 def cleanup_chart_of_accounts(company: str, delete_all_accounts: bool = False):
     """Delegated to cleanup_utils for better organization"""
     from verenigingen.e_boekhouden.utils.cleanup_utils import cleanup_chart_of_accounts as cleanup_impl

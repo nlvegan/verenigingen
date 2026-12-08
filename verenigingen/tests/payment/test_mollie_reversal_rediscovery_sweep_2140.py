@@ -388,6 +388,137 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
         self.assertEqual(len(self._journal_entries_for(refund["id"])), 1, "control: the selected refund books")
         self.assertEqual(self._counters_3422(old), [], "an old chargeback's counter was booked past the lookback")
 
+    # ---- #3468: the lookback for a reversed chargeback is on reversedAt ----
+
+    def _booked_old_chargeback_3468(self, created_days_ago, amount=20.0):
+        """A chargeback created long ago and booked by the webhook path (the real forward booking)."""
+        chargeback = self._chargeback(amount=amount, days_ago=created_days_ago)
+        _, booked = self._reverse(amount, "chargeback", reversal_id=chargeback["id"])
+        self.assertEqual(booked.get("status"), "success", booked)
+        self.assertEqual(self._outstanding(), amount, "precondition: the forward chargeback re-opened the invoice")
+        return chargeback
+
+    def test_a_chargeback_created_long_ago_but_reversed_now_is_countered_once(self):
+        chargeback = self._booked_old_chargeback_3468(reversal_rediscovery_sweep._LOOKBACK_DAYS + 20)
+        reversed_cb = {**chargeback, "reversedAt": _iso_days_ago()}
+
+        summary = self._sweep(chargebacks=[reversed_cb])
+
+        self.assertEqual(summary["errors"], [], summary)
+        self.assertEqual(summary["reversals_booked"], 1, summary)
+        self.assertEqual(len(self._counters_3422(chargeback)), 1)
+        self.assertEqual(self._outstanding(), 0.0)
+
+        again = self._sweep(chargebacks=[reversed_cb])
+        self.assertEqual(again["payments_checked"], 0, "booked once: a countered chargeback is not re-checked")
+        self.assertEqual(len(self._counters_3422(chargeback)), 1)
+        self.assertEqual(self._outstanding(), 0.0)
+
+    def test_a_chargeback_reversed_before_the_lookback_is_not_countered(self):
+        """Control: created AND reversed long ago (possibly settled by hand) stays untouched.
+
+        Fails an "anything inside the scan window" fix, which ignores reversedAt.
+        """
+        lookback = reversal_rediscovery_sweep._LOOKBACK_DAYS
+        chargeback = self._booked_old_chargeback_3468(lookback + 20)
+        reversed_cb = {**chargeback, "reversedAt": _iso_days_ago(lookback + 2)}
+
+        summary = self._sweep(chargebacks=[reversed_cb])
+
+        self.assertEqual(summary["payments_checked"], 0, summary)
+        self.assertEqual(self._counters_3422(chargeback), [])
+        self.assertEqual(self._outstanding(), 20.0)
+
+    def test_an_old_unreversed_chargeback_is_still_judged_on_createdAt(self):
+        """Control: the widened scan must not book an old, never-booked, not-reversed chargeback."""
+        old = self._chargeback(days_ago=reversal_rediscovery_sweep._LOOKBACK_DAYS + 20)
+
+        summary = self._sweep(chargebacks=[old])
+
+        self.assertEqual(summary["payments_checked"], 0, summary)
+        self.assertEqual(self._journal_entries_for(old["id"], "chargeback"), [])
+        self.assertEqual(self._outstanding(), 0.0)
+
+    def test_a_chargeback_created_beyond_the_scan_window_is_not_listed(self):
+        """The bound: older than the scan window is out of reach, by design (documented on the constant)."""
+        self.assertEqual(
+            reversal_rediscovery_sweep._CHARGEBACK_SCAN_DAYS, 180, "changing the scan window must be deliberate"
+        )
+        chargeback = self._booked_old_chargeback_3468(190)  # hardcoded: must not move with the constant
+        reversed_cb = {**chargeback, "reversedAt": _iso_days_ago()}
+
+        summary = self._sweep(chargebacks=[reversed_cb])
+
+        self.assertEqual(summary["payments_checked"], 0, summary)
+        self.assertEqual(self._counters_3422(chargeback), [])
+
+    def test_an_old_chargeback_reversed_now_but_never_booked_is_not_countered(self):
+        """Control for what #3468 newly opens: old createdAt, recent reversedAt, forward never booked."""
+        old = self._chargeback(days_ago=reversal_rediscovery_sweep._LOOKBACK_DAYS + 20)
+        reversed_cb = {**old, "reversedAt": _iso_days_ago()}
+
+        summary = self._sweep(chargebacks=[reversed_cb])
+
+        self.assertEqual(summary["errors"], [], summary)
+        self.assertEqual(summary["reversals_booked"], 0, summary)
+        self.assertEqual(self._counters_3422(old), [])
+        self.assertEqual(self._journal_entries_for(old["id"], "chargeback"), [])
+        self.assertEqual(self._outstanding(), 0.0)
+
+    def test_hitting_the_page_cap_is_reported_once_per_run(self):
+        """Stub client (not the SDK) with endless pages; the sweep's own walk and logging are real."""
+
+        class _Endless(list):
+            def has_next(self):
+                return True
+
+        class _Client:
+            def list_resource_page(self, resource, limit):
+                return _Endless([])
+
+            def get_next_payments_page(self, page):
+                return _Endless([])
+
+        title = "Mollie reversal rediscovery sweep: page cap hit"
+        self.expectErrorLog(title)
+        before = frappe.db.count("Error Log", {"method": title})
+        with patch.object(reversal_rediscovery_sweep, "_MAX_PAGES", 2), patch.object(
+            reversal_rediscovery_sweep, "MollieClient", _Client
+        ):
+            summary = sweep_missed_reversals()
+
+        self.assertEqual(summary["page_cap_hit"], ["refunds", "chargebacks"], summary)
+        self.assertEqual(frappe.db.count("Error Log", {"method": title}) - before, 1, "one row per run")
+
+    def test_a_walk_that_ends_before_the_cap_is_not_reported(self):
+        summary = self._sweep(chargebacks=[self._chargeback()])
+        self.assertEqual(summary["page_cap_hit"], [], summary)
+
+    def test_the_page_cap_bounds_a_long_chargeback_window(self):
+        """Probe shortcut, stated: a stub client (not the SDK) counts page requests; the walk is the real one."""
+        calls = {"next": 0}
+
+        class _PageN(list):
+            def has_next(self):
+                return True
+
+        class _Client:
+            def list_resource_page(self, resource, limit):
+                return _PageN([self._item()])
+
+            def get_next_payments_page(self, page):
+                calls["next"] += 1
+                return _PageN([self._item()])
+
+            def _item(self):
+                return {"id": "chb_x", "paymentId": "tr_x", "createdAt": _iso_days_ago(1)}
+
+        with patch.object(reversal_rediscovery_sweep, "_MAX_PAGES", 3):
+            items = list(reversal_rediscovery_sweep._iter_pages(_Client(), "chargebacks"))
+
+        self.assertEqual(len(items), 3)
+        self.assertEqual(calls["next"], 2)
+
 
 def flt_(value):
     return float(value or 0)

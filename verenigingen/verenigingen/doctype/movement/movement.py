@@ -42,7 +42,7 @@ class Movement(Document):
                     SELECT c.name
                     FROM `tabChapter` c
                     INNER JOIN `tabChapter Member` cm ON cm.parent = c.name
-                    WHERE cm.member = %s AND cm.enabled = 1
+                    WHERE cm.member = %s AND cm.enabled = 1 AND cm.status != 'Pending'
                     """,
                     volunteer.member,
                     as_dict=1,

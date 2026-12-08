@@ -358,7 +358,6 @@ verenigingen/utils/deleted_document_cleanup.py::permanently_delete_doctype_docum
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._ensure_department::1
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._ensure_expense_approver_role::1
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._update_department_approvers::1
-verenigingen/utils/document_save_retry.py::save_with_rollback::1
 verenigingen/utils/file_storage.py::_create_file_record::1
 verenigingen/utils/financial_history_batch_processor.py::FinancialHistoryBatchProcessor._process_expense_batches::1
 verenigingen/utils/financial_history_batch_processor.py::FinancialHistoryBatchProcessor._process_payment_batches::1
@@ -591,7 +590,6 @@ verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.get_paymen
 verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.initiate_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::_validate_payment_amount::5
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::create_payment_entry_for_donation::1
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::process_successful_member_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::update_donation_payment_history::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::_handle_subscription_status_change::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::bulk_sync_recent_payments::2
