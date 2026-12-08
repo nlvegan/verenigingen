@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import flt, today
 
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
+from verenigingen.verenigingen_payments.utils import bank_transaction_reference_key
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
     get_bank_transaction_creator,
 )
@@ -45,11 +46,15 @@ class TestCreatorDraftInReconcilePool(BTRBase):
         self.track_doc("User", user.name)
         return user.name
 
-    def _creator_draft(self, deposit, description):
+    def _creator_draft(self, deposit, description, mollie=False):
         """A Bank Transaction made by the creator for a user who cannot submit one.
 
         The creator escalates the CREATE for escalation-eligible roles but never the
         SUBMIT, so this is the real way a creator draft comes about.
+
+        ``mollie=True`` also sets the writer's system-issued flag, which is what the Mollie
+        writers set (#1349) and what separates a Mollie payment line from a payer-typed
+        ``tr_`` reference. Without it the row is a non-Mollie deposit whatever it is named.
         """
         user = self._national_board_member()
         self.assertFalse(frappe.has_permission("Bank Transaction", "submit", user=user))
@@ -76,6 +81,11 @@ class TestCreatorDraftInReconcilePool(BTRBase):
         bt = frappe.get_doc("Bank Transaction", name)
         self.assertEqual(bt.docstatus, 0, "the user cannot submit, so the creator leaves a draft")
         self.assertEqual(bt.status, "Pending", "ERPNext makes every draft Pending (#2083)")
+        if mollie:
+            frappe.db.set_value(
+                "Bank Transaction", bt.name, bank_transaction_reference_key.SYSTEM_ISSUED_FIELDNAME, 1
+            )
+            bt.reload()
         return bt
 
     def _submitted_payment_entries(self, invoice_name):
@@ -163,7 +173,7 @@ class TestCreatorDraftInReconcilePool(BTRBase):
         """
         it = self._make_member_with_invoice(first_name="Pool2083Part", grand_total=30.0)
         invoice = it["invoice"]
-        bt = self._creator_draft(10.0, f"INVOICE {invoice.name}")
+        bt = self._creator_draft(10.0, f"INVOICE {invoice.name}", mollie=True)
         booked = self._book_payment(invoice, amount=10.0, reference_no=bt.reference_number)
         self.expectErrorLog("Payment Entry Validation")
 
@@ -186,20 +196,60 @@ class TestCreatorDraftInReconcilePool(BTRBase):
         invoice.reload()
         self.assertEqual(flt(invoice.outstanding_amount), 20.0)
         # Proves the pool selected and tried this draft (and was refused), rather than
-        # never selecting it, which would also book nothing.
-        self.assertIn("Reconciliation failed", self._comments(bt))
+        # never selecting it, which would also book nothing. A flagged Mollie line is exempt
+        # from the #2086 hold, so it is the idempotency key that refuses it.
+        comments = self._comments(bt)
+        self.assertIn("Reconciliation failed", comments)
+        self.assertNotIn(self.mgr.PARTLY_PAID_HOLD_COMMENT_MARKER, comments)
 
-    def test_a_pooled_creator_draft_for_a_second_instalment_is_still_booked(self):
-        """Control for the test above: a DIFFERENT earlier payment is not this money.
+    def test_a_pooled_draft_for_a_partly_paid_invoice_is_held_for_staff(self):
+        """#2086, maintainer ruling 2026-12-02: hold for review if partly paid.
 
-        Same shape, but the earlier Payment Entry carries another reference. The draft is a
-        separate instalment and must be booked, or the guard would block every partial
-        payment after the first.
+        This REPLACES ``test_a_pooled_creator_draft_for_a_second_instalment_is_still_booked``
+        (#2083), whose premise (a non-Mollie deposit against a partly paid invoice is a
+        second instalment and must be booked) the ruling reversed: from the data alone it
+        cannot be told from money already booked elsewhere, so the pool leaves the line
+        Pending with a Comment for staff instead of guessing. The old test's booking
+        assertions are the ones inverted below; its fixture is unchanged.
         """
-        it = self._make_member_with_invoice(first_name="Pool2083Inst", grand_total=30.0)
+        it = self._make_member_with_invoice(first_name="Pool2086Hold", grand_total=30.0)
         invoice = it["invoice"]
         earlier = self._book_payment(invoice, amount=10.0)
         bt = self._creator_draft(10.0, f"INVOICE {invoice.name}")
+        self.assertNotEqual(earlier.reference_no, bt.reference_number)
+        # Control: a clean unpaid invoice in the SAME run is still auto-booked, so the hold
+        # is about the partial payment and the pool is demonstrably running.
+        clean = self._make_member_with_invoice(first_name="Pool2086Clean", grand_total=30.0)["invoice"]
+        clean_bt = self._creator_draft(30.0, f"INVOICE {clean.name}")
+
+        self._run_pool()
+
+        self.assertEqual(self._submitted_payment_entries(invoice.name), [earlier.name])
+        invoice.reload()
+        self.assertEqual(flt(invoice.outstanding_amount), 20.0)
+        comments = self._comments(bt)
+        self.assertIn(self.mgr.PARTLY_PAID_HOLD_COMMENT_MARKER, comments)
+        self.assertIn(invoice.name, comments)
+        self.assertNotIn("Auto-reconciled", comments)
+        # Still Pending and still in the pool: held, not terminally failed.
+        self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "status"), "Pending")
+        self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "docstatus"), 0)
+        # Control assertions.
+        self.assertEqual(len(self._submitted_payment_entries(clean.name)), 1)
+        self.assertIn("Auto-reconciled", self._comments(clean_bt))
+
+        # The daily pool revisits Pending lines: the hold Comment is written once.
+        self._run_pool()
+        self.assertEqual(self._comments(bt).count(self.mgr.PARTLY_PAID_HOLD_COMMENT_MARKER), 1)
+        self.assertEqual(self._submitted_payment_entries(invoice.name), [earlier.name])
+
+    def test_a_flagged_mollie_second_instalment_is_still_booked(self):
+        """The ruling is NON-Mollie only: a Mollie payment line (flag AND tr_ id) with its own
+        payment id has its own idempotency key, so it books even on a partly paid invoice.
+        Boundary partner of the hold test above, whose unflagged ``tr_`` draft is held."""
+        invoice = self._make_member_with_invoice(first_name="Pool2086Moll", grand_total=30.0)["invoice"]
+        earlier = self._book_payment(invoice, amount=10.0, reference_no="tr_FIRST" + frappe.generate_hash(length=6))
+        bt = self._creator_draft(10.0, f"INVOICE {invoice.name}", mollie=True)
         self.assertNotEqual(earlier.reference_no, bt.reference_number)
 
         self._run_pool()
@@ -207,4 +257,6 @@ class TestCreatorDraftInReconcilePool(BTRBase):
         self.assertEqual(len(self._submitted_payment_entries(invoice.name)), 2)
         invoice.reload()
         self.assertEqual(flt(invoice.outstanding_amount), 10.0)
-        self.assertIn("Auto-reconciled", self._comments(bt))
+        comments = self._comments(bt)
+        self.assertIn("Auto-reconciled", comments)
+        self.assertNotIn(self.mgr.PARTLY_PAID_HOLD_COMMENT_MARKER, comments)

@@ -14,10 +14,10 @@ import frappe
 
 from verenigingen.e_boekhouden.utils.party_extractor import EBoekhoudenPartyExtractor
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
-from verenigingen.tests.e_boekhouden.test_transaction_utils import _TxUtilsBase
+from verenigingen.tests.e_boekhouden.eboekhouden_company_test_base import EBoekhoudenCompanyTestBase
 
 
-class TestPartyExtractorResolverCall3063(_TxUtilsBase):
+class TestPartyExtractorResolverCall3063(EBoekhoudenCompanyTestBase):
     _seq_3063 = itertools.count()
 
     def _resolve_3063(self, party_type):

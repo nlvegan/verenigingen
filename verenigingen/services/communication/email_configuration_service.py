@@ -29,6 +29,7 @@ import frappe
 from frappe.utils import get_datetime, now_datetime
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class EmailConfigurationService:
@@ -53,7 +54,7 @@ class EmailConfigurationService:
                 return None
 
             return frappe.get_single("Verenigingen Email Configuration")
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:
             return None
@@ -265,7 +266,7 @@ class EmailConfigurationService:
         # Defensive: only delegate if the linked Notification still exists and is enabled
         try:
             enabled = frappe.db.get_value("Notification", notification_name, "enabled")
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:
             return None

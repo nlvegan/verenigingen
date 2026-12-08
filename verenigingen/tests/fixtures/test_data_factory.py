@@ -180,7 +180,7 @@ class CoreTestDataFactory:
         # the same microsecond emit the same address. `Member.email` is not a UNIQUE column
         # (those are `member_id`, `application_id`, `user`), so this is the lower-stakes of
         # the three -- fixed together because they are the same defect (#552).
-        return f"test-{purpose}-{seq:04d}-{self.test_run_id}-{frappe.generate_hash(length=4)}@test.invalid"
+        return f"test-{purpose}-{seq:04d}-{self.test_run_id}-{frappe.generate_hash(length=4)}@example.com"
 
     def _generate_member_id(self) -> str:
         """Generate explicit member_id to avoid autoname counter collisions.
@@ -429,7 +429,7 @@ class CoreTestDataFactory:
         if chapter:
             chapter_name = chapter.name if hasattr(chapter, "name") else chapter
             try:
-                from verenigingen.utils.chapter_membership_manager import ChapterMembershipManager
+                from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
                 ChapterMembershipManager.assign_member_to_chapter(
                     member_id=member.name,
                     chapter_name=chapter_name,
