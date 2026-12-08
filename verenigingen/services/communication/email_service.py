@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.translate import print_language
 from frappe.utils import get_datetime, get_formatted_email
 
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -82,6 +83,15 @@ class BoundedLRUCache:
         return len(self._cache)
 
 
+def get_member_mail_language(member) -> str:
+    """Language a member's mail renders in (#3757 ruling): the linked User's language,
+    else the site default (System Settings language), else English. Deliberately skips
+    ``frappe.local.lang`` in the fallback: that is the acting user's language, not the member's."""
+    user = member.get("user") if member else None
+    language = frappe.db.get_value("User", user, "language") if user else None
+    return language or frappe.get_system_settings("language") or "en"
+
+
 class EmailService(StatelessService):
     """
     Centralized email service that replaces scattered email implementations.
@@ -110,6 +120,7 @@ class EmailService(StatelessService):
         reference_name: str = None,
         create_communication: bool = True,
         notification_key: str = None,
+        language: str = None,
         **options,
     ) -> OperationResult:
         """
@@ -125,6 +136,8 @@ class EmailService(StatelessService):
             create_communication: Whether to create Communication record
             notification_key: Optional key for Verenigingen Email Configuration lookup.
                              Enables per-notification settings and cooldown tracking.
+            language: Optional language code; subject and body render under it
+                      (see get_member_mail_language). None keeps the current language.
             **options: Additional email options
 
         Returns:
@@ -169,7 +182,8 @@ class EmailService(StatelessService):
             email_context.update(self._get_default_context())
 
             # Render template
-            rendered_content = self._render_template(template, email_context)
+            with print_language(language):
+                rendered_content = self._render_template(template, email_context)
             subject = subject_override or rendered_content.get(
                 "subject", f"Message from {self.settings.get('organization_name') or 'Your Organization'}"
             )

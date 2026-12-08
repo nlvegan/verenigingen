@@ -127,7 +127,7 @@ class FinancialControllerTestBuilder {
 				this.controllerTest.mockForm.doc.status = 'Active';
 				this.controllerTest.mockForm.doc.iban = 'NL91ABNA0417164300';
 				this.controllerTest.mockForm.doc.account_holder_name = 'Jan van der Berg';
-				this.controllerTest.mockForm.doc.mandate_date = '2024-01-15';
+				this.controllerTest.mockForm.doc.sign_date = '2024-01-15';
 
 				expect(() => {
 					this.controllerTest.testEvent('refresh');

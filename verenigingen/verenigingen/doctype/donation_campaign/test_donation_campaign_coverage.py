@@ -209,8 +209,8 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
         self._make_paid_donation(campaign.name, donor, 60, cancelled=True)
         result = campaign.get_recent_donations()
         self.assertEqual(
-            [row.name for row in result],
-            [donation.name],
+            [(row.display_name, row.amount) for row in result],
+            [(donor.donor_name, donation.amount)],
             "expected exactly the live donation: the cancelled one must be excluded",
         )
         self.assertEqual(result[0].amount, 100)
