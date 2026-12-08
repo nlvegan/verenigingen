@@ -154,6 +154,24 @@ class TestGetOpenWritersW2(VereningingenTestCase):
             outcome, _ = self._dispatch_w2(IBAN_CMD, verb, user, form)
             self.assertTrue(outcome.startswith("PermissionError"), f"{verb} reached validate_iban: {outcome}")
 
+    def test_post_only_link_queries_still_serve_the_link_field_search(self):
+        """Link-field ``query`` functions are called in-process by ``search_widget`` after its whitelist check;
+        the HTTP method is only checked for the command that was dispatched (search_widget), so POST-only
+        registration of the query itself does not break the dropdowns that name it (#3980)."""
+        from frappe.desk.search import search_widget
+
+        registry = frappe.allowed_http_methods_for_whitelisted_func
+        for dotted, doctype in (
+            ("verenigingen.verenigingen.doctype.expulsion_report_entry.member_query"
+             ".get_members_with_executed_termination", "Member"),
+            ("verenigingen.verenigingen.report.chapter_members.chapter_members.get_filterable_chapters",
+             "Chapter"),
+        ):
+            with self.subTest(query=dotted):
+                self.assertEqual(list(registry[frappe.get_attr(dotted)]), ["POST"])
+                frappe.set_user("Administrator")
+                self.assertIsInstance(search_widget(doctype=doctype, txt="", query=dotted), (list, tuple, type(None)))
+
     def test_donate_retry_form_carries_the_session_csrf_token(self):
         """Render /donate as a logged-in user with a known session token, work out the value the retry form
         will actually send for ``csrf_token``, and require it to equal that token. The value is resolved the way

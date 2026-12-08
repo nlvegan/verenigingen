@@ -95,7 +95,8 @@ class TestMemberMailLanguage(VereningingenTestCase):
         # overwrite the requested one
         frappe.local.lang = "en"
         frappe.local.job = frappe._dict(user="Administrator", lang_resolved=False)
-        self.addCleanup(lambda: setattr(frappe.local, "job", None))
+        # Delete, never set to None: is_valid_http_method skips its check on hasattr(local, "job") (#3980).
+        self.addCleanup(lambda: delattr(frappe.local, "job"))
         out = self._send("nl")
         self.assertEqual(out["subject"], "Geannuleerd")
         self.assertEqual(frappe.local.lang, "en")
