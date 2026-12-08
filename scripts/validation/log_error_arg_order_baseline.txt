@@ -199,7 +199,7 @@ verenigingen/services/billing/billing_date_service.py::BillingDateService.advanc
 verenigingen/services/billing/billing_period_calculator.py::derive_coverage_from_invoice_data::8
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._detect_coverage_gaps::2
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._process_parallel::1
-verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._process_sequential::4
+verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService._process_sequential::3
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService.bulk_update_payment_history::3
 verenigingen/services/billing/bulk_invoice_generation_service.py::BulkInvoiceGenerationService.get_eligible_schedules::1
 verenigingen/services/billing/dues_schedule_auto_creator.py::auto_create_missing_dues_schedules_enhanced::1
@@ -358,7 +358,6 @@ verenigingen/utils/deleted_document_cleanup.py::permanently_delete_doctype_docum
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._ensure_department::1
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._ensure_expense_approver_role::1
 verenigingen/utils/department_hierarchy.py::DepartmentHierarchyManager._update_department_approvers::1
-verenigingen/utils/document_save_retry.py::save_with_rollback::1
 verenigingen/utils/file_storage.py::_create_file_record::1
 verenigingen/utils/financial_history_batch_processor.py::FinancialHistoryBatchProcessor._process_expense_batches::1
 verenigingen/utils/financial_history_batch_processor.py::FinancialHistoryBatchProcessor._process_payment_batches::1
@@ -591,7 +590,6 @@ verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.get_paymen
 verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.initiate_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::_validate_payment_amount::5
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::create_payment_entry_for_donation::1
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::process_successful_member_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::update_donation_payment_history::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::_handle_subscription_status_change::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::bulk_sync_recent_payments::2
@@ -642,11 +640,6 @@ verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_conte
 verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_mollie_settings::1
 verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::get_payment_status_only::1
 verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::make_payment::2
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankAPIClient.fetch_statements::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._create_payment_entry::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._import_camt053::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter._import_mt940::1
-verenigingen/verenigingen_payments/utils/bank_integration.py::BankStatementImporter.import_statement::1
 verenigingen/verenigingen_payments/utils/mollie_data_validator.py::parse_mollie_customer_ids::3
 verenigingen/verenigingen_payments/utils/mt940_enhanced_fields.py::create_enhanced_mt940_fields::1
 verenigingen/verenigingen_payments/utils/mt940_enhanced_fields.py::remove_enhanced_mt940_fields::1

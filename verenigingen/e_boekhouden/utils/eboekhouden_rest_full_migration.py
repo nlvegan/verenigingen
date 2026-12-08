@@ -459,6 +459,7 @@ def _get_or_create_company_party(party_type, company, debug_info):
             party_name=internal_name,
             party_type=party_type,
             iban=None,
+            exact_only=True,  # #3487
         )
 
         action = "Created" if created else "Found existing"
