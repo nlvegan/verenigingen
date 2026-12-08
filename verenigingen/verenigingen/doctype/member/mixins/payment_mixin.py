@@ -10,6 +10,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 
 
 def _normalise_iban(iban):
@@ -400,7 +401,7 @@ class PaymentMixin:
         if self.name == view_member:
             return True
 
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return False
 
         member_obj = frappe.get_doc("Member", view_member)
@@ -434,13 +435,6 @@ class PaymentMixin:
             return [ch.parent for ch in chapters]
         except Exception:
             return []
-
-    def _is_chapter_management_enabled(self):
-        """Check if chapter management is enabled"""
-        try:
-            return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        except Exception:
-            return True
 
     @frappe.whitelist()
     @high_security_api(operation_type=OperationType.FINANCIAL)

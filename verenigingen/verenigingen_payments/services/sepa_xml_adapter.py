@@ -26,6 +26,8 @@ from frappe.utils import flt, get_datetime, getdate, now_datetime
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    MAX_CREDITOR_NAME_LENGTH,
+    MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
     ROW_NOT_IN_FILE_CODE,
     row_left_out_of_file,
@@ -41,6 +43,18 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPASequenceType,
     SEPATransaction,
 )
+
+
+def _sanitize_sepa_name(text: str, field_name: str, max_length: int = MAX_CREDITOR_NAME_LENGTH) -> str:
+    """Sanitise a party name, then cut it to the EPC limit (#3535).
+
+    The cut comes AFTER sanitising: sanitising drops, collapses and rewrites
+    characters, so only the sanitised length is what the generator checks. An
+    over-long name is truncated rather than refused, because the generator
+    raises for the WHOLE batch and a bank accepts a shortened name. A name that
+    sanitises to nothing stays empty, so the caller's per-row skip still applies.
+    """
+    return (sanitize_sepa_text(text, field_name) or "")[:max_length].rstrip()
 
 
 @dataclass
@@ -201,7 +215,7 @@ class SEPAXMLAdapter:
             message_id=message_id,
             creation_datetime=creation_datetime,
             payment_infos=payment_infos,
-            initiating_party_name=sanitize_sepa_text(settings["organization_name"], "initiatingParty"),
+            initiating_party_name=_sanitize_sepa_name(settings["organization_name"], "initiatingParty"),
         )
 
         # Log summary
@@ -350,12 +364,19 @@ class SEPAXMLAdapter:
     def _send_validation_alert(self, batch_name: str, summary: BatchValidationSummary) -> None:
         """Send alert email to financial admins about validation issues."""
         try:
+            from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
+                _is_enabled,
+                get_financial_admin_emails,
+            )
+
+            # A disabled key means nobody is mailed (ruling 2026-12-03, #3717/#3761): check it before any
+            # recipient list, including the settings list, is read.
+            if not _is_enabled("sepa_batch_warning"):
+                return
+
             recipients = self._get_financial_admin_emails()
             if not recipients:
                 # The shared staff resolver (key first, then the admin roles, never Administrator, #2036)
-                from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
-                    get_financial_admin_emails,
-                )
 
                 recipients = get_financial_admin_emails("sepa_batch_warning")
 
@@ -413,7 +434,7 @@ class SEPAXMLAdapter:
     def _build_creditor_from_settings(self, settings: dict) -> SEPACreditor:
         """Build SEPACreditor from SEPA configuration settings."""
         return SEPACreditor(
-            name=sanitize_sepa_text(settings["organization_name"], "creditorName"),
+            name=_sanitize_sepa_name(settings["organization_name"], "creditorName"),
             iban=settings["iban"],
             bic=settings.get("bic", ""),
             creditor_id=settings["creditor_id"],
@@ -567,7 +588,9 @@ class SEPAXMLAdapter:
         # Zoe, "&" -> "+"). The generator refuses the WHOLE message on one name
         # outside that set (#3485). A name with nothing left raises here, so only
         # its row is left out, like an invalid IBAN above.
-        debtor_name = sanitize_sepa_text(invoice_item.member_name or "UNKNOWN", "debtorName")
+        debtor_name = _sanitize_sepa_name(
+            invoice_item.member_name or "UNKNOWN", "debtorName", MAX_DEBTOR_NAME_LENGTH
+        )
         if not debtor_name:
             raise ValueError(f"Debtor name {invoice_item.member_name!r} has no SEPA-allowed characters")
 
