@@ -60,6 +60,10 @@ NOT DETECTED, stated rather than silently missed:
   an example) -- the ``#``-strip only removes what a real ``#`` comment would.
   Use the pragma below if this ever produces a false positive; weakening the
   pattern to avoid it would reopen the gap this gate exists to close;
+* ``dict(os.environ, VERENIGINGEN_FAIL_ON_ERROR_LOG="1")`` and
+  ``{**os.environ, "VERENIGINGEN_FAIL_ON_ERROR_LOG": "1"}`` (they build a
+  copy; the copy only matters once passed as ``env=``, whose literal form is
+  caught), and ``from os import environ`` (``_is_os_environ`` wants ``os.environ``);
 * ``env=dict(VERENIGINGEN_FAIL_ON_ERROR_LOG="1")`` -- ``_dict_has_target_key``
   only inspects an ``ast.Dict`` literal (``{...}``), not a call to the
   ``dict(...)`` builtin with the key as a keyword argument;
@@ -79,24 +83,19 @@ above, which are exactly this shape and score zero findings.
 
 SCOPE
 -----
-``.github/`` and ``scripts/`` -- the same two roots #1132 named, and the same
+``.github/``, ``scripts/`` and ``verenigingen/tests/utils`` -- the first two roots #1132 named, and the same
 reasoning ``vacuous_error_log_test_validator.py`` already gives: ``scripts/``
 is live code (121 whitelisted endpoints, every ratchet in this suite), and a
 validator that only looks at ``.github/`` would miss a wrapper script under
 ``scripts/`` that sets the flag before invoking a test run.
 
-**Left deliberately unmonitored:** the flag is READ in
-``verenigingen/tests/utils/error_log_guard.py`` and consulted from
-``verenigingen/tests/utils/base.py`` (:282, :2327). A setter added inside the
-test harness itself -- as opposed to CI/tooling wiring it in from outside --
-would falsify the pinned claim just as thoroughly, and this gate does not
-watch that root. Today's population there is 0 (every hit is a read, a
-comment, or a test-scoped ``patch.dict(os.environ, ...)`` exercising the
-guard's own behaviour, not a persistent setting), and #1132 scoped its
-suggested direction to ``.github/`` and ``scripts/`` specifically, which this
-gate follows. Narrowing to those two roots was a choice, not an oversight;
-tracked as **#1192** rather than silently expanding this gate's scope
-mid-review.
+``verenigingen/tests/utils`` is a third root (#1192): the flag is READ in
+``error_log_guard.py`` there and consulted from ``base.py``, so a setter inside
+the harness itself would falsify the pinned claim just as thoroughly as CI
+wiring. Readers (``os.environ.get`` / ``os.getenv`` / subscript loads) are not
+settings. Test-scoped ``patch.dict(os.environ, {...})`` is NOT detected: the
+guard's own tests use it, via the ``FAIL_ON_ERROR_LOG_ENV`` constant, to
+exercise the guard.  ``monkeypatch.setenv("<flag>", ...)`` IS detected.
 
 SUPPRESSING A FALSE POSITIVE
 -----------------------------
@@ -142,7 +141,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # check below asks "is this a setting", not "does this text contain the name".
 TARGET_VAR = "VERENIGINGEN_FAIL_ON_ERROR_LOG"
 
-SCAN_ROOTS = (".github", "scripts")
+SCAN_ROOTS = (".github", "scripts", "verenigingen/tests/utils")
 
 # This validator's own file: it names TARGET_VAR throughout its docstring and
 # holds the string as a plain constant, neither of which is an os.environ
@@ -188,6 +187,7 @@ class Suppressed(NamedTuple):
 class ScanResult(NamedTuple):
     findings: list[Finding]
     suppressed: list[Suppressed]
+    unscannable: list[Path] = []
 
 
 def _rel(path: Path) -> str:
@@ -238,10 +238,13 @@ def _extract_reason(line: str) -> str:
     return line[idx + len(_PRAGMA) :].strip() if idx != -1 else ""
 
 
-def _scan_text_file(path: Path) -> tuple[list[Finding], list[Suppressed]]:
+def _scan_text_file(path: Path, unscannable: list | None = None) -> tuple[list[Finding], list[Suppressed]]:
     try:
         lines = path.read_text(encoding="utf-8", errors="strict").splitlines()
     except (OSError, UnicodeDecodeError):
+        # A file the scan never examined must not count as clean (#2815).
+        if unscannable is not None:
+            unscannable.append(path)
         return [], []
 
     findings: list[Finding] = []
@@ -278,6 +281,31 @@ def _str_const(node: ast.AST) -> str | None:
     return None
 
 
+# Names that stand for TARGET_VAR: the harness's own constant
+# (error_log_guard.FAIL_ON_ERROR_LOG_ENV) plus any module-level alias found in
+# the file being scanned (see _collect_alias_names).
+_HARNESS_CONSTANT = "FAIL_ON_ERROR_LOG_ENV"
+_alias_names: set[str] = {_HARNESS_CONSTANT}
+
+
+def _is_target_key(node: ast.AST) -> bool:
+    if _str_const(node) == TARGET_VAR:
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in _alias_names
+    if isinstance(node, ast.Attribute):
+        return node.attr in _alias_names
+    return False
+
+
+def _collect_alias_names(tree: ast.AST) -> set[str]:
+    names = {_HARNESS_CONSTANT}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _str_const(node.value) == TARGET_VAR:
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return names
+
+
 def _is_os_environ(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.Attribute)
@@ -291,7 +319,7 @@ def _dict_has_target_key(node: ast.AST) -> bool:
     if not isinstance(node, ast.Dict):
         return False
     for key in node.keys:
-        if key is not None and _str_const(key) == TARGET_VAR:
+        if key is not None and _is_target_key(key):
             return True
     return False
 
@@ -301,7 +329,7 @@ def _assign_targets_environ(assign: ast.Assign) -> bool:
         if (
             isinstance(target, ast.Subscript)
             and _is_os_environ(target.value)
-            and _str_const_from_subscript(target) == TARGET_VAR
+            and _is_target_key(target.slice)
         ):
             return True
     return False
@@ -317,8 +345,10 @@ def _call_sets_target(call: ast.Call) -> bool:
     func = call.func
     # os.environ.setdefault("KEY", ...) / os.environ.update({"KEY": ...})
     if isinstance(func, ast.Attribute) and func.attr in _ENVIRON_SETTER_ATTRS and _is_os_environ(func.value):
+        if any(kw.arg == TARGET_VAR for kw in call.keywords):
+            return True  # os.environ.update(VERENIGINGEN_FAIL_ON_ERROR_LOG="1")
         if func.attr == "setdefault":
-            return bool(call.args) and _str_const(call.args[0]) == TARGET_VAR
+            return bool(call.args) and _is_target_key(call.args[0])
         if func.attr == "update":
             for arg in call.args:
                 if _dict_has_target_key(arg):
@@ -327,6 +357,10 @@ def _call_sets_target(call: ast.Call) -> bool:
                 if kw.value is not None and _dict_has_target_key(kw.value):
                     return True
             return False
+    # monkeypatch.setenv("KEY", ...) -- any receiver, as pytest's fixture name
+    # is conventional but not fixed.
+    if isinstance(func, ast.Attribute) and func.attr == "setenv":
+        return bool(call.args) and _is_target_key(call.args[0])
     # os.putenv("KEY", ...)
     if (
         isinstance(func, ast.Attribute)
@@ -334,7 +368,7 @@ def _call_sets_target(call: ast.Call) -> bool:
         and isinstance(func.value, ast.Name)
         and func.value.id == "os"
     ):
-        return bool(call.args) and _str_const(call.args[0]) == TARGET_VAR
+        return bool(call.args) and _is_target_key(call.args[0])
     # anything(..., env={...}) -- e.g. subprocess.run(cmd, env={...}) -- where
     # the dict literal carries the key. Deliberately not restricted to
     # subprocess so a local wrapper with the same env= convention is caught.
@@ -344,13 +378,18 @@ def _call_sets_target(call: ast.Call) -> bool:
     return False
 
 
-def _scan_python_file(path: Path) -> tuple[list[Finding], list[Suppressed]]:
+def _scan_python_file(path: Path, unscannable: list | None = None) -> tuple[list[Finding], list[Suppressed]]:
     try:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
     except (OSError, SyntaxError, UnicodeDecodeError):
+        # A file the scan never examined must not count as clean (#2815).
+        if unscannable is not None:
+            unscannable.append(path)
         return [], []
 
+    global _alias_names
+    _alias_names = _collect_alias_names(tree)
     lines = source.splitlines()
     findings: list[Finding] = []
     suppressed: list[Suppressed] = []
@@ -385,19 +424,20 @@ def _iter_files(paths: list[str]):
 def scan(paths: list[str]) -> ScanResult:
     findings: list[Finding] = []
     suppressed: list[Suppressed] = []
+    unscannable: list[Path] = []
     for path in _iter_files(paths):
         resolved = path.resolve()
         if resolved == _SELF_PATH:
             continue
         if resolved.suffix == ".py":
-            f, s = _scan_python_file(path)
+            f, s = _scan_python_file(path, unscannable)
         elif resolved.suffix in _TEXT_EXTENSIONS or resolved.name.endswith(".disabled"):
-            f, s = _scan_text_file(path)
+            f, s = _scan_text_file(path, unscannable)
         else:
             continue
         findings.extend(f)
         suppressed.extend(s)
-    return ScanResult(findings, suppressed)
+    return ScanResult(findings, suppressed, unscannable)
 
 
 def default_paths() -> list[str]:
@@ -419,6 +459,13 @@ def main(argv: list[str]) -> int:
     result = scan(paths)
     findings = result.findings
     suppressed = result.suppressed
+
+    if result.unscannable:
+        # Fails --stats too: its counts would silently omit these files (#2815).
+        print(f"\n\U0001f6d1 Cannot scan these file(s) for a setting of {TARGET_VAR} (#2815):\n")
+        for path in result.unscannable:
+            print(f"  {_rel(path)}")
+        return 1
 
     if args.stats:
         print(f"real settings of {TARGET_VAR}: {len(findings)}")
@@ -446,7 +493,7 @@ def main(argv: list[str]) -> int:
 
     if findings:
         print(
-            f"\n\U0001f6d1 {TARGET_VAR} is now SET somewhere in .github/ or scripts/\n"
+            f"\n\U0001f6d1 {TARGET_VAR} is now SET somewhere in .github/, scripts/ or verenigingen/tests/utils/\n"
         )
         for f in findings:
             print(f"  {f.file}:{f.lineno}  {f.snippet}")
@@ -470,7 +517,7 @@ def main(argv: list[str]) -> int:
     _print_suppressed_block()
 
     if whole_tree:
-        print(f"✅ {TARGET_VAR} is not set anywhere in .github/ or scripts/ that isn't pragma-suppressed.")
+        print(f"✅ {TARGET_VAR} is not set anywhere in .github/, scripts/ or verenigingen/tests/utils/ that isn't pragma-suppressed.")
     return 0
 
 

@@ -185,6 +185,7 @@ def calculate_segmentation_data(snapshot, period):
             SUM(CASE WHEN m.member_since BETWEEN %s AND %s THEN 1 ELSE 0 END) as new_members
         FROM `tabMember` m
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.parenttype = 'Chapter'
+            AND cm.enabled = 1 AND cm.status != 'Pending'
         WHERE m.status = 'Active'
         GROUP BY cm.parent
     """,

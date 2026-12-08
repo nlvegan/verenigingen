@@ -37,6 +37,8 @@ reaches the real upgrade. We assert the real ``user_type`` flip, the
 already-upgraded no-op, and the create-fallback variant.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.services.volunteer.volunteer_activation_service import (
@@ -44,10 +46,40 @@ from verenigingen.services.volunteer.volunteer_activation_service import (
     activate_volunteer_record,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
+    ACCOUNT_JOB,
+    APPROVED_ACCOUNT_JOB,
+)
+
+
+def _hold_account_creation_jobs(test):
+    """Drop the RQ push of the account-creation jobs for the duration of one test (#3404).
+
+    Creating a volunteer queues an Account Creation Request, and `frappe.enqueue` pushes its job
+    to Redis even under test. CI runs no worker, so the job never executes; a bench worker does
+    run here, picks it up at an arbitrary moment (inside a later `assertNoErrorLog` window) and
+    logs "Approved Account Creation Refused". These tests check activation, not the job, so only
+    the push is stubbed; the ACR row is still written and every other job is forwarded.
+    """
+    real_enqueue = frappe.enqueue
+
+    # Mock justified: Infrastructure - the RQ push; a worker only exists on local benches (CI has none).
+    def enqueue_unless_account_job(method=None, *args, **kwargs):
+        if method in (ACCOUNT_JOB, APPROVED_ACCOUNT_JOB):
+            return None
+        return real_enqueue(method, *args, **kwargs)
+
+    patcher = patch("frappe.enqueue", side_effect=enqueue_unless_account_job)
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
     """Real integration coverage for activate_volunteer_record + helpers."""
+
+    def setUp(self):
+        super().setUp()
+        _hold_account_creation_jobs(self)
 
     # ------------------------------------------------------------------ helpers
     def _make_member(self, prefix="act"):
@@ -89,12 +121,13 @@ class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
     # success + meta-None + plain failure. These add the two uncovered shapes.
     def test_log_upgrade_result_failure_non_dict_error(self):
         """error that is not a dict -> errors defaults to [] (no crash)."""
-        with self.assertNoErrorLog():
+        # a failed upgrade is recorded in the Error Log since #2860 (asserted in test_member_role_no_desk_access_2860)
+        with self.assertNoErrorLog(ignore=["Volunteer user upgrade refused"]):
             _log_upgrade_result({"success": False, "error": "a bare string"}, "ctx")
 
     def test_log_upgrade_result_failure_with_error_list(self):
         """error dict with an 'errors' list -> joined into the warning."""
-        with self.assertNoErrorLog():
+        with self.assertNoErrorLog(ignore=["Volunteer user upgrade refused"]):
             _log_upgrade_result(
                 {"success": False, "error": {"errors": ["role missing", "user gone"]}},
                 "ctx",
@@ -154,6 +187,11 @@ class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
         member, _ = self._make_member("upg")
         volunteer = self._make_volunteer(member, status="New")
         user = self._make_website_user_for_member(member)
+        # user_type is derived from the roles on save. Since #2860 the member role carries no desk
+        # access, so the user needs a desk role (the volunteer one) for the upgrade to stick; a
+        # member-only user is covered by test_member_role_no_desk_access_2860.
+        user.add_roles("Verenigingen Volunteer")
+        user.db_set("user_type", "Website User", update_modified=False)
         self.assertEqual(
             frappe.db.get_value("User", user.name, "user_type"),
             "Website User",
@@ -392,6 +430,10 @@ class TestVolunteerActivationOrphanLookup2784(EnhancedTestCase):
     the victim's volunteer carries member2's email through `db_set`, since the email
     collision is the precondition under test, not a flow being exercised.
     """
+
+    def setUp(self):
+        super().setUp()
+        _hold_account_creation_jobs(self)
 
     def _member_with_email(self, prefix):
         member = self.create_test_member(first_name="Orph", last_name=prefix.title(), birth_date="1990-01-01")

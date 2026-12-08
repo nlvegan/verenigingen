@@ -9,6 +9,7 @@ ensuring the system can handle large datasets efficiently without memory exhaust
 """
 
 import gc
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -37,6 +38,8 @@ class MemoryUsageSnapshot:
     allocated_objects: int
     query_cache_size: int
     frappe_cache_size: int
+    # False only on the placeholder returned when taking the reading failed (#3489).
+    valid: bool = True
 
 
 @dataclass
@@ -57,6 +60,11 @@ class SEPAMemoryMonitor:
 
     Tracks memory consumption and provides alerts when thresholds are exceeded.
     """
+
+    # Process-wide: monitors are built per request and per page loop, so a per-instance
+    # throttle would not stop an Error Log row per snapshot while above threshold.
+    ALERT_INTERVAL_SECONDS = 15 * 60
+    _last_alert_monotonic: Optional[float] = None
 
     def __init__(self, alert_threshold_mb: float = 1024.0):
         self.alert_threshold_mb = alert_threshold_mb
@@ -120,13 +128,21 @@ class SEPAMemoryMonitor:
 
             # Check for alerts
             if process_memory_mb > self.alert_threshold_mb:
-                self._trigger_memory_alert(snapshot)
+                self._trigger_memory_alert_safely(snapshot)
 
             return snapshot
 
-        except Exception as e:
-            frappe.logger().error(f"Error taking memory snapshot: {str(e)}")
-            # Return empty snapshot on error
+        except Exception:
+            # Batch processing must not crash on a failed reading, but the cause must be
+            # visible (#3489): frappe.logger() output never reaches CI or an operator, and
+            # the all-zero placeholder is marked valid=False so callers can tell it apart.
+            traceback_text = frappe.get_traceback(with_context=False)
+            try:
+                frappe.log_error(title="SEPA Memory Snapshot Failed", message=traceback_text)
+            except Exception:
+                # The Error Log insert can be the very thing that failed; never let
+                # reporting crash a SEPA batch.
+                print(f"SEPA Memory Snapshot Failed:\n{traceback_text}", file=sys.stderr)
             return MemoryUsageSnapshot(
                 timestamp=get_datetime(now()),
                 process_memory_mb=0.0,
@@ -135,30 +151,37 @@ class SEPAMemoryMonitor:
                 allocated_objects=0,
                 query_cache_size=0,
                 frappe_cache_size=0,
+                valid=False,
             )
+
+    def _trigger_memory_alert_safely(self, snapshot: MemoryUsageSnapshot):
+        """Raise the alert without letting a failing alert discard a good reading (#3489)."""
+        now_monotonic = time.monotonic()
+        last = SEPAMemoryMonitor._last_alert_monotonic
+        if last is not None and now_monotonic - last < self.ALERT_INTERVAL_SECONDS:
+            return
+        SEPAMemoryMonitor._last_alert_monotonic = now_monotonic
+
+        try:
+            self._trigger_memory_alert(snapshot)
+        except Exception:
+            traceback_text = frappe.get_traceback(with_context=False)
+            try:
+                frappe.log_error(title="SEPA Memory Alert Failed", message=traceback_text)
+            except Exception:
+                print(f"SEPA Memory Alert Failed:\n{traceback_text}", file=sys.stderr)
 
     def _trigger_memory_alert(self, snapshot: MemoryUsageSnapshot):
         """Trigger memory usage alert"""
-        alert_data = {
-            "alert_type": "high_memory_usage",
-            "process_memory_mb": snapshot.process_memory_mb,
-            "threshold_mb": self.alert_threshold_mb,
-            "system_memory_percent": snapshot.system_memory_percent,
-            "available_memory_mb": snapshot.available_memory_mb,
-            "timestamp": snapshot.timestamp,
-        }
-
+        # The details go in the message: Error Log.reference_doctype is a Link to a
+        # DocType name, and a dict there made Document.insert raise (#3489).
         frappe.log_error(
             title="SEPA Memory Alert",
             message=f"High memory usage detected: {snapshot.process_memory_mb:.1f}MB "
-            f"(threshold: {self.alert_threshold_mb:.1f}MB)",
-            # Pre-existing (not a #602 concern): reference_doctype expects a DocType
-            # name string, not a dict. Left as-is -- out of scope here.
-            reference_doctype=alert_data,
+            f"(threshold: {self.alert_threshold_mb:.1f}MB), "
+            f"system={snapshot.system_memory_percent:.1f}%, "
+            f"available={snapshot.available_memory_mb:.1f}MB, at {snapshot.timestamp}",
         )
-
-        # Also log to performance monitoring
-        frappe.logger().info(alert_data, "SEPA Memory Monitoring")
 
     def get_memory_trend(self, minutes: int = 10) -> Dict[str, Any]:
         """
@@ -448,6 +471,11 @@ class SEPABatchPaginator:
 
         snapshot = self.memory_monitor.take_snapshot()
 
+        # A failed reading (valid=False, #3513) is not "0 MB, memory is low": growing the
+        # page on it is the opposite of fail-safe. Keep the current size.
+        if not snapshot.valid:
+            return
+
         # Adjust based on memory usage
         if snapshot.process_memory_mb > self.config.memory_threshold_mb:
             # Reduce page size if memory is high
@@ -598,7 +626,8 @@ class SEPAStreamProcessor:
 
         # Final memory snapshot
         final_snapshot = self.memory_monitor.take_snapshot("stream_processing_complete")
-        results["final_memory_mb"] = final_snapshot.process_memory_mb
+        # None, not 0.0, when the reading failed (#3513).
+        results["final_memory_mb"] = final_snapshot.process_memory_mb if final_snapshot.valid else None
 
         return results
 
@@ -664,13 +693,18 @@ def get_memory_usage_stats() -> Dict[str, Any]:
     monitor = SEPAMemoryMonitor()
     snapshot = monitor.take_snapshot("api_request")
 
+    # A failed reading (valid=False, #3513) reports None for every reading, never zeros.
+    def reading(value):
+        return value if snapshot.valid else None
+
     return {
-        "current_memory_mb": snapshot.process_memory_mb,
-        "system_memory_percent": snapshot.system_memory_percent,
-        "available_memory_mb": snapshot.available_memory_mb,
-        "allocated_objects": snapshot.allocated_objects,
-        "query_cache_size": snapshot.query_cache_size,
-        "frappe_cache_size": snapshot.frappe_cache_size,
+        "reading_valid": snapshot.valid,
+        "current_memory_mb": reading(snapshot.process_memory_mb),
+        "system_memory_percent": reading(snapshot.system_memory_percent),
+        "available_memory_mb": reading(snapshot.available_memory_mb),
+        "allocated_objects": reading(snapshot.allocated_objects),
+        "query_cache_size": reading(snapshot.query_cache_size),
+        "frappe_cache_size": reading(snapshot.frappe_cache_size),
         "timestamp": snapshot.timestamp,
         "trend": monitor.get_memory_trend(minutes=5),
     }
@@ -749,14 +783,23 @@ def force_memory_cleanup() -> Dict[str, Any]:
     after_snapshot = monitor.take_snapshot("after_cleanup")
 
     # Calculate improvement
-    memory_freed = before_snapshot.process_memory_mb - after_snapshot.process_memory_mb
+    # A failed reading (valid=False, #3513) is not 0 MB: freed/before/after are None then,
+    # otherwise "freed" would read as the whole process size (or negative).
+    both_valid = before_snapshot.valid and after_snapshot.valid
+
+    def reading(snapshot, value):
+        return value if snapshot.valid else None
 
     return {
         "success": True,
-        "memory_before_mb": before_snapshot.process_memory_mb,
-        "memory_after_mb": after_snapshot.process_memory_mb,
-        "memory_freed_mb": memory_freed,
-        "objects_before": before_snapshot.allocated_objects,
-        "objects_after": after_snapshot.allocated_objects,
-        "objects_freed": before_snapshot.allocated_objects - after_snapshot.allocated_objects,
+        "memory_before_mb": reading(before_snapshot, before_snapshot.process_memory_mb),
+        "memory_after_mb": reading(after_snapshot, after_snapshot.process_memory_mb),
+        "memory_freed_mb": (
+            before_snapshot.process_memory_mb - after_snapshot.process_memory_mb if both_valid else None
+        ),
+        "objects_before": reading(before_snapshot, before_snapshot.allocated_objects),
+        "objects_after": reading(after_snapshot, after_snapshot.allocated_objects),
+        "objects_freed": (
+            before_snapshot.allocated_objects - after_snapshot.allocated_objects if both_valid else None
+        ),
     }

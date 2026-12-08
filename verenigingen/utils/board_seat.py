@@ -26,3 +26,34 @@ def get_live_seats(filters: dict, fields: list = None, pluck: str = None, exclud
 def count_live_seats(volunteer: str, exclude_row: str = None) -> int:
     """How many live seats ``volunteer`` holds, ignoring ``exclude_row`` if given."""
     return len(get_live_seats({"volunteer": volunteer}, pluck="name", exclude_row=exclude_row))
+
+
+def get_seats_with_active_role(volunteer: str, chapter: str = None) -> list:
+    """``volunteer``'s ``is_active`` seats whose Chapter Role is itself active (#3349).
+
+    A seat on a deactivated Chapter Role confers nothing (#2958), and neither does a seat whose
+    Chapter Role row no longer exists: the INNER JOIN drops both (fail closed, as #3315/#3144).
+    Rows are ``chapter`` (the parent), ``chapter_role``, ``from_date``, ``to_date``, in seat
+    order, so a dead seat cannot sort first and mask a live one. ``to_date`` is NOT applied here,
+    exactly as before; compose with ``get_live_seats`` if that is wanted.
+    """
+    from frappe.query_builder import Order
+
+    seat = frappe.qb.DocType("Chapter Board Member")
+    role = frappe.qb.DocType("Chapter Role")
+    query = (
+        frappe.qb.from_(seat)
+        .inner_join(role)
+        .on(seat.chapter_role == role.name)
+        .select(
+            seat.parent.as_("chapter"),
+            seat.chapter_role,
+            seat.from_date,
+            seat.to_date,
+        )
+        .where((seat.volunteer == volunteer) & (seat.is_active == 1) & (role.is_active == 1))
+        .orderby(seat.idx, order=Order.asc)
+    )
+    if chapter:
+        query = query.where(seat.parent == chapter)
+    return query.run(as_dict=True)

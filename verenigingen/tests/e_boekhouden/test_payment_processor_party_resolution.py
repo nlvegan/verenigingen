@@ -179,12 +179,11 @@ class TestCreateBTPartyResolution(_PartyBase):
         self.assertTrue(frappe.db.exists("Supplier", {"supplier_name": new_name}))
         self.assertTrue(any("Created new Supplier" in m for m in p.get_debug_info()))
 
-    def test_relation_id_lookup_error_falls_through_to_name(self):
-        """relation_id lookup hits a missing column -> caught, then name matching succeeds.
+    def test_unknown_relation_id_falls_through_to_name_without_a_lookup_error(self):
+        """An unknown relation code (auto-create off) falls through to name matching.
 
-        Customer/Supplier carry no ``eboekhouden_relation_id`` column on this site,
-        so the relation-id ``frappe.db.get_value`` raises; the code must catch it,
-        log the error, and fall through to (successful) name matching.
+        The lookup is by ``eboekhouden_relation_code`` (#3473; it used to query a column Customer and
+        Supplier lack, a swallowed 1054), so a code nobody carries is a plain miss, not an error.
         """
         self._set_auto_create(0)
         supplier = self._make_supplier("PPX RelationFallback Supplier")
@@ -195,10 +194,9 @@ class TestCreateBTPartyResolution(_PartyBase):
             {"party_type": "Supplier", "party_name": supplier, "relation_id": "EBPS-REL-1"},
         )
         self.assertEqual(frappe.db.get_value("Bank Transaction", bt_name, "party"), supplier)
-        self.assertTrue(
-            any("Relation ID lookup error" in m for m in p.get_debug_info())
-            or any("Trying party name matching" in m for m in p.get_debug_info()),
-            msg="relation-id failure must be logged before falling through to name match",
+        self.assertFalse(
+            any("Relation ID lookup error" in m for m in p.get_debug_info()),
+            msg="an unknown relation code is a miss, not a lookup error",
         )
 
     def test_bank_internal_uses_bank_as_supplier(self):

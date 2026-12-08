@@ -65,17 +65,6 @@ repos:
           'erpnext'
         ]
         exclude: '^(node_modules|.git|dist|build)/'
-
-  - repo: local
-    hooks:
-      - id: run-quick-tests
-        name: Run quick validation tests
-        entry: bash -c 'cd /home/frappe/frappe-bench && bench --site dev.veganisme.net execute verenigingen.tests.utils.quick_validation.run_quick_tests || echo "Tests failed but continuing commit"'
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [commit]
-        verbose: true
 EOF
 fi
 
@@ -88,7 +77,6 @@ echo "The following hooks will run on every commit:"
 echo "  - Code formatting (Black, isort)"
 echo "  - Linting (Flake8)"
 echo "  - File checks (trailing whitespace, merge conflicts, etc.)"
-echo "  - Quick validation tests"
 echo ""
 echo "To run hooks manually: pre-commit run --all-files"
 echo "To skip hooks: git commit --no-verify"

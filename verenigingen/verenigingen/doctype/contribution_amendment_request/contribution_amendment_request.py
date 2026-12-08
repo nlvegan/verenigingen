@@ -16,6 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator, DocumentExistenceValidator
 
 # Configuration Constants
@@ -546,6 +547,9 @@ class ContributionAmendmentRequest(Document):
                         message=f"Failed to send Mollie sync failure notification: {result.error_message}",
                     )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as email_error:
             frappe.log_error(
                 title="Mollie Sync Notification Error",
