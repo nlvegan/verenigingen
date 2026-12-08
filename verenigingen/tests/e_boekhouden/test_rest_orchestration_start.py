@@ -865,10 +865,11 @@ class TestStartImportType0OpeningBalances(_StartImportBase):
         frappe.db.commit()
 
     def _make_opening_balance_je(self):
-        """Pre-create a balanced draft Opening Entry JE tagged OPENING_BALANCE so
+        """Pre-create a balanced, SUBMITTED Opening Entry JE tagged OPENING_BALANCE so
         _import_opening_balances' already-imported early-return fires (success +
         journal_entry) with no API call. Two plain asset lines => balanced, no
-        party required."""
+        party required. Submitted, not draft: since #3548 a draft OPENING_BALANCE is a
+        stale leftover that a rerun replaces, not an import."""
         offset = self._make_account("EBST OB Offset", "", "Asset")
         je = frappe.new_doc("Journal Entry")
         je.company = COMPANY
@@ -884,6 +885,7 @@ class TestStartImportType0OpeningBalances(_StartImportBase):
             {"account": offset, "credit_in_account_currency": 100, "cost_center": self.cost_center},
         )
         je.insert(ignore_permissions=True)
+        je.submit()
         return je
 
     @staticmethod
