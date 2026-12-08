@@ -452,14 +452,12 @@ class SEPAMandateManager(StatelessService):
         # should be the day the row's own `creation` and `sign_date` name, and those are
         # site-tz. Three of the five writers of this field were already site-clock
         # (`sepa_mandate_management.py:87,94` via nowdate(), `member_utils.py:394,904`
-        # via now()); this and `member_utils.generate_mandate_reference` were the two
-        # outliers (#637).
+        # via now()); this was one of two outliers (#637; the other, a second generator
+        # in `member_utils`, was deleted in #3913 -- this is now the only one).
         #
         # Scope, stated narrowly: this generator's own sequence lookup is keyed ONLY on
         # the date string in `mandate_id`, with no `creation` filter, so a wrong clock
-        # here mislabels the day but cannot by itself produce a duplicate. The
-        # reachable collision is in `member_utils`, which mixes the two clocks inside
-        # one query; see the comment there.
+        # here mislabels the day but cannot by itself produce a duplicate.
         now = now_datetime()
         date_str = now.strftime("%Y%m%d")
         base_pattern = f"M-{member_id_safe}-{date_str}"
