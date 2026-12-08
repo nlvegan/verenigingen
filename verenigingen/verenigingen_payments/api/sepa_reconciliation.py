@@ -1232,6 +1232,14 @@ def reverse_failed_sepa_payment(invoice_name, return_item):
                 ),
             )
 
+            # #4005: the batch row, the mandate usage and the batch status still say
+            # "collected"; record the return on them (best effort, the reversal stands).
+            from verenigingen.verenigingen_payments.services.batch_processing_service import (
+                batch_processing_service,
+            )
+
+            batch_processing_service.record_returned_collection(invoice_name, payment_entry.name, return_item)
+
             return payment_entry.name
 
     return None

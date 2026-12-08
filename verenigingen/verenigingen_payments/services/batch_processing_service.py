@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING, Any, Dict
 import frappe
 from frappe import _
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    ROW_RETURNED_CODE,
     batch_is_submitted,
     row_left_out_of_file,
 )
@@ -169,6 +171,93 @@ class BatchProcessingService:
             row, "Successful", "PDNG", f"Payment entry {payment_entry_name} created"
         )
         self._mark_mandate_usage_collected(row.invoice)
+
+    def record_returned_collection(self, invoice_name: str, payment_entry_name: str, return_item) -> None:
+        """Record that the bank RETURNED this invoice's booked collection (#4005).
+
+        Called by the return flow after it cancelled the Payment Entry. The batch row goes
+        Failed with ROW_RETURNED_CODE (the bank's reason code is kept in result_message), the
+        invoice's Collected SEPA Mandate Usage goes Returned so the re-presentation stays
+        FRST, and the batch status is recomputed from its rows. Same db_set-only, no-commit
+        writes as the collected path: the caller's transaction owns atomicity with the
+        cancellation. Only a Successful row is touched, so a repeat is a no-op.
+
+        Best effort, like the dunning write beside it: the reversal has already happened and
+        must not become an "error" result. A failure is rolled back to its own savepoint and
+        logged, leaving the row Successful (the pre-#4005 state).
+        """
+        savepoint = "sepa_return_record_row"
+        frappe.db.savepoint(savepoint)
+        try:
+            row = self._successful_row_for_returned_payment(invoice_name, payment_entry_name)
+            if not row:
+                return
+            code = (return_item.get("return_code") or "").strip()
+            reason = return_item.get("return_reason") or ""
+            frappe.db.set_value(
+                "Direct Debit Batch Invoice",
+                row.name,
+                {
+                    "status": "Failed",
+                    "result_code": ROW_RETURNED_CODE,
+                    "result_message": f"Returned by bank ({code or 'no code'}): {reason}".strip(),
+                },
+                update_modified=False,
+            )
+            self._mark_mandate_usage_returned(invoice_name, code, reason)
+            self.refresh_batch_status_from_rows(frappe.get_doc("Direct Debit Batch", row.parent))
+            frappe.db.release_savepoint(savepoint)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        # The reversal is already done; the cause goes to the Error Log.
+        except Exception:  # swallow-ok: best-effort
+            rollback_to_savepoint(savepoint)
+            frappe.log_error(
+                title="SEPA Return Batch Row Update Failed",
+                message=(
+                    f"The return of invoice {invoice_name} (cancelled Payment Entry "
+                    f"{payment_entry_name}) was reversed, but its batch row and mandate usage "
+                    f"could not be marked returned.\n\n{frappe.get_traceback()}"
+                ),
+            )
+
+    def _successful_row_for_returned_payment(self, invoice_name: str, payment_entry_name: str):
+        """The Successful batch row the cancelled Payment Entry collected, else the newest one.
+
+        Mark-paid stamps the batch name in `reference_no`, bank reconciliation in
+        `custom_sepa_batch`; an invoice re-presented after an earlier return has several rows,
+        and only the one this Payment Entry belongs to is the returned one.
+        """
+        pe = frappe.db.get_value(
+            "Payment Entry", payment_entry_name, ["reference_no", "custom_sepa_batch"], as_dict=True
+        )
+        filters = {"invoice": invoice_name, "status": "Successful", "docstatus": ["!=", 2]}
+        for batch in (pe and (pe.custom_sepa_batch, pe.reference_no)) or ():
+            if batch and frappe.db.exists("Direct Debit Batch", batch):
+                row = frappe.db.get_value(
+                    "Direct Debit Batch Invoice",
+                    {**filters, "parent": batch},
+                    ["name", "parent"],
+                    as_dict=True,
+                )
+                if row:
+                    return row
+        return frappe.db.get_value(
+            "Direct Debit Batch Invoice", filters, ["name", "parent"], as_dict=True, order_by="creation desc"
+        )
+
+    def _mark_mandate_usage_returned(self, invoice_name: str, code: str, reason: str) -> None:
+        """Collected -> Returned on the invoice's usage row, so the mandate's next collection is
+        FRST again (`get_mandate_sequence_type` keys on a Collected row). Newest Collected row
+        first: an invoice retried after an earlier return has several."""
+        usage_name = frappe.db.get_value(
+            "SEPA Mandate Usage",
+            {"reference_name": invoice_name, "status": "Collected"},
+            "name",
+            order_by="creation desc",
+        )
+        if usage_name:
+            frappe.get_doc("SEPA Mandate Usage", usage_name).mark_as_returned(f"{code}: {reason}".strip(": "))
 
     def refresh_batch_status_from_rows(self, batch_doc) -> None:
         """Recompute the batch status from its rows' persisted state (#2798).
