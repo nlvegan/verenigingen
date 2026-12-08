@@ -739,7 +739,7 @@ ERROR_HANDLING_CONFIG = {
     "max_error_message_length": 1000,
     "log_sensitive_data": False,
     "include_stack_trace": True,
-    "error_notification_roles": [Roles.SYSTEM_MANAGER, "Verenigingen System Admin"],
+    "error_notification_roles": [Roles.SYSTEM_MANAGER],
     "critical_error_threshold": 10,  # Number of errors before alerting
 }
 

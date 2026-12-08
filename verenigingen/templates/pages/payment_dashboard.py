@@ -288,7 +288,7 @@ def _add_bank_details_context(context):
         get_active_sepa_mandate_choice,
         member_needs_mandate_signature,
     )
-    from verenigingen.utils.mollie_data_validator import parse_mollie_customer_ids
+    from verenigingen.verenigingen_payments.utils.mollie_data_validator import parse_mollie_customer_ids
 
     # Ensure CSRF token is available
     context.csrf_token = frappe.session.csrf_token
