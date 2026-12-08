@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import frappe
+from frappe.modules import patch_handler
 from frappe.tests.utils import FrappeTestCase
 
 import verenigingen
@@ -15,6 +16,7 @@ from verenigingen.patches.v2_2.remove_expense_escalated_email_template_2109 impo
     DEAD_TEMPLATE,
     execute,
 )
+from verenigingen.setup import patch_fragments
 
 APP_ROOT = Path(verenigingen.__file__).parent
 # A live neighbour in the same fixture file: a near-name control the patch must not touch.
@@ -52,5 +54,8 @@ class TestRemoveExpenseEscalatedEmailTemplate(FrappeTestCase):
         self.assertFalse(frappe.db.exists("Email Template", DEAD_TEMPLATE))
 
     def test_the_patch_is_registered(self):
-        listed = (APP_ROOT / "patches.txt").read_text().splitlines()
-        self.assertIn("verenigingen.patches.v2_2.remove_expense_escalated_email_template_2109", listed)
+        # A post_model_sync fragment (#2407: patches.txt's section is frozen), read through the
+        # real registry the way migrate does.
+        patch_fragments.install()
+        registered = patch_handler.get_patches_from_app("verenigingen")
+        self.assertIn("verenigingen.patches.v2_2.remove_expense_escalated_email_template_2109", registered)
