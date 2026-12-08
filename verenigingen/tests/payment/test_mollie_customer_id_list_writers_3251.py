@@ -73,7 +73,7 @@ class _FakeSubscriptions:
         self.get(subscription_id)
         self.owner.deleted.append((self.owner.id, subscription_id))
 
-    def create(self, data):
+    def create(self, data=None, idempotency_key="", **params):
         subscription_id = f"sub_new{frappe.generate_hash(length=8)}"
         self.held.add(subscription_id)
         return _FakeSubscription(self.owner, subscription_id)
@@ -106,7 +106,7 @@ class FakeMollieSdk:
         """Make every subscription call on this customer raise a real Mollie 503."""
         self._customers[customer_id].fail = ResponseError.factory({"status": 503, "detail": detail})
 
-    def create(self, data):
+    def create(self, data=None, idempotency_key="", **params):
         fresh = _FakeCustomer(f"cst_new{frappe.generate_hash(length=8)}", set(), self.updates)
         self._customers[fresh.id] = fresh
         self.created.append(fresh.id)
