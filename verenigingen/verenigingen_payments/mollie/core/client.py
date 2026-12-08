@@ -9,6 +9,7 @@ Uses MollieConfigurationService for cached configuration access where appropriat
 API keys are NOT cached for security reasons - retrieved directly from Mollie Settings.
 """
 
+import uuid
 from typing import Any, Callable, Dict, Optional
 
 import frappe
@@ -165,16 +166,13 @@ class MollieClient:
             frappe.log_error(error_msg, "Mollie Client")
             raise MolliePaymentError(error_msg, payment_id=payment_id, original_error=e)
 
-    @with_circuit_breaker(
-        "mollie_api_create_payment", CircuitBreakerConfig(failure_threshold=3, recovery_timeout=120)
-    )
-    @with_retry(RetryConfig(max_attempts=2, base_delay=2.0, max_delay=30.0), "create_payment")
-    def create_payment(self, payment_data: Dict[str, Any]) -> Any:
+    def create_payment(self, payment_data: Dict[str, Any], idempotency_key: Optional[str] = None) -> Any:
         """
         Create a new payment in Mollie with enhanced error recovery.
 
         Args:
             payment_data: Payment creation data
+            idempotency_key: Optional caller key. Defaults to one key minted per call.
 
         Returns:
             Created Mollie payment object
@@ -182,12 +180,22 @@ class MollieClient:
         Raises:
             MolliePaymentError: When payment cannot be created after retries
         """
+        # One key per logical create, shared by every retry attempt (#4012): the SDK mints
+        # a fresh uuid4 per .create() call, so a retry after a lost response would otherwise
+        # be a second payment instead of a replay Mollie can dedupe.
+        return self._post_payment(payment_data, idempotency_key or str(uuid.uuid4()))
+
+    @with_circuit_breaker(
+        "mollie_api_create_payment", CircuitBreakerConfig(failure_threshold=3, recovery_timeout=120)
+    )
+    @with_retry(RetryConfig(max_attempts=2, base_delay=2.0, max_delay=30.0), "create_payment")
+    def _post_payment(self, payment_data: Dict[str, Any], idempotency_key: str) -> Any:
         try:
             client = self._get_mollie_client()
-            return client.payments.create(payment_data)
+            return client.payments.create(payment_data, idempotency_key=idempotency_key)
         except Exception as e:
             error_msg = f"Failed to create payment in Mollie: {e}"
-            frappe.log_error(error_msg, "Mollie Client")
+            frappe.log_error(title="Mollie Client", message=error_msg)
             raise MolliePaymentError(error_msg, original_error=e)
 
     def get_customer(self, customer_id: str) -> Any:
@@ -519,17 +527,17 @@ class MollieClient:
             frappe.log_error(error_msg, "Mollie Client")
             raise MolliePaymentError(error_msg, payment_id=payment_id, original_error=e)
 
-    @with_circuit_breaker(
-        "mollie_api_create_refund", CircuitBreakerConfig(failure_threshold=3, recovery_timeout=120)
-    )
-    @with_retry(RetryConfig(max_attempts=2, base_delay=2.0, max_delay=30.0), "create_refund")
-    def create_refund(self, payment_id: str, refund_data: Dict[str, Any]) -> Any:
+    def create_refund(
+        self, payment_id: str, refund_data: Dict[str, Any], idempotency_key: Optional[str] = None
+    ) -> Any:
         """
         Create a refund for a payment with enhanced error recovery.
 
         Args:
             payment_id: The Mollie payment ID to refund
             refund_data: Refund creation data
+            idempotency_key: Optional caller key (e.g. derived from the business request so a
+                double submit dedupes at Mollie). Defaults to one key minted per call.
 
         Returns:
             Created Mollie refund object
@@ -537,13 +545,21 @@ class MollieClient:
         Raises:
             MolliePaymentError: When refund cannot be created after retries
         """
+        # One key per logical refund, shared by every retry attempt (#4012); see create_payment.
+        return self._post_refund(payment_id, refund_data, idempotency_key or str(uuid.uuid4()))
+
+    @with_circuit_breaker(
+        "mollie_api_create_refund", CircuitBreakerConfig(failure_threshold=3, recovery_timeout=120)
+    )
+    @with_retry(RetryConfig(max_attempts=2, base_delay=2.0, max_delay=30.0), "create_refund")
+    def _post_refund(self, payment_id: str, refund_data: Dict[str, Any], idempotency_key: str) -> Any:
         try:
             client = self._get_mollie_client()
             payment = client.payments.get(payment_id)
-            return payment.refunds.create(refund_data)
+            return payment.refunds.create(refund_data, idempotency_key=idempotency_key)
         except Exception as e:
             error_msg = f"Failed to create refund for payment {payment_id}: {e}"
-            frappe.log_error(error_msg, "Mollie Client")
+            frappe.log_error(title="Mollie Client", message=error_msg)
             raise MolliePaymentError(error_msg, payment_id=payment_id, original_error=e)
 
     def get_chargeback(self, payment_id: str, chargeback_id: str) -> Any:
