@@ -232,10 +232,7 @@ def get_system_metrics():
     # Calculate error rate - handle gracefully if Activity Log doesn't exist
     try:
         total_requests = (
-            frappe.db.get_value(
-                "Activity Log", {"creation": [">=", add_days(now_datetime(), -1 / 24)]}, "COUNT(*)"
-            )
-            or 1
+            frappe.db.count("Activity Log", {"creation": [">=", add_days(now_datetime(), -1 / 24)]}) or 1
         )  # Avoid division by zero
         metrics["frappe.error.rate"] = round((error_count / total_requests) * 100, 2)
     except Exception:
@@ -259,20 +256,10 @@ def get_system_metrics():
     )
     metrics["frappe.db.connections"] = db_connections
 
-    # Response time (average from last 100 requests) - handle gracefully if column doesn't exist
-    try:
-        avg_response_time = (
-            frappe.db.get_value(
-                "Activity Log", {"creation": [">=", add_days(now_datetime(), -1 / 24)]}, "AVG(response_time)"
-            )
-            or 0
-        )
-        metrics["frappe.response.time"] = round(avg_response_time, 2)
-    except Exception:
-        metrics["frappe.response.time"] = 0
-
-    # Volunteer expense status
-    pending_expenses = frappe.db.count("Volunteer Expense", {"status": "Submitted"})
+    # Expense Claims awaiting approval. "Awaiting" is the app's own definition
+    # (utils/expense_notifications.send_overdue_reminders): approval_status "Draft", not cancelled.
+    # frappe.response.time was dropped (#3915): Activity Log has no response_time column.
+    pending_expenses = frappe.db.count("Expense Claim", {"approval_status": "Draft", "docstatus": ["<", 2]})
     metrics["frappe.expenses.pending"] = pending_expenses
 
     return metrics
