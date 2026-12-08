@@ -92,6 +92,26 @@ class _RecordingService2778:
         return {"status": "success", "subscription_id": "sub_new"}
 
 
+class _SdkWithPerCustomerSubs3582:
+    """`client.customers.get(id)` -> customer whose `subscriptions` is the flaky list registered for that id."""
+
+    def __init__(self, subs_by_customer):
+        self.subs_by_customer = subs_by_customer
+        self.customers = self
+
+    def get(self, customer_id):
+        return SimpleNamespace(subscriptions=self.subs_by_customer[customer_id])
+
+
+class _MultiRecordingService3582:
+    def __init__(self):
+        self.created_for = []
+
+    def create_subscription(self, **kwargs):
+        self.created_for.append(kwargs["customer_id"])
+        return {"status": "success", "subscription_id": "sub_new"}
+
+
 class _ListRetry2778(EnhancedTestCase):
     def run_with_sleep(self, fn):
         with patch(_SLEEP) as sleep:
@@ -141,12 +161,53 @@ class TestBulkSubscriptionDuplicateCheck2778(_ListRetry2778):
         self.assertEqual(result["summary"]["skipped"], 1)
         self.assertIsNone(created, "a duplicate subscription was created after a retryable 429 on get")
 
-    def test_persistent_failure_keeps_the_existing_fail_open_contract_after_three_attempts(self):
-        """Control: a duplicate check that keeps failing still falls through to creation (unchanged)."""
+    def test_persistent_failure_is_an_error_row_and_creates_nothing_after_three_attempts(self):
+        """#3582 (maintainer ruling 2026-12-05): a check that keeps failing marks the row as an error."""
         result, subs, created = self._create(failures=99)
         self.assertEqual(subs.calls, 3)
-        self.assertEqual(result["summary"]["success"], 1)
-        self.assertIsNotNone(created)
+        self.assertEqual(result["summary"]["errors"], 1)
+        self.assertEqual(result["summary"]["success"], 0)
+        self.assertEqual(result["results"][0]["status"], "error")
+        self.assertIn("duplicate", result["results"][0]["error"].lower())
+        self.assertIsNone(created, "a subscription was created although the duplicate check failed")
+
+    def test_persistent_failure_on_the_customer_get_is_an_error_row_too(self):
+        result, _subs, created = self._create(failures=0, get_failures=99)
+        self.assertEqual(result["results"][0]["status"], "error")
+        self.assertIsNone(created)
+
+    def test_one_bad_row_does_not_stop_the_others(self):
+        charge_date = (datetime.now() + timedelta(days=10)).strftime("%Y-%m-%d")
+        sdk = _SdkWithPerCustomerSubs3582(
+            {
+                "cst_bad_3582": _FlakyList2778([], 99),
+                "cst_dup_3582": _FlakyList2778([_sub_2778(charge_date)], 0),
+                "cst_good_3582": _FlakyList2778([], 0),
+            }
+        )
+        rows = [
+            {
+                "customer_id": cid,
+                "member_name": cid,
+                "amount": 12.5,
+                "charge_date": charge_date,
+                "mandate_id": "mdt_valid",
+                "interval": "1 month",
+                "times": 1,
+            }
+            for cid in ("cst_bad_3582", "cst_dup_3582", "cst_good_3582")
+        ]
+        service = _MultiRecordingService3582()
+        with self.as_role(Roles.VERENIGINGEN_ADMIN), patch.object(
+            bulk_page, "MollieDebugService", lambda: service
+        ), patch(_GET_SDK, return_value=sdk):
+            result = self.run_with_sleep(lambda: bulk_page.create_bulk_payments(json.dumps(rows)))
+        by_customer = {r["customer_id"]: r["status"] for r in result["results"]}
+        self.assertEqual(
+            by_customer,
+            {"cst_bad_3582": "error", "cst_dup_3582": "skipped", "cst_good_3582": "success"},
+        )
+        self.assertEqual(service.created_for, ["cst_good_3582"])
 
 
 class TestMandateSyncList2778(_ListRetry2778):

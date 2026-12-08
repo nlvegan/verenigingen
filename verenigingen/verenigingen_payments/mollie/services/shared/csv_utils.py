@@ -7,6 +7,8 @@ so both CSV-handling pages share a single, verbatim-preserved
 implementation.
 """
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
+
 
 def sanitize_csv_field(value: str) -> str:
     """
@@ -18,14 +20,6 @@ def sanitize_csv_field(value: str) -> str:
     Returns:
         str: Sanitized value safe for CSV output
     """
-    if not value:
-        return value
-
-    value_str = str(value)
-
-    # Prevent CSV injection by escaping formula indicators
-    dangerous_chars = ("=", "+", "-", "@", "\t", "\r")
-    if value_str.startswith(dangerous_chars):
-        return "'" + value_str
-
-    return value_str
+    # One prefix rule shared with every other CSV export; non-strings (a negative
+    # amount) are returned unchanged rather than stringified (#3831).
+    return neutralise_csv_cell(value)
