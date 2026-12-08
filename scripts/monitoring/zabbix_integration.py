@@ -167,8 +167,11 @@ def get_business_metrics():
 
     # Donation metrics
     today_start = datetime.combine(getdate(), datetime.min.time())
-    donations_today = frappe.db.get_value("Donation", {"creation": [">=", today_start]}, "SUM(amount)") or 0
-    metrics["frappe.donations.today"] = float(donations_today)
+    # v16's query builder rejects a raw "SUM(amount)" string in fields; use the dict form.
+    donation_totals = frappe.get_all(
+        "Donation", filters={"creation": [">=", today_start]}, fields=[{"SUM": "amount", "as": "total"}]
+    )
+    metrics["frappe.donations.today"] = float(donation_totals[0].total or 0)
 
     return metrics
 

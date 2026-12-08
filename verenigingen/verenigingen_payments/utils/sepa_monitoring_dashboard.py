@@ -26,6 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
     development_only_api,
     high_security_api,
 )
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.sepa_memory_optimizer import SEPAMemoryMonitor
 
 
@@ -545,10 +546,10 @@ class SEPAMonitoringDashboard:
         # silently drop out of this alert just because it isn't literally 'Draft'.
         stuck_batches = (
             frappe.db.sql(
-                """
+                f"""
             SELECT COUNT(*) as count
             FROM `tabDirect Debit Batch`
-            WHERE status IN ('Draft', 'Partially Collected')
+            WHERE (status = 'Draft' OR (status = 'Partially Collected' AND NOT {batch_submitted_sql_condition('')}))
             AND creation < DATE_SUB(NOW(), INTERVAL 2 HOUR)
         """
             )[0][0]

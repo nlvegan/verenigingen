@@ -123,12 +123,15 @@ class DonationCampaign(Document):
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
     def get_recent_donations(self, limit=10):
-        """Get recent donations for this campaign that the caller may read.
+        """Get recent donations for this campaign that the caller may read, for DISPLAY.
 
-        Not ``get_all``: that skips the Donation permission query, so any reader of the campaign
-        (Donation Campaign grants read to ``All``) got every donation's donor id, amount and date
-        (#2563). A caller with no Donation read right gets the same empty list as a campaign
-        without donations.
+        Returns only ``display_name``, ``donation_date`` and ``amount`` (#3546): the public campaign
+        page renders these rows, so neither the Donation id, the Donor id, the e-mail nor the donation
+        notes leave this method. ``display_name`` is the donor's name, or ``None`` for an anonymous
+        donation or a donor the caller may not read (the page shows "Anonymous"); an anonymous
+        donation stays in the list. Not ``get_all``: that skips the Donation permission query, so any
+        reader of the campaign (Donation Campaign grants read to ``All``) got every donation (#2563).
+        A caller with no Donation read right gets the same empty list as a campaign without donations.
         """
         if not frappe.has_permission("Donation", "read"):
             return []
@@ -136,13 +139,30 @@ class DonationCampaign(Document):
         # is_submittable in its DocType JSON), so every row stays at docstatus 0
         # and ``= 1`` made every campaign look donation-free (#350). Cancelled
         # donations still must not appear in campaign totals.
-        return frappe.get_list(
+        donations = frappe.get_list(
             "Donation",
             filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
-            fields=["name", "donor", "amount", "donation_date"],
+            fields=["donor", "amount", "donation_date", "anonymous"],
             order_by="donation_date desc",
             limit=limit,
         )
+        named = {d.donor for d in donations if d.donor and not d.anonymous}
+        donor_names = {}
+        if named and frappe.has_permission("Donor", "read"):
+            donor_names = {
+                d.name: d.donor_name
+                for d in frappe.get_list(
+                    "Donor", filters={"name": ["in", list(named)]}, fields=["name", "donor_name"], limit=0
+                )
+            }
+        return [
+            frappe._dict(
+                display_name=None if d.anonymous else donor_names.get(d.donor),
+                donation_date=d.donation_date,
+                amount=d.amount,
+            )
+            for d in donations
+        ]
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
