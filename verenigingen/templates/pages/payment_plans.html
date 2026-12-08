@@ -276,7 +276,7 @@ function loadPaymentPlans() {
                 memberPaymentPlans = data.payment_plans || [];
                 renderPaymentPlans();
             } else {
-                const errorMsg = (response.message && response.message.message) || 'Failed to load payment plans';
+                const errorMsg = getErrorMessage(response.message, 'Failed to load payment plans');
                 showAlert('error', errorMsg);
                 document.getElementById('payment-plans-container').innerHTML =
                     '<div class="alert alert-danger">Failed to load payment plans</div>';
@@ -425,12 +425,11 @@ function handlePaymentPlanRequest(event) {
         },
         callback: function(response) {
             if (!isOperationResultFailed(response.message)) {
-                const resultData = unwrapOperationResult(response.message);
-                showAlert('success', (resultData && resultData.message) || 'Payment plan request submitted');
+                showAlert('success', verenigingen.utils.getSuccessMessage(response.message, 'Payment plan request submitted'));
                 hidePaymentPlanRequestForm();
                 loadPaymentPlans(); // Reload to show new request
             } else {
-                const errorMsg = (response.message && response.message.message) || 'Failed to submit payment plan request';
+                const errorMsg = getErrorMessage(response.message, 'Failed to submit payment plan request');
                 showAlert('error', errorMsg);
             }
         },

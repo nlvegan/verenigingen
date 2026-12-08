@@ -431,6 +431,63 @@ class TestNoNaiveProcessClockCalendarReads(FrappeTestCase):
             + "\n".join(offenders),
         )
 
+    #: The same guard over the repo's ``scripts/`` tree (#686). ``scripts/`` is not
+    #: shipped, but ``scripts/monitoring/zabbix_integration.py`` is the Zabbix metrics
+    #: endpoint and builds "since midnight" bounds for site-clock DB columns, so the
+    #: class was live there. Paths are relative to ``scripts/``.
+    SCRIPTS_EXEMPT = {
+        # A manual Mollie API probe: the range goes to the Mollie API, the same carve-out
+        # as balance_transaction_processor above (#637 leaves that clock question open).
+        "test_balance_transaction_processing.py",
+        # A finished one-off "Phase 1" report: it hardcodes /home/frappe paths, never
+        # imports frappe (so has no site clock to read), and the date is only a banner.
+        "deployment/deploy_phase_1_final.py",
+    }
+
+    @classmethod
+    def _scripts_root(cls):
+        return os.path.join(os.path.dirname(cls._app_root()), "scripts")
+
+    def _scripts_modules(self):
+        root = self._scripts_root()
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in ("node_modules", "__pycache__")]
+            for fn in sorted(filenames):
+                if fn.endswith(".py"):
+                    path = os.path.join(dirpath, fn)
+                    yield os.path.relpath(path, root), path
+
+    def test_scripts_read_no_process_calendar(self):
+        walked = 0
+        offenders = []
+        for rel, path in self._scripts_modules():
+            walked += 1
+            if rel in self.SCRIPTS_EXEMPT:
+                continue
+            try:
+                reads = self.calendar_reads(path)
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for lineno, spelling in reads:
+                offenders.append(f"scripts/{rel}:{lineno} {spelling}")
+        self.assertGreater(walked, 50, "the scripts/ walk found (almost) nothing; the guard is vacuous")
+        self.assertEqual(
+            offenders,
+            [],
+            "these scripts read the PROCESS calendar; use frappe.utils.getdate()/now_datetime() "
+            "so the day agrees with the site clock the DB columns are written on (#686):\n"
+            + "\n".join(offenders),
+        )
+
+    def test_every_scripts_exemption_still_names_a_real_offender(self):
+        root = self._scripts_root()
+        stale = []
+        for rel in sorted(self.SCRIPTS_EXEMPT):
+            path = os.path.join(root, rel)
+            if not os.path.exists(path) or not self.calendar_reads(path):
+                stale.append(rel)
+        self.assertEqual(stale, [], f"scripts exemptions that no longer name an offender: {stale}")
+
     def test_every_exemption_still_names_a_real_offender(self):
         """An exemption that no longer applies is a hole nobody will notice.
 

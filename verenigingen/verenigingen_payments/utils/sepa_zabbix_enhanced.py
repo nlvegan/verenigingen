@@ -19,11 +19,13 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
+from verenigingen.monitoring.zabbix_integration import _require_zabbix_auth
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import log_error
 from verenigingen.utils.performance_dashboard import _performance_dashboard
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
 from verenigingen.utils.security.security_monitoring import get_security_monitor
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.sepa_memory_optimizer import SEPAMemoryMonitor
 from verenigingen.verenigingen_payments.utils.sepa_monitoring_dashboard import get_dashboard_instance
 
@@ -392,10 +394,8 @@ class SEPAZabbixIntegration:
             # requested, still unsubmitted) must count here the same as 'Draft'
             # -- otherwise a shortfall batch silently drops out of the
             # "SEPA Stuck Batches Detected" Zabbix trigger this metric feeds.
-            lambda: frappe.db.count(
-                "Direct Debit Batch",
-                {"status": ["in", ["Draft", "Partially Collected"]], "creation": ["<", stuck_threshold]},
-            ),
+            # #3797: only while not yet submitted to the bank (submitted_on unset).
+            lambda: self._stuck_batch_count(stuck_threshold),
         )
 
         # Placeholder - implement actual timing. Cannot fail, so it is not collected.
@@ -482,6 +482,18 @@ class SEPAZabbixIntegration:
             # Final fallback - log error and return 0
             frappe.logger().error(f"Python fallback calculation failed for total batch amount: {str(e)}")
             return 0.0
+
+    def _stuck_batch_count(self, stuck_threshold) -> int:
+        """Draft, or shortfall-and-not-yet-submitted, batches created before the threshold."""
+        return frappe.db.sql(
+            f"""
+            SELECT COUNT(*) FROM `tabDirect Debit Batch`
+            WHERE (status = 'Draft'
+                   OR (status = 'Partially Collected' AND NOT {batch_submitted_sql_condition("")}))
+            AND creation < %s
+            """,
+            (stuck_threshold,),
+        )[0][0]
 
     def _calculate_daily_batch_amount_optimized(self, cutoff_date) -> float:
         """
@@ -681,10 +693,16 @@ class SEPAZabbixIntegration:
         try:
             # Memory usage
             memory_snapshot = self.memory_monitor.take_snapshot()
-            memory_usage = memory_snapshot.process_memory_mb
 
-            # Query count (simplified - would need actual tracking)
-            query_count = memory_snapshot.query_cache_size
+            # A failed reading (valid=False, #3513) is not 0 MB / 0 queries: leave both
+            # items out so Zabbix sees "no data" instead of a healthy-looking zero.
+            memory_metrics = {}
+            if memory_snapshot.valid:
+                memory_metrics = {
+                    "sepa.performance.memory_usage": float(memory_snapshot.process_memory_mb),
+                    # Query count (simplified - would need actual tracking)
+                    "sepa.performance.query_count": memory_snapshot.query_cache_size,
+                }
 
             # API response time (get from performance dashboard)
             try:
@@ -706,8 +724,7 @@ class SEPAZabbixIntegration:
                 api_response_time = 500.0
 
             return {
-                "sepa.performance.memory_usage": float(memory_usage),
-                "sepa.performance.query_count": query_count,
+                **memory_metrics,
                 "sepa.performance.api_response_time": float(api_response_time),
             }
 
@@ -1121,6 +1138,8 @@ def get_sepa_zabbix_metrics() -> Dict[str, Any]:
     Returns:
         Zabbix-formatted metrics
     """
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
+    _require_zabbix_auth()
     try:
         return _zabbix_integration.get_zabbix_metrics()
     except Exception as e:
@@ -1143,6 +1162,8 @@ def get_sepa_zabbix_discovery() -> Dict[str, Any]:
     Returns:
         Discovery data
     """
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
+    _require_zabbix_auth()
     try:
         return _zabbix_integration.get_zabbix_discovery_data()
     except Exception as e:
@@ -1202,6 +1223,8 @@ def get_enhanced_metrics_for_zabbix() -> Dict[str, Any]:
     Returns:
         Combined metrics from original and SEPA-enhanced monitoring
     """
+    # See _require_zabbix_auth (#3734): raised BEFORE the swallowing try/except below.
+    _require_zabbix_auth()
     try:
         # Get SEPA-specific metrics
         sepa_metrics = _zabbix_integration.get_zabbix_metrics()
