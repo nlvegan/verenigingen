@@ -38,6 +38,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _import_opening_balances_from_data,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 COMPANY_NAME = "TEST-EB-Opening-Company"
@@ -752,7 +753,7 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         cls.asset = cls._ensure_account("FC Asset", "Asset")
         cls.liability = cls._ensure_account("FC Liability", "Liability")
         cls.cost_center = cls._ensure_cost_center()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(FORCE_COMPANY)
         frappe.db.commit()
 
     @classmethod
@@ -817,32 +818,6 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         leaf.parent_cost_center = root
         leaf.insert(ignore_permissions=True)
         return leaf.name
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        fy = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", today()], "year_end_date": [">=", today()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy:
-            # Fresh site with no current-year Fiscal Year: create one so the seeded
-            # Opening-Entry JE (posting_date today()) can validate/submit.
-            from frappe.utils import getdate
-
-            year = getdate(today()).year
-            fy = f"TEBOF-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy):
-                fyd = frappe.new_doc("Fiscal Year")
-                fyd.year = fy
-                fyd.year_start_date = f"{year}-01-01"
-                fyd.year_end_date = f"{year}-12-31"
-                fyd.insert(ignore_permissions=True)
-        fyd = frappe.get_doc("Fiscal Year", fy)
-        if not any(c.company == FORCE_COMPANY for c in fyd.companies):
-            fyd.append("companies", {"company": FORCE_COMPANY})
-            fyd.save(ignore_permissions=True)
 
     def _seed_ob_je(self):
         je = frappe.new_doc("Journal Entry")
