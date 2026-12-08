@@ -2818,11 +2818,11 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
                     )
         frappe.db.commit()
 
-    def test_the_drain_does_not_leave_ledger_rows_naming_a_deleted_voucher(self):
-        probe = _base_probe()  # only to reach create_test_sales_invoice
-        probe._test_docs = []
-        drain = _probe()
-
+    def _create_posted_invoice(self, probe=None):
+        """One committed, submitted Sales Invoice, registered for tearDown."""
+        if probe is None:
+            probe = _base_probe()
+            probe._test_docs = []
         suffix = frappe.generate_hash(length=8)
         member = frappe.get_doc(
             {
@@ -2836,12 +2836,19 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
             }
         ).insert()
         self.created.append(("Member", member.name))
-
         invoice = probe.create_test_sales_invoice(member=member.name)
         invoice.submit()
         frappe.db.commit()
         self.created.append(("Sales Invoice", invoice.name))
         self.vouchers.append(invoice.name)
+        return invoice
+
+    def test_the_drain_does_not_leave_ledger_rows_naming_a_deleted_voucher(self):
+        probe = _base_probe()  # only to reach create_test_sales_invoice
+        probe._test_docs = []
+        drain = _probe()
+
+        invoice = self._create_posted_invoice(probe)
 
         def ledger_counts():
             return {
@@ -2871,6 +2878,69 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
             "the series will rewind and hand that docname to the next invoice, which is "
             "then born owning rows it never posted (#482, #328)",
         )
+
+    def _ledger_count(self, voucher):
+        return sum(
+            frappe.db.count(ledger, {"voucher_type": "Sales Invoice", "voucher_no": voucher})
+            for ledger in ("GL Entry", "Payment Ledger Entry")
+        )
+
+    def test_ledger_rows_are_swept_when_the_delete_raises_after_removing_the_row(self):
+        invoice = self._create_posted_invoice()
+        self.assertGreater(self._ledger_count(invoice.name), 0, "fixture did not post")
+
+        with mock.patch(
+            "frappe.model.delete_doc.add_to_deleted_document",
+            side_effect=RuntimeError("post-removal step failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "post-removal step failed"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+        self.assertFalse(
+            frappe.db.exists("Sales Invoice", invoice.name),
+            "control: the raise has to land AFTER the row was removed",
+        )
+        self.assertEqual(
+            self._ledger_count(invoice.name),
+            0,
+            "the voucher is gone and ledger rows still name it; the sweep must run "
+            "even when the delete raised (#1158)",
+        )
+
+    def test_a_delete_that_raises_before_removing_the_row_sweeps_nothing(self):
+        invoice = self._create_posted_invoice()
+
+        with mock.patch(
+            "frappe.model.delete_doc.check_permission_and_not_submitted",
+            side_effect=RuntimeError("pre-removal step failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "pre-removal step failed"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+        self.assertTrue(
+            frappe.db.exists("Sales Invoice", invoice.name),
+            "control: the raise has to land BEFORE the row was removed",
+        )
+        # The drain's own cancel ran first, so real ledger rows (originals plus
+        # reversals) exist for a live parent; none may be touched.
+        self.assertGreater(
+            self._ledger_count(invoice.name),
+            0,
+            "a live voucher's ledger rows are not orphans and must survive",
+        )
+
+    def test_a_failing_sweep_does_not_mask_the_original_exception(self):
+        invoice = self._create_posted_invoice()
+
+        with mock.patch(
+            "frappe.model.delete_doc.add_to_deleted_document",
+            side_effect=RuntimeError("original delete failure"),
+        ), mock.patch(
+            "verenigingen.tests.fixtures.enhanced_test_factory.purge_ledger_rows",
+            side_effect=ValueError("sweep failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "original delete failure"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
 
 
 class EnsureChapterRoleTrackingTest(EnhancedTestCase):

@@ -22,6 +22,8 @@ from verenigingen.services.member.application.short_application_confirm import (
     EXPIRY_DAYS,
     PURGE_DAYS,
     SUBMISSION,
+    access_code_refusal,
+    access_code_still_enabled,
     chosen_plan_still_on_door,
     confirmable_submission,
     expire,
@@ -110,6 +112,9 @@ def confirm_application(name, token) -> dict:
     if not chosen_plan_still_on_door(submission.source, payload, submission.door):
         expire(submission.name)
         return plan_removed_refusal()
+    if not access_code_still_enabled(payload, submission.door):
+        expire(submission.name)
+        return access_code_refusal()
     existing = frappe.db.get_value(
         "Member", {"email": submission.email}, ["name", "status", "application_status"], as_dict=True
     )

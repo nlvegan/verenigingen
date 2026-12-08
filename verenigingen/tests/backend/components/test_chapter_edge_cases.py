@@ -53,13 +53,10 @@ class TestChapterEdgeCases(EnhancedTestCase):
             print(f"⚠️ Chapter creation failed: {str(e)}")
 
         # Test multiple chapters get unique names
-        try:
-            chapter1 = self.create_test_chapter()
-            chapter2 = self.create_test_chapter()
-            self.assertNotEqual(chapter1.name, chapter2.name, "Each chapter should have unique auto-generated name")
-            print("✅ Unique auto-generated names verified")
-        except Exception as e:
-            print(f"⚠️ Unique name test failed: {str(e)[:100]}...")
+        chapter1 = self.create_test_chapter()
+        chapter2 = self.create_test_chapter()
+        self.assertNotEqual(chapter1.name, chapter2.name, "Each chapter should have unique auto-generated name")
+        print("✅ Unique auto-generated names verified")
 
     def test_postal_code_pattern_edge_cases(self):
         """Test postal code patterns with edge cases"""
@@ -475,17 +472,13 @@ class TestChapterEdgeCases(EnhancedTestCase):
         ]
 
         for script_name, region_name, intl_text in intl_test_cases:
-            try:
-                # Let ETC auto-create region to avoid validation issues with special characters
-                chapter = self.create_test_chapter(
-                    introduction=f"Introduction with {intl_text}",
-                )
+            # Let ETC auto-create region to avoid validation issues with special characters
+            chapter = self.create_test_chapter(
+                introduction=f"Introduction with {intl_text}",
+            )
 
-                self.assertIn(intl_text, chapter.introduction)
-                print(f"✅ {script_name} characters handled: {intl_text}")
-
-            except Exception as e:
-                print(f"⚠️ {script_name} characters caused issues: {str(e)[:100]}...")
+            self.assertIn(intl_text, chapter.introduction)
+            print(f"✅ {script_name} characters handled: {intl_text}")
 
     def test_chapter_security_edge_cases(self):
         """Two independent, real controls guard these two fields -- verified

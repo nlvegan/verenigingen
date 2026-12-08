@@ -144,8 +144,10 @@ def get_chapter_expense_approvers(
         search_condition = """
             AND (u.email LIKE %(txt)s OR u.full_name LIKE %(txt)s)
         """
-    # The claimant never approves their own claim (#3228); see get_expense_claim_approvers
-    if filters.get("exclude_user"):
+    # The claimant never approves their own claim (#3228); see get_expense_claim_approvers.
+    # A caller that names the claim's employee gets the same exclusion (#3491), Treasurer role excepted.
+    exclude_user = filters.get("exclude_user") or _claimant_without_self_approval(filters.get("employee"))
+    if exclude_user:
         search_condition += " AND u.email != %(exclude_user)s"
 
     # Query for chapter board members with the Financial permission level and Expense Approver role
@@ -174,7 +176,7 @@ def get_chapter_expense_approvers(
         query,
         {
             "chapter": chapter,
-            "exclude_user": filters.get("exclude_user"),
+            "exclude_user": exclude_user,
             "txt": f"%{txt}%",
             "start": start,
             "page_len": page_len,
@@ -231,7 +233,11 @@ def get_team_expense_approvers(
         searchfield=searchfield,
         start=start,
         page_len=page_len,
-        filters={"chapter": team_chapter},
+        filters={
+            "chapter": team_chapter,
+            "employee": filters.get("employee"),
+            "exclude_user": filters.get("exclude_user"),
+        },
     )
 
 
@@ -272,6 +278,19 @@ def get_expense_claim_approvers(
             allowed = _chapter_candidates(national, txt, 0, page_len, claimant)
 
     return [list(row) for row in allowed]
+
+
+def national_financial_approver(employee):
+    """The national board's first Financial seat holder who is not the claimant, else None (#3491).
+
+    Where a claim goes when its approver may not be the claimant (#1650); the same list
+    ``get_expense_claim_approvers`` falls back to.
+    """
+    national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+    if not national:
+        return None
+    rows = _chapter_candidates(national, "", 0, 1, _claimant_without_self_approval(employee))
+    return rows[0][0] if rows else None
 
 
 def _team_chapter(team):
