@@ -121,26 +121,6 @@ frappe.listview_settings['Expulsion Report Entry'] = {
 			}
 			return '<i class="fa fa-times text-muted"></i>';
 		}
-	},
-
-	button: {
-		show(doc) {
-			return doc.status === 'Active' && !doc.under_appeal;
-		},
-		get_label() {
-			return __('File Appeal');
-		},
-		get_description(doc) {
-			return __('File an appeal for this expulsion');
-		},
-		action(doc) {
-			// Navigate to create appeal
-			frappe.new_doc('Termination Appeals Process', {
-				member: doc.member_id,
-				member_name: doc.member_name,
-				expulsion_entry: doc.name
-			});
-		}
 	}
 };
 

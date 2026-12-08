@@ -319,6 +319,7 @@ class TestMembersWithoutActiveMembershipsReport(VereningingenTestCase):
             {
                 "dues_schedule_status": "Active",
                 "days_overdue": 10,
+                "next_invoice_date": add_days(today(), -10),
                 "dues_rate": 30.0,
                 "billing_frequency": "Daily",
             },
@@ -332,4 +333,4 @@ class TestMembersWithoutActiveMembershipsReport(VereningingenTestCase):
         self.assertEqual(summary["members_with_schedules"], 1)
         self.assertEqual(summary["overdue_schedules"], 1)
         self.assertEqual(summary["critical_schedules"], 1)
-        self.assertEqual(summary["estimated_overdue_amount"], 300.0)  # 30 * 10 daily
+        self.assertEqual(summary["estimated_overdue_amount"], 300.0)  # 10 daily periods missed * 30
