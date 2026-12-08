@@ -30,8 +30,6 @@ BROUGHT_TO_FIXTURE = (
     "required_roles",
     "rate_limit_calls",
     "audit_level",
-    "alert_on_execution",
-    "notification_recipients",
     "batch_rate_limit_calls",
     "batch_rate_limit_period_seconds",
     "apply_batch_limits_to",

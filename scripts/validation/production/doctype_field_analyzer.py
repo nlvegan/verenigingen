@@ -27,7 +27,7 @@ from typing import Dict, List, Set, Optional, Tuple
 from dataclasses import dataclass
 
 # Import our comprehensive DocType loader
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # doctype_loader lives in scripts/validation (#1062)
 from doctype_loader import DocTypeLoader, get_unified_doctype_loader, DocTypeMetadata, FieldMetadata
 
 @dataclass
@@ -629,7 +629,9 @@ def main():
     """Main function targeting <130 issues"""
     import sys
     
-    app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root); the old
+    # hardcoded bench path (a different user's home) exists on no bench here or in CI (#1062, #2955).
+    app_path = str(Path(__file__).resolve().parents[3])
     
     pre_commit = '--pre-commit' in sys.argv
     verbose = '--verbose' in sys.argv
