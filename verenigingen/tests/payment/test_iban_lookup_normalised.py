@@ -12,6 +12,7 @@ import frappe
 from verenigingen.api import member_management
 from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.utils.validation.iban_validator import format_iban, generate_test_iban
 from verenigingen.verenigingen_payments.ponto.utils import bank_account_creator
 from verenigingen.verenigingen_payments.utils import mt940_import as M
@@ -20,7 +21,7 @@ from verenigingen.verenigingen_payments.utils import mt940_import as M
 class TestBankImportIbanLookupNormalised(EnhancedTestCase):
     def setUp(self):
         super().setUp()
-        self.company = frappe.get_list("Company", limit=1)[0].name
+        self.company = get_eur_test_company()
         self.compact = self._fresh_compact_iban()
         self.other = self._fresh_compact_iban()
 
@@ -47,10 +48,30 @@ class TestBankImportIbanLookupNormalised(EnhancedTestCase):
         frappe.db.set_value("Member", member.name, "customer", customer.name)
         return member, customer
 
+    def _iban3919_bank(self):
+        # A Bank of the test's own: a fresh CI site has no Bank rows, so "the first Bank" raised IndexError.
+        name = "Iban3919 Test Bank"
+        if not frappe.db.exists("Bank", name):
+            frappe.get_doc({"doctype": "Bank", "bank_name": name}).insert()
+        return name
+
+    def _iban3919_supplier_group(self):
+        # A leaf group of the test's own under ERPNext's standard root, not "the first leaf group".
+        name = "Iban3919 Test Suppliers"
+        if not frappe.db.exists("Supplier Group", name):
+            frappe.get_doc(
+                {
+                    "doctype": "Supplier Group",
+                    "supplier_group_name": name,
+                    "parent_supplier_group": "All Supplier Groups",
+                }
+            ).insert()
+        return name
+
     def _iban3919_bank_account(self, iban, party, as_company_account=False):
         ba = frappe.new_doc("Bank Account")
         ba.account_name = f"Iban3919 {frappe.generate_hash(length=8)}"
-        ba.bank = frappe.get_all("Bank", limit=1, pluck="name")[0]
+        ba.bank = self._iban3919_bank()
         ba.iban = iban
         if party:
             ba.party_type, ba.party = "Customer", party
@@ -148,7 +169,7 @@ class TestBankImportIbanLookupNormalised(EnhancedTestCase):
     def test_parser_does_not_create_a_second_bank_account_for_a_grouped_one(self):
         supplier = frappe.new_doc("Supplier")
         supplier.supplier_name = f"Iban3919 Supplier {frappe.generate_hash(length=8)}"
-        supplier.supplier_group = frappe.get_all("Supplier Group", filters={"is_group": 0}, limit=1, pluck="name")[0]
+        supplier.supplier_group = self._iban3919_supplier_group()
         supplier.insert()
         self.created_records.append(("Supplier", supplier.name))
         grouped = self._iban3919_bank_account(format_iban(self.compact), None)
