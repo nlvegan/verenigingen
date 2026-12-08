@@ -734,6 +734,29 @@ def validate_amount_threshold(amount, threshold):
     return amount <= threshold
 ```
 
+### Known limit: Frappe skips CSRF for sessions that never rendered a page (#2367)
+
+Accepted upstream Frappe behaviour; this app makes no code change for it.
+
+Frappe's `validate_csrf_token` (`apps/frappe/frappe/auth.py`, frappe 16.63.1, `HTTPRequest.validate_csrf_token`) returns early when the session has no stored token:
+
+```python
+or not (saved_token := frappe.session.data.csrf_token)
+```
+
+The token is only minted when a page is rendered. A cookie session that never rendered a page therefore
+passes the CSRF check on POST/PUT/DELETE/PATCH with no token. `@require_csrf_token` in
+`utils/security/csrf_protection.py` is a no-op stub and does not close this.
+
+- **Exposed:** API-only or script logins (`/api/method/login`, then whitelisted calls) and portal
+  sessions that never loaded a page.
+- **Not exposed:** desk users and any session that has rendered a page (its token is enforced).
+- **Mitigation for new endpoints:** never rely on CSRF alone for a state-changing endpoint. Use the
+  security decorators this app already has: `critical_api`, `high_security_api`, `standard_api`
+  (`utils/security/api_security_framework.py`), `require_role` and the `require_sepa_*` family
+  (`utils/security/authorization.py`), plus explicit `frappe.has_permission` / `doc.check_permission`
+  checks. Do not expose state changes through `allow_guest=True`.
+
 ## Troubleshooting
 
 ### Common Issues
