@@ -827,6 +827,7 @@ class TestInvoiceManagement(EnhancedTestCase):
         )
         good = self._make_dues_schedule(good_member, mt, auto_generate=1, next_invoice_date=today())
 
+        self.expectErrorLog("Invoice Gen Fail")
         data, calls = self._bulk_run_with_first_submit_failing(bad, good)
 
         self.assertEqual(len(calls), 2, f"both schedules must reach submit; errors={data['errors']}")
@@ -841,36 +842,58 @@ class TestInvoiceManagement(EnhancedTestCase):
         for inv in good_invoices:
             self._committed_docs.append(("Sales Invoice", inv.name))
 
-    def test_bulk_generate_deadlock_stops_the_run_instead_of_carrying_on_4017(self):
-        """#4017: a 1213 out of one schedule must abort the run (fail result), not be
-        recorded as a per-schedule error while the loop continues on a dead transaction.
-        Fault injected at MembershipDuesSchedule.generate_invoice (raises the deadlock
-        type frappe's dispatch produces for MariaDB 1213)."""
+    def _create_committed_fixtures_4017(self):
+        """Commit pending fixtures so a full rollback (what a real 1213 does server-side)
+        cannot take them away. `_create_*` keeps this commit a recognised fixture helper."""
+        frappe.db.commit()
+
+    def test_bulk_generate_real_deadlock_aborts_and_counts_nothing_that_was_rolled_back_4017(self):
+        """#4017 / #2817: a 1213 raised while inserting the second invoice must abort the
+        run with a failed result. Real path (bulk -> schedule.generate_invoice ->
+        orchestrator -> generator -> SalesInvoice.insert); the fault is injected at
+        SalesInvoice.insert for the 2nd schedule and, like the server, rolls the whole
+        transaction back first, discarding the 1st schedule's invoice. Before the fix the
+        orchestrator turned it into a ValidationError: success=True, invoices_generated=2,
+        counting an invoice that no longer exists."""
         from unittest.mock import patch
 
-        from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
-            MembershipDuesSchedule,
-        )
+        from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 
         mt = self._make_membership_type()
+        member_a, member_b = self._make_member(), self._make_member()
         first = self._make_dues_schedule(
-            self._make_member(), mt, auto_generate=1, next_invoice_date=add_days(today(), -2)
+            member_a, mt, auto_generate=1, next_invoice_date=add_days(today(), -2)
         )
-        second = self._make_dues_schedule(self._make_member(), mt, auto_generate=1, next_invoice_date=today())
-        calls = []
+        second = self._make_dues_schedule(member_b, mt, auto_generate=1, next_invoice_date=today())
+        self._create_committed_fixtures_4017()
+        self.expectErrorLog("Invoice Gen Fail")
 
-        def deadlock(doc, *args, **kwargs):
-            calls.append(doc.name)
-            raise frappe.QueryDeadlockError("injected 1213 (#4017)")
+        real_insert = SalesInvoice.insert
+        inserts = []
 
-        with patch.object(MembershipDuesSchedule, "generate_invoice", deadlock):
+        def insert_deadlocking_second(doc, *args, **kwargs):
+            inserts.append(doc.name)
+            if len(inserts) == 2:
+                frappe.db.rollback()
+                raise frappe.QueryDeadlockError("injected 1213 (#4017)")
+            return real_insert(doc, *args, **kwargs)
+
+        with patch.object(SalesInvoice, "insert", insert_deadlocking_second):
             result = im.bulk_generate_dues_invoices(
                 filter_criteria={"name": ["in", [first.name, second.name]]},
                 dry_run=False,
                 max_invoices=10,
             )
+
+        self.assertEqual(len(inserts), 2, "both schedules must reach the invoice insert")
+        existing = self._invoices_of_member_4017(member_a) + self._invoices_of_member_4017(member_b)
+        for inv in existing:
+            self._committed_docs.append(("Sales Invoice", inv.name))
+        self.assertEqual(existing, [], "the rollback discarded both invoices")
         self.assertFalse(result["success"], result)
-        self.assertEqual(calls, [first.name], "the run must stop at the deadlocked schedule")
+        # Whatever the result claims must equal what exists.
+        claimed = (result.get("data") or {}).get("invoices_generated", 0)
+        self.assertEqual(claimed, len(existing))
 
     def test_bulk_generate_custom_filter_and_days_ahead(self):
         """filter_criteria with a custom days_ahead is honored (covers the

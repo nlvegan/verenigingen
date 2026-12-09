@@ -33,6 +33,7 @@ from verenigingen.services.billing.invoice_error_handler_service import (
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
@@ -92,6 +93,11 @@ class InvoiceGenerationOrchestrator(StatelessService):
 
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
+            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                # #4017 / #2817: a 1213/1205 must reach the caller as itself. _handle_error
+                # would log it (on the dead transaction) and re-raise a ValidationError,
+                # which every caller treats as an ordinary, resumable per-schedule failure.
+                raise
             self._handle_error(e)
 
         finally:

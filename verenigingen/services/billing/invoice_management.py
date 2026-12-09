@@ -256,7 +256,8 @@ def bulk_generate_dues_invoices(
         if not dry_run:
             frappe.db.rollback()
         frappe.log_error(
-            f"Bulk invoice generation failed: {str(e)}\n{traceback.format_exc()}", "Bulk Invoice Generation"
+            title="Bulk Invoice Generation",
+            message=f"Bulk invoice generation failed: {str(e)}\n{traceback.format_exc()}",
         )
         return OperationResult.fail(
             _("Failed to generate dues invoices"),
