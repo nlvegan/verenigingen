@@ -118,6 +118,29 @@ class TestExactMollieIdHelper(_ExactIdFixture):
         self.assertNotEqual(row.name, variant_pe)
         self.assertEqual(row.paid_amount, 10.0)
 
+    def test_oldest_of_two_exact_rows_wins(self):
+        """Ordering is pinned by `creation`, not by insertion order or name.
+
+        The first-inserted row is given the LATER creation, so a newest-first (or
+        name-ordered) helper returns it and this test reddens.
+        """
+        # Receive and Pay: the idempotency key is (reference_no, payment_type, party), so two
+        # same-direction rows for one party would collide on its unique index.
+        later = self._book_pe(self.payment_id, "Receive")
+        earlier = self._book_pe(self.payment_id, "Pay")
+        frappe.db.set_value(
+            "Payment Entry", later, "creation", frappe.utils.add_days(frappe.utils.now_datetime(), 1),
+            update_modified=False,
+        )
+        frappe.db.set_value(
+            "Payment Entry", earlier, "creation", frappe.utils.add_days(frappe.utils.now_datetime(), -1),
+            update_modified=False,
+        )
+        self.assertEqual(
+            get_name_by_exact_mollie_id("Payment Entry", "reference_no", self.payment_id, {"docstatus": 1}),
+            earlier,
+        )
+
     def test_empty_id_matches_nothing(self):
         self._book_pe(self.payment_id, "Receive")
         self.assertIsNone(find_by_exact_mollie_id("Payment Entry", "reference_no", "", {"docstatus": 1}))
