@@ -708,13 +708,11 @@ class ContributionAmendmentApprovalService(StatefulService):
                 reference_doctype="Contribution Amendment Request",
                 reference_name=self.request.name,
                 notification_key="dues_amendment_approved",
+                # Per request: a second amendment decided for the requester inside the cooldown
+                # window is a different notice, not a repeat (#2310, #3911).
+                cooldown_scope=self.request.name,
             )
-
-            if not result.success:
-                frappe.log_error(
-                    f"Failed to send approval notification: {result.error_message}",
-                    "Amendment Approval Email Error",
-                )
+            self._log_send_result(result, "approval", "Amendment Approval Email Error")
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
@@ -754,18 +752,27 @@ class ContributionAmendmentApprovalService(StatefulService):
                 reference_doctype="Contribution Amendment Request",
                 reference_name=self.request.name,
                 notification_key="dues_amendment_rejected",
+                # Per request: a second amendment decided for the requester inside the cooldown
+                # window is a different notice, not a repeat (#2310, #3911).
+                cooldown_scope=self.request.name,
             )
-
-            if not result.success:
-                frappe.log_error(
-                    f"Failed to send rejection notification: {result.error_message}",
-                    "Amendment Rejection Email Error",
-                )
+            self._log_send_result(result, "rejection", "Amendment Rejection Email Error")
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
             frappe.log_error(f"Error sending rejection notification: {str(e)}")
+
+    def _log_send_result(self, result, kind: str, error_title: str) -> None:
+        """Log a notification send outcome; a skip (cooldown, disabled key, opt-out) is not a send (#2096)."""
+        if not result.success:
+            frappe.log_error(
+                title=error_title, message=f"Failed to send {kind} notification: {result.error_message}"
+            )
+        elif result.skip_reason:
+            self.logger.info(f"Amendment {kind} notification skipped: {result.skip_reason}")
+        else:
+            self.logger.info(f"Amendment {kind} notification sent to {self.request.requested_by}")
 
     # ====== Helper Methods ======
 
