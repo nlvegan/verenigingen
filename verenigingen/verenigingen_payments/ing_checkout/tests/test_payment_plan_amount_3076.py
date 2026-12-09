@@ -14,10 +14,12 @@ Member / plan / intent fixtures are borrowed from test_ing_payment_plan_webhook.
 import frappe
 from frappe.utils import flt
 
+from verenigingen.setup.webhook_user_setup import setup_webhook_user
+from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
 from verenigingen.tests.payment import test_ing_payment_plan_webhook as _hook_tests
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.verenigingen_payments.ing_checkout.api import payment as payment_api
-from verenigingen.verenigingen_payments.ing_checkout.api import webhook as webhook_api
+from verenigingen.utils.service_user import get_service_user
+from verenigingen.verenigingen_payments.ing_checkout.api import payment as payment_api, webhook as webhook_api
 from verenigingen.verenigingen_payments.ing_checkout.tests.test_payment_amount_3023 import _Fake3023Mixin
 
 MISMATCH_TITLE = "Payment Plan Payment Amount Mismatch"
@@ -32,6 +34,7 @@ class TestIdealPaymentPlanAmount3076(_Fake3023Mixin, VereningingenTestCase):
         super().setUp()
         self._orig_session_user = frappe.session.user
         frappe.set_user("Administrator")
+        self._ensure_webhook_user_3076()
         self.member = self._create_member()
         self.plan = self._create_plan(self.member.name)
         self.intent = self._create_intent(payment_id="EX-3076")
@@ -41,6 +44,18 @@ class TestIdealPaymentPlanAmount3076(_Fake3023Mixin, VereningingenTestCase):
     def tearDown(self):
         frappe.set_user(self._orig_session_user)
         super().tearDown()
+
+    def _ensure_webhook_user_3076(self):
+        """The paid webhook runs as the configured webhook service user and refuses without one
+        (#1876). Several modules deliberately unset `webhook_user` (#1834/#1876 tests), so in
+        some shard orders this class inherited none and every booking test failed with
+        'webhook_user is not set' (#4076). Repair it through the real setup, as a shared
+        fixture: the drain must not delete the site's webhook user at this test's teardown."""
+        if get_service_user("Verenigingen Payments Settings", "webhook_user", "ING Checkout Webhook"):
+            return
+        with suspend_insert_capture():
+            result = setup_webhook_user()
+        self.assertTrue(result.get("success"), result)
 
     def _order(self, caller_amount):
         result = payment_api.create_ideal_payment(
