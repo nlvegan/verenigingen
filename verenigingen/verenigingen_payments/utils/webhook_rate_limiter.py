@@ -15,7 +15,7 @@ from frappe import _
 from frappe.utils import cint
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
-from verenigingen.utils.security.atomic_counter import incr_with_ttl
+from verenigingen.utils.security.atomic_counter import decr_if_present, incr_with_ttl
 from verenigingen.verenigingen_payments.utils.webhook_ack import log_error_once, short_id
 
 KEY_PREFIX = "webhook_rate_limit"
@@ -27,6 +27,14 @@ DEFAULT_IP_LIMIT_PER_MINUTE = 180
 DEFAULT_WEBHOOK_ID_LIMIT_PER_MINUTE = 5
 DEFAULT_GLOBAL_LIMIT_PER_MINUTE = 1800
 PENALTY_TTL_SECONDS = 600
+
+# INCR, clamp to the cap (SET clears the TTL, so EXPIRE comes last), all atomically.
+_RAISE_PENALTY = """
+local n = redis.call('INCR', KEYS[1])
+if n > tonumber(ARGV[2]) then redis.call('SET', KEYS[1], ARGV[2]) end
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+return n
+"""
 
 
 class WebhookRateLimitExceeded(frappe.ValidationError):
@@ -49,7 +57,7 @@ class WebhookRateLimiter:
     gunicorn worker of a site shares one count and sites on one bench do not share any (#3492).
     Windows are FIXED one-minute buckets (the key carries the window number), so a burst
     straddling a minute boundary can see up to twice the limit. Each key is created with its
-    TTL in one MULTI (INCRBY + EXPIRE NX, ``incr_with_ttl``), so no key can outlive its window without an expiry.
+    TTL in one Lua script (``incr_with_ttl``), so no key can outlive its window without an expiry.
     A rejected request is not recorded (its increments are undone), as before.
     """
 
@@ -185,17 +193,16 @@ class WebhookRateLimiter:
     def _undo(self, recorded: List[bytes]):
         """A rejected request is not recorded (matches the old in-memory behaviour)."""
         for key in recorded:
-            frappe.cache.decrby(key, 1)
+            decr_if_present(key)
 
     def _penalty(self, ip_address: str) -> int:
         return cint(frappe.cache.get(self._penalty_key(ip_address)))
 
     def _raise_penalty(self, ip_address: str):
-        key = self._penalty_key(ip_address)
-        pipe = frappe.cache.pipeline(transaction=True)
-        pipe.incrby(key, 1)
-        pipe.expire(key, PENALTY_TTL_SECONDS)
-        pipe.execute()
+        """Count one violation, capped at max_penalty_multiplier, and refresh the TTL (one Lua)."""
+        frappe.cache.eval(
+            _RAISE_PENALTY, 1, self._penalty_key(ip_address), PENALTY_TTL_SECONDS, self.max_penalty_multiplier
+        )
 
     def _relax_penalty_if_well_behaved(self, ip_address: str, ip_count: int):
         """Reset penalty if IP is behaving well."""

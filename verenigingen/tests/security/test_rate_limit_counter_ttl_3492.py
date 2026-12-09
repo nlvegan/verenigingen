@@ -14,7 +14,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.utils.security.atomic_counter import incr_with_ttl
+from verenigingen.utils.security.atomic_counter import decr_if_present, incr_with_ttl
 from verenigingen.utils.security.rate_limit_engine import get_rate_limit_engine
 from verenigingen.utils.security.types import ExecutionContext
 from verenigingen.verenigingen.web_form.periodic_donation_agreement_form.periodic_donation_agreement_form import (
@@ -56,3 +56,13 @@ class TestRateLimitCounterTtl3492(VereningingenTestCase):
         frappe.cache.expire(key, 100)  # time has passed: 100s of the window remain
         self.assertEqual(incr_with_ttl(key, 3600), 2)
         self.assertLessEqual(frappe.cache.ttl(key), 100)
+
+    def test_decr_if_present_undoes_a_count_but_never_creates_a_key(self):
+        key = frappe.cache.make_key(f"ttl_3492_probe:{secrets.token_hex(4)}")
+        self.addCleanup(frappe.cache.delete, key)
+        incr_with_ttl(key, 3600)
+        incr_with_ttl(key, 3600)
+        self.assertEqual(decr_if_present(key), 1)
+        frappe.cache.delete(key)  # expired
+        decr_if_present(key)
+        self.assertEqual(frappe.cache.exists(key), 0)

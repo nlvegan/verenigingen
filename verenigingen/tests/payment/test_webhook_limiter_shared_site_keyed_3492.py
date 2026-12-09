@@ -15,6 +15,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.tests.utils.site_relabel_3492 import as_other_site_db
 from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import (
     WebhookRateLimiter,
     reset_rate_limiter,
@@ -35,12 +36,9 @@ class TestWebhookLimiterSharedAndSiteKeyed3492(VereningingenTestCase):
         self.expectErrorLog("Webhook Rate Limiting", "Webhook DDoS Protection", "Webhook Duplicate Protection")
 
     def _clear_both_sites(self):
-        with self._as_site(OTHER_SITE_DB):
+        with as_other_site_db(OTHER_SITE_DB):
             reset_rate_limiter()
         reset_rate_limiter()
-
-    def _as_site(self, db_name):
-        return patch.dict(frappe.local.conf, {"db_name": db_name})
 
     def _limiter(self, ip_limit=3, webhook_id_limit=5, global_limit=1000):
         limiter = WebhookRateLimiter()
@@ -89,7 +87,7 @@ class TestWebhookLimiterSharedAndSiteKeyed3492(VereningingenTestCase):
         for _ in range(3):
             self.assertTrue(limiter.check_rate_limit(ip)[0])
         self.assertFalse(limiter.check_rate_limit(ip)[0])  # control: this site is at the limit
-        with self._as_site(OTHER_SITE_DB):
+        with as_other_site_db(OTHER_SITE_DB):
             self.assertTrue(limiter.check_rate_limit(ip)[0])
 
     def test_a_rejected_request_is_not_recorded(self):
@@ -131,3 +129,30 @@ class TestWebhookLimiterSharedAndSiteKeyed3492(VereningingenTestCase):
         self.assertEqual(frappe.cache.ttl(key), -1, "setup: the seeded counter must have no TTL")
         limiter.check_rate_limit(f"2001:db8::{secrets.token_hex(2)}")
         self.assertTrue(0 < frappe.cache.ttl(key) <= 2 * limiter.time_window, frappe.cache.ttl(key))
+
+    def test_the_undo_of_a_rejected_request_does_not_resurrect_an_expired_key(self):
+        limiter, ip = self._limiter(ip_limit=1), _ip()
+        self.assertTrue(limiter.check_rate_limit(ip)[0])
+        global_key = limiter._key("global", "", limiter._window_number())
+        real_check_ip = limiter._check_ip_limit
+
+        def expire_global_then_check(*args, **kwargs):
+            frappe.cache.delete(global_key)  # injection: the window key expires mid-request
+            return real_check_ip(*args, **kwargs)
+
+        with patch.object(limiter, "_check_ip_limit", side_effect=expire_global_then_check):
+            self.assertFalse(limiter.check_rate_limit(ip)[0])  # control: it was rejected, so it was undone
+        self.assertEqual(
+            frappe.cache.execute_command("EXISTS", global_key),
+            0,
+            "the undo must not create the expired key at -1 with no TTL",
+        )
+
+    def test_the_stored_penalty_is_capped(self):
+        limiter, ip = self._limiter(ip_limit=1), _ip()
+        limiter.max_penalty_multiplier = 3
+        self.assertTrue(limiter.check_rate_limit(ip)[0])
+        for _ in range(10):
+            self.assertFalse(limiter.check_rate_limit(ip)[0])
+        self.assertEqual(limiter._penalty(ip), 3)
+        self.assertTrue(0 < frappe.cache.ttl(limiter._penalty_key(ip)) <= 600)

@@ -67,7 +67,7 @@ def increment_rate_limit():
     """Increment rate limit counter after successful submission.
 
     INCRBY is atomic, so two concurrent submissions both count. The old get-then-set
-    wrote N+1 twice. The count and its expiry are one MULTI (incr_with_ttl), so a crash
+    wrote N+1 twice. The count and its expiry are one Lua script (incr_with_ttl), so a crash
     cannot leave a counter without a TTL. The hour window starts at the first counted
     submission.
     """

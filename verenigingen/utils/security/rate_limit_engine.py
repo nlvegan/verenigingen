@@ -132,7 +132,7 @@ class RateLimitEngine:
         cache_key = self._build_cache_key(operation_name, scope, limit_type)
 
         # Atomic increment to avoid race conditions
-        # (count and TTL in one MULTI: a crash between INCRBY and EXPIRE left no TTL, #3492)
+        # (count and TTL in one Lua script: a crash between INCRBY and EXPIRE left no TTL, #3492)
         new_count = incr_with_ttl(cache_key, period_seconds)
 
         allowed = new_count <= max_calls

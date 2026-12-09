@@ -15,6 +15,7 @@ import frappe
 from frappe.utils.redis_wrapper import RedisWrapper
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.tests.utils.site_relabel_3492 import as_other_site_db
 from verenigingen.verenigingen.web_form.periodic_donation_agreement_form.periodic_donation_agreement_form import (
     RATE_LIMIT_CACHE_PREFIX,
     RATE_LIMIT_SUBMISSIONS_PER_HOUR,
@@ -35,16 +36,13 @@ class TestAgreementFormRateLimitSiteAndAtomic3492(VereningingenTestCase):
     def _clear_both_sites(self):
         real_db = frappe.local.conf.get("db_name")
         for db in (real_db, OTHER_SITE_DB):
-            with self._as_site(db):
+            with as_other_site_db(db):
                 frappe.cache.delete(self._key())
         # the pre-fix unprefixed key, so a failing run does not leak into the next
         frappe.cache.delete(f"{RATE_LIMIT_CACHE_PREFIX}:{self.user}")
 
     def _key(self):
         return frappe.cache.make_key(f"{RATE_LIMIT_CACHE_PREFIX}:{self.user}")
-
-    def _as_site(self, db_name):
-        return patch.dict(frappe.local.conf, {"db_name": db_name})
 
     def _count(self):
         # execute_command, not .get: test_atomic patches .get and must still read the truth
@@ -58,7 +56,7 @@ class TestAgreementFormRateLimitSiteAndAtomic3492(VereningingenTestCase):
         with self.assertRaises(frappe.RateLimitExceededError):
             check_rate_limit()  # control: this site really is at the limit
 
-        with self._as_site(OTHER_SITE_DB):
+        with as_other_site_db(OTHER_SITE_DB):
             self.assertTrue(check_rate_limit())  # same user name, other site: untouched
             increment_rate_limit()
             self.assertEqual(self._count(), 1)
