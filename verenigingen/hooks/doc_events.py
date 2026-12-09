@@ -326,6 +326,7 @@ doc_events = {
         # return booked against another invoice.
         "on_submit": [
             "verenigingen.events.invoice_events.emit_invoice_submitted",
+            "verenigingen.services.billing.sales_invoice_hooks.extend_membership_renewal_on_submit",
             "verenigingen.utils.background_jobs.queue_credit_note_payment_history_update_handler",
             "verenigingen.utils.cache_invalidation.on_document_submit",
         ],
@@ -378,6 +379,10 @@ doc_events = {
         # lookup (#383) into a real database constraint.
         "validate": [
             "verenigingen.verenigingen_payments.utils.bank_transaction_reference_key.set_bank_transaction_reference_key",
+        ],
+        # A cancel never runs `validate`, so release the key here (#2626).
+        "before_cancel": [
+            "verenigingen.verenigingen_payments.utils.bank_transaction_reference_key.release_bank_transaction_reference_key",
         ],
         "on_submit": "verenigingen.services.member.donor.donor_auto_creation.process_payment_for_donor_creation",
     },

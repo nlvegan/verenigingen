@@ -3,16 +3,17 @@
 Check dues schedule scheduler error logs
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import frappe
+from frappe.utils import now_datetime
 
 
 def check_error_logs():
     """Check for dues schedule-related errors in the last 7 days"""
 
     # Calculate date 7 days ago
-    seven_days_ago = datetime.now() - timedelta(days=7)
+    seven_days_ago = now_datetime() - timedelta(days=7)
 
     print("=== DUES SCHEDULE ERROR LOGS (Last 7 days) ===")
     print(f"Checking errors since: {seven_days_ago.strftime('%Y-%m-%d')}")

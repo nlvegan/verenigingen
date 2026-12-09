@@ -35,6 +35,16 @@ DESK_PROPERTIES = (
 )
 
 
+def existing_desk_properties():
+    """DESK_PROPERTIES the User table still has.
+
+    Frappe removes User fields between releases (version-16 dropped ``list_sidebar``), and a
+    write to a missing column raises 1054 from inside the User save (#3820).
+    """
+    meta = frappe.get_meta("User")
+    return [prop for prop in DESK_PROPERTIES if meta.has_field(prop)]
+
+
 def _held_profiles(user_doc):
     """Every role profile on the user: the child table (v16) plus the deprecated first-profile mirror."""
     held = {row.role_profile for row in (user_doc.get("role_profiles") or []) if row.role_profile}
@@ -59,9 +69,10 @@ def ensure_desk_settings_for_role_profile(doc, method=None):
         return
 
     # Check if any setting is currently disabled
-    needs_update = any(not doc.get(prop) for prop in DESK_PROPERTIES)
+    properties = existing_desk_properties()
+    needs_update = any(not doc.get(prop) for prop in properties)
     if not needs_update:
         return
 
-    for prop in DESK_PROPERTIES:
+    for prop in properties:
         doc.db_set(prop, 1, update_modified=False)

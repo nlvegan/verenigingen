@@ -4,6 +4,7 @@ from typing import Dict, List, Optional
 
 import frappe
 
+from verenigingen.utils.postal_code_patterns import parse_comma_separated_postal_patterns
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from .base_validator import BaseValidator, ValidationResult
@@ -109,10 +110,7 @@ class PostalCodeValidator(BaseValidator):
 
     def _parse_postal_codes(self, postal_codes: str) -> List[str]:
         """Parse comma-separated postal codes into list"""
-        if not postal_codes:
-            return []
-
-        return [p.strip() for p in postal_codes.split(",") if p.strip()]
+        return parse_comma_separated_postal_patterns(postal_codes)
 
     def _is_wildcard_range_pattern(self, pattern: str) -> bool:
         """Check if pattern is a range of wildcards (e.g., 1*-9*)"""
@@ -275,13 +273,35 @@ class PostalCodeValidator(BaseValidator):
         if not postal_code or not patterns:
             return False
 
-        postal_code = postal_code.strip().upper()
+        candidates = self._postal_code_candidates(postal_code)
 
         for pattern in patterns:
-            if self._matches_pattern(postal_code, pattern.strip().upper()):
+            pattern = pattern.strip().upper()
+            if any(self._matches_pattern(candidate, pattern) for candidate in candidates):
                 return True
 
         return False
+
+    # Full Dutch postal code: 4 digits, optional space, 2 letters ("1099AB", "3500 ab").
+    _NL_FULL_POSTAL_CODE = re.compile(r"^([1-9][0-9]{3}) ?([A-Z]{2})$")
+
+    def _postal_code_candidates(self, postal_code: str) -> List[str]:
+        """Forms of ``postal_code`` to test against each pattern.
+
+        Chapter patterns are written on the 4 numeric digits ("1000-1099", "10*"),
+        but callers pass the full code. Compared as strings, "1099AB" lies past the
+        upper bound of "1000-1099" (#3918). A full NL code is therefore also tried
+        as its 4 digits (and compacted, so an exact "1234AB" pattern still matches
+        "1234 AB"). The input as given is always tried first, so a 4-digit input,
+        and any non-NL or malformed code (matched as before, never raising), behave
+        exactly as they did.
+        """
+        postal_code = postal_code.strip().upper()
+        candidates = [postal_code]
+        full = self._NL_FULL_POSTAL_CODE.match(postal_code)
+        if full:
+            candidates.extend([full.group(1) + full.group(2), full.group(1)])
+        return candidates
 
     def _matches_pattern(self, postal_code: str, pattern: str) -> bool:
         """Check if postal code matches a specific pattern"""

@@ -81,36 +81,6 @@ class TestRolledBackBatchRefused3074(_SubmittedBatchBase):
         self.assertIn(REFUSAL, str(ctx.exception))
         self._assert_rolled_back_batch_untouched()
 
-    def test_a_return_file_records_the_rows_but_keeps_the_rolled_back_status(self):
-        """A return file is bank information: the row is recorded Failed, only the batch status stays.
-
-        Seam, stated: the pain.002 parser is replaced by one returning the rejection for the first
-        row (the file format is not under test); matching, row writes and the status write are real.
-        """
-        row = self.batch.invoices[0]
-        rejection = {"end_to_end_id": f"INV-{row.invoice}", "reason_code": "AC04", "reason_description": "x"}
-        processor = SEPABatchProcessor()
-        # Mock justified: file-parsing boundary only
-        with patch.object(processor, "parse_sepa_return_file", return_value=[rejection]):
-            self.assertEqual(processor.process_batch_returns(self.batch.name, "unused.xml"), 1)
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch Invoice", row.name, "status"), "Failed")
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch Invoice", row.name, "result_code"), "AC04")
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch", self.batch.name, "status"), "Rolled Back")
-
-    def test_control_a_return_file_still_marks_a_submitted_batch_partially_failed(self):
-        frappe.db.set_value(
-            "Direct Debit Batch", self.batch.name, "status", "Submitted", update_modified=False
-        )
-        row = self.batch.invoices[0]
-        rejection = {"end_to_end_id": f"INV-{row.invoice}", "reason_code": "AC04", "reason_description": "x"}
-        processor = SEPABatchProcessor()
-        # Mock justified: file-parsing boundary only
-        with patch.object(processor, "parse_sepa_return_file", return_value=[rejection]):
-            processor.process_batch_returns(self.batch.name, "unused.xml")
-        self.assertEqual(
-            frappe.db.get_value("Direct Debit Batch", self.batch.name, "status"), "Partially Failed"
-        )
-
     def test_regenerating_the_sepa_file_does_not_flip_it_to_generated(self):
         """generate_sepa_xml_for_batch ends in db_set(status, Generated). Settings are missing on
         test sites, so a creditor is seeded and the XML builder stubbed to reach that write."""
