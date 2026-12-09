@@ -63,7 +63,9 @@ try:
     frappe.local.request = Request(EnvironBuilder(path="/").get_environ())
     frappe.local.form_dict = frappe._dict()
     frappe.local.request_ip = "127.0.0.1"
-    sid = Session("Administrator", resume=False).sid
+    session = Session("Administrator", resume=False)
+    sid = session.sid
+    csrf = session.data.data.csrf_token
     H = {"X-Frappe-Site-Name": SITE}
     c = Client(frappe.app.application, use_cookies=False)
     for who, extra in (("guest", {}), ("user", {"Cookie": "sid=" + sid})):
@@ -72,14 +74,17 @@ try:
             ("api", "/api/method/verenigingen.templates.pages.brand_css.serve_brand_css"),
         ):
             _drop_caches()
-            r = c.get(path, headers={**H, **extra})
+            # The endpoints are POST-only (a GET is refused at dispatch); /brand_css is a plain GET route.
+            # A logged-in POST carries the session's CSRF token, as the desk would send it.
+            send = (c.post if key == "api" else c.get)
+            r = send(path, headers={**H, **extra, **({"X-Frappe-CSRF-Token": csrf} if who == "user" else {})})
             out[who + "_" + key] = {
                 "status": r.status_code,
                 "headers": {k.lower(): v for k, v in r.headers},
                 "body": r.get_data(as_text=True),
             }
     _drop_caches()
-    r = c.get(
+    r = c.post(
         "/api/method/verenigingen.verenigingen.doctype.brand_settings.brand_settings.generate_brand_css",
         headers=H,
     )

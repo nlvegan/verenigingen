@@ -52,6 +52,7 @@ from verenigingen.verenigingen_payments.mollie.tests.fixtures.webhook_fixtures i
     sign_payload,
 )
 from verenigingen.verenigingen_payments.utils import payment_gateways as pg
+from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import reset_rate_limiter
 
 WEBHOOK_SECRET = "whsec_subscription_sweep_secret_key"
 
@@ -70,6 +71,11 @@ def _mollie_auth_config(*, test_mode, webhook_secret=WEBHOOK_SECRET):
         that retrieval seam (the config boundary), so the REAL HMAC verification
         in verify_mollie_webhook_signature still runs against it.
     """
+    # #3903: these requests carry no real address, so every call in this module is charged to
+    # the one "unknown" bucket of the (now shared) Mollie authenticator. 26 tests in under a
+    # minute trip its 20/min limit and the last ones are refused (seen without credentials,
+    # where the run is faster). Each configuration block is one fresh webhook sender.
+    reset_rate_limiter()
     prev_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
     frappe.db.set_single_value("Mollie Settings", "test_mode", 1 if test_mode else 0)
     frappe.clear_document_cache("Mollie Settings", "Mollie Settings")
@@ -361,12 +367,21 @@ class TestSubscriptionWebhookEntry(EnhancedTestCase):
             return company if key == "Company" else orig_get_user_default(key)
 
         def deliver():
+            caller = frappe.session.user
             with _mollie_auth_config(test_mode=False):
                 self._create_flush()
                 with install_fake_request(body, signature=sign_payload(body, WEBHOOK_SECRET)):
                     with patch.object(pg.PaymentGatewayFactory, "get_gateway", return_value=gw):
                         with patch.object(frappe.defaults, "get_user_default", side_effect=_company_default):
-                            return pg.mollie_subscription_webhook()
+                            try:
+                                return pg.mollie_subscription_webhook()
+                            finally:
+                                # #3903: the entry now authenticates like the payment webhook and
+                                # runs as the webhook user for the rest of the request. A real
+                                # request ends there; this test goes on, so end it here. The
+                                # control proves the entry did switch (else this restore is vacuous).
+                                self.assertNotEqual(frappe.session.user, caller)
+                                frappe.set_user(caller)
 
         return member, ref_no, gw, _company_default, deliver
 
@@ -596,7 +611,7 @@ class TestRetryFailedActivationsLoop(EnhancedTestCase):
         frappe.db.set_value(
             "Member",
             member.name,
-            {"mollie_subscription_id": "sub_existing", "subscription_status": "Active"},
+            {"mollie_subscription_id": "sub_existing", "subscription_status": "active"},
         )
         payment = _StubPayment(id="tr_retry_ref", paid=True, sequence_type="first")
         result = self._run_retry(member.customer, payment)
@@ -604,6 +619,21 @@ class TestRetryFailedActivationsLoop(EnhancedTestCase):
         # Active members are skipped before the without-subscription counter.
         self.assertEqual(result["members_without_subscriptions"], 0)
         self.assertEqual(result["retry_attempts"], 0)
+
+    def test_member_with_non_active_subscription_is_still_retried(self):
+        # Control for the test above (#4010): only status "active" skips. A pending
+        # subscription id must still be counted and retried.
+        member = self._make_member_with_customer("RetryPending")
+        frappe.db.set_value(
+            "Member",
+            member.name,
+            {"mollie_subscription_id": "sub_existing", "subscription_status": "pending"},
+        )
+        payment = _StubPayment(id="tr_retry_ref", paid=True, sequence_type="first")
+        result = self._run_retry(member.customer, payment)
+
+        self.assertEqual(result["members_without_subscriptions"], 1)
+        self.assertEqual(result["retry_attempts"], 1)
 
     def test_first_payment_without_dues_schedule_counts_as_failed(self):
         # First + paid -> a retry is attempted, but with no active dues schedule

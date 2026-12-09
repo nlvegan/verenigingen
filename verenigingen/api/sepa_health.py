@@ -17,7 +17,7 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 @standard_api(operation_type=OperationType.FINANCIAL)
 def get_sepa_health() -> dict:
     """

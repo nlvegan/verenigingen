@@ -20,6 +20,9 @@ import frappe
 from verenigingen.services.supplier_group_resolver import resolve_non_group_supplier_group
 from verenigingen.utils.bank_utils import get_or_create_unknown_bank
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import (  # one IBAN normaliser
+    _normalise_iban,
+)
 from verenigingen.verenigingen_payments.utils.sepa_parser import extract_salutation
 
 
@@ -289,10 +292,11 @@ class BankTransactionParser:
                 SELECT party, party_type
                 FROM `tabBank Account`
                 WHERE party_type = %s
-                AND (bank_account_no = %s OR iban = %s)
+                AND (REPLACE(UPPER(bank_account_no), ' ', '') = %s
+                     OR REPLACE(UPPER(iban), ' ', '') = %s)
                 LIMIT 1
             """,
-                (party_type, iban, iban),
+                (party_type, _normalise_iban(iban), _normalise_iban(iban)),
             )
 
             if bank_account_party:
@@ -575,7 +579,10 @@ class BankTransactionParser:
     def _create_bank_account(self, party: str, party_type: str, iban: str) -> None:
         """Create bank account for party"""
         try:
-            if not frappe.db.exists("Bank Account", {"iban": iban}):
+            if not frappe.db.sql(
+                "SELECT name FROM `tabBank Account` WHERE REPLACE(UPPER(iban), ' ', '') = %s LIMIT 1",
+                _normalise_iban(iban),
+            ):
                 # Ensure the Unknown bank exists (Bank Account requires a Bank link)
                 bank_name = get_or_create_unknown_bank()
 
