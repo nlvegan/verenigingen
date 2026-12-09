@@ -16,6 +16,7 @@ from verenigingen.utils.member_utils import get_current_user_member_name
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.hooks.payment_hook import PaymentHook
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
@@ -96,6 +97,9 @@ def request_payment_plan(
             message=_("Payment plan request submitted successfully. You will be notified once reviewed."),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             title=_("Error requesting payment plan"), message=f"{str(e)}\n\n{traceback.format_exc()}"
@@ -242,6 +246,9 @@ def send_payment_plan_request_notification(payment_plan):
             notification_key="payment_plan_request",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error sending payment plan request notification: {str(e)}")
 

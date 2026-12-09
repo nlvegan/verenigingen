@@ -392,6 +392,9 @@ class TestScanAndStatus(_PageTest):
     def test_get_payment_status_unprocessed_when_no_documents(self):
         from verenigingen.templates.pages import mollie_payment_processing as pp
 
+        # A resolvable Mollie bank account, as in the sibling tests: without one the lookup
+        # cannot tell "no Bank Transaction" from "cannot look", which #3589 reports as "unknown".
+        pin_mollie_bank_account(self, self._bank_account())
         result = pp.get_payment_status(_VALID_PID_3)
         self.assertNotIn("error", result)
         self.assertFalse(result["has_bank_transaction"])

@@ -260,7 +260,7 @@ function runAudit() {
                 frappe.msgprint({
                     title: __('Error'),
                     indicator: 'red',
-                    message: r.message?.error_message || r.message?.error || __('Audit failed')
+                    message: escapeHtml(getErrorMessage(r.message, __('Audit failed')))
                 });
             }
         }
@@ -493,7 +493,7 @@ function loadDefaultWebhook() {
                 frappe.msgprint({
                     title: __('Error'),
                     indicator: 'red',
-                    message: r.message?.error_message || __('Failed to load default webhook URL')
+                    message: escapeHtml(getErrorMessage(r.message, __('Failed to load default webhook URL')))
                 });
             }
         }
@@ -543,7 +543,7 @@ function fetchActiveSubscriptions() {
                 frappe.msgprint({
                     title: __('Error'),
                     indicator: 'red',
-                    message: r.message?.error_message || __('Failed to fetch subscriptions')
+                    message: escapeHtml(getErrorMessage(r.message, __('Failed to fetch subscriptions')))
                 });
             }
         }
@@ -696,7 +696,7 @@ function executeWebhookUpdate(subscriptions, webhookUrl) {
                 frappe.msgprint({
                     title: __('Error'),
                     indicator: 'red',
-                    message: r.message?.error_message || __('Failed to update webhooks')
+                    message: escapeHtml(getErrorMessage(r.message, __('Failed to update webhooks')))
                 });
             }
 

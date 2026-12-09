@@ -35,6 +35,7 @@ from frappe import _
 from frappe.model.document import Document
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.employee_user_link import find_reusable_employee_of_user
 
 
 class AccountCreationService(StatelessService):
@@ -107,9 +108,10 @@ class AccountCreationService(StatelessService):
                     if not frappe.db.exists("Volunteer", {"member": member.name}):
                         missing_artifacts.append("Volunteer record")
 
-                # Check if employee record is required and missing
+                # Only an Active Employee counts as present (#2972 ruling): a retired one is
+                # reused and reactivated by the request this queues
                 if create_employee:
-                    user_has_employee = frappe.db.exists("Employee", {"user_id": member.user})
+                    user_has_employee = find_reusable_employee_of_user(member.user)
                     if not user_has_employee:
                         missing_artifacts.append("Employee record")
 
@@ -161,9 +163,9 @@ class AccountCreationService(StatelessService):
         """
         missing_artifacts = []
 
-        # Check if employee record is required and missing
+        # Only an Active Employee counts as present (#2972 ruling, as in validate_member_for_account)
         if create_employee:
-            user_has_employee = frappe.db.exists("Employee", {"user_id": user_name})
+            user_has_employee = find_reusable_employee_of_user(user_name)
             if not user_has_employee:
                 missing_artifacts.append("Employee record")
 

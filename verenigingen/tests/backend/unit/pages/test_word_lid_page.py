@@ -110,6 +110,27 @@ class TestWordLidPage(ApplicationDoorMixin, VereningingenUnitTestCase):
         self.assertIn('data-require-iban="1"', self._render_page_html(strict.slug))
         self.assertIn('data-require-iban="0"', self._render_page_html(plain.slug))
 
+    def test_a_door_with_codes_asks_for_one_under_its_own_label_and_never_prints_a_code(self):
+        door = self._door(
+            access_code_label="Kampcode",
+            access_code_help="Staat op je uitnodiging <b>Q&A</b><script>alert(1)</script>",
+            access_codes=[{"code": "Zomer-Kamp-77", "label": "Kamp Noord", "enabled": 1}],
+        )
+        html = self._render_page_html(door.slug)
+        self.assertIn('name="access_code"', html)
+        self.assertIn("Kampcode", html)
+        self.assertIn("Staat op je uitnodiging Q&amp;A</p>", html)
+        self.assertNotIn("<b>Q", html)
+        self.assertNotIn("alert(1)", html)
+        self.assertNotIn("zomer-kamp-77", html.lower())
+        self.assertNotIn("Kamp Noord", html)
+
+    def test_a_door_with_codes_and_no_label_uses_the_default_label_and_a_door_without_codes_has_no_field(self):
+        coded = self._door(access_codes=[{"code": "Zomer-Kamp-77", "label": "Kamp Noord", "enabled": 1}])
+        plain = self._door(access_code_label="Kampcode")
+        self.assertIn(">Access code *<", self._render_page_html(coded.slug))
+        self.assertNotIn('name="access_code"', self._render_page_html(plain.slug))
+
     def test_unknown_or_disabled_door_is_404(self):
         disabled = self._door(enabled=0)
         for slug in (disabled.slug, "bestaat-niet"):
@@ -139,6 +160,44 @@ class TestWordLidPage(ApplicationDoorMixin, VereningingenUnitTestCase):
                 self.assertRegex(options[0], r'value=""')
                 self.assertRegex(options[0], r"\bselected\b")
                 self.assertEqual([o for o in options if re.search(r"\bselected\b", o)], [options[0]])
+
+    def _set_available_countries(self, value):
+        previous = frappe.db.get_single_value("Verenigingen Settings", "available_countries")
+        frappe.db.set_single_value("Verenigingen Settings", "available_countries", value)
+        self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "available_countries", previous)
+
+    def _country_select_options(self, html):
+        select = re.search(r'<select[^>]*name="country"[^>]*>(.*?)</select>', html, re.S)
+        self.assertIsNotNone(select)  # control: the dropdown is rendered
+        return re.findall(r"<option[^>]*>[^<]*</option>", select.group(1))
+
+    def test_home_country_setting_drives_preselect_and_form_script_3438(self):
+        self._set_available_countries("Netherlands,Belgium")
+        self.set_home_country("Belgium")
+        html = self._render_page_html(self._door().slug)
+        self.assertIn('data-home-country="Belgium"', html)
+        options = self._country_select_options(html)
+        selected = [o for o in options if re.search(r"\bselected\b", o)]
+        self.assertEqual(selected, ['<option value="Belgium" selected>Belgium</option>'])
+        self.assertEqual(len(options), 2)  # control: Netherlands is offered, just not preselected
+
+    def test_no_home_country_preselects_nothing_and_hands_the_script_no_country_3438(self):
+        self._set_available_countries("Netherlands,Belgium")
+        self.set_home_country("")
+        html = self._render_page_html(self._door().slug)
+        self.assertIn('data-home-country=""', html)
+        options = self._country_select_options(html)
+        self.assertRegex(options[0], r'value=""')
+        self.assertEqual([o for o in options if re.search(r"\bselected\b", o)], [options[0]])
+
+    def test_country_list_falls_back_to_the_home_country_3438(self):
+        self.set_home_country("Belgium")
+        for configured in ("", "Atlantis"):  # nothing configured; nothing configured that exists
+            with self.subTest(configured=configured):
+                self._set_available_countries(configured)
+                self.assertEqual(self._page_context(self._door().slug).countries, ["Belgium"])
+        self.set_home_country("")
+        self.assertEqual(self._page_context(self._door().slug).countries, [])
 
     def test_route_rule_resolves_bevestig_before_door(self):
         rules = frappe.get_hooks("website_route_rules")
