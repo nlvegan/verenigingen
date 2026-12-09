@@ -19,6 +19,7 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
     utility_api,
 )
+from verenigingen.utils.security.atomic_counter import incr_with_ttl
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Rate limiting configuration
@@ -66,14 +67,14 @@ def increment_rate_limit():
     """Increment rate limit counter after successful submission.
 
     INCRBY is atomic, so two concurrent submissions both count. The old get-then-set
-    wrote N+1 twice. The hour window starts at the first counted submission.
+    wrote N+1 twice. The count and its expiry are one MULTI (incr_with_ttl), so a crash
+    cannot leave a counter without a TTL. The hour window starts at the first counted
+    submission.
     """
     if frappe.session.user == "Guest":
         return
 
-    cache_key = _rate_limit_key(frappe.session.user)
-    if frappe.cache.incrby(cache_key, 1) == 1:
-        frappe.cache.expire(cache_key, 3600)
+    incr_with_ttl(_rate_limit_key(frappe.session.user), 3600)
 
 
 def get_context(context):

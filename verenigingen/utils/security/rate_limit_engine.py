@@ -17,6 +17,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.error_handling import PermissionError as VPermissionError
+from verenigingen.utils.security.atomic_counter import incr_with_ttl
 from verenigingen.utils.security.client_ip import bucket_client_ip, get_client_ip
 from verenigingen.utils.security.types import ExecutionContext
 
@@ -131,11 +132,8 @@ class RateLimitEngine:
         cache_key = self._build_cache_key(operation_name, scope, limit_type)
 
         # Atomic increment to avoid race conditions
-        new_count = frappe.cache.incrby(cache_key, 1)
-
-        # Set TTL on first request (when counter was just created)
-        if new_count == 1:
-            frappe.cache.expire(cache_key, period_seconds)
+        # (count and TTL in one MULTI: a crash between INCRBY and EXPIRE left no TTL, #3492)
+        new_count = incr_with_ttl(cache_key, period_seconds)
 
         allowed = new_count <= max_calls
         reason = "" if allowed else f"Rate limit exceeded: {new_count}/{max_calls}"
