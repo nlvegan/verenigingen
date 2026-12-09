@@ -36,6 +36,40 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
 )
 
 
+_SEEDED_MANDATE_IDS = set()
+
+
+def tearDownModule():
+    for reference in _SEEDED_MANDATE_IDS:
+        frappe.db.delete("SEPA Mandate", {"mandate_id": reference})
+
+
+def seed_mandate(reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status="Active"):
+    """Insert a real SEPA Mandate row for `reference`.
+
+    Since #3486 (ruling #3048) the adapter takes DtOfSgntr and the debtor BIC from the
+    row's Active mandate, so a row with a made-up mandate reference has no source for
+    either. `db_insert` skips the one-Active-mandate-per-member validation, which is not
+    what these adapter tests are about; the adapter reads the stored columns.
+    """
+    # mandate_id is unique and a failed earlier run may have left the row behind.
+    frappe.db.delete("SEPA Mandate", {"mandate_id": reference})
+    _SEEDED_MANDATE_IDS.add(reference)
+    mandate = frappe.new_doc("SEPA Mandate")
+    mandate.update(
+        {
+            "name": f"{reference}-{frappe.generate_hash(length=6)}",
+            "mandate_id": reference,
+            "status": status,
+            "sign_date": sign_date,
+            "bic": bic,
+            "iban": "NL91ABNA0417164300",
+        }
+    )
+    mandate.db_insert()
+    return mandate
+
+
 class TestSEPAXMLAdapter(FrappeTestCase):
     """Unit tests for SEPAXMLAdapter"""
 
@@ -69,8 +103,11 @@ class TestSEPAXMLAdapter(FrappeTestCase):
                 self.adapter._get_sequence_type(bad, "INV-S2839-X")
             self.assertIn("INV-S2839-X", str(ctx.exception))
 
-    def test_mandate_sign_date_from_invoice_item(self):
-        """Test mandate sign date extraction from invoice item field"""
+    def test_mandate_sign_date_comes_from_the_active_mandate_not_the_row(self):
+        """#3486 / ruling #3048 (inverts test_mandate_sign_date_from_invoice_item, which
+        asserted the row's date won: the superseded premise). The mandate's date is sent;
+        a different row date is ignored."""
+        seed_mandate("MAND-001", sign_date=date(2024, 1, 2))
         mock_invoice = MagicMock()
         mock_invoice.mandate_sign_date = date(2024, 6, 15)
         mock_invoice.mandate_reference = "MAND-001"
@@ -78,11 +115,14 @@ class TestSEPAXMLAdapter(FrappeTestCase):
 
         result_date, used_fallback = self.adapter._get_mandate_sign_date(mock_invoice)
 
-        self.assertEqual(result_date, date(2024, 6, 15))
+        self.assertEqual(result_date, date(2024, 1, 2))
         self.assertFalse(used_fallback)
 
-    def test_mandate_sign_date_from_invoice_item_string(self):
-        """Test mandate sign date extraction when stored as string"""
+    def test_a_row_sign_date_is_not_a_fallback_when_there_is_no_active_mandate(self):
+        """#3486 (inverts test_mandate_sign_date_from_invoice_item_string). With no Active
+        mandate the row's own date is NOT used; the lookup reports the flagged
+        missing-date result, which strict mode turns into a refusal."""
+        seed_mandate("MAND-001", sign_date=date(2024, 6, 15), status="Cancelled")
         mock_invoice = MagicMock()
         mock_invoice.mandate_sign_date = "2024-06-15"
         mock_invoice.mandate_reference = "MAND-001"
@@ -90,9 +130,8 @@ class TestSEPAXMLAdapter(FrappeTestCase):
 
         result_date, used_fallback = self.adapter._get_mandate_sign_date(mock_invoice)
 
-        # getdate returns a date object from string
-        self.assertEqual(result_date, date(2024, 6, 15))
-        self.assertFalse(used_fallback)
+        self.assertEqual(result_date, getdate())
+        self.assertTrue(used_fallback)
 
     def test_mandate_sign_date_caching(self):
         """Test that mandate sign dates are cached"""
@@ -146,6 +185,7 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         mock_invoice.mandate_sign_date = date(2024, 1, 15)
         mock_invoice.member = "MEM-001"
         mock_invoice.sequence_type = "RCUR"
+        seed_mandate("MAND-001", sign_date=date(2024, 1, 15))
 
         transaction = self.adapter._build_transaction(mock_invoice)
 
@@ -178,6 +218,7 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         mock_invoice.mandate_sign_date = date(2024, 1, 15)
         mock_invoice.member = "MEM-002"
         mock_invoice.sequence_type = "RCUR"
+        seed_mandate("MAND-002", sign_date=date(2024, 1, 15))
 
         transaction = self.adapter._build_transaction(mock_invoice)
 
@@ -196,6 +237,7 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         mock_invoice.mandate_sign_date = date(2024, 1, 15)
         mock_invoice.member = None
         mock_invoice.sequence_type = "FRST"  # Invoice has FRST
+        seed_mandate("MAND-001", sign_date=date(2024, 1, 15))
 
         transaction = self.adapter._build_transaction(mock_invoice)
 
@@ -225,6 +267,7 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         mock_invoice.member = None
         mock_invoice.sequence_type = "RCUR"
 
+        seed_mandate("MAND-001", sign_date=date(2024, 1, 15))
         self.adapter._validation_summary = None  # Reset
         transaction = self.adapter._build_transaction(mock_invoice)
 
@@ -245,6 +288,7 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         mock_invoice.member = None
         mock_invoice.sequence_type = "RCUR"
 
+        seed_mandate("MAND-001", sign_date=date(2024, 1, 15))
         self.adapter._validation_summary = None  # Reset
         transaction = self.adapter._build_transaction(mock_invoice)
 
@@ -354,9 +398,11 @@ class TestSEPAXMLAdapterIntegration(FrappeTestCase):
         """
         adapter = SEPAXMLAdapter()
 
-        # Test with actual date on invoice item
+        # #3486: the date comes from the Active mandate. The row carries the old
+        # hardcoded value on purpose, so this test also fails if the row wins.
+        seed_mandate("MAND-001", sign_date=date(2024, 8, 20))
         mock_invoice = MagicMock()
-        mock_invoice.mandate_sign_date = date(2024, 8, 20)
+        mock_invoice.mandate_sign_date = date(2023, 1, 1)
         mock_invoice.mandate_reference = "MAND-001"
         mock_invoice.member = None
 
@@ -365,7 +411,7 @@ class TestSEPAXMLAdapterIntegration(FrappeTestCase):
 
         # Should NOT be 2023-01-01
         self.assertNotEqual(result, date(2023, 1, 1))
-        # Should be the actual date (and not a today() fallback)
+        # Should be the mandate's date (and not a today() fallback)
         self.assertEqual(result, date(2024, 8, 20))
         self.assertFalse(used_fallback)
 
@@ -406,6 +452,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
         mock_invoice.mandate_sign_date = date(2024, 6, 15)  # Specific date
         mock_invoice.member = None
         mock_invoice.sequence_type = "RCUR"
+        seed_mandate("MAND-TEST-001", sign_date=date(2024, 6, 15))
 
         mock_batch.invoices = [mock_invoice]
 
@@ -472,6 +519,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
         inv.bic = "ABNANL2A"
         inv.mandate_reference = f"MAND-{invoice_id}"
         inv.mandate_sign_date = date(2024, 6, 15)
+        seed_mandate(inv.mandate_reference, sign_date=date(2024, 6, 15))
         inv.member = None
         inv.sequence_type = "RCUR"
         return inv
@@ -662,6 +710,7 @@ class TestStrictModeRefusesUnresolvableMandateSignDates(FrappeTestCase):
     def test_resolvable_mandate_still_generates_under_strict_mode(self):
         """A mandate whose sign date IS known must still generate fine in
         strict mode -- strict mode only refuses UNKNOWN dates."""
+        seed_mandate("MAND-STRICT-OK-001", sign_date=date(2024, 6, 15))
         mock_batch = self._mock_batch(
             [self._mock_invoice("INV-STRICT-OK-001", "MAND-STRICT-OK-001", date(2024, 6, 15))]
         )
@@ -733,6 +782,7 @@ class TestAdapterNeverGuessesASequenceType(FrappeTestCase):
         batch.batch_date = today()
         batch.batch_type = "CORE"
         for index, seq in enumerate(row_types):
+            seed_mandate(f"MAND-S2839-{index}", sign_date=date(2024, 6, 15))
             batch.append(
                 "invoices",
                 {
@@ -828,6 +878,9 @@ class TestAdapterNeverGuessesASequenceType(FrappeTestCase):
         )
         batch = self._s2839_batch(["FRST", ""])
         batch.invoices[1].mandate_sign_date = None
+        # Since #3486 the sign date comes from the Active mandate, not the row: remove it so this
+        # row really has no sign date and the refuse-before-sign-date ordering is still tested.
+        frappe.db.delete("SEPA Mandate", {"mandate_id": "MAND-S2839-1"})
         self.assertEqual(self._s2839_seqtps(self._s2839_generate(batch)), ["FRST"])
         self.assertEqual(self.adapter._validation_summary.missing_mandate_dates, 0)
 

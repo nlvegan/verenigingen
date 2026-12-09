@@ -232,13 +232,17 @@ class MollieClient:
             frappe.log_error(error_msg, "Mollie Client")
             raise MolliePaymentError(error_msg, original_error=e)
 
-    def create_subscription(self, customer_id: str, subscription_data: Dict[str, Any]) -> Any:
+    def create_subscription(
+        self, customer_id: str, subscription_data: Dict[str, Any], idempotency_key: Optional[str] = None
+    ) -> Any:
         """
         Create a subscription for a customer.
 
         Args:
             customer_id: The Mollie customer ID
             subscription_data: Subscription creation data
+            idempotency_key: Optional Mollie Idempotency-Key; the SDK makes a fresh random
+                one when omitted, so only a caller-supplied key can dedupe a retried create
 
         Returns:
             Created Mollie subscription object
@@ -249,6 +253,8 @@ class MollieClient:
         try:
             client = self._get_mollie_client()
             customer = client.customers.get(customer_id)
+            if idempotency_key:
+                return customer.subscriptions.create(subscription_data, idempotency_key=idempotency_key)
             return customer.subscriptions.create(subscription_data)
         except Exception as e:
             error_msg = f"Failed to create subscription for customer {customer_id}: {e}"

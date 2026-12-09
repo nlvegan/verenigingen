@@ -294,7 +294,6 @@ _inv::2
 _invoice::5  # clone family, 1 near-identical pair(s)
 _is_chair_role::2  # clone family, 1 near-identical pair(s)
 _is_chapter_board_member::3  # clone family, 1 near-identical pair(s)
-_is_chapter_management_enabled::3  # clone family, 1 near-identical pair(s)
 _is_deadlock_error::2
 _is_movement_member::2
 _is_retryable_error::2

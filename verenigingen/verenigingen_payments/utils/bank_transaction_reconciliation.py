@@ -30,6 +30,7 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     is_mollie_style_reference,
     refuse_staff_cancelled_forward_payment,
 )
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
@@ -540,7 +541,7 @@ class PaymentReconciliationManager:
         # confidence 0.95, so the same filter applies here.
         try:
             matching_invoices = frappe.db.sql(
-                """
+                f"""
                 SELECT
                     ddi.parent as batch,
                     ddi.invoice,
@@ -553,7 +554,7 @@ class PaymentReconciliationManager:
                 WHERE
                     ddi.amount = %(amount)s
                     AND (ddi.invoice = %(reference)s OR ddb.name LIKE %(batch_ref)s)
-                    AND ddb.status IN ('Submitted', 'Processed')
+                    AND {batch_submitted_sql_condition("ddb")}
                     AND ddb.sepa_file_generated = 1
                     AND ddb.batch_date BETWEEN DATE_SUB(%(date)s, INTERVAL 7 DAY) AND DATE_ADD(%(date)s, INTERVAL 7 DAY)
                 ORDER BY ddb.batch_date DESC

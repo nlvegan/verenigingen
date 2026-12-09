@@ -620,8 +620,24 @@ class MemberMergeService(StatelessService):
             # members at start of merge, and contact belongs to target member
             contact.save(ignore_permissions=True)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3493: a 1213 has rolled the transaction back (target's merged fields
+            # included) and a 1205 left it half-applied; swallowing either let
+            # execute_merge delete the source Member and commit. execute_merge's
+            # wrapper (#561) re-raises it, but only if it gets here.
+            raise
         except Exception as e:
+            # #3893 (maintainer ruling 2026-12-05): losing the target's old email silently is
+            # not acceptable, so ANY failure stops the merge. Nothing is committed yet (one
+            # commit at the end of execute_merge) and the wrapper rolls back to its savepoint,
+            # so staff see this message and can retry.
             self.logger.error(f"Failed to add secondary emails to Contact {contact_name}: {str(e)}")
+            frappe.throw(
+                _(
+                    "Merge stopped: could not copy the email address(es) {0} to Contact {1}. "
+                    "Nothing was merged or deleted; please try again."
+                ).format(", ".join(addr for addr in emails if addr), contact_name)
+            )
 
     def _format_merge_comment(self, source_name: str, changes: List[Dict[str, Any]]) -> str:
         """Format a human-readable merge audit comment."""
