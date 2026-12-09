@@ -79,25 +79,6 @@ class ChapterRoleProfileManager(BaseRoleProfileManager):
         """Initialize with chapter configuration"""
         super().__init__(CHAPTER_CONFIG)
 
-    def _user_still_in_other_entities(self, user: str, other_entities: List[str]) -> bool:
-        """Check if user is still active in other chapter boards"""
-        user_member = frappe.db.get_value("Member", {"user": user}, "name")
-
-        if user_member and other_entities:
-            # Get volunteer record for this member
-            volunteer = frappe.db.get_value("Volunteer", {"member": user_member}, "name")
-            if not volunteer:
-                return False
-
-            # Check if volunteer is still on other chapter boards that require this profile
-            other_board_memberships = frappe.db.exists(
-                "Chapter Board Member",
-                {"volunteer": volunteer, "is_active": 1, "parent": ["in", other_entities]},
-            )
-            return bool(other_board_memberships)
-
-        return False
-
     def _get_bulk_members_data(self, entity_name: str) -> List[Dict]:
         """Get chapter board members data for bulk operations.
 

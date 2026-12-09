@@ -59,26 +59,6 @@ class TeamRoleProfileManager(BaseRoleProfileManager):
         """Initialize with team configuration"""
         super().__init__(TEAM_CONFIG)
 
-    def _user_still_in_other_entities(self, user: str, other_entities: List[str]) -> bool:
-        """Check if user is still active in other teams"""
-        # Check if user is still in any of those teams
-        user_member = frappe.db.get_value("Member", {"user": user}, "name")
-        if user_member:
-            # Get user's volunteer record
-            volunteer = frappe.db.get_value("Volunteer", {"member": user_member}, "name")
-            if volunteer:
-                still_in_other_teams = frappe.db.exists(
-                    "Team Member",
-                    {
-                        "volunteer": volunteer,
-                        "parent": ["in", other_entities],
-                        "status": "Active",
-                    },
-                )
-                return bool(still_in_other_teams)
-
-        return False
-
     def _get_bulk_members_data(self, entity_name: str) -> List[Dict]:
         """Get team members data for bulk operations"""
         TM = DocType("Team Member")
