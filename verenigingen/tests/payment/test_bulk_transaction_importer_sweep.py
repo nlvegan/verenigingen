@@ -423,7 +423,8 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
             frappe.db.exists("Bank Transaction", {"custom_mollie_settlement_id": f"stl_imp_{self.uid}"})
         )
 
-    def test_hybrid_strategy_combines_and_persists_import_record(self):
+    def test_hybrid_strategy_imports_settlements_not_payments_and_persists_import_record(self):
+        # #4009: hybrid is the settlement net payouts only; the payment is NOT booked.
         payments = [_payment(f"tr_hy_{self.uid}", value="15.00")]
         settlements = [
             {
@@ -440,8 +441,9 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
         results = self.imp.import_transactions(from_d, to_d, "hybrid", self.company, self.bank_account)
 
         self.assertEqual(results["transactions"]["settlements_imported"], 1)
-        self.assertEqual(results["transactions"]["payments_imported"], 1)
-        self.assertEqual(results["transactions"]["total_imported"], 2)
+        self.assertEqual(results["transactions"]["payments_imported"], 0)
+        self.assertEqual(results["transactions"]["total_imported"], 1)
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": f"tr_hy_{self.uid}"}))
         self.assertEqual(results["status"], "completed")
         self.assertIn("duration_seconds", results)
 
@@ -454,7 +456,7 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
         )
         self.assertIsNotNone(rec)
         self.assertEqual(rec.import_type, "Mollie Bulk Import")
-        self.assertEqual(rec.transactions_created, 2)
+        self.assertEqual(rec.transactions_created, 1)
         self.assertEqual(rec.mollie_import_strategy, "hybrid")
 
     def test_duplicate_payment_skipped(self):

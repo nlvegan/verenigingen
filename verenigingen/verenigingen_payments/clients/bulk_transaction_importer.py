@@ -1,6 +1,6 @@
 """
 Mollie Bulk Transaction Importer
-Hybrid bulk import combining Balance Transactions and Individual Payments
+Hybrid bulk import: settlement net payouts only, no gross payments (#4009)
 """
 
 from datetime import datetime, timezone
@@ -28,7 +28,7 @@ class BulkTransactionImporter(MollieBaseClient):
     Bulk transaction importer for Mollie backend data
 
     Provides:
-    - Hybrid data fetching (settlements + individual payments)
+    - Hybrid data fetching (settlement net payouts; same as settlements)
     - Historical transaction backfill
     - Gap detection and reconciliation
     - Integration with existing reconciliation engine
@@ -66,7 +66,10 @@ class BulkTransactionImporter(MollieBaseClient):
         Args:
             from_date: Start date for import
             to_date: End date for import
-            import_strategy: "settlements", "payments", or "hybrid"
+            import_strategy: "settlements", "payments", or "hybrid". "hybrid" is the same
+                code path as "settlements": the bank account only receives Mollie's NET payout,
+                which already deducts refunds, chargebacks and fees, so gross payments (any
+                status) and separate reversal rows would not match the bank (#4009).
             company: Company to import for
             bank_account: Bank account to link transactions to
 
@@ -123,7 +126,7 @@ class BulkTransactionImporter(MollieBaseClient):
                 if settlement_results.get("warnings"):
                     self.warnings.extend(settlement_results["warnings"])
 
-            if import_strategy in ["payments", "hybrid"]:
+            if import_strategy == "payments":
                 # Import individual payment data
                 payment_results = self._import_payment_data(from_date, to_date, company, bank_account)
                 results["transactions"]["payments_imported"] = payment_results.get("imported", 0)
@@ -1009,7 +1012,7 @@ class BulkTransactionImporter(MollieBaseClient):
                 estimates["settlements_count"] = len(settlements)
                 estimates["estimated_transactions"] += len(settlements)
 
-            if strategy in ["payments", "hybrid"]:
+            if strategy == "payments":
                 # For payments, we can't easily get count without fetching all
                 # Provide rough estimate based on date range
                 days = (to_date - from_date).days
