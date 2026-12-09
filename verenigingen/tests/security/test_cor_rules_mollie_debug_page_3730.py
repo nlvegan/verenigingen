@@ -10,7 +10,7 @@ were called by nothing: the discovery page talks to BulkPaymentChecker directly.
 
 import re
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import frappe
 
@@ -103,6 +103,7 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
             as_dict=True,
         )
         self.assertTrue(fallback, "control: the fallback row exists, so a miss would silently use it")
+        # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
         with patch("frappe.db.commit"):
             execute()
         for name in sorted(_whitelisted_page_functions_3730() - OWNED_BY_1058_3730):
@@ -113,6 +114,7 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
                 self.assertTrue(row, f"{name} resolves to the generic fallback")
 
     def test_each_rule_has_the_chosen_level_limit_and_the_debug_page_roles(self):
+        # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
         with patch("frappe.db.commit"):
             execute()
         with patch.object(page, "user_has_any_role", return_value=False) as probe:
@@ -136,6 +138,7 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
                     self.assertEqual(roles, page_roles)
 
     def test_the_limit_is_enforced_and_the_next_call_is_refused(self):
+        # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
         with patch("frappe.db.commit"):
             execute()
         engine = RateLimitEngine()
@@ -153,8 +156,8 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
                 self.assertEqual(refused.current_count, calls + 1)
 
     def test_a_non_staff_caller_is_refused_before_anything_reaches_mollie(self):
-        service = MagicMock()
-        with patch.object(page, "MollieDebugService", service), patch(
+        # Mock justified: external service - the Mollie SDK must never be reached by a refused caller
+        with patch("mollie.api.client.Client") as sdk, patch(
             "verenigingen.verenigingen_payments.api.balance_transaction_processing."
             "fetch_recent_transactions_for_search"
         ) as recent:
@@ -172,10 +175,11 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
                         refused = "Access denied" in result or "Failed to create mandate" in result
                         self.assertTrue(refused, f"{name} did not refuse: {result[:80]}")
                         self.assertNotIn("permission for this operation", result, f"{name}: decorator refused")
-            service.assert_not_called()
+            sdk.assert_not_called()
             recent.assert_not_called()
 
     def test_the_patch_installs_missing_rows_is_idempotent_and_never_overwrites(self):
+        # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
         with patch("frappe.db.commit"):
             execute()
             tuned = "list_customers"
