@@ -28,6 +28,7 @@ from verenigingen.tests.payment.test_mollie_multi_id_customer_lists_2675 import 
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
 )
+from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError, is_payment_not_found
 from verenigingen.verenigingen_payments.utils import payment_gateways as pg
 
 
@@ -106,11 +107,65 @@ class FakeMollieSdk:
         """Make every subscription call on this customer raise a real Mollie 503."""
         self._customers[customer_id].fail = ResponseError.factory({"status": 503, "detail": detail})
 
+    def fail_customer_with(self, customer_id, error):
+        """Make every subscription call on this customer raise exactly ``error``."""
+        self._customers[customer_id].fail = error
+
     def create(self, data=None, idempotency_key="", **params):
         fresh = _FakeCustomer(f"cst_new{frappe.generate_hash(length=8)}", set(), self.updates)
         self._customers[fresh.id] = fresh
         self.created.append(fresh.id)
         return fresh
+
+
+class _NotMollieWithStatus404(Exception):
+    """Not an SDK error: it only carries ``.status = 404``."""
+
+    status = 404
+
+
+def _value_error_raised_inside_a_404_handler_3251():
+    """A ValueError raised while a real 404 is being handled: ``__context__`` is the 404."""
+    try:
+        try:
+            raise _real_not_found_3251("sub_x")
+        except NotFoundError:
+            raise ValueError("unrelated failure inside the 404 handler")
+    except ValueError as error:
+        return error
+
+
+class TestNotFoundClassifier3251(MultiIdBase):
+    """The one canonical classifier, ``is_payment_not_found``, on real SDK 404 objects (#3251)."""
+
+    def _real_404(self):
+        return ResponseError.factory(
+            {"status": 404, "title": "Not Found", "detail": 'The resource with the token "sub_x" could not be found.'}
+        )
+
+    def test_a_bare_sdk_404_is_not_found(self):
+        self.assertTrue(is_payment_not_found(self._real_404()))
+
+    def test_a_404_wrapped_as_original_error_is_not_found(self):
+        self.assertTrue(is_payment_not_found(MolliePaymentError("wrapped", original_error=self._real_404())))
+
+    def test_a_404_raised_from_is_not_found(self):
+        try:
+            try:
+                raise self._real_404()
+            except NotFoundError as original:
+                raise RuntimeError("re-raised") from original
+        except RuntimeError as error:
+            self.assertTrue(is_payment_not_found(error))
+
+    def test_control_a_non_404_sdk_error_is_not_not_found(self):
+        self.assertFalse(is_payment_not_found(ResponseError.factory({"status": 503, "title": "x", "detail": "x"})))
+
+    def test_control_a_value_error_raised_inside_a_404_handler_is_not_a_404(self):
+        self.assertFalse(is_payment_not_found(_value_error_raised_inside_a_404_handler_3251()))
+
+    def test_control_a_non_mollie_exception_with_status_404_is_not_a_404(self):
+        self.assertFalse(is_payment_not_found(_NotMollieWithStatus404("not from Mollie")))
 
 
 class Writers3251Base(MultiIdBase):
@@ -204,6 +259,21 @@ class TestCancelAndStatusPerId(Writers3251Base):
         sdk = self._sdk_3251({self.id_a: {self.sub_id}})
         self.assertEqual(pg.cancel_member_subscription(member.name)["status"], "success")
         self.assertEqual(sdk.all_deleted(), [(self.id_a, self.sub_id)])
+
+    def test_control_a_non_404_that_only_looks_like_one_is_not_skipped_as_a_non_owners_404(self):
+        # id_a fails with an error that merely CARRIES status 404 / sits in a 404 handler's context:
+        # it is a real error, so it is returned ahead of id_b's real 503 (a look-alike misread as a
+        # 404 would be skipped and the 503 returned instead).
+        for error in (_NotMollieWithStatus404("look-alike"), _value_error_raised_inside_a_404_handler_3251()):
+            with self.subTest(error=type(error).__name__):
+                self._member_with_3251(self.id_a, self.id_b)
+                sdk = self._sdk_3251({self.id_a: {self.sub_id}, self.id_b: {self.sub_id}})
+                sdk.fail_customer_with(self.id_a, error)
+                sdk.fail_customer(self.id_b, "Service Unavailable")
+                result = pg.update_mollie_subscription_amount(self.sub_id, 12.5)
+                self.assertEqual(result["status"], "error", result)
+                self.assertIn(str(error), result["message"])
+                self.assertNotIn("Service Unavailable", result["message"])
 
     def test_a_real_cancel_error_on_the_owning_id_is_not_masked_by_a_non_owners_404(self):
         member = self._member_with_3251(self.id_a, self.id_b)

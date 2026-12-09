@@ -19,6 +19,7 @@ from verenigingen.utils.transaction_errors import (
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
+from verenigingen.verenigingen_payments.mollie.exceptions import is_payment_not_found
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
 )
@@ -77,26 +78,7 @@ class PaymentGateway(ABC):
         """Get payment status from gateway"""
 
 
-def _is_mollie_not_found(error):
-    """True when ``error`` (or anything it wraps) is a Mollie 404, decided on the exception object.
-
-    Real Mollie words a 404 'The resource with the token "sub_x" could not be found.' (the SDK
-    builds the message from the response ``detail`` only), so the status code and "not found" never
-    appear in the text and a text match cannot classify it (#3251 round 3). The repo wrappers keep
-    the SDK error as ``original_error`` (and as ``__cause__`` when re-raised), so walk both.
-    """
-    from mollie.api.error import NotFoundError
-
-    seen = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        if isinstance(error, NotFoundError) or getattr(error, "status", None) == 404:
-            return True
-        error = getattr(error, "original_error", None) or error.__cause__ or error.__context__
-    return False
-
-
-def _first_real_error(errors, is_not_found=_is_mollie_not_found):
+def _first_real_error(errors, is_not_found=is_payment_not_found):
     """The first error that is NOT a 404 "not this customer's subscription", else the first error.
 
     Trying each listed customer id (#3251) yields a 404 from every non-owner; a real failure on the
@@ -932,7 +914,7 @@ class MollieGateway(PaymentGateway):
                 "Mollie Subscription Update",
             )
             return create_error_response(
-                f"Error updating subscription: {str(e)}", {"not_found": _is_mollie_not_found(e)}
+                f"Error updating subscription: {str(e)}", {"not_found": is_payment_not_found(e)}
             )
 
 
