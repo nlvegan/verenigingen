@@ -47,13 +47,6 @@ class _StubSettlementsClient:
     def get_settlements_by_date_range(self, from_str, to_str):
         return list(self._settlements)
 
-    # No reversals unless a test supplies them (#4009: hybrid lists them per settlement).
-    def list_settlement_refunds(self, settlement_id, limit=250):
-        return []
-
-    def list_settlement_chargebacks(self, settlement_id, limit=250):
-        return []
-
 
 class _StubPaymentsClient:
     def __init__(self, payments):
@@ -431,7 +424,7 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
         )
 
     def test_hybrid_strategy_imports_settlements_not_payments_and_persists_import_record(self):
-        # #4009: hybrid is settlements (net) + refunds/chargebacks; the payment is NOT booked.
+        # #4009: hybrid is the settlement net payouts only; the payment is NOT booked.
         payments = [_payment(f"tr_hy_{self.uid}", value="15.00")]
         settlements = [
             {

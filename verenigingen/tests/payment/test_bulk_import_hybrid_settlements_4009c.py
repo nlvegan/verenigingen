@@ -3,11 +3,12 @@
 
 Before: hybrid booked a gross deposit for EVERY payment of any status AND a deposit
 for the settlement that pays those payments out into the same bank account (double
-counting), booked failed payments, and never booked refunds or chargebacks.
+counting), and booked failed payments.
 
-Ruling (maintainer, 2026-12-08): hybrid imports settlements (net) plus
-refunds/chargebacks and NO gross payments. The "payments" and "settlements"
-strategies are unchanged.
+Corrected ruling (maintainer, 2026-12-09): the bank account only receives Mollie's NET
+settlement payout, with refunds, chargebacks and fees already deducted. Hybrid therefore
+imports the settlement payouts ONLY (no gross payments, no separate refund/chargeback
+rows). The "payments" and "settlements" strategies are unchanged.
 
 Only the Mollie HTTP boundary is stubbed (hand-written stub clients); the importer
 and the Bank Transaction creator run for real.
@@ -23,7 +24,6 @@ from verenigingen.tests.payment.test_bulk_transaction_importer_sweep import (
     _StubPaymentsClient,
     _StubSettlementsClient,
 )
-from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import build_reversal_key
 
 _FROM = datetime(2024, 3, 1, tzinfo=timezone.utc)
 _TO = datetime(2024, 3, 31, tzinfo=timezone.utc)
@@ -52,10 +52,8 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
         self.settlement_id = f"stl_4009c_{self.uid}"
         self.refund_id = f"re_4009c_{self.uid}"
         self.chargeback_id = f"chb_4009c_{self.uid}"
-        self.refund_key = build_reversal_key(self.paid_id, "refund", self.refund_id)
-        self.chargeback_key = build_reversal_key(self.paid_id, "chargeback", self.chargeback_id)
 
-    def _stub_mollie(self, with_reversals=True):
+    def _stub_mollie(self):
         # The paid payment (25.00) and a FAILED one (25.00) are what a payments listing returns.
         self.imp.payments_client = _StubPaymentsClient(
             [
@@ -88,7 +86,7 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
             }
         ]
         self.imp.settlements_client = _SettlementsWithReversalsStub(
-            [settlement], refunds if with_reversals else [], chargebacks if with_reversals else []
+            [settlement], refunds, chargebacks
         )
 
     def _run(self, strategy):
@@ -124,41 +122,36 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
         self.assertEqual(len(settlement_rows), 1)
         self.assertEqual(settlement_rows[0].deposit, 10.0)
 
-    def test_hybrid_books_refund_and_chargeback_under_the_reversal_key(self):
+    def test_hybrid_books_no_refund_or_chargeback_withdrawal(self):
+        """The settlement lists a refund and a chargeback, but the net payout already deducts them."""
         self._stub_mollie()
         results = self._run("hybrid")
 
-        refund = self._rows(reference_number=self.refund_key)
-        chargeback = self._rows(reference_number=self.chargeback_key)
-        self.assertEqual([(r.withdrawal, r.deposit) for r in refund], [(10.0, 0)])
-        self.assertEqual([(r.withdrawal, r.deposit) for r in chargeback], [(5.0, 0)])
-        self.assertEqual(results["transactions"]["total_imported"], 3)
+        batch = frappe.get_all(
+            "Bank Transaction",
+            filters={"custom_import_batch_id": results["import_id"], "docstatus": ["!=", 2]},
+            fields=["deposit", "withdrawal"],
+        )
+        self.assertEqual([(r.deposit, r.withdrawal) for r in batch], [(10.0, 0)])
 
-    def test_refund_is_booked_although_its_payment_already_has_a_bank_transaction(self):
-        """The payment id is a key too: a refund keyed by it would be swallowed (Q28-04)."""
+    def test_hybrid_bank_sum_equals_the_net_payout(self):
         self._stub_mollie()
-        self._run("payments")  # an earlier payments import leaves BTs keyed by the payment ids
-        self.assertEqual(len(self._payment_rows()), 2)
+        results = self._run("hybrid")
 
-        self._run("hybrid")
+        batch = frappe.get_all(
+            "Bank Transaction",
+            filters={"custom_import_batch_id": results["import_id"], "docstatus": ["!=", 2]},
+            fields=["deposit", "withdrawal"],
+        )
+        self.assertEqual(sum(r.deposit - r.withdrawal for r in batch), 10.0)
+        self.assertEqual(results["transactions"]["total_imported"], 1)
 
-        self.assertEqual(len(self._rows(reference_number=self.refund_key)), 1)
-
-    def test_hybrid_is_idempotent_for_reversals(self):
+    def test_hybrid_is_idempotent(self):
         self._stub_mollie()
         self._run("hybrid")
         self._run("hybrid")
 
-        self.assertEqual(len(self._rows(reference_number=self.refund_key)), 1)
-        self.assertEqual(len(self._rows(reference_number=self.chargeback_key)), 1)
         self.assertEqual(len(self._rows(custom_mollie_settlement_id=self.settlement_id)), 1)
-
-    def test_failed_refund_is_not_booked(self):
-        self._stub_mollie()
-        self.imp.settlements_client._refunds[0]["status"] = "failed"
-        self._run("hybrid")
-
-        self.assertEqual(self._rows(reference_number=self.refund_key), [])
 
     # ---- the other strategies are untouched ---------------------------------
     def test_payments_strategy_still_imports_every_payment(self):
@@ -166,7 +159,6 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
         self._run("payments")
 
         self.assertEqual(len(self._payment_rows()), 2)
-        self.assertEqual(self._rows(reference_number=self.refund_key), [])
 
     def test_settlements_strategy_still_imports_settlements_only(self):
         self._stub_mollie()
@@ -174,7 +166,6 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
 
         self.assertEqual(len(self._rows(custom_mollie_settlement_id=self.settlement_id)), 1)
         self.assertEqual(self._payment_rows(), [])
-        self.assertEqual(self._rows(reference_number=self.refund_key), [])
         self.assertEqual(results["transactions"]["total_imported"], 1)
 
     def test_hybrid_estimate_does_not_count_payments(self):
