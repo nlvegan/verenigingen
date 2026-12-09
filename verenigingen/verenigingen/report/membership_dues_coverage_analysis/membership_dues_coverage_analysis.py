@@ -1467,7 +1467,7 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 # Validate period data
                 if not period.get("start") or not period.get("end") or not period.get("amount"):
                     error_msg = f"Invalid catch-up period data for {member_name}: {period}"
-                    frappe.log_error(error_msg, f"Catchup: {member_name[:20]}")
+                    frappe.log_error(title=f"Catchup: {member_name[:20]}", message=error_msg)
                     errors.append(error_msg)
                     continue
 
@@ -1527,7 +1527,9 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                             member_doc=member_doc,
                         )
                         if not result.success:
-                            frappe.throw(result.error_message)
+                            # Plain raise, not frappe.throw: throw appends a red popup to
+                            # message_log for every failed item, on top of the report's summary.
+                            raise frappe.ValidationError(result.error_message)
 
                     generated_invoices.append(
                         {
@@ -1543,7 +1545,7 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
 
                 except Exception as gen_error:
                     error_msg = f"Failed to generate invoice for {member_name}: {str(gen_error)}"
-                    frappe.log_error(error_msg, f"Catchup: {member_name[:20]}")
+                    frappe.log_error(title=f"Catchup: {member_name[:20]}", message=error_msg)
                     errors.append(error_msg)
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -1553,7 +1555,7 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
             member_id = member_data.get("member", "Unknown")
             error_msg = f"Error generating catch-up invoice for {member_id}: {str(e)}"
             # Use shorter title to avoid character limit (max 140 chars)
-            frappe.log_error(error_msg, f"Catchup: {member_id[:20]}")
+            frappe.log_error(title=f"Catchup: {member_id[:20]}", message=error_msg)
             errors.append(error_msg)
 
     # Build response message
