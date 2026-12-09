@@ -604,7 +604,7 @@ def preview_sepa_xml(batch_name: str):
     # Generate preview data
     preview = {
         "header": {
-            "message_id": f"BATCH-{batch.name}",
+            "message_id": preview_message_id(batch),
             "creation_datetime": frappe.utils.now(),
             "number_of_transactions": len(batch.invoices),
             "control_sum": batch.total_amount,
@@ -636,6 +636,21 @@ def preview_sepa_xml(batch_name: str):
         preview["more_transactions"] = len(batch.invoices) - 5
 
     return preview
+
+
+#: Shown in the preview until the generator has minted the MsgId (#4079).
+MESSAGE_ID_PENDING_PLACEHOLDER = "(assigned when the SEPA file is generated)"
+
+
+def preview_message_id(batch):
+    """The MsgId a preview shows: the one the generator stored, else a placeholder.
+
+    The generator mints ``BATCH-<batch>-<rand8>`` on first generation (``build_message_id``) and
+    stores it on ``sepa_message_id``. The random suffix means no id built before then can be the
+    real one, so an ungenerated batch gets a placeholder, never a made-up id. Shared by the
+    ``_secure`` twin.
+    """
+    return batch.get("sepa_message_id") or MESSAGE_ID_PENDING_PLACEHOLDER
 
 
 @frappe.whitelist()
