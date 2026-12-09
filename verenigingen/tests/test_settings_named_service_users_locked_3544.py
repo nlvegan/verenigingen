@@ -200,3 +200,36 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         self.assertEqual(_install_creation_user(), "Administrator")
         frappe.set_user(plain)
         self.assertEqual(_install_creation_user(), plain, "control: a non-admin session user is kept")
+
+    def test_the_seeded_test_system_user_is_not_a_system_manager_and_is_a_valid_creation_user(self):
+        """The harness seeds `verenigingen-test-system@example.invalid` as Settings.creation_user.
+        It used to hold System Manager (direct role AND via the Verenigingen Administrator role
+        profile), so on a fresh CI site the Settings create failed with "holds the System Manager
+        role" (run 48379629686). The reused-user path is the one a warm site takes, so the user is
+        first given back the legacy role, as a pre-#3544 site had it."""
+        from verenigingen.tests.setup import _seed_verenigingen_test_system_user
+
+        seeded = "verenigingen-test-system@example.invalid"
+        _seed_verenigingen_test_system_user()
+        # db_insert: the row only, as a pre-#3544 site held it, without a User.save() re-running
+        # the role-profile sync that would strip it.
+        frappe.get_doc(
+            {
+                "doctype": "Has Role",
+                "parent": seeded,
+                "parenttype": "User",
+                "parentfield": "roles",
+                "role": "System Manager",
+            }
+        ).db_insert()
+        self.assertTrue(w.holds_system_manager(seeded), "precondition: legacy state reproduced")
+
+        _seed_verenigingen_test_system_user()
+
+        self.assertFalse(w.holds_system_manager(seeded))
+        if frappe.db.exists("Role", "Verenigingen Administrator"):
+            # Control: dropping System Manager must not take the app's own admin role with it;
+            # the application cohort reads Volunteer Interest Category as this user.
+            self.assertIn("Verenigingen Administrator", frappe.get_roles(seeded))
+        self.assertEqual(frappe.db.get_single_value(MAIN, "creation_user"), seeded)
+        self._settings_doc_3544(MAIN, creation_user=seeded).validate_creation_user()
