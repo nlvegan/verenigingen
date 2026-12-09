@@ -52,17 +52,22 @@ def create_payment_entry(
     if debug_info is None:
         debug_info = []
 
-    from verenigingen.e_boekhouden.utils.eboekhouden_payment_import import (
-        create_payment_entry as _create_payment_entry_impl,
+    from verenigingen.e_boekhouden.utils.eboekhouden_payment_import import log_payment_statistics
+    from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import (
+        PaymentEntryHandler,
     )
 
     mutation_id = mutation.get("id")
     debug_info.append(f"Creating Payment Entry for mutation {mutation_id}")
 
     try:
-        payment_name = _create_payment_entry_impl(mutation, company, cost_center, debug_info)
+        handler = PaymentEntryHandler(company, cost_center)
+        payment_name = handler.process_payment_mutation(mutation)
+        debug_info.extend(handler.get_debug_log())
 
         if payment_name:
+            debug_info.append(f"Successfully created enhanced Payment Entry: {payment_name}")
+            log_payment_statistics(payment_name, mutation, handler)
             return frappe.get_doc("Payment Entry", payment_name)
         else:
             error_msg = (
@@ -89,35 +94,3 @@ def create_payment_entry(
         debug_info.append(f"ERROR: {error_msg}")
         frappe.log_error(title="Payment Entry Creation", message=error_msg)
         raise frappe.ValidationError(error_msg)
-
-
-def create_payment_entry_or_none(
-    mutation: Dict[str, Any],
-    company: str,
-    cost_center: str,
-    debug_info: Optional[List[str]] = None,
-) -> Optional[frappe.model.document.Document]:
-    """
-    Create Payment Entry from mutation, returning None on failure.
-
-    Same as create_payment_entry() but returns None instead of raising
-    on non-critical failures. Use when payment creation failure should
-    not halt processing.
-
-    Args:
-        mutation: E-Boekhouden mutation data
-        company: Company name
-        cost_center: Default cost center
-        debug_info: Optional list to append debug messages
-
-    Returns:
-        Payment Entry document if successful, None on any failure
-    """
-    if debug_info is None:
-        debug_info = []
-
-    try:
-        return create_payment_entry(mutation, company, cost_center, debug_info)
-    except Exception as e:
-        debug_info.append(f"Payment creation failed (non-fatal): {str(e)}")
-        return None

@@ -1811,5 +1811,51 @@ class MockJustificationReassignmentTest(unittest.TestCase):
         self.assertEqual([], warns)
 
 
+class SecurityTierClassificationTest(unittest.TestCase):
+    """#1577: `_security_core.py` fell through to Tier 2 because only the
+    `_security.py` SUFFIX matched, so a SQL-injection/access-control test file was
+    checked against the weaker integration mock policy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.enforcer = tqe.TestQualityEnforcer()
+
+    def _tier(self, path):
+        return self.enforcer._determine_test_tier(path)
+
+    def test_security_core_suffix_is_tier_3(self):
+        self.assertEqual(
+            tqe.TestTier.SECURITY,
+            self._tier("verenigingen/tests/donor/test_donor_security_core.py"),
+        )
+
+    def test_security_comprehensive_and_enhanced_are_tier_3(self):
+        for name in ("test_sepa_security_comprehensive.py", "test_donor_security_enhanced_fixed.py"):
+            self.assertEqual(
+                tqe.TestTier.SECURITY, self._tier("verenigingen/tests/x/" + name), name
+            )
+
+    def test_existing_tier_3_paths_stay_tier_3(self):
+        for path in (
+            "verenigingen/tests/donor/test_donor_permissions_security.py",
+            "verenigingen/tests/security/test_toctou.py",
+            "verenigingen/tests/backend/security/test_security_core.py",
+        ):
+            self.assertEqual(tqe.TestTier.SECURITY, self._tier(path), path)
+
+    def test_a_genuine_integration_path_stays_tier_2(self):
+        for path in (
+            "verenigingen/tests/donor/test_donor_core.py",
+            "verenigingen/tests/member/test_member_integration.py",
+            "verenigingen/tests/payment/test_securitycore_thing.py",
+        ):
+            self.assertEqual(tqe.TestTier.INTEGRATION, self._tier(path), path)
+
+    def test_a_unit_file_stays_tier_1(self):
+        self.assertEqual(
+            tqe.TestTier.UNIT, self._tier("verenigingen/tests/unit/test_donor_core_unit.py")
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

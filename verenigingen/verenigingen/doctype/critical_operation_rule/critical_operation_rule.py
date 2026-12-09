@@ -7,6 +7,7 @@ from frappe.model.document import Document
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 # Every field _build_config reads; get_all_rules selects exactly these.
@@ -54,7 +55,6 @@ class CriticalOperationRule(Document):
         self.validate_security_level_consistency()
         self.validate_rate_limit_settings()
         self.validate_business_rules()
-        self.validate_notification_settings()
         self.validate_system_user_settings()
 
     def validate_operation_name(self):
@@ -147,51 +147,6 @@ class CriticalOperationRule(Document):
 
             if self.amount_threshold and self.amount_threshold < 0:
                 frappe.throw(_("Amount threshold cannot be negative"))
-
-    def validate_notification_settings(self):
-        """Validate notification configuration"""
-        if self.alert_on_execution and not self.notification_recipients:
-            # Skip validation during bulk install/migrate/import operations.
-            # Verenigingen Settings (the source of the auto-populated contact email)
-            # is not configured yet during a fresh install, so enforcing this would
-            # block rule creation entirely. The requirement is still enforced at
-            # runtime; recipients can be auto-populated on a later save. This mirrors
-            # the guard in notify_policy_change().
-            if frappe.flags.in_import or frappe.flags.in_migrate or frappe.flags.in_install:
-                frappe.logger().info(
-                    f"Skipping notification validation for COR {self.name} during bulk operation "
-                    "(import/migrate/install)"
-                )
-                return
-
-            # Auto-populate from Verenigingen Settings if available
-            try:
-                settings = frappe.get_single("Verenigingen Settings")
-                # Try contact_email first, fall back to member_contact_email
-                contact_email = getattr(settings, "contact_email", None) or getattr(
-                    settings, "member_contact_email", None
-                )
-                if contact_email:
-                    self.notification_recipients = contact_email
-                    frappe.logger().info(
-                        f"Auto-populated notification recipients for COR {self.name}: {contact_email}"
-                    )
-                else:
-                    frappe.throw(
-                        _(
-                            "Notification recipients are required when alert on execution is enabled. Please configure contact_email or member_contact_email in Verenigingen Settings."
-                        )
-                    )
-            except Exception:
-                frappe.throw(_("Notification recipients are required when alert on execution is enabled"))
-
-        if self.notification_recipients:
-            from frappe.utils import validate_email_address
-
-            recipients = [r.strip() for r in self.notification_recipients.split(",")]
-            for recipient in recipients:
-                if not validate_email_address(recipient, throw=False):
-                    frappe.throw(_("Invalid email address: {0}").format(recipient))
 
     def validate_system_user_settings(self):
         """Warn when system user fallback is enabled on high-security operations"""
@@ -517,6 +472,9 @@ def send_security_policy_change_digest():
             f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger("critical_operation_rule").warning(f"Could not send security policy digest: {str(e)}")
 

@@ -543,7 +543,7 @@ class TestProcuriosMandateImportPermissions(EnhancedTestCase):
 
     The endpoints carry two layers of protection: the @critical_api
     (OperationType.ADMIN) decorator is the first gate, with the internal
-    frappe.only_for(ADMIN_ROLES) in base_csv_import as defense-in-depth. The
+    frappe.only_for(Roles.ADMIN_ROLES) in base_csv_import as defense-in-depth. The
     decorator fires first for a non-admin, so the expected message is the
     framework's 'Access denied' (regex isolates a real authorization failure
     from an unrelated error — without it, removing the gate could pass silently).
