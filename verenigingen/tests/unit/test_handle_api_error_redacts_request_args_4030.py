@@ -28,11 +28,12 @@ from verenigingen.api import short_application as short_api, volunteer_applicati
 from verenigingen.services.member.application.short_application_confirm import CONFIRM_TOKEN_PURPOSE
 from verenigingen.services.volunteer.volunteer_reapplication_service import TOKEN_PURPOSE
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.error_handling import handle_api_error
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
 
 SHORT_SEAM = "verenigingen.services.member.application.application_record.confirmable_submission"
 VOLUNTEER_SEAM = "verenigingen.services.volunteer.volunteer_reapplication_service._consume"
-ERROR_LOG_FIELDS = ("method", "error", "reference_doctype", "reference_name")
+ERROR_LOG_FIELDS = ("method", "error", "reference_doctype", "reference_name", "metadata")
 
 
 class TestHandleApiErrorRedactsRequestArgs(VereningingenTestCase):
@@ -114,3 +115,17 @@ class TestHandleApiErrorRedactsRequestArgs(VereningingenTestCase):
             volunteer_api.confirm_volunteer_reapplication, VOLUNTEER_SEAM, self.row_name, token
         )
         self._assert_token_absent_row_present(token, response, log)
+
+    def test_a_non_string_nested_key_cannot_turn_the_500_result_into_an_exception(self):
+        """The argument logger runs inside the except handler, so it must never raise: a dict
+        argument with an int key made scrub_metadata raise AttributeError (key.lower()) and the
+        endpoint's structured 500 became an exception."""
+        boom = self.boom
+
+        @handle_api_error
+        def endpoint(data):
+            raise RuntimeError(boom)
+
+        response = endpoint(data={1: "x"})
+        self.assertEqual((response.http_status, response.error_code), (500, "SYSTEM_ERROR"))
+        self.assertEqual(response.errors, ["RuntimeError"])

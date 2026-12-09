@@ -468,10 +468,12 @@ def _loggable_call_arguments(func: Callable, args: tuple, kwargs: dict) -> str:
     """
     try:
         named = dict(inspect.signature(func).bind_partial(*args, **kwargs).arguments)
-    except (TypeError, ValueError):
-        # Cannot name the values, so log none of them: names only.
-        return f"{len(args)} positional, keyword names: {sorted(kwargs)}"
-    return str(scrub_metadata(named))[:200]
+        return str(scrub_metadata(named))[:200]
+    except Exception:
+        # Runs inside the caller's except handler, so it must never raise (scrub_metadata
+        # calls key.lower() and fails on a non-string nested key). Cannot name or scrub the
+        # values, so log none of them: names only.
+        return f"{len(args)} positional, keyword names: {sorted(map(str, kwargs))}"
 
 
 def handle_api_error(func: Callable) -> Callable:
