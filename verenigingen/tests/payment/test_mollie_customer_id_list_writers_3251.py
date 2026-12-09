@@ -25,6 +25,7 @@ import frappe
 from mollie.api.error import NotFoundError, ResponseError
 
 from verenigingen.tests.payment.test_mollie_multi_id_customer_lists_2675 import MultiIdBase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
 )
@@ -171,6 +172,10 @@ class TestNotFoundClassifier3251(MultiIdBase):
 class Writers3251Base(MultiIdBase):
     def setUp(self):
         super().setUp()
+        # These flows resolve the Mollie client through Mollie Settings and refuse without test mode
+        # ("Mollie live API key not configured"). The class used to inherit test_mode=1 leaked by other
+        # classes; pin it here and restore it afterwards (same shape as #3899/#4040).
+        pin_mollie_test_mode(self, 1)
         self.expectErrorLog(
             "Mollie Client",
             "Mollie Subscription Update",
