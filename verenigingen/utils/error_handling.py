@@ -62,6 +62,7 @@ Date: 2025-08-02
 Version: 1.0
 """
 
+import inspect
 import re
 import time
 import traceback
@@ -456,6 +457,23 @@ def log_error(error: Exception, context: Dict[str, Any] = None, module: str = No
     return trace_id
 
 
+def _loggable_call_arguments(func: Callable, args: tuple, kwargs: dict) -> str:
+    """The call's arguments as a short string that is safe to write to the Error Log (#4030).
+
+    Positional and keyword arguments are bound to the parameter NAMES first and scrubbed by
+    name afterwards. Scrubbing ``str(kwargs)`` cannot work: once the dict is a string the key
+    ``token`` is just text, and a guest's emailed confirm token was stored verbatim. Binding
+    also covers the in-process positional call ``confirm_short_application(name, token)``,
+    which has no key at all until it is bound.
+    """
+    try:
+        named = dict(inspect.signature(func).bind_partial(*args, **kwargs).arguments)
+    except (TypeError, ValueError):
+        # Cannot name the values, so log none of them: names only.
+        return f"{len(args)} positional, keyword names: {sorted(kwargs)}"
+    return str(scrub_metadata(named))[:200]
+
+
 def handle_api_error(func: Callable) -> Callable:
     """
     Decorator to provide standardized error handling for API endpoints.
@@ -517,8 +535,7 @@ def handle_api_error(func: Callable) -> Callable:
                 e,
                 context={
                     "function": func.__name__,
-                    "args": str(args)[:200],
-                    "kwargs": str(kwargs)[:200],
+                    "arguments": _loggable_call_arguments(func, args, kwargs),
                     "traceback": traceback.format_exc(),
                 },
                 module=func.__module__,
@@ -570,8 +587,7 @@ def handle_api_error(func: Callable) -> Callable:
                 e,
                 context={
                     "function": func.__name__,
-                    "args": str(args)[:200],  # Limit arg length
-                    "kwargs": str(kwargs)[:200],
+                    "arguments": _loggable_call_arguments(func, args, kwargs),
                     "traceback": traceback.format_exc(),
                 },
                 module=func.__module__,
