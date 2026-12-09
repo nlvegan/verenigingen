@@ -42,6 +42,7 @@ from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import
 from verenigingen.verenigingen_payments.services.balance_transaction_processor import (
     BalanceTransactionProcessor,
 )
+from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 
 
 def _make_balance_transaction(
@@ -437,6 +438,10 @@ class TestReversalBalanceTransactionKeyedByOwnIdentity4009(EnhancedTestCase):
         key = build_reversal_key(self.payment_id, "refund", self.refund_id)
         self.assertEqual(row.reference_number, key)
         self.assertEqual(row.transaction_id, key)
+        # The DB unique key (#1267) only applies to rows the writer marks system-issued.
+        self.assertEqual(
+            frappe.db.get_value("Bank Transaction", refund["bank_transaction"], SYSTEM_ISSUED_FIELDNAME), 1
+        )
         # The payment's own row is untouched.
         self.assertEqual(self._bt(payment).reference_number, self.payment_id)
         self.assertEqual(float(self._bt(payment).deposit), 12.00)
@@ -500,6 +505,20 @@ class TestReversalBalanceTransactionKeyedByOwnIdentity4009(EnhancedTestCase):
 
         self.assertEqual(refund["status"], "already_processed")
         self.assertEqual(refund["bank_transaction"], webhook_bt)
+
+    def test_snake_case_context_produces_the_same_key_and_books_once(self):
+        # The processor accepts snake_case payment_id; the own id must be read in both spellings.
+        self._book_payment_baltr_4009()
+        context = {"payment_id": self.payment_id, "refund_id": self.refund_id}
+        first = self._book_baltr_4009("refund", "-8.00", context)
+        again = self._book_baltr_4009("refund", "-8.00", context)
+
+        self.assertEqual(first["status"], "success", first.get("message") or first.get("error"))
+        self.assertEqual(
+            self._bt(first).reference_number,
+            build_reversal_key(self.payment_id, "refund", self.refund_id),
+        )
+        self.assertEqual(again["status"], "already_processed")
 
     def test_chargeback_of_an_already_booked_payment_books_a_withdrawal(self):
         self._book_payment_baltr_4009()

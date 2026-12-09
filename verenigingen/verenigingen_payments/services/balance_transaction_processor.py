@@ -443,7 +443,8 @@ class BalanceTransactionProcessor:
         if not (spec and payment_id):
             return None
         reversal_type, id_field, suffix = spec
-        reversal_id = context.get(id_field) or transaction_id
+        snake_field = "".join(f"_{c.lower()}" if c.isupper() else c for c in id_field)
+        reversal_id = context.get(id_field) or context.get(snake_field) or transaction_id
         return build_reversal_key(payment_id, reversal_type, f"{reversal_id}{suffix}")
 
     def _build_transaction_description(
