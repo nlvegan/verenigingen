@@ -38,9 +38,11 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.verenigingen_payments.core.models.balance import BalanceTransaction
+from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import build_reversal_key
 from verenigingen.verenigingen_payments.services.balance_transaction_processor import (
     BalanceTransactionProcessor,
 )
+from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 
 
 def _make_balance_transaction(
@@ -371,6 +373,209 @@ class TestProcessSingleTransactionSuccess(EnhancedTestCase):
         bt = frappe.get_doc("Bank Transaction", result["bank_transaction"])
         self.assertEqual(float(bt.withdrawal), 8.00)
         self.assertEqual(float(bt.deposit), 0.0)
+
+
+class TestReversalBalanceTransactionKeyedByOwnIdentity4009(EnhancedTestCase):
+    """A refund / chargeback balance transaction is keyed by ITS OWN identity (#4009, Q28-04).
+
+    It used to be keyed by ``context.paymentId`` like a payment, so a refund of a payment that
+    already had a Bank Transaction was skipped as ``already_processed`` and no withdrawal was
+    booked. Everything runs through ``_process_single_transaction`` against a real Bank Account;
+    only the Mollie bank-account CONFIG seam is pinned (this site has no Mollie settings) and
+    the balance transactions are fabricated model objects (no Mollie HTTP).
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.processor = BalanceTransactionProcessor()
+        self.processor.balances_client = _FakeBalancesClient()
+        self._mollie = pin_mollie_bank_account(self)
+        self.payment_id = f"tr_{frappe.generate_hash(length=10)}"
+        self.refund_id = f"re_{frappe.generate_hash(length=10)}"
+
+    def _balance_id(self):
+        return f"baltr_{frappe.generate_hash(length=10)}"
+
+    def _book_baltr_4009(self, tx_type, amount, context):
+        tx = _make_balance_transaction(
+            tx_id=self._balance_id(), tx_type=tx_type, initial_value=amount, result_value=amount,
+            context=context,
+        )
+        result = self.processor._process_single_transaction(tx)
+        if result.get("bank_transaction"):
+            self._track_test_document("Bank Transaction", result["bank_transaction"])
+        return result
+
+    def _book_payment_baltr_4009(self):
+        return self._book_baltr_4009("payment", "12.00", {"paymentId": self.payment_id})
+
+    def _bt(self, result):
+        return frappe.db.get_value(
+            "Bank Transaction", result["bank_transaction"],
+            ["deposit", "withdrawal", "reference_number", "transaction_id"], as_dict=True,
+        )
+
+    def _live_rows(self, reference):
+        return frappe.get_all(
+            "Bank Transaction",
+            filters={"reference_number": reference, "docstatus": ["!=", 2],
+                     "bank_account": self._mollie["bank_account"]},
+            pluck="name",
+        )
+
+    def test_refund_of_an_already_booked_payment_books_a_withdrawal(self):
+        payment = self._book_payment_baltr_4009()
+        self.assertEqual(payment["status"], "success", payment.get("error"))
+
+        refund = self._book_baltr_4009("refund", "-8.00", {"paymentId": self.payment_id, "refundId": self.refund_id})
+
+        self.assertEqual(refund["status"], "success", refund.get("message") or refund.get("error"))
+        self.assertNotEqual(refund["bank_transaction"], payment["bank_transaction"])
+        row = self._bt(refund)
+        self.assertEqual(float(row.withdrawal), 8.00)
+        self.assertEqual(float(row.deposit), 0.0)
+        # Same key the webhook reversal path writes, so the two routes agree on one row.
+        key = build_reversal_key(self.payment_id, "refund", self.refund_id)
+        self.assertEqual(row.reference_number, key)
+        self.assertEqual(row.transaction_id, key)
+        # The DB unique key (#1267) only applies to rows the writer marks system-issued.
+        self.assertEqual(
+            frappe.db.get_value("Bank Transaction", refund["bank_transaction"], SYSTEM_ISSUED_FIELDNAME), 1
+        )
+        # The payment's own row is untouched.
+        self.assertEqual(self._bt(payment).reference_number, self.payment_id)
+        self.assertEqual(float(self._bt(payment).deposit), 12.00)
+
+    def test_payment_imported_after_its_refund_is_not_dropped(self):
+        refund = self._book_baltr_4009("refund", "-8.00", {"paymentId": self.payment_id, "refundId": self.refund_id})
+        self.assertEqual(refund["status"], "success", refund.get("message") or refund.get("error"))
+
+        payment = self._book_payment_baltr_4009()
+
+        self.assertEqual(payment["status"], "success", payment.get("message") or payment.get("error"))
+        self.assertEqual(float(self._bt(payment).deposit), 12.00)
+
+    def test_the_same_refund_imported_twice_books_once(self):
+        context = {"paymentId": self.payment_id, "refundId": self.refund_id}
+        tx = _make_balance_transaction(
+            tx_id=self._balance_id(), tx_type="refund", initial_value="-8.00", result_value="-8.00",
+            context=context,
+        )
+        first = self.processor._process_single_transaction(tx)
+        self._track_test_document("Bank Transaction", first["bank_transaction"])
+        again = self.processor._process_single_transaction(tx)
+
+        self.assertEqual(first["status"], "success", first.get("error"))
+        self.assertEqual(again["status"], "already_processed")
+        self.assertEqual(again["bank_transaction"], first["bank_transaction"])
+        key = build_reversal_key(self.payment_id, "refund", self.refund_id)
+        self.assertEqual(len(self._live_rows(key)), 1)
+
+    def test_two_partial_refunds_of_one_payment_book_two_withdrawals(self):
+        self._book_payment_baltr_4009()
+        other_refund_id = f"re_{frappe.generate_hash(length=10)}"
+        first = self._book_baltr_4009("refund", "-3.00", {"paymentId": self.payment_id, "refundId": self.refund_id})
+        second = self._book_baltr_4009("refund", "-4.00", {"paymentId": self.payment_id, "refundId": other_refund_id})
+
+        self.assertEqual(first["status"], "success", first.get("message") or first.get("error"))
+        self.assertEqual(second["status"], "success", second.get("message") or second.get("error"))
+        self.assertEqual(
+            sorted(float(self._bt(r).withdrawal) for r in (first, second)), [3.00, 4.00]
+        )
+
+    def test_a_refund_the_webhook_already_booked_is_not_booked_again(self):
+        # The webhook reversal path writes reference_number = build_reversal_key(...). Seed that
+        # row through the real creator, then import the same refund as a balance transaction.
+        from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
+            get_bank_transaction_creator,
+        )
+
+        key = build_reversal_key(self.payment_id, "refund", self.refund_id)
+        webhook_bt = get_bank_transaction_creator().create_from_dict(
+            transaction_data={
+                "date": frappe.utils.today(), "amount": -8.0, "currency": "EUR",
+                "reference_number": key, "description": "webhook-booked refund",
+            },
+            bank_account=self._mollie["bank_account"],
+            company=self._mollie["company"],
+        )
+        self._track_test_document("Bank Transaction", webhook_bt)
+
+        refund = self._book_baltr_4009("refund", "-8.00", {"paymentId": self.payment_id, "refundId": self.refund_id})
+
+        self.assertEqual(refund["status"], "already_processed")
+        self.assertEqual(refund["bank_transaction"], webhook_bt)
+
+    def test_snake_case_context_produces_the_same_key_and_books_once(self):
+        # The processor accepts snake_case payment_id; the own id must be read in both spellings.
+        self._book_payment_baltr_4009()
+        context = {"payment_id": self.payment_id, "refund_id": self.refund_id}
+        first = self._book_baltr_4009("refund", "-8.00", context)
+        again = self._book_baltr_4009("refund", "-8.00", context)
+
+        self.assertEqual(first["status"], "success", first.get("message") or first.get("error"))
+        self.assertEqual(
+            self._bt(first).reference_number,
+            build_reversal_key(self.payment_id, "refund", self.refund_id),
+        )
+        self.assertEqual(again["status"], "already_processed")
+
+    def test_chargeback_of_an_already_booked_payment_books_a_withdrawal(self):
+        self._book_payment_baltr_4009()
+        chargeback_id = f"chb_{frappe.generate_hash(length=10)}"
+
+        result = self._book_baltr_4009(
+            "chargeback", "-12.00", {"paymentId": self.payment_id, "chargebackId": chargeback_id}
+        )
+
+        self.assertEqual(result["status"], "success", result.get("message") or result.get("error"))
+        row = self._bt(result)
+        self.assertEqual(float(row.withdrawal), 12.00)
+        self.assertEqual(row.reference_number, build_reversal_key(self.payment_id, "chargeback", chargeback_id))
+
+    def test_chargeback_reversal_books_a_deposit_under_the_webhook_counter_key(self):
+        self._book_payment_baltr_4009()
+        chargeback_id = f"chb_{frappe.generate_hash(length=10)}"
+        self._book_baltr_4009("chargeback", "-12.00", {"paymentId": self.payment_id, "chargebackId": chargeback_id})
+
+        result = self._book_baltr_4009(
+            "chargeback-reversal", "12.00", {"paymentId": self.payment_id, "chargebackId": chargeback_id}
+        )
+
+        self.assertEqual(result["status"], "success", result.get("message") or result.get("error"))
+        row = self._bt(result)
+        self.assertEqual(float(row.deposit), 12.00)
+        self.assertEqual(
+            row.reference_number,
+            build_reversal_key(self.payment_id, "chargeback", f"{chargeback_id}_reversed"),
+        )
+
+    def test_a_refund_without_its_own_id_is_keyed_by_the_balance_transaction(self):
+        self._book_payment_baltr_4009()
+        balance_id = self._balance_id()
+        tx = _make_balance_transaction(
+            tx_id=balance_id, tx_type="refund", initial_value="-8.00", result_value="-8.00",
+            context={"paymentId": self.payment_id},
+        )
+        result = self.processor._process_single_transaction(tx)
+        self._track_test_document("Bank Transaction", result.get("bank_transaction"))
+
+        self.assertEqual(result["status"], "success", result.get("message") or result.get("error"))
+        self.assertEqual(
+            self._bt(result).reference_number, build_reversal_key(self.payment_id, "refund", balance_id)
+        )
+
+    def test_control_a_second_payment_balance_transaction_is_still_swallowed(self):
+        # The payment key is the cross-API idempotency contract with DuesPaymentProcessor: only
+        # refund/chargeback leave it. A repeat payment (new balance tx id, same paymentId) must
+        # still be 'already_processed', or every payment would book twice.
+        first = self._book_payment_baltr_4009()
+        again = self._book_payment_baltr_4009()
+
+        self.assertEqual(first["status"], "success", first.get("error"))
+        self.assertEqual(again["status"], "already_processed")
+        self.assertEqual(again["bank_transaction"], first["bank_transaction"])
+        self.assertEqual(len(self._live_rows(self.payment_id)), 1)
 
 
 class TestProcessBalanceTransactionsAggregation(EnhancedTestCase):
