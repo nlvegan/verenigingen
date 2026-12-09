@@ -25,11 +25,11 @@ verenigingen/e_boekhouden/utils/eboekhouden_rest_full_migration.py::analyze_impo
 verenigingen/email/advanced_segmentation.py::AdvancedSegmentationManager._get_built_in_segment_recipients::6
 verenigingen/email/advanced_segmentation.py::AdvancedSegmentationManager.get_segment_suggestions::4
 verenigingen/tasks/address_optimization.py::refresh_member_address_displays::1
-verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._fingerprint_lookup::3
-verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._join_lookup::3
-verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._normalized_lookup::3
-verenigingen/utils/address_matching/simple_optimized_matcher.py::SimpleOptimizedAddressMatcher._join_lookup_simple::3
-verenigingen/utils/address_matching/simple_optimized_matcher.py::SimpleOptimizedAddressMatcher.get_other_members_at_address_simple::3
+verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._fingerprint_lookup::1
+verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._join_lookup::1
+verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._normalized_lookup::1
+verenigingen/utils/address_matching/simple_optimized_matcher.py::SimpleOptimizedAddressMatcher._join_lookup_simple::1
+verenigingen/utils/address_matching/simple_optimized_matcher.py::SimpleOptimizedAddressMatcher.get_other_members_at_address_simple::1
 verenigingen/utils/deleted_document_cleanup.py::clear_deleted_documents_by_doctype::1
 verenigingen/utils/deleted_document_cleanup.py::clear_deleted_documents_older_than_days::2
 verenigingen/utils/financial_utils.py::get_customer_payment_summary::1
