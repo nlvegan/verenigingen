@@ -1,6 +1,6 @@
 """
 Mollie Bulk Transaction Importer
-Hybrid bulk import combining Balance Transactions and Individual Payments
+Hybrid bulk import: settlements (net) plus refunds/chargebacks, no gross payments (#4009)
 """
 
 from datetime import datetime, timezone
@@ -28,7 +28,7 @@ class BulkTransactionImporter(MollieBaseClient):
     Bulk transaction importer for Mollie backend data
 
     Provides:
-    - Hybrid data fetching (settlements + individual payments)
+    - Hybrid data fetching (settlements + their refunds/chargebacks)
     - Historical transaction backfill
     - Gap detection and reconciliation
     - Integration with existing reconciliation engine
@@ -66,7 +66,10 @@ class BulkTransactionImporter(MollieBaseClient):
         Args:
             from_date: Start date for import
             to_date: End date for import
-            import_strategy: "settlements", "payments", or "hybrid"
+            import_strategy: "settlements", "payments", or "hybrid". "hybrid" is the
+                settlements (net) plus their refunds and chargebacks and NO gross payments:
+                a payment is already inside its settlement, so booking both counted every
+                payment twice, and a payments listing also holds failed ones (#4009).
             company: Company to import for
             bank_account: Bank account to link transactions to
 
@@ -107,6 +110,7 @@ class BulkTransactionImporter(MollieBaseClient):
             "transactions": {
                 "settlements_imported": 0,
                 "payments_imported": 0,
+                "reversals_imported": 0,
                 "duplicates_skipped": 0,
                 "errors": 0,
             },
@@ -123,7 +127,15 @@ class BulkTransactionImporter(MollieBaseClient):
                 if settlement_results.get("warnings"):
                     self.warnings.extend(settlement_results["warnings"])
 
-            if import_strategy in ["payments", "hybrid"]:
+            if import_strategy == "hybrid":
+                # Refunds and chargebacks are not in the settlement net as separate rows
+                reversal_results = self._import_reversal_data(from_date, to_date, company, bank_account)
+                results["transactions"]["reversals_imported"] = reversal_results.get("imported", 0)
+
+                if reversal_results.get("errors"):
+                    self.errors.extend(reversal_results["errors"])
+
+            if import_strategy == "payments":
                 # Import individual payment data
                 payment_results = self._import_payment_data(from_date, to_date, company, bank_account)
                 results["transactions"]["payments_imported"] = payment_results.get("imported", 0)
@@ -161,7 +173,9 @@ class BulkTransactionImporter(MollieBaseClient):
             results["errors"] = self.errors
             results["warnings"] = self.warnings
             results["transactions"]["total_imported"] = (
-                results["transactions"]["settlements_imported"] + results["transactions"]["payments_imported"]
+                results["transactions"]["settlements_imported"]
+                + results["transactions"]["payments_imported"]
+                + results["transactions"]["reversals_imported"]
             )
             results["transactions"]["errors"] = len(self.errors)
 
@@ -354,6 +368,94 @@ class BulkTransactionImporter(MollieBaseClient):
             frappe.log_error(f"Payment bulk import error: {str(e)}", "Bulk Transaction Import")
 
         return results
+
+    def _import_reversal_data(
+        self,
+        from_date: datetime,
+        to_date: datetime,
+        company: Optional[str] = None,
+        bank_account: Optional[str] = None,
+    ) -> Dict:
+        """
+        Import the refunds and chargebacks of the settlements in the date range (#4009).
+
+        Each becomes a withdrawal keyed by ``build_reversal_key(paymentId, type, own id)``,
+        the key the webhook and balance-transaction paths use, so a re-import (or the same
+        refund arriving by another route) is recognised and never swallowed as its payment.
+        """
+        results = {"imported": 0, "errors": []}
+        try:
+            settlements = self.settlements_client.get_settlements_by_date_range(
+                from_date.strftime("%Y-%m-%d"), to_date.strftime("%Y-%m-%d")
+            )
+            for settlement in settlements:
+                settlement_id = settlement.get("id")
+                listings = (
+                    ("refund", self.settlements_client.list_settlement_refunds(settlement_id)),
+                    ("chargeback", self.settlements_client.list_settlement_chargebacks(settlement_id)),
+                )
+                for reversal_type, reversals in listings:
+                    for reversal in reversals:
+                        self._import_one_reversal(reversal_type, reversal, company, bank_account, results)
+        except Exception as e:
+            results["errors"].append(f"Reversal data import failed: {str(e)}")
+            frappe.log_error(title="Bulk Reversal Import", message=str(e))
+
+        return results
+
+    def _import_one_reversal(
+        self, reversal_type: str, reversal: Dict, company, bank_account, results: Dict
+    ) -> None:
+        """Book one refund/chargeback as a withdrawal; record the outcome in ``results``."""
+        from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import (
+            build_reversal_key,
+        )
+
+        reversal_id = reversal.get("id")
+        # A refund that failed or was canceled moved no money.
+        if reversal.get("status") in ("failed", "canceled"):
+            return
+        if not (reversal_id and reversal.get("paymentId") and reversal.get("createdAt")):
+            results["errors"].append(f"Incomplete {reversal_type} {reversal_id or 'unknown'}")
+            return
+
+        try:
+            company, bank_account = self._resolve_import_target(company, bank_account)
+            if not bank_account:
+                results["errors"].append(f"No bank account found for {reversal_type} {reversal_id}")
+                return
+
+            self._validate_mollie_custom_fields()
+            from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
+                get_bank_transaction_creator,
+            )
+
+            created_at = datetime.fromisoformat(reversal["createdAt"].replace("Z", "+00:00"))
+            name = get_bank_transaction_creator().create_from_dict(
+                transaction_data={
+                    "date": mollie_timestamp_to_local_date(created_at),
+                    # Mollie states a reversal's amount as a positive value; it leaves the account.
+                    "amount": -abs(float(reversal.get("amount", {}).get("value", "0"))),
+                    "currency": reversal.get("amount", {}).get("currency", "EUR"),
+                    "description": f"Mollie {reversal_type} {reversal_id} of {reversal['paymentId']}",
+                    "reference_number": build_reversal_key(reversal["paymentId"], reversal_type, reversal_id),
+                    SYSTEM_ISSUED_FIELDNAME: 1,  # a Mollie reversal key (#1349)
+                    "custom_mollie_import_source": "Bulk Import",
+                    "custom_import_batch_id": self.import_id,
+                },
+                bank_account=bank_account,
+                company=company,
+                source_type="Mollie Bulk Reversal Import",
+            )
+            if name:
+                results["imported"] += 1
+            else:
+                results["errors"].append(
+                    f"Failed to create bank transaction for {reversal_type} {reversal_id}"
+                )
+        except Exception as e:
+            results["errors"].append(f"Error processing {reversal_type} {reversal_id}: {str(e)}")
+            frappe.log_error(title="Bulk Reversal Import", message=f"{reversal_type} {reversal_id}: {e}")
 
     def _process_settlement_for_import(
         self, settlement: Dict, company: Optional[str] = None, bank_account: Optional[str] = None
@@ -1009,7 +1111,7 @@ class BulkTransactionImporter(MollieBaseClient):
                 estimates["settlements_count"] = len(settlements)
                 estimates["estimated_transactions"] += len(settlements)
 
-            if strategy in ["payments", "hybrid"]:
+            if strategy == "payments":
                 # For payments, we can't easily get count without fetching all
                 # Provide rough estimate based on date range
                 days = (to_date - from_date).days
