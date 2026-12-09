@@ -3,6 +3,7 @@ import json
 import frappe
 from frappe import _
 
+from verenigingen.utils.security.api_security_framework import standard_api
 from verenigingen.utils.security.permission_aware_open_count import get_open_count as get_standard_open_count
 
 DUES_SCHEDULE = "Membership Dues Schedule"
@@ -80,6 +81,7 @@ def _can_read(doctype):
 
 
 @frappe.whitelist()
+@standard_api()
 def get_open_count(doctype: str, name: str, items=None):
     """Connection counts for a SEPA Mandate, Frappe's shape plus the dues schedules.
 
