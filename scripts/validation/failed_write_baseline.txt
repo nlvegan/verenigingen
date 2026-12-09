@@ -61,7 +61,6 @@ verenigingen/e_boekhouden/utils/eboekhouden_cost_center_fix.py::fix_cost_center_
 verenigingen/e_boekhouden/utils/eboekhouden_improved_item_naming.py::_ensure_item_group_exists::1
 verenigingen/e_boekhouden/utils/eboekhouden_improved_item_naming.py::get_or_create_item_improved::2
 verenigingen/e_boekhouden/utils/eboekhouden_improved_item_naming.py::migrate_existing_items::1
-verenigingen/e_boekhouden/utils/invoice_helpers.py::create_customer_from_relation::1
 verenigingen/e_boekhouden/utils/invoice_helpers.py::get_or_create_payment_terms::1
 verenigingen/e_boekhouden/utils/security_helper.py::batch_insert::1
 verenigingen/e_boekhouden/utils/uom_manager.py::UOMManager._ensure_uom_exists::1

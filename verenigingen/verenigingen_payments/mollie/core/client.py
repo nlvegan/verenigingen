@@ -9,7 +9,7 @@ Uses MollieConfigurationService for cached configuration access where appropriat
 API keys are NOT cached for security reasons - retrieved directly from Mollie Settings.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import frappe
 
@@ -31,6 +31,25 @@ from ..exceptions import MolliePaymentError, MollieWebhookError
 
 # Account-level lists `list_resource_page` may read.
 _LISTABLE_RESOURCES = frozenset({"payments", "refunds", "chargebacks"})
+
+
+def retried_sdk_read(operation: str, read: Callable[[], Any]) -> Any:
+    """
+    Run one raw-SDK READ (a ``.list()`` call) under the same retry as MollieClient's reads (#2778).
+
+    For callers that hold the raw SDK (``sdk_client``, ``get_mollie_client()``) and want a
+    transient 429 retried, not recorded as a failure. ``read`` is a zero-argument closure
+    over the ``.list()`` call; it is retried as a whole, so it must be a pure read. Never pass
+    a create/update/delete: a retried write can run twice. The caller's own ``except`` still
+    sees the SDK's exception unchanged (nothing is wrapped or logged here); a job timeout is
+    never retried.
+    """
+
+    @with_retry(RetryConfig(max_attempts=3, base_delay=1.0, max_delay=30.0), operation)
+    def _attempt():
+        return read()
+
+    return _attempt()
 
 
 class MollieClient:

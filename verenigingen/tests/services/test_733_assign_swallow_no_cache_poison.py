@@ -150,16 +150,18 @@ class Test733ChapterManagementFlagDoesNotCacheFailure(VereningingenTestCase):
         )
 
     def _fail_settings_once(self):
-        real = frappe.get_single
+        # The flag is read through the one helper (#3906), i.e. frappe.db.get_single_value.
+        real = frappe.db.get_single_value
         state = {"failed": False}
 
-        def _733_fail_lookup(doctype, *args, **kwargs):
-            if doctype == "Verenigingen Settings" and not state["failed"]:
-                state["failed"] = True
-                raise RuntimeError("settings read failed")
-            return real(doctype, *args, **kwargs)
+        def _733_fail_lookup(doctype, fieldname, *args, **kwargs):
+            if doctype == "Verenigingen Settings" and fieldname == "enable_chapter_management":
+                if not state["failed"]:
+                    state["failed"] = True
+                    raise RuntimeError("settings read failed")
+            return real(doctype, fieldname, *args, **kwargs)
 
-        return patch("frappe.get_single", side_effect=_733_fail_lookup)
+        return patch.object(frappe.db, "get_single_value", side_effect=_733_fail_lookup)
 
     def test_failed_settings_lookup_is_retried(self):
         lookup = OptimizedChapterLookup()
@@ -184,7 +186,7 @@ class Test733ChapterManagementFlagDoesNotCacheFailure(VereningingenTestCase):
         lookup = OptimizedChapterLookup()
         self.assertTrue(lookup.is_chapter_management_enabled())
         lookup.get_chapter_postal_mapping()
-        with patch("frappe.get_single", side_effect=AssertionError("flag must be cached")):
+        with patch.object(frappe.db, "get_single_value", side_effect=AssertionError("flag must be cached")):
             self.assertTrue(lookup.is_chapter_management_enabled())
         with patch.object(lookup, "_build_postal_mapping", side_effect=AssertionError("cached")):
             lookup.get_chapter_postal_mapping()

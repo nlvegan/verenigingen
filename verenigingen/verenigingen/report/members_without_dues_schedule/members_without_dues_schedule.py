@@ -5,6 +5,7 @@ import frappe
 from frappe import _
 from frappe.utils import date_diff, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import estimate_overdue_dues
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 
 
@@ -97,6 +98,8 @@ def get_data(filters=None):
                 "next_invoice_date",
                 "last_invoice_date",
                 "billing_frequency",
+                "custom_frequency_number",
+                "custom_frequency_unit",
                 "dues_rate",
                 "auto_generate",
             ],
@@ -204,6 +207,8 @@ def get_data(filters=None):
             "next_invoice_date": schedule.next_invoice_date,
             "days_overdue": days_overdue,
             "billing_frequency": schedule.billing_frequency,
+            "custom_frequency_number": schedule.custom_frequency_number,
+            "custom_frequency_unit": schedule.custom_frequency_unit,
             "dues_rate": schedule.dues_rate,
             "coverage_gap": f'<span class="indicator {gap_color}">{coverage_gap}</span>',
             "recent_invoices": recent_invoices_count,
@@ -230,20 +235,18 @@ def get_report_summary(data, filters=None):
         [d for d in data if d["days_overdue"] == 0 and "Active" in d["dues_schedule_status"]]
     )
 
-    # Calculate estimated financial impact
-    total_overdue_amount = 0
-    for row in data:
-        if row["days_overdue"] > 0 and row["dues_rate"]:
-            rate = float(row["dues_rate"] or 0)
-            days = row["days_overdue"]
-            billing_freq = row["billing_frequency"] or "Daily"
-
-            if billing_freq == "Daily":
-                total_overdue_amount += rate * days
-            elif billing_freq == "Weekly":
-                total_overdue_amount += rate * (days / 7)
-            elif billing_freq == "Monthly":
-                total_overdue_amount += rate * (days / 30)
+    # Calculate estimated financial impact (a row without next_invoice_date estimates 0)
+    total_overdue_amount = sum(
+        estimate_overdue_dues(
+            row.get("next_invoice_date"),
+            row.get("billing_frequency"),
+            row.get("dues_rate"),
+            row.get("custom_frequency_number"),
+            row.get("custom_frequency_unit"),
+        )
+        for row in data
+        if row["days_overdue"] > 0 and row.get("dues_rate")
+    )
 
     return [
         {"value": total_members, "label": _("Total Members Analyzed"), "datatype": "Int"},

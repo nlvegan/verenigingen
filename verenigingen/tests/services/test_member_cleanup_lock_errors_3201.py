@@ -41,7 +41,6 @@ HANDLERS = (
     ("customer", "FROM `tabPayment Entry`", SERVICE),
     # Customer deletion touches Address/Dynamic Link too, so pin this one to the address helper.
     ("address unlink", "tabDynamic Link", "_unlink_member_from_address"),
-    ("child table loop", f"DELETE FROM {_BT}tabMember Payment History{_BT}", SERVICE),
 )
 
 
@@ -79,18 +78,6 @@ class _DriverFault:
 
 
 class TestMemberCleanupLockErrors3201(EnhancedTestCase):
-    def _loop_gate_open(self):
-        """The child-table loop is gated by ``frappe.db.table_exists("tab<Name>")``, which asks for
-        ``tabtab<Name>`` and is therefore False in production (the loop body never runs; filed
-        separately). This opens that gate so the handler behind it can be exercised at all; the
-        fault itself is still a real driver error."""
-        real = frappe.db.table_exists
-        return patch.object(  # Mock justified: Infrastructure - dead gate, see docstring
-            frappe.db,
-            "table_exists",
-            lambda doctype, cached=True: real(doctype.removeprefix("tab"), cached),
-        )
-
     def _member_with_every_child(self, tag):
         member = self.create_test_member(
             first_name="Lock", last_name=f"Err{tag}", email=f"lock.err3201.{tag}@example.com"
@@ -128,7 +115,7 @@ class TestMemberCleanupLockErrors3201(EnhancedTestCase):
             for error, errno in LOCK_ERRNOS.items():
                 with self.subTest(handler=label, error=error.__name__):
                     member = self._member_with_every_child(f"{label[:4]}{errno}".replace(" ", ""))
-                    with self._loop_gate_open(), _DriverFault(needle, errno, in_frame) as fault:
+                    with _DriverFault(needle, errno, in_frame) as fault:
                         with self.assertRaises(error):
                             frappe.delete_doc("Member", member.name, force=True)
                     self.assertGreaterEqual(fault.hits, 1, "the fault never fired: nothing was tested")
@@ -141,7 +128,7 @@ class TestMemberCleanupLockErrors3201(EnhancedTestCase):
         for label, needle, in_frame in HANDLERS:
             with self.subTest(handler=label):
                 member = self._member_with_every_child(f"o{label[:4]}".replace(" ", ""))
-                with self._loop_gate_open(), _DriverFault(needle, ORDINARY_ERRNO, in_frame) as fault:
+                with _DriverFault(needle, ORDINARY_ERRNO, in_frame) as fault:
                     get_member_cleanup_service().handle_member_deletion(member)
                 self.assertGreaterEqual(fault.hits, 1, "the fault never fired: nothing was tested")
 

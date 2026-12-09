@@ -250,6 +250,10 @@ class SEPAMandateLifecycleService:
             if mandate_doc.sign_date and getdate(mandate_doc.sign_date) > current_date:
                 return mandate_doc.status or "Draft"
 
+            # An explicit Cancelled is final: do not re-derive Expired over it (#3266)
+            if mandate_doc.status == "Cancelled":
+                return "Cancelled"
+
             # Check if mandate has expired
             if mandate_doc.expiry_date and getdate(mandate_doc.expiry_date) < current_date:
                 return "Expired"
@@ -365,8 +369,9 @@ class SEPAMandateLifecycleService:
         cancellation_result = {"success": True, "warnings": [], "errors": [], "notifications_sent": []}
 
         try:
-            # Validate cancellation is allowed
-            if mandate_doc.status in ["Cancelled", "Expired"]:
+            # Validate cancellation is allowed. Expired -> Cancelled is the one allowed exit
+            # from Expired (maintainer ruling 2026-11-25, #3266), so only Cancelled is a no-op.
+            if mandate_doc.status == "Cancelled":
                 cancellation_result["warnings"].append(
                     _("Mandate is already {0}").format(mandate_doc.status.lower())
                 )
