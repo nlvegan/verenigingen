@@ -15,8 +15,9 @@ class TestDonation(EnhancedTestCase):
     Tests donation creation and basic workflow with proper field validation
     and real database operations.
 
-    External Services Mocked:
-    - Email sending (frappe.sendmail)
+    Donation inserts enqueue their confirmation email through frappe.enqueue
+    (a queued job, never a same-process frappe.sendmail call), so nothing is
+    patched around them; see #1003.
 
     Real Integrations Tested:
     - Database operations and field references
@@ -62,24 +63,21 @@ class TestDonation(EnhancedTestCase):
 
     def test_basic_donation_creation(self):
         """Test basic donation creation with proper field validation"""
-        # Mock only external services
-        # Mock justified: External Service - email service, not business logic
-        with patch("frappe.sendmail"):
-            # Create donation with proper field references
-            donation = frappe.new_doc("Donation")
-            donation.donor = self.test_donor.name
-            donation.amount = 100
-            donation.donation_date = frappe.utils.today()
-            donation.company = self.test_company
+        # Create donation with proper field references
+        donation = frappe.new_doc("Donation")
+        donation.donor = self.test_donor.name
+        donation.amount = 100
+        donation.donation_date = frappe.utils.today()
+        donation.company = self.test_company
 
-            # The mode_of_payment field is required per new schema
-            if not frappe.db.exists("Mode of Payment", "Test Payment"):
-                mode = frappe.new_doc("Mode of Payment")
-                mode.mode_of_payment = "Test Payment"
-                mode.insert()
-            donation.mode_of_payment = "Test Payment"
+        # The mode_of_payment field is required per new schema
+        if not frappe.db.exists("Mode of Payment", "Test Payment"):
+            mode = frappe.new_doc("Mode of Payment")
+            mode.mode_of_payment = "Test Payment"
+            mode.insert()
+        donation.mode_of_payment = "Test Payment"
 
-            donation.insert()
+        donation.insert()
 
         # Verify real database changes
         self.assertTrue(donation.name)
@@ -102,8 +100,7 @@ class TestDonation(EnhancedTestCase):
     def _create_periodic_agreement_donation(self):
         """Create a draft Donation linked to a 5-year ANBI periodic agreement.
 
-        Returns the unsubmitted Donation document. Callers should run this
-        inside a `patch("frappe.sendmail")` block (the inserts send email).
+        Returns the unsubmitted Donation document.
         """
         # Donor with BSN — required for ANBI periodic agreement validation
         donor = frappe.new_doc("Donor")
@@ -154,9 +151,7 @@ class TestDonation(EnhancedTestCase):
         field did not exist on the Donation DocType, so the donation dashboard
         crashed and the field could not be populated.
         """
-        # Mock justified: External Service - email service, not business logic
-        with patch("frappe.sendmail"):
-            donation = self._create_periodic_agreement_donation()
+        donation = self._create_periodic_agreement_donation()
 
         donation.reload()
         self.assertEqual(donation.belastingdienst_reportable, 1)
@@ -166,13 +161,11 @@ class TestDonation(EnhancedTestCase):
         belastingdienst_reportable flag (review H1, PR #37) — the flag must
         not stay 1 once the donation is no longer under an agreement.
         """
-        # Mock justified: External Service - email service, not business logic
-        with patch("frappe.sendmail"):
-            donation = self._create_periodic_agreement_donation()
-            self.assertEqual(donation.belastingdienst_reportable, 1)
+        donation = self._create_periodic_agreement_donation()
+        self.assertEqual(donation.belastingdienst_reportable, 1)
 
-            donation.periodic_donation_agreement = None
-            donation.save()
+        donation.periodic_donation_agreement = None
+        donation.save()
 
         donation.reload()
         self.assertEqual(donation.belastingdienst_reportable, 0)
@@ -216,10 +209,9 @@ class TestDonation(EnhancedTestCase):
         return donation
 
     def _insert_donation(self, **overrides):
-        """Build and insert a Donation (inserts trigger email enqueue -> patch sendmail)."""
+        """Build and insert a Donation (inserts only enqueue the email job)."""
         donation = self._make_donation(**overrides)
-        with patch("frappe.sendmail"):
-            donation.insert()
+        donation.insert()
         return donation
 
     def _make_donor(self, **overrides):
@@ -245,8 +237,7 @@ class TestDonation(EnhancedTestCase):
         donation = self._make_donation()
         donation.donor = None
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     # ------------------------------------------------------------------
     # validate_anbi_agreement()
@@ -257,8 +248,7 @@ class TestDonation(EnhancedTestCase):
         donation.anbi_agreement_number = "ANBI-2024-001"
         donation.anbi_agreement_date = None
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_anbi_date_without_number_throws(self):
         """ANBI Agreement Date without a number is rejected."""
@@ -266,8 +256,7 @@ class TestDonation(EnhancedTestCase):
         donation.anbi_agreement_number = None
         donation.anbi_agreement_date = frappe.utils.today()
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_anbi_number_and_date_together_is_valid(self):
         """Providing both ANBI number and date passes validation and persists."""
@@ -285,8 +274,7 @@ class TestDonation(EnhancedTestCase):
         """Campaign purpose type without a campaign reference is rejected."""
         donation = self._make_donation(donation_purpose_type="Campaign")
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_campaign_purpose_accepts_notes_fallback(self):
         """Campaign purpose is allowed when a 'Campaign:' marker is in notes
@@ -302,8 +290,7 @@ class TestDonation(EnhancedTestCase):
         """Chapter purpose type without a chapter reference is rejected."""
         donation = self._make_donation(donation_purpose_type="Chapter")
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_invalid_chapter_reference_throws(self):
         """A non-existent chapter reference is rejected."""
@@ -312,8 +299,7 @@ class TestDonation(EnhancedTestCase):
             chapter_reference=f"Nonexistent Chapter {frappe.generate_hash()[:8]}",
         )
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_valid_chapter_purpose(self):
         """A donation earmarked for an existing chapter validates and persists."""
@@ -331,8 +317,7 @@ class TestDonation(EnhancedTestCase):
         """Specific Goal without a description throws for a user who can write."""
         donation = self._make_donation(donation_purpose_type="Specific Goal")
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_specific_goal_with_description_is_valid(self):
         """Specific Goal with a description validates and persists."""
@@ -410,8 +395,7 @@ class TestDonation(EnhancedTestCase):
         """The legacy on_payment_authorized hook marks the donation as paid."""
         donation = self._insert_donation(paid=0)
         self.assertEqual(donation.paid, 0)
-        with patch("frappe.sendmail"):
-            donation.on_payment_authorized()
+        donation.on_payment_authorized()
         donation.reload()
         self.assertEqual(donation.paid, 1)
 
@@ -420,8 +404,7 @@ class TestDonation(EnhancedTestCase):
     # ------------------------------------------------------------------
     def test_periodic_agreement_donor_mismatch_throws(self):
         """A donation whose donor does not match the agreement donor is rejected."""
-        with patch("frappe.sendmail"):
-            linked = self._create_periodic_agreement_donation()
+        linked = self._create_periodic_agreement_donation()
         agreement_name = linked.periodic_donation_agreement
 
         other_donor = self._make_donor()
@@ -430,14 +413,12 @@ class TestDonation(EnhancedTestCase):
             periodic_donation_agreement=agreement_name,
         )
         with self.assertRaises(frappe.ValidationError):
-            with patch("frappe.sendmail"):
-                donation.insert()
+            donation.insert()
 
     def test_periodic_agreement_autopopulates_anbi_fields(self):
         """Linking a periodic agreement copies its ANBI number/date onto the donation
         and forces status to Recurring + belastingdienst_reportable."""
-        with patch("frappe.sendmail"):
-            donation = self._create_periodic_agreement_donation()
+        donation = self._create_periodic_agreement_donation()
         donation.reload()
         agreement = frappe.get_doc("Periodic Donation Agreement", donation.periodic_donation_agreement)
         if agreement.agreement_number:
@@ -515,14 +496,24 @@ class TestDonation(EnhancedTestCase):
     def test_marking_paid_enqueues_payment_confirmation(self):
         """Marking a donation paid for the first time enqueues the payment email."""
         donation = self._insert_donation(paid=0)
-        with (
-            patch("verenigingen.verenigingen.doctype.donation.donation.frappe.enqueue") as mock_enqueue,
-            patch("frappe.sendmail"),
-        ):
+        with patch("verenigingen.verenigingen.doctype.donation.donation.frappe.enqueue") as mock_enqueue:
             donation.paid = 1
             donation.save()
         enqueued = [c for c in mock_enqueue.call_args_list if "send_payment_confirmation_email" in str(c)]
         self.assertTrue(enqueued, "Expected payment confirmation email to be enqueued on paid transition")
+
+    def test_insert_enqueues_donation_confirmation_email(self):
+        """Donation.after_insert queues the confirmation job (#1003).
+
+        This is the observable email behaviour of an insert: frappe.sendmail is
+        never called in-process, the job is only enqueued.
+        """
+        donation = self._make_donation()
+        with patch("verenigingen.verenigingen.doctype.donation.donation.frappe.enqueue") as mock_enqueue:
+            donation.insert()
+        enqueued = [c for c in mock_enqueue.call_args_list if "send_donation_confirmation_email" in str(c)]
+        self.assertEqual(len(enqueued), 1)
+        self.assertEqual(enqueued[0].kwargs["donation_id"], donation.name)
 
     # ------------------------------------------------------------------
     # validate() — Donation Payment rows (#596)
@@ -558,10 +549,7 @@ class TestDonation(EnhancedTestCase):
                 "payment_status": "Pending",
             },
         )
-        with (
-            patch("frappe.sendmail"),
-            self.assertRaisesRegex(
-                frappe.ValidationError, "Mollie Payment ID is required for Mollie payments"
-            ),
+        with self.assertRaisesRegex(
+            frappe.ValidationError, "Mollie Payment ID is required for Mollie payments"
         ):
             donation.insert()

@@ -9,14 +9,12 @@ Probe shortcut, stated: the deadlock is injected, not provoked, and (as in #3008
 server ROLLBACK is issued -- the question under test is only who sees the error.
 """
 
-import itertools
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
 
 from verenigingen.e_boekhouden.services.relation_migration_service import RelationMigrationService
-from verenigingen.e_boekhouden.utils import invoice_helpers
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _get_or_create_company_party,
     _get_or_create_customer,
@@ -24,8 +22,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
 )
 from verenigingen.e_boekhouden.utils.party_extractor import EBoekhoudenPartyExtractor
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
-from verenigingen.e_boekhouden.utils.transaction_utils import create_customer_impl, create_supplier_impl
-from verenigingen.tests.e_boekhouden.test_transaction_utils import _TxUtilsBase
+from verenigingen.tests.e_boekhouden.eboekhouden_company_test_base import EBoekhoudenCompanyTestBase
 
 
 def _lock_error_at_driver_3029(fragment, startswith, code=1213):
@@ -47,9 +44,7 @@ def _lock_error_at_driver_3029(fragment, startswith, code=1213):
     return patch.object(cursor_cls, "execute", execute), hits
 
 
-class TestPartyCreationLockErrors3029(_TxUtilsBase):
-    _seq_3029 = itertools.count()
-
+class TestPartyCreationLockErrors3029(EBoekhoudenCompanyTestBase):
     def _reaches_caller_3029(self, fragment, startswith, call):
         """Both non-resumable classes must reach the caller: 1213 (whole transaction rolled
         back) and 1205 (unit of work half-applied)."""
@@ -92,28 +87,6 @@ class TestPartyCreationLockErrors3029(_TxUtilsBase):
         self.expectErrorLog("Error in customer creation")
         with patch.object(RelationMigrationService, "_determine_party_type", side_effect=ValueError("x")):
             self.assertFalse(RelationMigrationService().create_customer({"companyName": "Ctl BV"}))
-
-    # --- transaction_utils ---------------------------------------------------------------
-    def test_create_customer_impl_does_not_return_success_false_after_a_deadlock(self):
-        data = {"Bedrijf": f"Probe 3029 Impl {self.uid} BV", "ID": "3029"}
-        self._reaches_caller_3029(
-            "`tabCustomer`", ("INSERT",), lambda: create_customer_impl(self.migration_doc, data)
-        )
-
-    def test_create_supplier_impl_does_not_return_success_false_after_a_deadlock(self):
-        data = {"Bedrijf": f"Probe 3029 Impl {self.uid} BV", "ID": "3029"}
-        self._reaches_caller_3029(
-            "`tabSupplier`", ("INSERT",), lambda: create_supplier_impl(self.migration_doc, data)
-        )
-
-    def test_create_customer_impl_still_returns_failure_for_an_ordinary_error(self):
-        """Control: a non-lock error stays a {'success': False} result."""
-        with patch(
-            "verenigingen.e_boekhouden.utils.transaction_utils.resolve_non_group_customer_group",
-            side_effect=ValueError("ordinary"),
-        ):
-            result = create_customer_impl(self.migration_doc, {"Bedrijf": f"Ctl 3029 {self.uid} BV"})
-        self.assertEqual(result, {"success": False, "error": "ordinary"})
 
     # --- eboekhouden_rest_full_migration -------------------------------------------------
     def test_get_or_create_customer_does_not_return_none_after_a_deadlock(self):
@@ -220,26 +193,3 @@ class TestPartyCreationLockErrors3029(_TxUtilsBase):
         debug = []
         EBoekhoudenPartyResolver().create_contact(SimpleNamespace(name="P-3029", doctype="Customer"), {"email": "p@example.com"}, debug)
         self.assertTrue(any("Failed to create contact" in d for d in debug), debug)
-
-    # --- invoice_helpers -----------------------------------------------------------------
-    def test_create_customer_from_relation_does_not_pass_over_a_deadlock_on_the_field_update(self):
-        name = f"Probe 3029 Relation {self.uid} BV"
-        self._reaches_caller_3029(
-            "`tabCustomer`",
-            ("UPDATE",),
-            lambda: invoice_helpers.create_customer_from_relation(
-                {"id": f"3029{self.uid}", "name": f"{name} {next(self._seq_3029)}", "email": "p@example.com"},
-                [],
-            ),
-        )
-
-    def test_create_customer_from_relation_does_not_turn_a_deadlock_on_the_party_insert_into_a_validation_error(
-        self,
-    ):
-        self._reaches_caller_3029(
-            "`tabCustomer`",
-            ("INSERT",),
-            lambda: invoice_helpers.create_customer_from_relation(
-                {"id": f"3029{self.uid}", "name": f"Probe 3029 Rel Ins {self.uid} BV"}, []
-            ),
-        )

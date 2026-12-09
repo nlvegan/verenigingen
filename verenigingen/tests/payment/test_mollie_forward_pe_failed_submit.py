@@ -293,7 +293,6 @@ class TestForwardPaymentEntryFailedSubmit(_RefundFixtureMixin, EnhancedTestCase)
             "the notify failure was swallowed without a trace",
         )
         refusal.assert_not_rebooked(self, self.payment_id, first)
-        frappe.db.delete("Error Log", {"method": "Mollie Forward Payment Refused Alert Failed"})
 
     def test_factory_redelivery_after_staff_cancel_is_refused(self):
         from verenigingen.verenigingen_payments.mollie.services.payment_context_resolver import (

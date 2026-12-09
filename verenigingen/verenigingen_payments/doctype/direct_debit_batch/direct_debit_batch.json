@@ -37,6 +37,7 @@
     "sepa_message_id",
     "sepa_payment_info_id",
     "sepa_generation_date",
+    "submitted_on",
     "section_break_19",
     "batch_log"
   ],
@@ -249,6 +250,15 @@
       "read_only": 1
     },
     {
+      "description": "When the batch was submitted to the bank. Recorded separately from Status so a shortfall status (Partially Collected) stays visible.",
+      "fieldname": "submitted_on",
+      "fieldtype": "Datetime",
+      "label": "Submitted On",
+      "read_only": 1,
+      "allow_on_submit": 1,
+      "no_copy": 1
+    },
+    {
       "fieldname": "section_break_19",
       "fieldtype": "Section Break",
       "label": "Batch Log"
@@ -261,7 +271,7 @@
     }
   ],
   "is_submittable": 1,
-  "modified": "2026-06-15 12:30:00.000000",
+  "modified": "2026-12-05 12:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen Payments",
   "name": "Direct Debit Batch",

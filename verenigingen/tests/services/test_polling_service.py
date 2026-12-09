@@ -820,6 +820,51 @@ class TestPollTable(EnhancedTestCase):
         events = frappe.get_all("MijnRood Sync Event", filters={"sync_run_id": run_id}, pluck="name")
         return events, frappe.db.get_value("MijnRood Sync State", f"{table}-{row_id}", "raw_data")
 
+    def _poll_division_with_failing_email_join_3430(self, run_id, row_id):
+        """Real client + real _poll_table; only the remote DB connection is faked."""
+        from verenigingen.mijnrood_sync.client import MijnRoodDatabaseClient
+
+        client = MijnRoodDatabaseClient(settings=MagicMock(db_name="rood"))
+        client.fetch_row_checksums = MagicMock(return_value={row_id: "cs-live"})
+        row = {"id": row_id, "name": "Amsterdam", "email_id": 99}
+
+        class _Cursor:
+            def __init__(self, n):
+                self.n = n
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, query, params=None):
+                if self.n == 3:  # 1 = column list, 2 = row fetch, 3 = email join
+                    raise RuntimeError("join failed")
+
+            def fetchall(self):
+                return [{"COLUMN_NAME": c} for c in ("id", "name", "email_id")] if self.n == 1 else [row]
+
+        conn = MagicMock()
+        counter = iter(range(1, 10))
+        conn.cursor.side_effect = lambda: _Cursor(next(counter))
+        client._connection = conn
+        return self.service._poll_table(client, "admin_division", run_id)
+
+    def test_division_row_with_failed_email_lookup_writes_no_event_and_no_state_3430(self):
+        run_id, row_id = "polltest-3430", 710034
+        title = "MijnRood division email lookup failed: admin_division"
+        self._event_run_id = run_id
+        self._state_keys.append(f"admin_division-{row_id}")
+        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": title}))
+        frappe.db.delete("Error Log", {"method": title})
+        stats = self._poll_division_with_failing_email_join_3430(run_id, row_id)
+        events, state = self._stats_and_artifacts("admin_division", row_id, run_id)
+        self.assertEqual(events, [])
+        self.assertIsNone(state)
+        self.assertEqual(stats["new"], 0)
+        self.assertEqual(len(frappe.get_all("Error Log", filters={"method": title})), 1)
+
     def test_new_row_deleted_before_fetch_is_skipped(self):
         run_id, row_id = "polltest-3391-new", 710031
         self._event_run_id = run_id

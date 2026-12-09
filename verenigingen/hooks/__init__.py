@@ -79,6 +79,12 @@ jinja = {
 override_doctype_class = {"Payment Entry": "verenigingen.overrides.payment_entry.PaymentEntry"}
 
 # =============================================================================
+# OUTGOING MAIL
+# =============================================================================
+# Decode the escaped entities in a plain-text Subject header (#2350); see the module.
+make_email_body_message = ["verenigingen.utils.email_subject.decode_subject_header"]
+
+# =============================================================================
 # CLI COMMANDS
 # =============================================================================
 commands = [

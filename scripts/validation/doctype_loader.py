@@ -198,6 +198,19 @@ class DocTypeLoader:
             return self.local_app_path
         return self.apps_path / app_name
         
+    def _is_installed_app_dir(self, app_dir: Path) -> bool:
+        """False for a worktree/copy of an app that happens to sit under apps/ (#3443).
+
+        A bench app lives in a directory named after the app. A checkout in another
+        directory (`apps/wt-review-N`) carries the same pyproject name, would load as a
+        separate "app", and its older DocType JSON sorted after the real one and won.
+        The checkout under validation is handled by `local_app_name`, not by this scan.
+        """
+        app_name = self._local_app_name(app_dir)
+        if app_name is None:
+            return True
+        return app_name.replace('-', '_') == app_dir.name.replace('-', '_')
+
     def _discover_installed_apps(self) -> List[str]:
         """Discover all installed apps from the apps directory"""
         apps = []
@@ -206,7 +219,8 @@ class DocTypeLoader:
                 for app_dir in self.apps_path.iterdir():
                     if (app_dir.is_dir() and 
                         not app_dir.name.startswith('.') and
-                        (app_dir / 'pyproject.toml').exists()):
+                        (app_dir / 'pyproject.toml').exists() and
+                        self._is_installed_app_dir(app_dir)):
                         apps.append(app_dir.name)
             
             # Sort to ensure consistent ordering (frappe first, then alphabetical)

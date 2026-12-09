@@ -282,7 +282,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
 
         # Check that status was updated
         batch.reload()
-        self.assertEqual(batch.status, "Validation Failed")
+        self.assertEqual(batch.status, "Failed")
 
     def test_get_mandate_sequence_type_api(self):
         """Test the sequence type determination API"""

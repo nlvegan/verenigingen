@@ -12,18 +12,23 @@ Migration Status: ✅ COMPLETE (2025-11-25)
 - Proper assertions for .success, .data, .error_message
 """
 
+import inspect
 import unittest
 
 import frappe
 
-from verenigingen.services.member.testing.member_test_utilities import (
-    test_amendment_filtering,
-    test_automatic_fee_history_update,
-    test_dues_schedule_query,
-    test_fee_history_functionality,
-    test_member_form_functionality,
-)
+from verenigingen.services.member.testing import member_test_utilities as _utilities
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+
+# These unit tests exercise the OperationResult-returning bodies. The public endpoints are
+# @development_only_api (#3523), which refuses outside developer_mode and serialises the result to a
+# dict, so call the undecorated function underneath; the guard itself is covered by
+# tests/security/test_member_test_utilities_dev_only_3523.py.
+test_amendment_filtering = inspect.unwrap(_utilities.test_amendment_filtering)
+test_automatic_fee_history_update = inspect.unwrap(_utilities.test_automatic_fee_history_update)
+test_dues_schedule_query = inspect.unwrap(_utilities.test_dues_schedule_query)
+test_fee_history_functionality = inspect.unwrap(_utilities.test_fee_history_functionality)
+test_member_form_functionality = inspect.unwrap(_utilities.test_member_form_functionality)
 
 
 class TestMemberTestUtilitiesAPI(EnhancedTestCase):
