@@ -64,6 +64,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
@@ -244,22 +245,36 @@ class DirectDebitBatch(Document):
         wrong person must never take that route. Runs on every save and so on submit
         (Frappe runs `validate` inside `submit`).
 
-        Ownership only -- the row's IBAN is deliberately NOT compared to the mandate's
-        (an operator correcting a row's IBAN is #615's remedy; see #3048 item 1). The
-        refusal names the row and invoice and echoes no other member's data.
+        The row's IBAN must also equal its mandate's IBAN (spaces and case ignored): a
+        mandate authorises collection from ONE account, the app deactivates mandates when
+        an IBAN changes, and it emits no pain.008 amendment, so a row edited to another
+        IBAN under the old mandate id is a collection without a valid mandate (#3048,
+        maintainer ruling: a row's bank data always comes from its mandate). Same refusal
+        for both, naming the row and invoice only and echoing no other member's data.
         """
         for idx, row in enumerate(self.invoices or [], start=1):
             if not row.mandate_reference:
                 continue  # reported by validate_sequence_types
-            owner = frappe.db.get_value(
-                "SEPA Mandate", {"mandate_id": row.mandate_reference, "status": "Active"}, "member"
+            mandate = frappe.db.get_value(
+                "SEPA Mandate",
+                {"mandate_id": row.mandate_reference, "status": "Active"},
+                ["member", "iban"],
+                as_dict=True,
             )
             invoice_member = self._invoice_member(row.invoice)
+            owner = mandate and mandate.member
             if (owner and owner != row.member) or (invoice_member and invoice_member != row.member):
                 frappe.throw(
                     _(
                         "Row {0} (invoice {1}): the SEPA mandate on this row does not belong "
                         "to the row's member. Use the member's own active mandate."
+                    ).format(idx, row.invoice)
+                )
+            if mandate and normalize_iban(row.iban) != normalize_iban(mandate.iban):
+                frappe.throw(
+                    _(
+                        "Row {0} (invoice {1}): the IBAN on this row does not match the IBAN of its "
+                        "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
                     ).format(idx, row.invoice)
                 )
 

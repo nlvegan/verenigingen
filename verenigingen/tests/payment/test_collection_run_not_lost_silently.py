@@ -635,6 +635,44 @@ class TestOneAmbiguousMemberDoesNotStopTheCollection(AmbiguousMandateFixture):
         )
 
 
+class TestADailyRowTakesItsBankDataFromTheMandate(AmbiguousMandateFixture):
+    """#3048: a row's IBAN is its mandate's, not `Member.iban`.
+
+    The daily optimizer used to select `mem.iban` next to `sm.mandate_id`. A member whose
+    own IBAN field differs from the Active mandate's (the fixture's state, and the
+    mismatch `sepa_mandate_diagnostics` reports) therefore produced a row debiting an
+    account the mandate does not cover, and `DirectDebitBatch.validate` now refuses that
+    row for the whole run.
+    """
+
+    def test_the_row_carries_the_mandates_iban_not_the_members(self):
+        from verenigingen.verenigingen_payments.api.dd_batch_optimizer import create_optimal_batches
+
+        chain = self._build_ambiguous_chain("MandateIbanWins")
+        member_iban = frappe.db.get_value("Member", chain["member"].name, "iban")
+        mandate_iban = chain["mandate"].iban
+        self.assertNotEqual(
+            member_iban.replace(" ", "").upper(),
+            mandate_iban.replace(" ", "").upper(),
+            "fixture precondition: the member's IBAN must differ from the mandate's",
+        )
+
+        rows = [r for r in get_eligible_invoices_for_batching() if r["invoice"] == chain["invoice"].name]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["iban"], mandate_iban)
+
+        result = create_optimal_batches(config={"min_invoices_per_batch": 1})
+        for name in result.get("batch_names") or []:
+            self._track_test_document("Direct Debit Batch", name)
+        self.assertTrue(result.get("success"), result)
+        written = frappe.get_all(
+            "Direct Debit Batch Invoice",
+            filters={"parent": ["in", result.get("batch_names") or []], "invoice": chain["invoice"].name},
+            pluck="iban",
+        )
+        self.assertEqual([i.replace(" ", "").upper() for i in written], [mandate_iban.replace(" ", "").upper()])
+
+
 class TestABatchCreationFailureIsNotSilent(_SchedulerOrchestrationBase):
     """The scheduler must not report a failed run as "nothing to collect".
 
