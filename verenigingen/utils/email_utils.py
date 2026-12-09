@@ -13,6 +13,7 @@ from verenigingen.utils.email_addresses import (
     is_dev_email,
     is_test_email,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def get_member_contact_email() -> str:
@@ -63,8 +64,14 @@ def get_support_contact_email(allow_placeholder: bool = True) -> str:
         settings_email = frappe.db.get_single_value("Verenigingen Settings", "support_email")
         if settings_email and settings_email.strip():
             return settings_email.strip()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
-        pass
+        # Pages must still render without a support link, but leave a trace.
+        frappe.log_error(
+            title="Support email: Verenigingen Settings read failed",
+            message=frappe.get_traceback(),
+        )
 
     try:
         company = frappe.defaults.get_global_default("company")
@@ -72,8 +79,13 @@ def get_support_contact_email(allow_placeholder: bool = True) -> str:
             company_email = frappe.db.get_value("Company", company, "email")
             if company_email and company_email.strip():
                 return company_email.strip()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
-        pass
+        frappe.log_error(
+            title="Support email: Company email read failed",
+            message=frappe.get_traceback(),
+        )
 
     return get_placeholder_email("support") if allow_placeholder else ""
 

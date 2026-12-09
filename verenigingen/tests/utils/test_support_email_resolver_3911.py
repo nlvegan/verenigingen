@@ -12,6 +12,8 @@ restored in tearDown. The portal pages are driven through their real
 get_context / set_no_member_context entry points.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -117,3 +119,46 @@ class TestSupportEmailResolver3911(EnhancedTestCase):
         self._configure(setting=None, company=None)
         for name, shown in self._portal_support_emails().items():
             self.assertFalse(shown, name)
+
+    # ---- failure handling (fault injected by patching the DB reads) ---------
+
+    def test_validator_does_not_call_the_placeholder_production(self):
+        self._configure(setting=None, company=None)
+        placeholder = get_placeholder_email("support")
+        self.assertNotEqual(validate_email_usage(placeholder)["email_type"], "production")
+
+    def test_failed_settings_read_renders_without_link_and_logs_once(self):
+        """Fault injected: frappe.db.get_single_value raises for support_email only."""
+        from verenigingen.utils.member_portal_utils import set_no_member_context
+
+        self._configure(setting=SETTING_ADDR, company=None)
+        real = frappe.db.get_single_value
+
+        def flaky(doctype, field, *a, **kw):
+            if (doctype, field) == (SETTINGS, "support_email"):
+                raise frappe.DatabaseModificationError("boom-3911")
+            return real(doctype, field, *a, **kw)
+
+        self.expectErrorLog("Support email")
+        with self.as_user(self._orphan_user()):
+            with self.assertErrorLog("Support email: Verenigingen Settings read failed"):
+                with patch.object(frappe.db, "get_single_value", side_effect=flaky):
+                    ctx = frappe._dict()
+                    set_no_member_context(ctx)
+        self.assertTrue(ctx.no_member_record)
+        self.assertFalse(ctx.support_email)
+
+    def test_failed_company_read_logs_and_falls_through(self):
+        self._configure(setting=None, company=COMPANY_ADDR)
+        self.expectErrorLog("Support email")
+        with self.assertErrorLog("Support email: Company email read failed"):
+            with patch.object(
+                frappe.defaults, "get_global_default", side_effect=frappe.DatabaseModificationError("boom-3911")
+            ):
+                self.assertEqual(get_support_contact_email(allow_placeholder=False), "")
+
+    def test_deadlock_is_not_swallowed(self):
+        self._configure(setting=None, company=None)
+        with patch.object(frappe.db, "get_single_value", side_effect=frappe.QueryDeadlockError("d")):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                get_support_contact_email()
