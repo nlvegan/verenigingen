@@ -24,7 +24,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import cint, now_datetime
 
 from verenigingen.notification_registry import NOTIFICATION_KEYS, REQUIRES_ACTION_KEYS
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 from verenigingen.utils import staff_alert_events
 from verenigingen.utils.notification_helpers import notify_administrators
 
@@ -77,9 +77,9 @@ class TestStaffAlertEvent(FrappeTestCase):
         frappe.set_user("Administrator")
         self._notes = []
         self._users = []
-        # Entered here and left LAST in tearDown: its restore commits, which is what makes the deletions
-        # below stick (a bare commit is gated). Without it each test leaks its Note and User.
-        self._config_backup = singleton_backup(CONFIG)
+        # Entered here and left LAST in tearDown. Non-committing: a commit anywhere in a test fails it via
+        # the restore (#2160). The deletions in tearDown do not depend on a commit (measured: 0 leaked rows).
+        self._config_backup = singleton_snapshot(CONFIG)
         self._config_backup.__enter__()
 
     def tearDown(self):
@@ -94,8 +94,10 @@ class TestStaffAlertEvent(FrappeTestCase):
             frappe.db.delete("Notification Log", {"for_user": user})
             frappe.delete_doc("User", user, force=True)
         frappe.db.delete("Error Log", {"method": ["like", "Staff Alert Event could not be recorded%"]})
-        self._config_backup.__exit__(None, None, None)
-        super().tearDown()
+        try:
+            self._config_backup.__exit__(None, None, None)
+        finally:
+            super().tearDown()
 
     # ---- fixtures -------------------------------------------------------------------------------
     def _note(self):
@@ -139,7 +141,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     # ---- outcomes -------------------------------------------------------------------------------
     def test_unseeded_key_is_recorded_as_not_seeded(self):
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             before = frappe.db.count("Notification Log")
             result = self._alert(SEEDED_KEY, note)
@@ -154,21 +156,21 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_a_key_missing_from_the_registry_is_a_different_outcome_from_unseeded(self):
         self.assertNotIn(NEVER_REGISTERED, NOTIFICATION_KEYS)
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             self._alert(NEVER_REGISTERED, note)
         self.assertEqual(self._only_event(note).outcome, "Skipped - key not in registry")
 
     def test_a_disabled_key_is_recorded_as_disabled(self):
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=self._make_alert_recipient(), enabled=0)])
             self._alert(SEEDED_KEY, note)
         self.assertEqual(self._only_event(note).outcome, "Skipped - key disabled")
 
     def test_email_switched_off_globally_is_recorded(self):
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=self._make_alert_recipient())])
             config = frappe.get_single(CONFIG)
             config.master_email_enabled = 0
@@ -192,7 +194,7 @@ class TestStaffAlertEvent(FrappeTestCase):
                 "document_name": note,
             }
         ).insert()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             result = self._alert(SEEDED_KEY, note)
         event = self._only_event(note)
@@ -206,7 +208,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_no_recipient_left_is_recorded(self):
         note = self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             self._alert(SEEDED_KEY, note, exclude_users=[user])
         event = self._only_event(note)
@@ -237,7 +239,7 @@ class TestStaffAlertEvent(FrappeTestCase):
 
     def test_an_alert_addressed_only_to_administrator_is_recorded_as_not_delivered(self):
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed="Administrator")])
             result = self._alert(SEEDED_KEY, note)
         # Since #1958 + the Administrator ruling the helper drops Administrator: no row, no error.
@@ -249,7 +251,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_a_user_configured_as_not_counting_is_not_reached_and_the_same_user_otherwise_is(self):
         note_a, note_b = self._note(), self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             self._alert(SEEDED_KEY, note_a)
             config = frappe.get_single(CONFIG)
@@ -283,7 +285,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_the_same_problem_twice_is_one_event_and_a_late_seed_turns_it_delivered(self):
         note = self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             self._alert(SEEDED_KEY, note)
             first = self._only_event(note)
@@ -299,14 +301,14 @@ class TestStaffAlertEvent(FrappeTestCase):
 
     def test_a_different_reference_is_a_different_event(self):
         note_a, note_b = self._note(), self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             self._alert(SEEDED_KEY, note_a)
             self._alert(SEEDED_KEY, note_b)
         self.assertNotEqual(self._only_event(note_a).name, self._only_event(note_b).name)
 
     def test_alerts_without_a_reference_are_always_new_events(self):
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             for _ in range(2):
                 notify_administrators(
@@ -318,7 +320,7 @@ class TestStaffAlertEvent(FrappeTestCase):
         """Probe shortcut: ``action_status`` is set to Done with ``db.set_value``, because no UI or flow
         sets it yet (the manual field and the Ponto resolver come in a later phase)."""
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             self._alert(SEEDED_KEY, note)
             event = self._only_event(note)
@@ -339,7 +341,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_a_problem_marked_not_needed_stays_not_needed_when_it_comes_back(self):
         """Probe shortcut as above. Control for the reopen rule: only Done is reopened."""
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             self._alert(SEEDED_KEY, note)
             event = self._only_event(note)
@@ -352,7 +354,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_a_recurrence_that_reaches_nobody_is_not_reported_delivered(self):
         note = self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             self._alert(SEEDED_KEY, note)
             first = self._only_event(note)
@@ -371,7 +373,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_a_recurrence_that_delivers_again_is_delivered(self):
         note = self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             self._alert(SEEDED_KEY, note)
             self._alert(SEEDED_KEY, note)
@@ -383,7 +385,7 @@ class TestStaffAlertEvent(FrappeTestCase):
         """Fail closed: an error reading ``staff_alert_uncounted_users`` leaves the event Pending."""
         note = self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             # Mock justified: failure injection for the config read.
             with patch.object(frappe.db, "get_single_value", side_effect=OSError("boom-config")):
@@ -400,7 +402,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     # ---- classification flags -------------------------------------------------------------------
     def test_an_informational_key_is_recorded_without_requiring_action_and_the_call_can_override(self):
         note_a, note_b = self._note(), self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             self._alert(INFO_KEY, note_a)
             self._alert(INFO_KEY, note_b, requires_action=True)
@@ -412,7 +414,7 @@ class TestStaffAlertEvent(FrappeTestCase):
 
     def test_a_call_that_is_not_marked_as_a_staff_alert_records_nothing(self):
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([])
             result = self._alert(SEEDED_KEY, note, staff_alert=False)
         self.assertTrue(result.get("skipped"), "control: the alert still ran and was dropped")
@@ -484,7 +486,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_the_event_survives_a_rollback_and_the_notification_log_does_not(self):
         note = self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             frappe.db.savepoint("t1979_alert")  # the Note, User and config are before it: only the alert is undone
             self._alert(SEEDED_KEY, note)
@@ -512,7 +514,7 @@ class TestStaffAlertEvent(FrappeTestCase):
         raise; #1997 (PR #2031) fixed that crash, so the failure is now injected at the same boundary.
         """
         note = self._note()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, policy="Role-Based", roles="x")])
             frappe.db.savepoint("t1979_raise")
             # Mock justified: failure injection at the recipient-lookup boundary the real crash came from.
@@ -533,7 +535,7 @@ class TestStaffAlertEvent(FrappeTestCase):
     def test_a_recorder_failure_changes_nothing_about_the_alert(self):
         note_a, note_b = self._note(), self._note()
         user = self._make_alert_recipient()
-        with singleton_backup(CONFIG):
+        with singleton_snapshot(CONFIG):
             _set_config_rows([_config_row(SEEDED_KEY, fixed=user)])
             plain = self._alert(SEEDED_KEY, note_a, staff_alert=False)
             # Mock justified: failure injection at the recorder boundary (both halves of it).

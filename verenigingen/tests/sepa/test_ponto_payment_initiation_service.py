@@ -18,7 +18,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.tests.fixtures.ponto_test_data_factory import TestIBAN
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.support.sepa_test_company import (
     create_test_supplier,
     get_eur_bank_account,
@@ -40,7 +40,7 @@ class TestPontoPaymentInitiationService(FrappeTestCase):
         super().setUpClass()
         cls.company = get_eur_test_company()
         cls.bank_account = get_eur_bank_account(cls.company)
-        cls._singleton_backup = SingletonBackup("Ponto Settings")
+        cls._singleton_backup = CommittingSingletonBackup("Ponto Settings")
         cls._singleton_backup.backup()
         cls._setup_settings()
 

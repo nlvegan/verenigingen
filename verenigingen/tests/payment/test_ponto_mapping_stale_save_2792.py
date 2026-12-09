@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.payment.test_ponto_account_identity_2125_unit import (
     ACCOUNTS_CLIENT,
     TOKEN_MANAGER,
@@ -80,7 +80,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
         return stale
 
     def test_stale_save_keeps_webhook_failure_status(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             self.assertTrue(_update_account_sync_status(ACCOUNT_A, status="Failed", error="boom 2792"))
             written = self._mapping_row_2792(ACCOUNT_A)
@@ -92,7 +92,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
             self.assertEqual(after.last_sync_error, "boom 2792")
 
     def test_stale_save_keeps_webhook_success_stamp(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             self.assertTrue(_update_account_sync_status(ACCOUNT_A, status="OK"))
             written = self._mapping_row_2792(ACCOUNT_A)
@@ -101,7 +101,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
             self.assertEqual(self._mapping_row_2792(ACCOUNT_A).last_sync_time, written.last_sync_time)
 
     def test_stale_save_keeps_update_last_sync_time_stamp(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             PontoConfigurationService.update_last_sync_time(ponto_account_id=ACCOUNT_A)
             written = self._mapping_row_2792(ACCOUNT_A)
@@ -110,7 +110,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
             self.assertEqual(self._mapping_row_2792(ACCOUNT_A).last_sync_time, written.last_sync_time)
 
     def test_stale_save_keeps_transactions_imported(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             PontoConfigurationService.increment_transactions_imported(ACCOUNT_A, 5)
             self.assertEqual(self._mapping_row_2792(ACCOUNT_A).transactions_imported, 6)
@@ -118,7 +118,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
             self.assertEqual(self._mapping_row_2792(ACCOUNT_A).transactions_imported, 6)
 
     def test_stale_save_keeps_a_pause(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             self.assertTrue(PontoConfigurationService.pause_mapping(ACCOUNT_A, "currency mismatch 2792"))
             stale.save()
@@ -129,7 +129,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
 
     def test_control_the_other_account_is_untouched(self):
         """Control: the row no writer touched keeps its own (old) values, not account A's."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             _update_account_sync_status(ACCOUNT_A, status="Failed", error="boom")
             stale.save()
@@ -140,7 +140,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
 
     def test_control_a_stale_save_still_writes_what_staff_edit(self):
         """Control: bank_account (staff-owned) and a new row still land via a stale save."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             _update_account_sync_status(ACCOUNT_A, status="Failed", error="boom")
             bank_account = self._make_manual_bank_account("", "EUR")
@@ -155,7 +155,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
 
     def test_control_staff_unticking_enabled_on_an_ok_row_sticks(self):
         """`enabled` is staff-owned: only a row stored as Paused takes it from the database."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             _update_account_sync_status(ACCOUNT_B, status="Failed", error="boom")
             stale.bank_account_mappings[0].enabled = 0
@@ -165,7 +165,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
 
     def test_control_ticking_enabled_on_a_paused_row_stays_unticked(self):
         """A paused row stays disabled (is_active() was already False for enabled + Paused)."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_2792()
             PontoConfigurationService.pause_mapping(ACCOUNT_A, "paused 2792")
             frappe.clear_document_cache(DOCTYPE, DOCTYPE)
@@ -187,7 +187,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
 
     def test_the_fetch_audit_save_persists_a_pause(self):
         """Writer flag: the audit pauses a currency-mismatched row and ITS save must keep that."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             gbp_account = self._make_manual_bank_account("", "GBP")
             self._fetch_after_loading_a_stale_doc_2792(
                 [{"ponto_account_id": ACCOUNT_A, "ponto_currency": "EUR", "bank_account": gbp_account}],
@@ -199,7 +199,7 @@ class TestStaleMappingSaveKeepsRowState(PontoIdentityBase):
 
     def test_the_fetch_audit_save_persists_a_resume(self):
         """Writer flag: the audit lifts its own pause once the Bank Account is fine."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             eur_account = self._make_manual_bank_account("", "EUR")
             self._fetch_after_loading_a_stale_doc_2792(
                 [

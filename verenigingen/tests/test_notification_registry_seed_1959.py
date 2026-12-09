@@ -16,7 +16,7 @@ from frappe.utils import cint
 
 from verenigingen.hooks.lifecycle import after_install
 from verenigingen.notification_registry import NOTIFICATION_KEYS
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import notify_administrators
 
@@ -43,7 +43,7 @@ class TestNotificationRegistrySeed(FrappeTestCase):
         self.assertEqual(_rows(), {}, "control: the fresh-install state has no rows")
 
     def test_install_hook_seeds_every_registry_key_enabled(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._fresh_install_state()
             _seed_handler()()
             rows = _rows()
@@ -55,7 +55,7 @@ class TestNotificationRegistrySeed(FrappeTestCase):
                 self.assertEqual(row.recipient_policy, meta["recipient_policy"], key)
 
     def test_role_based_keys_get_the_admin_roles_so_recipients_resolve(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._fresh_install_state()
             _seed_handler()()
             role_based = [k for k, m in NOTIFICATION_KEYS.items() if m["recipient_policy"] == "Role-Based"]
@@ -70,7 +70,7 @@ class TestNotificationRegistrySeed(FrappeTestCase):
 
     def test_alert_is_not_skipped_on_a_seeded_install_and_is_skipped_on_an_unseeded_one(self):
         key = "ponto_executed_on_cancelled_row"
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._fresh_install_state()
             unseeded = notify_administrators(subject="s", message="m", notification_key=key)
             self.assertTrue(unseeded.get("skipped"), "control: unseeded keys are skipped")
@@ -80,7 +80,7 @@ class TestNotificationRegistrySeed(FrappeTestCase):
 
     def test_seeding_keeps_a_row_an_admin_already_configured(self):
         key = "member_activated"
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._fresh_install_state()
             config = frappe.get_single(DOCTYPE)
             config.append(

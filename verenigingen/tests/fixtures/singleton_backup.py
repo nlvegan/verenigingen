@@ -4,14 +4,31 @@ Singleton DocType Backup/Restore Utility for Tests
 Prevents tests from permanently corrupting singleton settings like
 Ponto Settings, Verenigingen Settings, etc.
 
+TWO FLAVOURS (#2160). Pick by one question: does anything COMMIT between `backup()`
+and `restore()`?
+
+* `SingletonSnapshot` / `singleton_snapshot` / `snapshot_singleton` /
+  `SingletonSnapshotMixin` -- DEFAULT. Never commits. If a commit lands inside the
+  window, `restore()` still puts the values back (uncommitted) and then raises
+  `AssertionError`, so the leak reddens the test that caused it instead of a stranger
+  later in the shard.
+* `CommittingSingletonBackup` / `committing_singleton_backup` /
+  `committing_backup_singleton` / `CommittingSingletonBackupMixin` -- ends in
+  `frappe.db.commit()`. Only for a window that really commits (a test or class setup
+  that saves credentials and commits, production code under test that commits, or the
+  harness drain in a class-level window). A committing restore makes any incomplete
+  restore permanent for the rest of the shard (#2029, #2091).
+
+The usage examples below show the flavour-neutral shape; substitute the name you need.
+
 Usage:
 
 1. As a context manager:
     ```python
-    from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+    from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
     def test_something(self):
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 0  # Modify for test
             settings.save()
@@ -21,28 +38,28 @@ Usage:
 
 2. As a decorator:
     ```python
-    from verenigingen.tests.fixtures.singleton_backup import backup_singleton
+    from verenigingen.tests.fixtures.singleton_backup import snapshot_singleton
 
-    @backup_singleton("Ponto Settings")
+    @snapshot_singleton("Ponto Settings")
     def test_something(self):
         # Modify settings freely - they'll be restored after
         pass
 
     # Multiple singletons:
-    @backup_singleton("Ponto Settings", "Verenigingen Settings")
+    @snapshot_singleton("Ponto Settings", "Verenigingen Settings")
     def test_something(self):
         pass
     ```
 
 3. In setUpClass/tearDownClass:
     ```python
-    from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+    from verenigingen.tests.fixtures.singleton_backup import SingletonSnapshot
 
     class TestMyFeature(FrappeTestCase):
         @classmethod
         def setUpClass(cls):
             super().setUpClass()
-            cls._singleton_backup = SingletonBackup("Ponto Settings")
+            cls._singleton_backup = SingletonSnapshot("Ponto Settings")
             cls._singleton_backup.backup()
             # Now safe to modify settings
 
@@ -54,13 +71,14 @@ Usage:
 
 4. Multiple singletons:
     ```python
-    with singleton_backup("Ponto Settings", "Verenigingen Settings"):
+    with singleton_snapshot("Ponto Settings", "Verenigingen Settings"):
         # Both will be restored
         pass
     ```
 """
 
 import functools
+import traceback
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
@@ -101,8 +119,10 @@ def _child_filters(doctype_name: str, fieldname: str) -> Dict[str, str]:
     return {"parent": doctype_name, "parenttype": doctype_name, "parentfield": fieldname}
 
 
-class SingletonBackup:
+class _SingletonBackupBase:
     """
+    Shared backup/restore machinery. Use `SingletonSnapshot` or `CommittingSingletonBackup`.
+
     Backup and restore singleton DocType values.
 
     Handles regular fields and Password fields separately to ensure
@@ -150,6 +170,9 @@ class SingletonBackup:
         """
         for doctype_name in self.doctype_names:
             self._restore_singleton(doctype_name)
+
+    def _persist(self) -> None:
+        """Hook: make the restore permanent. Nothing here; see `CommittingSingletonBackup`."""
 
     def _backup_singleton(self, doctype_name: str) -> None:
         """Backup a single singleton DocType."""
@@ -284,7 +307,7 @@ class SingletonBackup:
                         type(e).__name__,
                     )
 
-            frappe.db.commit()
+            self._persist()
 
             self._clear_derived_caches(doctype_name)
 
@@ -364,92 +387,201 @@ class SingletonBackup:
             getattr(doc, method)()
 
 
-@contextmanager
-def singleton_backup(*doctype_names: str):
-    """
-    Context manager for backing up and restoring singleton DocTypes.
+class CommittingSingletonBackup(_SingletonBackupBase):
+    """Backup/restore whose `restore()` ENDS IN `frappe.db.commit()`.
 
-    Usage:
-        with singleton_backup("Ponto Settings"):
-            # Modify settings freely
-            pass
-        # Settings automatically restored
+    Use it only where something really commits inside the backup..restore window, so an
+    uncommitted restore would be undone by (or interleaved with) that commit: a test or
+    `setUpClass` that saves credentials and commits, production code under test that commits
+    (`configuration_service`, `oauth2_service`, `webhook`, `request_to_join`,
+    `sync_category_options_to_doctypes`, the notification patch), or a class-level window that
+    spans the harness drain (`_drain_captured_inserts` commits at every test teardown).
 
-    Args:
-        *doctype_names: Names of singleton DocTypes to backup
-    """
-    backup = SingletonBackup(*doctype_names)
-    backup.backup()
-    try:
-        yield backup
-    finally:
-        backup.restore()
-
-
-def backup_singleton(*doctype_names: str):
-    """
-    Decorator for backing up and restoring singleton DocTypes around a test.
-
-    Usage:
-        @backup_singleton("Ponto Settings")
-        def test_something(self):
-            # Modify settings freely
-            pass
-
-        # Multiple singletons:
-        @backup_singleton("Ponto Settings", "Verenigingen Settings")
-        def test_something(self):
-            pass
-
-    Args:
-        *doctype_names: Names of singleton DocTypes to backup
+    The cost: the commit also makes permanent anything else left uncommitted, and any
+    incomplete restore for the rest of the shard (#2029, #2091). Where nothing commits, use
+    `SingletonSnapshot`, which reddens the causing test instead.
     """
 
-    def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            with singleton_backup(*doctype_names):
-                return func(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
+    def _persist(self) -> None:
+        frappe.db.commit()
 
 
-class SingletonBackupMixin:
+# While any `SingletonSnapshot` window is open, `Database.commit` of the live connection is
+# wrapped ONCE and every open window is told. Wrapping the instance rather than adding a
+# `frappe.db.before_commit` hook: `Database.rollback` calls `before_commit.reset()`, so a hook
+# armed before a rollback is dropped and a later commit (that persists state the test re-created)
+# goes unseen -- measured for `own_notification_keys` in the #2160 census. An instance attribute
+# survives rollbacks. Not seen: DDL implicit commits, `frappe.db.sql("commit")`, other connections.
+#
+# Known limits (#2160 review). (1) If `frappe.local.db` is REPLACED after a window opened (a second
+# `frappe.connect()`), the new connection is not wrapped: a false negative only, never a false alarm.
+# (2) A window whose `backup()` is never followed by `restore()` stays in `_ACTIVE_WINDOWS` and keeps the
+# wrapper installed for the rest of the process. It never raises (nobody calls its `restore()`), and
+# `_open_window` re-checks the connection itself, so later windows still work. Not reset from a shared
+# teardown on purpose: a per-module/per-class reset would hide the leak instead of the helper's callers
+# closing their windows (see `test_ponto_doctype_coverage_extra._mapped_bank_account`).
+_ACTIVE_WINDOWS: List["SingletonSnapshot"] = []
+_PATCHED_DB: List[Any] = []
+
+
+def _count_commit_in_open_windows() -> None:
+    stack = "".join(traceback.format_stack(limit=10)[:-2])
+    for window in _ACTIVE_WINDOWS:
+        window.commits += 1
+        if window._first_commit_stack is None:
+            window._first_commit_stack = stack
+
+
+def _open_window(window: "SingletonSnapshot") -> None:
+    db = frappe.local.db
+    if "commit" not in db.__dict__:
+
+        def commit_and_count(*args, **kwargs):
+            _count_commit_in_open_windows()
+            # Resolved at CALL time through the class, not captured when the window opened: a
+            # `Database.commit` stub installed after the wrapper must still be honoured (a captured
+            # bound method bypassed it and made a real commit).
+            return type(db).commit(db, *args, **kwargs)
+
+        db.commit = commit_and_count
+        _PATCHED_DB[:] = [db]
+    _ACTIVE_WINDOWS.append(window)
+
+
+def _close_window(window: "SingletonSnapshot") -> None:
+    if window in _ACTIVE_WINDOWS:
+        _ACTIVE_WINDOWS.remove(window)
+    if not _ACTIVE_WINDOWS and _PATCHED_DB:
+        _PATCHED_DB.pop().__dict__.pop("commit", None)
+
+
+class SingletonSnapshot(_SingletonBackupBase):
+    """Non-committing backup/restore. A commit inside the window FAILS the test (#2160).
+
+    Frappe's per-test rollback already undoes UNCOMMITTED Single edits, so the restore only
+    has real work to do when something commits in the window -- and then a committing restore
+    would hide the leak. Instead `restore()` writes the original values back uncommitted and, if
+    any `frappe.db.commit()` ran between `backup()` and `restore()`, raises `AssertionError`
+    naming the first committing call site. Move that window to `CommittingSingletonBackup`
+    only if the commit is genuinely needed.
+
+    Detection is on `Database.commit` calls (see `_open_window`), which also catches a commit
+    after a rollback. The restored values are still written first, so the failure does not itself
+    leave the Single dirty.
     """
-    Mixin class for test cases that need singleton backup/restore.
 
-    Usage:
-        class TestMyFeature(SingletonBackupMixin, FrappeTestCase):
-            # Specify which singletons to protect
-            protected_singletons = ["Ponto Settings", "Verenigingen Settings"]
+    def __init__(self, *doctype_names: str):
+        super().__init__(*doctype_names)
+        self.commits = 0
+        self._first_commit_stack: Optional[str] = None
 
-            def test_something(self):
-                # All listed singletons are automatically backed up
-                # and restored for each test method
-                pass
+    def backup(self) -> None:
+        super().backup()
+        self.commits = 0
+        self._first_commit_stack = None
+        _open_window(self)
 
-    The mixin automatically:
-    - Backs up singletons in setUp()
-    - Restores them in tearDown()
-    """
+    def restore(self) -> None:
+        _close_window(self)
+        super().restore()
+        if self.commits:
+            raise AssertionError(
+                f"frappe.db.commit() ran {self.commits} time(s) while SingletonSnapshot"
+                f"{self.doctype_names!r} was open. The values were restored but NOT committed; "
+                "use CommittingSingletonBackup if this commit is genuine (#2160). "
+                f"First commit from:\n{self._first_commit_stack}"
+            )
 
-    # Override in subclass to specify which singletons to protect
+
+def _backup_context(backup_class):
+    @contextmanager
+    def context(*doctype_names: str):
+        backup = backup_class(*doctype_names)
+        backup.backup()
+        try:
+            yield backup
+        except BaseException:
+            # Restore, but never let a failing restore (e.g. the commit-in-window AssertionError)
+            # replace the exception the body raised: that one is the real failure.
+            try:
+                backup.restore()
+            except Exception as restore_error:
+                get_harness_logger("singleton-backup").warning(
+                    "restore after a failing block also failed: %s", type(restore_error).__name__
+                )
+            raise
+        else:
+            backup.restore()
+
+    return context
+
+
+def _backup_decorator(context):
+    def decorator_factory(*doctype_names: str):
+        def decorator(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                with context(*doctype_names):
+                    return func(*args, **kwargs)
+
+            return wrapper
+
+        return decorator
+
+    return decorator_factory
+
+
+singleton_snapshot = _backup_context(SingletonSnapshot)
+singleton_snapshot.__doc__ = """Context manager: `with singleton_snapshot("Ponto Settings"):`. Non-committing;
+a commit inside the block raises `AssertionError` on exit (see `SingletonSnapshot`)."""
+
+committing_singleton_backup = _backup_context(CommittingSingletonBackup)
+committing_singleton_backup.__doc__ = """Context manager whose exit COMMITS the restore (see
+`CommittingSingletonBackup` for when that is justified)."""
+
+snapshot_singleton = _backup_decorator(singleton_snapshot)
+snapshot_singleton.__doc__ = """Decorator: `@snapshot_singleton("Ponto Settings")` around a test body.
+Non-committing; fails the test if a commit lands inside it."""
+
+committing_backup_singleton = _backup_decorator(committing_singleton_backup)
+committing_backup_singleton.__doc__ = """Decorator form of `committing_singleton_backup`."""
+
+
+class _BackupMixinBase:
+    """Backs up `protected_singletons` in setUp() and restores them in tearDown()."""
+
     protected_singletons: List[str] = []
+    _backup_class = SingletonSnapshot
 
     def setUp(self):
         """Back up singletons before each test."""
         super().setUp()
         if self.protected_singletons:
-            self._singleton_backup = SingletonBackup(*self.protected_singletons)
+            self._singleton_backup = self._backup_class(*self.protected_singletons)
             self._singleton_backup.backup()
 
     def tearDown(self):
         """Restore singletons after each test."""
-        if hasattr(self, "_singleton_backup"):
-            self._singleton_backup.restore()
-        super().tearDown()
+        try:
+            if hasattr(self, "_singleton_backup"):
+                self._singleton_backup.restore()
+        finally:
+            # A raising restore (commit in the window) must not skip the harness drain/rollback.
+            super().tearDown()
+
+
+class SingletonSnapshotMixin(_BackupMixinBase):
+    """Per-test non-committing snapshot of `protected_singletons` (see `SingletonSnapshot`).
+
+        class TestMyFeature(SingletonSnapshotMixin, FrappeTestCase):
+            protected_singletons = ["Ponto Settings", "Verenigingen Settings"]
+    """
+
+
+class CommittingSingletonBackupMixin(_BackupMixinBase):
+    """Per-test COMMITTING backup of `protected_singletons` (see `CommittingSingletonBackup`)."""
+
+    _backup_class = CommittingSingletonBackup
 
 
 class FlagBackupMixin:

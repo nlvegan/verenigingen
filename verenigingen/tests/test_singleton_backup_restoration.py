@@ -1,4 +1,4 @@
-"""`SingletonBackup.restore()` must put a Single back even when its controller
+"""`CommittingSingletonBackup.restore()` (formerly `SingletonBackup`) must put a Single back even when its controller
 would reject that state on save (#537).
 
 Measured on PR #525 (43/43 green, so this is `develop`, not a regression): across
@@ -40,7 +40,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 
 DT = "Ponto Settings"
 LEAKED_ID = "test_client_id"
@@ -118,7 +118,7 @@ class TestSingletonBackupRestoresAStateSaveWouldReject(unittest.TestCase):
             @classmethod
             def setUpClass(cls):
                 super().setUpClass()
-                cls._singleton_backup = SingletonBackup(DT)
+                cls._singleton_backup = CommittingSingletonBackup(DT)
                 cls._singleton_backup.backup()
 
             @classmethod
@@ -185,7 +185,7 @@ class TestSingletonBackupRestoresAStateSaveWouldReject(unittest.TestCase):
         self.assertIn(
             _raw("sandbox_client_id"),
             (None, ""),
-            "SingletonBackup left the test's credential in Ponto Settings: restore() "
+            "CommittingSingletonBackup left the test's credential in Ponto Settings: restore() "
             "went through doc.save(), whose validate() rejects the state that was "
             "captured -- see #537",
         )
@@ -284,7 +284,7 @@ class TestMollieSettingsCacheIsDroppedOnRestore(FrappeTestCase):
         MollieConfigurationService.clear_cache()
         service_original = MollieConfigurationService.get_settings()["mollie_bank_account"]
 
-        backup = SingletonBackup("Mollie Settings")
+        backup = CommittingSingletonBackup("Mollie Settings")
         backup.backup()
         frappe.db.set_value(
             "Mollie Settings", "Mollie Settings", "mollie_bank_account", "SENTINEL-NOT-AN-ACCOUNT"

@@ -270,7 +270,7 @@ class ClassTeardownRecordsMustSurviveTest(unittest.TestCase):
     asserted -- regenerate it with
     ``python scripts/validation/harness_logger_teardown_validator.py --report`` and see
     ``scripts/validation/tests/test_harness_logger_teardown_census.py``, which pins it.
-    The two records are: `SingletonBackup.restore()`'s
+    The two records are: `CommittingSingletonBackup.restore()`'s (and `SingletonSnapshot`'s, same `_restore_singleton`)
     "Failed to restore %s: %s" (`singleton_backup.py:292`), the message that is in
     `HARNESS_FILES` precisely because a Single restored wrongly once said so nowhere
     (#433), and `ErrorLogGuardMixin._capture_test_error_logs`' "Error Log guard capture

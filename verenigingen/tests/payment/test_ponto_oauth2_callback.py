@@ -26,7 +26,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.ponto_test_data_factory import PontoTestDataFactory
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.verenigingen_payments.ponto.api import oauth2_callback
 
 
@@ -44,7 +44,7 @@ class TestPontoOAuth2Callback(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls._singleton_backup = SingletonBackup("Ponto Settings")
+        cls._singleton_backup = CommittingSingletonBackup("Ponto Settings")
         cls._singleton_backup.backup()
         settings = frappe.get_single("Ponto Settings")
         settings.sandbox_mode = 1

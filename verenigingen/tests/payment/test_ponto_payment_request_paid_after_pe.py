@@ -30,7 +30,10 @@ import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.ponto_test_data_factory import PaymentStatus, PontoTestDataFactory
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup, singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import (
+    CommittingSingletonBackup,
+    committing_singleton_backup,
+)
 from verenigingen.tests.support.sepa_test_company import (
     create_test_supplier,
     get_eur_bank_account,
@@ -66,7 +69,7 @@ class _PontoPaymentRequestFixtures:
         super().setUpClass()
         cls.company = get_eur_test_company()
         cls.bank_account = get_eur_bank_account(cls.company)
-        cls._settings_backup = SingletonBackup("Ponto Settings")
+        cls._settings_backup = CommittingSingletonBackup("Ponto Settings")
         cls._settings_backup.backup()
         cls._create_ponto_settings_mapping()
 
@@ -209,14 +212,14 @@ class _PontoPaymentRequestFixtures:
         return account.name
 
     def _make_ponto_mapping(self, ponto_account_id, bank_account):
-        """Enter (and return) a `singleton_backup("Ponto Settings")` context
+        """Enter (and return) a `committing_singleton_backup("Ponto Settings")` context
         with `ponto_account_id` freshly mapped to `bank_account`, restored on
         the caller's `ctx.__exit__(...)`. Named `_make_*` so the
         test-quality-enforcer's permission-bypass allowlist covers the
         `ignore_permissions=True` save this performs (mirrors
         test_ponto_doctype_coverage_extra.py's `_mapped_bank_account`, a
         pre-existing helper with the identical shape)."""
-        ctx = singleton_backup("Ponto Settings")
+        ctx = committing_singleton_backup("Ponto Settings")
         ctx.__enter__()
         settings = frappe.get_single("Ponto Settings")
         settings.append(

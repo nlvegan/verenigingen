@@ -998,13 +998,13 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
     def test_a_skipped_mail_is_not_a_sent_mail_and_keeps_the_marker(self):
         """The mail service answers success with skipped=True when emails are off (or the notification is
         disabled, in cooldown, opted out). The held mail was NOT sent, so the marker stays and the response says why."""
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
         application, member = self._approved_with_failed_invoice()
         self._fix_invoicing()
         # The master switch is a scalar field, which singleton_backup restores (so do the
         # notification_types rows, since #2091).
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             frappe.db.set_single_value("Verenigingen Email Configuration", "master_email_enabled", 0)
             response, mails = self._retry(application)
             self.assertEqual(mails, [], "control: nothing was sent while emails are off")

@@ -160,7 +160,7 @@ class _StderrHandler(logging.StreamHandler):
     re-run. What follows is what the walk currently reports:
     **fourteen** ``tearDownClass`` bodies reach this logger (the two added since the count of twelve are the
     fifth and sixth ERROR sites below) -- ten through
-    ``SingletonBackup.restore()`` -> ``_restore_singleton``, one through
+    ``CommittingSingletonBackup.restore()`` / ``SingletonSnapshot.restore()`` -> ``_restore_singleton``, one through
     ``TestWebhookUserSetup._sweep_webhook_users``, and one through
     ``cls._test_instance.tearDown()`` (``test_chapter_permission_service_integration.py:182``),
     the only place in the repo where a class teardown invokes a per-test ``tearDown`` on a
