@@ -17,6 +17,7 @@ from verenigingen.e_boekhouden.utils.security_helper import (
     validate_and_save,
 )
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class EBoekhoudenMigration(Document):
@@ -1165,10 +1166,11 @@ def start_migration(migration_name: str, setup_only: bool = False):
         return {"success": False, "error": str(e)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 # NOTE: @critical_api decorator removed because JavaScript UI already provides
 # comprehensive confirmation dialogs including "Type DELETE ALL" safeguard (see e_boekhouden_migration.js:1158-1184)
-# Removing decorator prevents double-confirmation validation conflicts
+# Removing decorator prevents double-confirmation validation conflicts. The JS dialog is client-side only, so
+# the System Manager gate lives in cleanup_utils.cleanup_chart_of_accounts (delegated below); POST-only here.
 def cleanup_chart_of_accounts(company: str, delete_all_accounts: bool = False):
     """Delegated to cleanup_utils for better organization"""
     from verenigingen.e_boekhouden.utils.cleanup_utils import cleanup_chart_of_accounts as cleanup_impl
@@ -1460,6 +1462,11 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                     else:
                         debug_info.append("⚠️ New processors returned None, falling back to legacy")
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3061: a 1213/1205 is not a "new processor failed" to fall back from; legacy
+                # processing and the commit below would run on a transaction the server may have
+                # rolled back.
+                raise
             except Exception as e:
                 # Log processor failure but don't fail the import
                 frappe.log_error(
@@ -1498,6 +1505,8 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                 "debug_info": debug_info,
             }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # #3061: do not turn a lock error into {"success": False}
     except Exception as e:
         frappe.log_error(
             title=f"Import Error - Mutation {mutation_id}",
@@ -1751,6 +1760,8 @@ def import_opening_balances_only(migration_name: str, force: bool = False):
             },
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # #3060: do not report a lock error as a "Failed" migration the operator re-runs
     except Exception as e:
         frappe.log_error(f"Opening balance import failed: {str(e)}")
 

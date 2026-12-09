@@ -470,8 +470,9 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
         self.assertEqual(member.application_status, "Pending")
 
         # KEY TEST: Verify no fee change tracking was triggered
-        self.assertFalse(
-            hasattr(member, "_pending_fee_change"),
+        self.assertEqual(
+            len(member.fee_change_history),
+            0,
             "Application with custom fee should not trigger fee change tracking",
         )
 
@@ -1090,35 +1091,15 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
         negative_data["uses_custom_amount"] = True
         negative_data["email"] = f"negative_{self.test_email}"
 
-        # This should either fail during submission or be corrected
-        try:
-            result = self._post_application_form(negative_data)
-            # Check if result indicates failure
-            if not result.get("success", False):
-                print(f"✅ Negative amount rejected during submission: {result.get('error', '')}")
-                return
+        # The endpoint refuses a negative amount deterministically: it answers success False (it does
+        # not raise) and stages nothing, so there is no "corrected afterwards" branch to accept.
+        result = self._post_application_form(negative_data)
 
-            member_name = self._materialised(negative_data)
-
-            # If submission succeeds, check that amount was corrected
-            member = frappe.get_doc("Member", member_name)
-
-            # Should either have no custom amount or positive amount
-            fee_override = getattr(member, "dues_rate", 0)
-            if fee_override:
-                self.assertGreater(fee_override, 0, "Custom amount should not be negative")
-
-            print(f"✅ Negative amount handled gracefully: {fee_override}")
-
-            # Clean up
-            if member.customer:
-                frappe.delete_doc("Customer", member.customer, force=True)
-            frappe.delete_doc("Member", member_name, force=True)
-
-        except Exception as e:
-            # If it fails during submission, that's also acceptable
-            print(f"✅ Negative amount rejected during submission: {str(e)}")
-            # Accept any exception as the test is checking validation works
+        self.assertFalse(result.get("success"), f"A negative custom amount was accepted: {result}")
+        self.assertIn("invalid_custom_amount", result["error"]["errors"])
+        self.assertIn("greater than 0", result["error"]["message"])
+        self.assertFalse(frappe.db.exists(SUBMISSION, {"email": negative_data["email"]}))
+        self.assertFalse(frappe.db.exists("Member", {"email": negative_data["email"]}))
 
 
 class TestChapterSelection(ApplicationFlowCase):

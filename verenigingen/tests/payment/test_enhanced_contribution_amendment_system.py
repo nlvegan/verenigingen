@@ -16,8 +16,9 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, getdate, now_datetime, today
+from frappe.utils import add_days, now_datetime, today
 
+from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -45,6 +46,12 @@ class TestEnhancedContributionAmendmentSystem(VereningingenTestCase):
         # 25, which is above the template rate and fails dues-schedule creation
         # with "Template dues rate (€15) cannot be less than minimum (€25)".
         self.test_membership_type = self.create_test_membership_type(minimum_amount=15.0)
+        # Membership Type.after_insert auto-makes a template Dues Schedule that nothing else
+        # tracks; a committing test body puts it beyond the per-test rollback (#3530).
+        self.track_doc(
+            "Membership Dues Schedule",
+            frappe.db.get_value("Membership Type", self.test_membership_type.name, "dues_schedule_template"),
+        )
 
         # Create test membership and submit so it is ACTIVE (the factory only
         # inserts a Draft; amendments require a submitted Active membership).
@@ -352,7 +359,7 @@ class TestEnhancedContributionAmendmentSystem(VereningingenTestCase):
         self.assertEqual(self.test_member.dues_rate, 40.00)
         self.assertIn("Amendment:", self.test_member.fee_override_reason)
         # fee_override_date is a Date field (datetime.date); compare via getdate.
-        self.assertEqual(getdate(self.test_member.fee_override_date), getdate(today()))
+        assert_written_today(self, self.test_member.fee_override_date)
 
     def test_zero_amount_handling(self):
         """A zero requested amount is rejected.
@@ -527,6 +534,12 @@ class TestAmendmentApprovalGenuineThrows(VereningingenTestCase):
         # Template rate is €15; match the type minimum so dues-schedule creation
         # on submit does not fail with a min>rate error.
         self.membership_type = self.create_test_membership_type(minimum_amount=15.0)
+        # Membership Type.after_insert auto-makes a template Dues Schedule that nothing else
+        # tracks; a committing test body puts it beyond the per-test rollback (#3530).
+        self.track_doc(
+            "Membership Dues Schedule",
+            frappe.db.get_value("Membership Type", self.membership_type.name, "dues_schedule_template"),
+        )
         self.membership = self.create_test_membership(
             member=self.member.name, membership_type=self.membership_type.name, status="Active"
         )

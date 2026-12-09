@@ -11,8 +11,8 @@ Extracted from chapter.py:
 - get_chapters_by_postal_code() - Lines 934-953 (20 LOC)
 - suggest_chapters_for_member() - Lines 958-1029 (72 LOC)
 - suggest_chapter_for_member() - Lines 1034-1036 (3 LOC, legacy wrapper)
-- is_chapter_management_enabled() - Lines 1039-1044 (6 LOC)
-Total extraction: ~101 LOC
+(is_chapter_management_enabled() now lives in utils/settings_utils.py, #3906)
+Total extraction: ~95 LOC
 
 Architecture:
 - Static methods for stateless operations
@@ -31,8 +31,10 @@ Dependencies:
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import frappe
+from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
     chapter_postal_codes_match,
@@ -94,7 +96,7 @@ class ChapterMatchingService(StatelessService):
 
         # #846: this used to frappe.get_doc() every published chapter just to
         # call matches_postal_code() -- an N+1 Document load per row, two
-        # hops from the guest-whitelisted suggest_chapters_for_member().
+        # hops from suggest_chapters_for_member() (guest access was dropped, #3046).
         # matches_postal_code() only ever reads the postal_codes text already
         # fetched above, so match against that directly. One shared validator
         # avoids re-reading the max-patterns setting per chapter.
@@ -140,11 +142,12 @@ class ChapterMatchingService(StatelessService):
             [{"name": "Amsterdam", "match_score": 90, ...}]
         """
         # Check if chapter management is enabled
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return []
 
         # Resolve location data from member if not provided
         if not postal_code and not state and not city:
+            self._require_member_read(member)
             postal_code, state, city = self._get_member_location(member)
 
         matching_chapters = []
@@ -176,16 +179,24 @@ class ChapterMatchingService(StatelessService):
     # HELPER METHODS (Private)
     # ========================================================================
 
-    def _is_chapter_management_enabled(self) -> bool:
-        """Check if chapter management is enabled in settings.
+    def _require_member_read(self, member: str) -> None:
+        """Refuse unless the caller may read ``member`` (#3191).
 
-        Returns:
-            True if enabled, defaults to True on error
+        The location read below is a plain get_doc, so the caller's Member read right has to be
+        checked first. An unknown member and a forbidden one both end here with the same
+        PermissionError and message: has_permission on an unknown name raises DoesNotExistError
+        (and appends a message_log entry), which would tell the caller which ids exist.
         """
+        logged = len(frappe.local.message_log)
         try:
-            return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        except Exception:
-            return True  # Fail open
+            allowed = bool(member) and frappe.has_permission("Member", "read", doc=member)
+        except frappe.DoesNotExistError:
+            allowed = False
+            del frappe.local.message_log[logged:]  # the "not found" message is the oracle
+        if not allowed:
+            frappe.throw(
+                _("You do not have permission to use this member's location"), frappe.PermissionError
+            )
 
     def _get_member_location(self, member: str) -> tuple:
         """Get location data from member's address.

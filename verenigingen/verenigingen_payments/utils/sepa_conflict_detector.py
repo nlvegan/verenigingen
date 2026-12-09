@@ -19,6 +19,10 @@ from frappe.utils import add_days, getdate, now, today
 from verenigingen.utils.error_handling import SEPAError, ValidationError, handle_api_error
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    non_locking_batch_sql_condition,
+)
 
 
 class ConflictSeverity(Enum):
@@ -150,11 +154,12 @@ class SEPAConflictDetector:
         try:
             # Query for existing batch assignments
             existing_assignments = frappe.db.sql(
-                """
+                f"""
                 SELECT
                     ddi.invoice,
                     ddb.name as batch_name,
                     ddb.status as batch_status,
+                    ddb.submitted_on,
                     ddb.batch_date,
                     ddb.batch_type,
                     ddb.creation,
@@ -163,7 +168,8 @@ class SEPAConflictDetector:
                 JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
                 WHERE ddi.invoice IN %(invoices)s
                 AND ddb.docstatus != 2  -- Not cancelled
-                AND ddb.status NOT IN ('Failed', 'Cancelled', 'Rejected')
+                AND NOT {non_locking_batch_sql_condition("ddb")}
+                AND ddb.status != 'Rejected'
                 ORDER BY ddb.creation DESC
             """,
                 {"invoices": invoice_names},
@@ -189,7 +195,29 @@ class SEPAConflictDetector:
                 # batches is exactly as removable/reassignable, so it must get
                 # the same CRITICAL treatment rather than silently falling
                 # through to the generic WARNING branch below.
-                if recent_assignment.batch_status in ["Draft", "Generated", "Partially Collected"]:
+                # #2946: a "Failed" batch that reaches here is a DRAFT that failed validation
+                # (a submitted Failed batch is filtered out above); it still locks the
+                # invoice and is removed the same way a Draft is, so it is CRITICAL too.
+                # #3797: a shortfall batch already sent to the bank (submitted_on set) is
+                # being processed, not removable.
+                sent_shortfall = (
+                    recent_assignment.batch_status == "Partially Collected"
+                    and batch_is_submitted(
+                        {
+                            "status": recent_assignment.batch_status,
+                            "submitted_on": recent_assignment.submitted_on,
+                        }
+                    )
+                )
+                if sent_shortfall:
+                    severity = ConflictSeverity.CRITICAL
+                    action = "Cannot include invoice - already being processed"
+                elif recent_assignment.batch_status in [
+                    "Draft",
+                    "Generated",
+                    "Partially Collected",
+                    "Failed",
+                ]:
                     severity = ConflictSeverity.CRITICAL
                     action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
                 elif recent_assignment.batch_status in ["Submitted", "Processing"]:
@@ -385,7 +413,7 @@ class SEPAConflictDetector:
             # Check for existing batches on same date
             existing_batches = frappe.db.sql(
                 """
-                SELECT name, status, batch_type, total_amount, entry_count
+                SELECT name, status, submitted_on, batch_type, total_amount, entry_count
                 FROM `tabDirect Debit Batch`
                 WHERE batch_date = %s
                 AND docstatus != 2
@@ -399,7 +427,11 @@ class SEPAConflictDetector:
                 # #774: same reasoning as the cross-batch check above -- a
                 # 'Partially Collected' batch is unsubmitted the same way
                 # 'Draft'/'Generated' are.
-                if existing_batch.status in ["Draft", "Generated", "Partially Collected"]:
+                if existing_batch.status in [
+                    "Draft",
+                    "Generated",
+                    "Partially Collected",
+                ] and not batch_is_submitted(existing_batch):
                     conflicts.append(
                         ConflictResult(
                             severity=ConflictSeverity.WARNING,

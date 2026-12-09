@@ -573,10 +573,10 @@ class TestMemberManager(VereningingenTestCase):
         self.assertTrue(any(second.full_name in m for m in mails))
 
     def test_rejoin_request_also_mails_the_board(self):
-        """The rejoin call site (an Inactive, still enabled row) notifies the board too.
+        """The rejoin call site (an existing Inactive row) notifies the board too.
 
-        Real writers only: add_member records a Suspended member Inactive/disabled, then
-        update_member_info(enabled=True) re-enables the row, leaving enabled=1 + Inactive.
+        Real writers only: add_member records a Suspended member Inactive/disabled, which is
+        the state the rejoin branch takes (any existing row that is not enabled + Pending/Active).
         (Reject deletes the row, so it cannot produce this state.)
         """
         self._own_join_key_row()
@@ -585,10 +585,8 @@ class TestMemberManager(VereningingenTestCase):
         # #1582: the row is written, but the call reports added_disabled, not success.
         self.assertEqual(self.manager.add_member(member.name, notify=False)["action"], "added_disabled")
         self._reload_chapter()
-        self.assertTrue(self.manager.update_member_info(member.name, enabled=True)["success"])
-        self._reload_chapter()
         row = self.manager._find_chapter_member(member.name)
-        self.assertEqual((row.status, row.enabled), ("Inactive", 1), "control: the rejoin state")
+        self.assertEqual((row.status, row.enabled), ("Inactive", 0), "control: the rejoin state")
         # #2021: only an Active member may request. Reinstatement is a db_set shortcut here (the
         # row state above is the part driven through real writers).
         member.db_set("status", "Active")
@@ -763,6 +761,73 @@ class TestMemberManager(VereningingenTestCase):
         )
         self.assertGreater(len(history), 0, "rejection should append an Inactive history row")
 
+    def _history_2500(self, member_name, chapter_name, status=None):
+        filters = {"parent": member_name, "parenttype": "Member", "chapter_name": chapter_name}
+        if status:
+            filters["status"] = status
+        return frappe.get_all(
+            "Chapter Membership History",
+            filters=filters,
+            fields=["name", "status", "start_date", "end_date", "creation"],
+            order_by="idx asc",
+        )
+
+    def test_reject_member_request_closes_inactive_history_row_2500(self):
+        """Real flow: request -> reject. The Inactive audit row must carry end_date = today (#2500)."""
+        self.manager.request_to_join(self.member.name, notify=False)
+        self._reload_chapter()
+        self.assertTrue(self.manager.reject_member_request(self.member.name, reason="no")["success"])
+
+        inactive = self._history_2500(self.member.name, self.chapter.name, "Inactive")
+        self.assertEqual(len(inactive), 1, "rejection must still write its audit row")
+        self.assertEqual(str(inactive[0].end_date), today(), "rejected request must not stay open")
+
+    def test_reject_closes_only_this_chapters_row_2500(self):
+        """Control: another chapter's open Active row of the same member is untouched."""
+        other = self.create_test_chapter(
+            chapter_name=f"MemberMgr Other {frappe.generate_hash(length=6)}",
+            postal_codes="1000-9999",
+            published=1,
+        )
+        other.member_manager.add_member(self.member.name, notify=False)
+        self.manager.request_to_join(self.member.name, notify=False)
+        self._reload_chapter()
+        self.manager.reject_member_request(self.member.name, reason="no")
+
+        other_rows = self._history_2500(self.member.name, other.name, "Active")
+        self.assertEqual(len(other_rows), 1, "fixture: the other chapter needs a real open Active row")
+        self.assertIsNone(other_rows[0].end_date)
+
+    def test_approved_request_still_leaves_open_active_row_2500(self):
+        """Control: the approve path is unchanged -- an Active row with no end date."""
+        self.manager.request_to_join(self.member.name, notify=False)
+        self._reload_chapter()
+        self.assertTrue(self.manager.approve_member_request(self.member.name)["success"])
+        active = self._history_2500(self.member.name, self.chapter.name, "Active")
+        self.assertEqual(len(active), 1)
+        self.assertIsNone(active[0].end_date)
+        self.assertEqual(self._history_2500(self.member.name, self.chapter.name, "Inactive"), [])
+
+    def test_rejoin_after_rejection_opens_new_row_and_keeps_closed_one_2500(self):
+        """Control: a second join does not reopen the closed rejection record."""
+        self.manager.request_to_join(self.member.name, notify=False)
+        self._reload_chapter()
+        self.manager.reject_member_request(self.member.name, reason="no")
+        closed = self._history_2500(self.member.name, self.chapter.name, "Inactive")
+        self.assertEqual(len(closed), 1)
+
+        self._reload_chapter()
+        self.manager.request_to_join(self.member.name, notify=False)
+        self._reload_chapter()
+        self.assertTrue(self.manager.approve_member_request(self.member.name)["success"])
+
+        again = self._history_2500(self.member.name, self.chapter.name, "Inactive")
+        self.assertEqual([r.name for r in again], [closed[0].name])
+        self.assertEqual(str(again[0].end_date), today())
+        active = self._history_2500(self.member.name, self.chapter.name, "Active")
+        self.assertEqual(len(active), 1)
+        self.assertIsNone(active[0].end_date)
+
     # ------------------------------------------------------------------ remove_member
 
     def test_remove_member_disable(self):
@@ -797,52 +862,13 @@ class TestMemberManager(VereningingenTestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["action"], "not_found")
 
-    # ------------------------------------------------------------------ update_member_info
-
-    def test_update_member_info_disable_then_reenable(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-
-        # Disable via update -> leave_reason auto-populated.
-        result = self.manager.update_member_info(self.member.name, enabled=False)
-        self.assertTrue(result["success"])
-        self.assertEqual(result["action"], "updated")
-        self.assertIn("enabled status", result["changes"])
-
-        self._reload_chapter()
-        row = self.manager._find_chapter_member(self.member.name)
-        self.assertFalse(row.enabled)
-        self.assertTrue(row.leave_reason)
-
-        # Re-enable via update -> leave_reason cleared.
-        result = self.manager.update_member_info(self.member.name, enabled=True)
-        self.assertTrue(result["success"])
-        self._reload_chapter()
-        row = self.manager._find_chapter_member(self.member.name)
-        self.assertTrue(row.enabled)
-        self.assertIsNone(row.leave_reason)
-
-    def test_update_member_info_no_changes(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        # Member is already enabled; setting enabled=True is a no-op.
-        result = self.manager.update_member_info(self.member.name, enabled=True)
-        self.assertTrue(result["success"])
-        self.assertEqual(result["action"], "no_changes")
-
-    def test_update_member_info_not_in_chapter_throws(self):
-        with self.assertRaises(frappe.ValidationError):
-            self.manager.update_member_info(self.member.name, enabled=False)
-
     # ------------------------------------------------------------------ get_members
 
     def test_get_members_excludes_disabled_by_default(self):
         self.manager.add_member(self.member.name, notify=False)
         disabled = self._make_member(first="Disabled")
         self._reload_chapter()
-        self.manager.add_member(disabled.name, notify=False)
-        self._reload_chapter()
-        self.manager.update_member_info(disabled.name, enabled=False)
+        self.manager.add_member(disabled.name, enabled=False, notify=False)
         self._reload_chapter()
 
         members = self.manager.get_members()
@@ -854,9 +880,7 @@ class TestMemberManager(VereningingenTestCase):
         self.manager.add_member(self.member.name, notify=False)
         disabled = self._make_member(first="Disabled2")
         self._reload_chapter()
-        self.manager.add_member(disabled.name, notify=False)
-        self._reload_chapter()
-        self.manager.update_member_info(disabled.name, enabled=False)
+        self.manager.add_member(disabled.name, enabled=False, notify=False)
         self._reload_chapter()
 
         members = self.manager.get_members(include_disabled=True)
@@ -929,9 +953,7 @@ class TestMemberManager(VereningingenTestCase):
         self.manager.add_member(self.member.name, notify=False)
         disabled = self._make_member(first="StatDisabled")
         self._reload_chapter()
-        self.manager.add_member(disabled.name, notify=False)
-        self._reload_chapter()
-        self.manager.update_member_info(disabled.name, enabled=False)
+        self.manager.add_member(disabled.name, enabled=False, notify=False)
         self._reload_chapter()
 
         stats = self.manager.get_member_statistics()

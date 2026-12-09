@@ -205,7 +205,11 @@ from verenigingen.tests.utils.force_delete import (
 )
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
@@ -611,10 +615,10 @@ class EnhancedTestDataFactory:
             username, domain = base_email.split("@")
             # Combine seq + timestamp + deterministic_id for absolute uniqueness
             return (
-                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@test.invalid"
+                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@example.com"
             )
         else:
-            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@test.invalid"
+            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@example.com"
 
     def generate_test_name(self, type_name: str = "Person") -> str:
         """Generate clearly marked test name with guaranteed uniqueness"""
@@ -1093,7 +1097,7 @@ class EnhancedTestDataFactory:
         if "email" in kwargs and not kwargs.pop("_exact_email", False):
             seq = self.get_next_sequence("vol_email_unique")
             local = kwargs["email"].split("@")[0] if "@" in kwargs["email"] else "vol"
-            kwargs["email"] = f"{local[:30]}_{seq}@test.invalid"
+            kwargs["email"] = f"{local[:30]}_{seq}@example.com"
 
         # Remove remaining control parameters before passing to Core
         clean_kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
@@ -2390,9 +2394,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # The row being gone does NOT mean its orphans are: a Company deleted by
             # somebody else's cleanup strands exactly the same rows, and this drain is
             # now the primary defence against them. Cheap -- one query, and only for
-            # Company. (A delete that RAISES below still skips the sweep; that path
-            # propagates so the caller can record a leak, and re-ordering it is a
-            # behaviour change to the leak ratchet that needs its own measurement.)
+            # Company. (A delete that RAISES below is swept in its `except` handler,
+            # once the row is gone: #1154 Company, #1158 ledger.)
             if doctype == "Company":
                 purge_company_orphans(name)
             return
@@ -2464,33 +2467,42 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Gated on the row being GONE: a delete that failed before removing it
             # leaves orphans with a live parent, which are not orphans.
             #
-            # Deliberately silent, unlike the success path below. That log line exists
-            # so a WIDENING of the sweep's filter leaves evidence -- and both paths
-            # call the same function with the same filter, so the success path (which
-            # fires orders of magnitude more often) already carries that evidence. What
-            # this path needs recording is the FAILURE, and the callers above already
-            # do that: they re-raise into `_record_leak`, which stores the original
-            # exception.
+            # The ledger sweep below has the same shape and the same hole (#1158):
+            # the cancel above wrote reversal rows, and a raise after the parent was
+            # removed stranded them. Each sweep is isolated, so one failing does not
+            # skip the other.
+            #
+            # Deliberately silent on success, unlike the success path below: both
+            # paths call the same functions with the same filters, so the success
+            # path (which fires orders of magnitude more often) already carries the
+            # evidence. What this path needs recording is the FAILURE, and the callers
+            # above already do that: they re-raise into `_record_leak`, which stores
+            # the original exception.
+            sweeps = []
+            if is_submittable:
+                sweeps.append(("ledger", purge_ledger_rows, (doctype, name)))
             if doctype == "Company":
+                sweeps.append(("Company orphan", purge_company_orphans, (name,)))
+            for label, sweep, sweep_args in sweeps:
                 try:
                     if not frappe.db.exists(doctype, name):
-                        purge_company_orphans(name)
+                        sweep(*sweep_args)
                 except Exception as sweep_error:  # noqa: BLE001 - logged, never masks the original
                     # `_record_leak` stores the ORIGINAL exception, and that string is
                     # the only thing that makes a leak triageable. Letting a failure of
                     # the cleanup replace it is the same mistake as the vanished
                     # savepoint one layer up, and just as untriageable (#328).
                     #
-                    # ERROR, not WARNING, and not for symmetry with the success path
-                    # below. Reaching here means the Company row is already gone AND
-                    # the sweep did not run, so the orphans are certainly stranded and
-                    # the next Company insert in the shard will die validating them --
-                    # in a class that never touched this module. That is the precise
-                    # condition the `>= ERROR` stderr mirror exists to carry out of a
-                    # teardown, and a WARNING here would be dropped and never reach a
-                    # CI log (see harness_logger.py's residual limit).
+                    # ERROR, not WARNING: reaching here means the parent row is already
+                    # gone AND the sweep did not run, so the orphans are certainly
+                    # stranded and a later insert in the shard will trip over them, in
+                    # a class that never touched this module. That is the condition the
+                    # `>= ERROR` stderr mirror exists to carry out of a teardown; a
+                    # WARNING would be dropped and never reach a CI log.
                     logger.error(
-                        "orphan sweep after a failed Company delete (%s) itself failed: %s",
+                        "%s sweep after a failed %s delete (%s) itself failed: %s",
+                        label,
+                        doctype,
                         name,
                         sweep_error,
                     )
@@ -2553,6 +2565,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #1758: CI's site config provides an outgoing mail account; local sites may not.
         ensure_outgoing_mail_account(cls)
+        deliver_to_reserved_test_domains(cls)  # #3823: frappe drops .invalid recipients since f387e07ca4
 
         # #528: give every class the SAME baseline and take it away again afterwards.
         # own_settings_company pins the harness company (and its income account) now and
@@ -2598,6 +2611,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         guard_form_dict(self)
         # #1983: frappe.local.response too (a bare `_dict()` has no `docs`).
         guard_local_response(self)
+
+        # #3478: the MijnRood orchestrator singleton's pending staff alerts, left by a test that drove a
+        # sync step without going through apply_event. See mijnrood_alert_guard.
+        discard_pending_mijnrood_alerts()
+        self.addCleanup(discard_pending_mijnrood_alerts)
 
         # BATCH-QUEUE ISOLATION: reset the FinancialHistoryBatchProcessor's
         # PROCESS-GLOBAL, class-level payment/expense queues. They are drained
@@ -3936,7 +3954,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         This method identifies and removes stale test data by:
         - Matching test data naming patterns (Test*, TEST-*, etc.)
-        - Filtering by test email domains (@test.invalid)
+        - Filtering by test email domains (@example.com is the factory domain since #3846;
+          @test.invalid is matched too for rows older factories left behind)
         - Removing old test run artifacts
 
         Called at the start of setUp() to ensure clean slate for each test.
@@ -4082,7 +4101,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     logger.info(f"Test cleanup removed {schedules_deleted} orphaned dues schedules")
 
                 # Clean up test volunteers (to prevent email duplicate key violations)
-                # Include both @test.invalid and @verenigingen.test patterns
+                # Factory addresses are @example.com since #3846; @test.invalid and
+                # @verenigingen.test match rows older factories left behind
                 test_volunteers = frappe.db.sql(
                     """
                     SELECT name FROM `tabVolunteer`
@@ -6491,7 +6511,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Deterministic, reusable scratch user per role-set + test run
             test_run_id = getattr(self, "test_run_id", None) or getattr(self, "uid", "default")
             slug = (key.lower().replace(" ", "_").replace("/", "_").replace(":", "_"))[:40]
-            email = f"scratch.{slug}.{test_run_id}@test.invalid"
+            email = f"scratch.{slug}.{test_run_id}@example.com"
 
         # create_test_user reuses existing User if present and resets roles each call
         self.create_test_user(email, roles=roles)
@@ -6651,129 +6671,6 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         discovered during Phase 5.1 production issue fixes.
         """
         return self.create_chapter(**kwargs)
-
-    def cleanup_test_chapters(self, chapter_pattern=None, member_pattern=None):
-        """
-        🧹 Phase 5.2A Fix: Chapter and Member cleanup method
-
-        PRODUCTION ISSUE DISCOVERED: Enhanced Test Factory was missing cleanup_test_chapters() method
-        that existing tests expected. This method was present in basic test files but missing from
-        the Enhanced Test Factory framework, causing API inconsistency.
-
-        This method provides flexible cleanup for chapter management tests:
-        - Cleans up test chapters and their members
-        - Supports custom patterns for targeted cleanup
-        - Handles orphaned chapter members and test data
-        - Uses direct SQL to avoid validation issues during cleanup
-
-        Args:
-            chapter_pattern (str): Chapter name pattern for cleanup (default: test patterns)
-            member_pattern (str): Member name pattern for cleanup (default: test patterns)
-        """
-        # Default patterns for test data cleanup
-        if chapter_pattern is None:
-            chapter_pattern = ["%Test Chapter%", "%Phase%Test%", "Basic Test Chapter%"]
-        elif isinstance(chapter_pattern, str):
-            chapter_pattern = [chapter_pattern]
-
-        if member_pattern is None:
-            member_pattern = ["BasicTest%", "Phase5_2A%", "%TestMember%"]
-        elif isinstance(member_pattern, str):
-            member_pattern = [member_pattern]
-
-        # Clean up test chapters - handle multiple patterns
-        for pattern in chapter_pattern:
-            frappe.db.sql(
-                """
-                DELETE FROM `tabChapter`
-                WHERE name LIKE %s
-            """,
-                (pattern,),
-            )
-
-            # Also clean up any orphaned chapter members for this pattern
-            frappe.db.sql(
-                """
-                DELETE FROM `tabChapter Member`
-                WHERE parent LIKE %s
-            """,
-                (pattern,),
-            )
-
-        # Clean up test members created by chapter tests
-        for pattern in member_pattern:
-            frappe.db.sql(
-                """
-                DELETE FROM `tabMember`
-                WHERE first_name LIKE %s
-            """,
-                (pattern,),
-            )
-
-        # Clean up any Chapter Membership History entries for test data (if table exists)
-        # Note: Chapter membership is actually stored in Chapter.members child table
-        # but this cleanup handles any legacy history entries
-        try:
-            for pattern in member_pattern:
-                # Ensure pattern has wildcards for SQL LIKE operation
-                like_pattern = pattern if "%" in pattern else f"%{pattern}%"
-                frappe.db.sql(
-                    """
-                    DELETE FROM `tabChapter Membership History`
-                    WHERE member LIKE %s
-                """,
-                    (like_pattern,),
-                )
-        except Exception:
-            # Table might not exist - that's OK, chapter membership is in Chapter.members
-            pass
-
-        # Clean up cost centers created for test chapters
-        for pattern in chapter_pattern:
-            # Find chapters that match the pattern to get their cost centers
-            chapters = frappe.db.sql(
-                """
-                SELECT cost_center FROM `tabChapter`
-                WHERE name LIKE %s AND cost_center IS NOT NULL
-            """,
-                (pattern,),
-                as_dict=True,
-            )
-
-            # Delete the associated cost centers
-            for chapter in chapters:
-                if chapter.cost_center:
-                    try:
-                        frappe.db.sql(
-                            """
-                            DELETE FROM `tabCost Center`
-                            WHERE name = %s
-                        """,
-                            (chapter.cost_center,),
-                        )
-                    except Exception:
-                        # Cost center might not exist or have dependencies - that's OK
-                        pass
-
-        # Also clean up cost centers by name pattern (for test cost centers)
-        for pattern in chapter_pattern:
-            # Convert chapter pattern to cost center pattern
-            cost_center_pattern = (
-                pattern.replace("%", "% - Chapter%") if "%" in pattern else f"%{pattern}% - Chapter%"
-            )
-            try:
-                frappe.db.sql(
-                    """
-                    DELETE FROM `tabCost Center`
-                    WHERE cost_center_name LIKE %s
-                """,
-                    (cost_center_pattern,),
-                )
-            except Exception:
-                # Cost center might not exist or have dependencies - that's OK
-                pass
-
-        # Note: No commit needed in test context - Frappe handles transaction rollback
 
     # ================================================================
     # MOLLIE INTEGRATION ENHANCED TEST FACTORY METHODS

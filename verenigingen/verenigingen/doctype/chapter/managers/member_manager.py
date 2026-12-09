@@ -248,6 +248,10 @@ class MemberManager(BaseManager):
             # Create audit comment - don't fail member addition if this fails
             try:
                 self.create_comment("Info", _("Added member {0} to chapter").format(member_doc.full_name))
+            except NON_RESUMABLE_DB_ERRORS:
+                # Best-effort only for ordinary errors: a 1213/1205 means the roster write above
+                # is lost or half-applied, and reporting success would hide it (#2652).
+                raise
             except Exception as e:
                 # Log but don't fail - broken pipe errors during bulk imports shouldn't prevent member addition
                 frappe.logger().warning(f"Failed to create audit comment for member {member_id}: {str(e)}")
@@ -258,6 +262,8 @@ class MemberManager(BaseManager):
             if notify and chapter_enabled:
                 try:
                     self.chapter_doc.communication_manager.notify_member_added(member_id)
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise  # #3263: a lock error is not a failed email
                 except Exception as e:
                     # Log but don't fail - notification failures shouldn't prevent member addition
                     frappe.logger().warning(f"Failed to send notification for member {member_id}: {str(e)}")
@@ -566,6 +572,10 @@ class MemberManager(BaseManager):
 
             return {"success": True, "message": _("Member request approved successfully")}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the request's writes are lost or half-applied; a failure dict would let the
+            # caller carry on (#3263, ruling on #3263).
+            raise
         except Exception as e:
             frappe.log_error(f"Error approving member request: {str(e)}")
             return {"success": False, "message": str(e)}
@@ -642,13 +652,13 @@ class MemberManager(BaseManager):
                 chapter_name=self.chapter_name,
                 assignment_type="Member",
                 start_date=today(),
-                # WHY: add_membership_history accepts neither `end_date=` nor
-                # `new_status=`. Both unsupported kwargs raised a swallowed
-                # TypeError, so rejections returned a failure result and recorded
-                # no history. "Rejected" is also not a valid status option for the
-                # Chapter Membership History child table (Active/Pending/Completed/
+                # WHY: "Rejected" is not a valid status option for the Chapter
+                # Membership History child table (Active/Pending/Completed/
                 # Inactive/Quit), so the rejection is recorded as Inactive -- the
-                # request was declined and the relationship did not start.
+                # request was declined and the relationship did not start. It is
+                # an audit record, so it is closed on the rejection date rather
+                # than left open (#2500).
+                end_date=today(),
                 reason=f"Membership request rejected: {reason or 'No reason provided'}",
                 status="Inactive",
             )
@@ -667,6 +677,10 @@ class MemberManager(BaseManager):
 
             return {"success": True, "message": _("Member request rejected successfully")}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the request's writes are lost or half-applied; a failure dict would let the
+            # caller carry on (#3263, ruling on #3263).
+            raise
         except Exception as e:
             frappe.log_error(f"Error rejecting member request: {str(e)}")
             return {"success": False, "message": str(e)}
@@ -788,6 +802,7 @@ class MemberManager(BaseManager):
             # No need to clear a specific primary_chapter field
 
             # Save chapter
+            # Security: acting_as_member is True only when the caller was already proved to be this member (#2166); see the docstring.
             self.chapter_doc.save(ignore_permissions=acting_as_member)
 
             # Update membership history tracking
@@ -818,6 +833,9 @@ class MemberManager(BaseManager):
                     _("{0} member {1}").format(action.title(), member_name)
                     + (f". Reason: {leave_reason}" if leave_reason else ""),
                 )
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205 means the removal above is lost or half-applied; success would hide it (#3263)
+                raise
             except Exception as e:
                 # Log but don't fail - broken pipe errors during bulk operations shouldn't prevent removal
                 frappe.logger().warning(
@@ -828,6 +846,8 @@ class MemberManager(BaseManager):
             if notify:
                 try:
                     self.chapter_doc.communication_manager.notify_member_removed(member_id, leave_reason)
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise  # #3263: a lock error is not a failed email
                 except Exception as e:
                     # Log but don't fail - notification failures shouldn't prevent removal
                     frappe.logger().warning(
@@ -837,6 +857,8 @@ class MemberManager(BaseManager):
             # Notify the board of the member leaving (independent of member's own notification)
             try:
                 self.chapter_doc.communication_manager.notify_board_of_member_left(member_id, leave_reason)
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # #3263: a lock error is not a failed email
             except Exception as e:
                 frappe.logger().warning(
                     f"Failed to send board notification for member leave {member_id}: {str(e)}"
@@ -856,64 +878,6 @@ class MemberManager(BaseManager):
 
         except Exception as e:
             self.log_action("Failed to remove member", {"member": member_id, "error": str(e)}, "error")
-            raise
-
-    def update_member_info(
-        self, member_id: str, introduction: str = None, website_url: str = None, enabled: bool = None
-    ) -> Dict:
-        """
-        Update member information in the chapter
-
-        Args:
-            member_id: Member ID
-            introduction: New introduction
-            website_url: New website URL
-            enabled: New enabled status
-
-        Returns:
-            Dict with operation result
-        """
-        self.validate_chapter_doc()
-
-        try:
-            member_row = self._find_chapter_member(member_id)
-            if not member_row:
-                frappe.throw(_("Member is not in this chapter"))
-
-            # Track changes
-            changes = []
-
-            if enabled is not None and member_row.enabled != enabled:
-                member_row.enabled = enabled
-                if not enabled and not member_row.leave_reason:
-                    member_row.leave_reason = _("Disabled on {0}").format(today())
-                elif enabled:
-                    member_row.leave_reason = None
-                changes.append("enabled status")
-
-            if not changes:
-                return {"success": True, "message": _("No changes to update"), "action": "no_changes"}
-
-            # Save chapter
-            self.chapter_doc.save()
-
-            # Create audit comment
-            self.create_comment(
-                "Info",
-                _("Updated member {0}: {1}").format(self._get_member_name(member_id), ", ".join(changes)),
-            )
-
-            self.log_action("Member info updated", {"member": member_id, "changes": changes})
-
-            return {
-                "success": True,
-                "message": _("Member information updated"),
-                "changes": changes,
-                "action": "updated",
-            }
-
-        except Exception as e:
-            self.log_action("Failed to update member info", {"member": member_id, "error": str(e)}, "error")
             raise
 
     def bulk_add_members(self, member_data_list: List[Dict]) -> Dict:
@@ -962,6 +926,8 @@ class MemberManager(BaseManager):
                     else:
                         errors.append(f"Failed to add {member_id}: {result.get('message', 'Unknown error')}")
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
                     errors.append(
                         f"Error processing member {member_data.get('member_id', 'unknown')}: {str(e)}"
@@ -990,6 +956,8 @@ class MemberManager(BaseManager):
                 "added_members": added_members,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             self.log_action(
                 "Critical error in bulk member addition",
@@ -1065,13 +1033,16 @@ class MemberManager(BaseManager):
         try:
             for member in enabled_members:
                 # Check if this is the member's primary chapter (first/most recent)
+                member_name = member.member
                 member_chapters = frappe.get_all(
                     "Chapter Member",
-                    filters={"member": member.member, "enabled": 1},
-                    fields=["parent"],
-                    order_by="chapter_join_date desc",
-                    limit=1,
+                    filters={"member": member_name, "enabled": 1},
+                    fields=["parent", "chapter_join_date"],
                 )
+                # Latest join date, the applied chapter on a tie (#2966).
+                from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+                member_chapters = order_chapters_primary_first(member_name, member_chapters)
                 if member_chapters and member_chapters[0].parent == self.chapter_name:
                     primary_members += 1
         except Exception:

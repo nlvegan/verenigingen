@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class ExpulsionReportEntry(Document):
@@ -52,11 +53,13 @@ class ExpulsionReportEntry(Document):
             member_chapters = frappe.get_all(
                 "Chapter Member",
                 filters={"member": self.member_id, "enabled": 1},
-                fields=["parent"],
-                order_by="chapter_join_date desc",
-                limit=1,
+                fields=["parent", "chapter_join_date"],
                 # CORRECTED: Removed ignore_permissions as this is just data lookup
             )
+            # Latest join date, the applied chapter on a tie (#2966).
+            from verenigingen.services.chapter.chapter_utils import order_chapters_primary_first
+
+            member_chapters = order_chapters_primary_first(self.member_id, member_chapters)
             if member_chapters:
                 self.chapter_involved = member_chapters[0].parent
 
@@ -160,6 +163,9 @@ class ExpulsionReportEntry(Document):
                 cooldown_scope=f"{self.name}:submitted",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send expulsion notification: {str(e)}", "Expulsion Notification Error"
@@ -234,6 +240,9 @@ class ExpulsionReportEntry(Document):
                 cooldown_scope=f"{self.name}:reversed",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send reversal notification: {str(e)}", "Expulsion Reversal Notification Error"

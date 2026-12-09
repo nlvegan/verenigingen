@@ -87,7 +87,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			futureDate.setDate(futureDate.getDate() + 1);
 
 			const mandateWithFutureDate = testFactory.createSEPAMandateData('Member-001', {
-				mandate_date: futureDate.toISOString().split('T')[0]
+				sign_date: futureDate.toISOString().split('T')[0]
 			});
 
 			// Act
@@ -111,7 +111,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			// Assert
 			expect(mandateWithDefaults.mandate_type).toBe('RCUR');
 			expect(mandateWithDefaults.sequence_type).toBe('FRST');
-			expect(mandateWithDefaults.status).toBe('Pending');
+			expect(mandateWithDefaults.status).toBe('Draft');
 			expect(mandateWithDefaults.creditor_id).toBe('NL98ZZZ999999999999');
 		});
 
@@ -238,7 +238,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 		test('should handle mandate activation properly', async () => {
 			// Arrange
 			const pendingMandate = testFactory.createSEPAMandateData('Member-001', {
-				status: 'Pending'
+				status: 'Draft'
 			});
 			mockFrm.doc = pendingMandate;
 
@@ -301,7 +301,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			const pastDate = new Date(today.getTime() - 86400000 * 36 * 30); // 36 months ago
 
 			const expiredMandate = testFactory.createSEPAMandateData('Member-001', {
-				mandate_date: pastDate.toISOString().split('T')[0],
+				sign_date: pastDate.toISOString().split('T')[0],
 				last_used_date: pastDate.toISOString().split('T')[0]
 			});
 
@@ -516,7 +516,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			const mandates = [
 				testFactory.createSEPAMandateData(member.name, { status: 'Active' }),
 				testFactory.createSEPAMandateData(member.name, { status: 'Cancelled' }),
-				testFactory.createSEPAMandateData(member.name, { status: 'Pending' })
+				testFactory.createSEPAMandateData(member.name, { status: 'Draft' })
 			];
 
 			// Act
@@ -638,7 +638,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 
 	function getMandateRefreshHandler() {
 		return jest.fn((frm) => {
-			if (frm.doc.status === 'Pending') {
+			if (frm.doc.status === 'Draft') {
 				frm.add_custom_button('Activate Mandate', () => {});
 			} else if (frm.doc.status === 'Active') {
 				frm.add_custom_button('Cancel Mandate', () => {});
@@ -659,7 +659,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 	});
 
 	const validateMandateDate = jest.fn((mandate) => {
-		const mandateDate = new Date(mandate.mandate_date);
+		const mandateDate = new Date(mandate.sign_date);
 		const today = new Date();
 
 		return {
@@ -673,7 +673,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			...mandate,
 			mandate_type: 'RCUR',
 			sequence_type: 'FRST',
-			status: 'Pending',
+			status: 'Draft',
 			creditor_id: 'NL98ZZZ999999999999'
 		};
 	});
@@ -770,8 +770,8 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 	});
 
 	const checkMandateExpiration = jest.fn((mandate) => {
-		const mandateDate = new Date(mandate.mandate_date);
-		const lastUsed = new Date(mandate.last_used_date || mandate.mandate_date);
+		const mandateDate = new Date(mandate.sign_date);
+		const lastUsed = new Date(mandate.last_used_date || mandate.sign_date);
 		const today = new Date();
 
 		const monthsSinceLastUse = (today - lastUsed) / (1000 * 60 * 60 * 24 * 30);

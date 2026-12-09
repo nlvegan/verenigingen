@@ -66,6 +66,11 @@ from frappe.model.document import Document
 from frappe.utils import cint, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.volunteer.member_back_link_service import (
+    clear_member_back_link,
+    release_member_back_link_on_trash,
+    sync_member_back_link,
+)
 from verenigingen.services.volunteer.status_derivation_service import (
     get_volunteer_status_derivation_service,
 )
@@ -248,6 +253,8 @@ class Volunteer(Document):
 
         on_volunteer_member_relinked(self)
 
+        sync_member_back_link(self)  # #868
+
         # Auto-queue activation if transitioning from New to Active with assignments
         # but without an employee record yet. Done in on_update to ensure
         # the save is committed before background job processes.
@@ -260,6 +267,7 @@ class Volunteer(Document):
         from verenigingen.utils.project_permissions import invalidate_volunteer_lookup_memo
 
         invalidate_volunteer_lookup_memo()  # #1902
+        clear_member_back_link(self)  # #868: a forced delete skips the link check
 
     def after_insert(self):
         """Actions after inserting new volunteer record"""
@@ -427,6 +435,8 @@ class Volunteer(Document):
 
     def on_trash(self):
         """Clean up child table records before deletion to prevent orphaned data"""
+        release_member_back_link_on_trash(self)  # #868
+
         # Clean up volunteer assignment history child table
         # SECURITY: Whitelist of valid child tables to prevent SQL injection
         VALID_CHILD_TABLES = {
@@ -633,19 +643,6 @@ class Volunteer(Document):
 
         service = VolunteerExpenseApproverService(self.name)
         return service.get_board_financial_approver(chapter_name, exclude_volunteer)
-
-    def _ensure_user_has_expense_approver_role(self, user_email):
-        """Ensure user has expense approver role
-
-        Delegates to VolunteerExpenseApproverService for business logic.
-
-        Args:
-            user_email: User to assign role to
-        """
-        from verenigingen.services.volunteer.expense_approver_service import VolunteerExpenseApproverService
-
-        service = VolunteerExpenseApproverService(self.name)
-        service.ensure_user_has_expense_approver_role(user_email)
 
     # Removed assign_employee_role method - now handled by secure AccountCreationManager
 

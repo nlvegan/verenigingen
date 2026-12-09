@@ -171,7 +171,10 @@ frappe.ui.form.on('Periodic Donation Agreement', {
 				},
 				callback(r) {
 					if (r.message && r.message.success) {
-						if (!r.message.anbi_consent) {
+						// get_donor_anbi_data returns an OperationResult: the fields are under
+						// r.message.data, never top level (#1485)
+						const anbi_data = unwrapOperationResult(r.message) || {};
+						if (!anbi_data.anbi_consent) {
 							frappe.msgprint({
 								title: __('ANBI Consent Missing'),
 								message: __(
@@ -181,7 +184,7 @@ frappe.ui.form.on('Periodic Donation Agreement', {
 							});
 						}
 
-						if (!r.message.identification_verified) {
+						if (!anbi_data.identification_verified) {
 							frappe.msgprint({
 								title: __('Identification Not Verified'),
 								message: __(
@@ -198,19 +201,22 @@ frappe.ui.form.on('Periodic Donation Agreement', {
 });
 
 function calculate_payment_amount(frm) {
-	if (frm.doc.annual_amount && frm.doc.payment_frequency) {
-		let payment_amount = 0;
-
-		if (frm.doc.payment_frequency === 'Monthly') {
-			payment_amount = frm.doc.annual_amount / 12;
-		} else if (frm.doc.payment_frequency === 'Quarterly') {
-			payment_amount = frm.doc.annual_amount / 4;
-		} else if (frm.doc.payment_frequency === 'Annually') {
-			payment_amount = frm.doc.annual_amount;
-		}
-
-		frm.set_value('payment_amount', payment_amount);
+	// The amount rule lives on the server (#3908): the preview must equal what validate() saves.
+	if (!frm.doc.annual_amount || !frm.doc.payment_frequency) {
+		return;
 	}
+	frappe.call({
+		method: 'verenigingen.verenigingen.doctype.periodic_donation_agreement.periodic_donation_agreement.calculate_payment_amount',
+		args: {
+			annual_amount: frm.doc.annual_amount,
+			payment_frequency: frm.doc.payment_frequency
+		},
+		callback: (r) => {
+			if (r.message !== null && r.message !== undefined) {
+				frm.set_value('payment_amount', r.message);
+			}
+		}
+	});
 }
 
 function link_donation_dialog(frm) {

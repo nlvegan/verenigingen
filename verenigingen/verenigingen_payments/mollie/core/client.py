@@ -9,7 +9,7 @@ Uses MollieConfigurationService for cached configuration access where appropriat
 API keys are NOT cached for security reasons - retrieved directly from Mollie Settings.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import frappe
 
@@ -23,11 +23,33 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 
 # Import configuration service for cached settings access
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
+    names_listing_customer_id,
+)
 
 from ..exceptions import MolliePaymentError, MollieWebhookError
 
 # Account-level lists `list_resource_page` may read.
 _LISTABLE_RESOURCES = frozenset({"payments", "refunds", "chargebacks"})
+
+
+def retried_sdk_read(operation: str, read: Callable[[], Any]) -> Any:
+    """
+    Run one raw-SDK READ (a ``.list()`` call) under the same retry as MollieClient's reads (#2778).
+
+    For callers that hold the raw SDK (``sdk_client``, ``get_mollie_client()``) and want a
+    transient 429 retried, not recorded as a failure. ``read`` is a zero-argument closure
+    over the ``.list()`` call; it is retried as a whole, so it must be a pure read. Never pass
+    a create/update/delete: a retried write can run twice. The caller's own ``except`` still
+    sees the SDK's exception unchanged (nothing is wrapped or logged here); a job timeout is
+    never retried.
+    """
+
+    @with_retry(RetryConfig(max_attempts=3, base_delay=1.0, max_delay=30.0), operation)
+    def _attempt():
+        return read()
+
+    return _attempt()
 
 
 class MollieClient:
@@ -716,7 +738,7 @@ class MollieClient:
             # Check database records
             members = frappe.get_all(
                 "Member",
-                filters={"mollie_customer_id": customer_id},
+                filters={"name": ["in", names_listing_customer_id("Member", customer_id, limit=None)]},
                 fields=[
                     "name",
                     "full_name",
@@ -728,7 +750,9 @@ class MollieClient:
             result["database_records"]["members"] = members
 
             donors = frappe.get_all(
-                "Donor", filters={"mollie_customer_id": customer_id}, fields=["name", "donor_name", "member"]
+                "Donor",
+                filters={"name": ["in", names_listing_customer_id("Donor", customer_id, limit=None)]},
+                fields=["name", "donor_name", "member"],
             )
             result["database_records"]["donors"] = donors
 

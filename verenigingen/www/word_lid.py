@@ -1,11 +1,15 @@
 """Short membership application: landing page (/word-lid) and per-door form (/word-lid/<door>)."""
 
+from html import unescape
+
 import frappe
 from frappe import _
+from frappe.utils import strip_html
 from frappe.utils.html_utils import sanitize_html
 
 from verenigingen.services.member.application.door_alerts import alert_if_door_unusable
 from verenigingen.services.member.application.door_plans import diagnose_plans
+from verenigingen.services.member.application.short_application_validation import get_home_country
 
 DOOR_DOCTYPE = "Membership Application Door"
 # The intro sits next to the application form, and each card inside its door's own link: no form
@@ -38,7 +42,7 @@ def _load_landing(context):
     context.door = None
     context.doors = frappe.get_all(
         DOOR_DOCTYPE,
-        filters={"enabled": 1},
+        filters={"enabled": 1, "show_on_landing": 1},
         fields=["title", "slug", "card_text"],
         order_by="sort_order asc, title asc",
     )
@@ -55,10 +59,12 @@ def _load_door(context, door_slug):
     context.title = door.title
     context.intro_html = _editor_html(door.intro_text, FORM_CONTROL_TAGS)
     context.hidden = door.hidden()
+    context.access_code_help = _plain_text(door.access_code_help)
     context.plans, problems = diagnose_plans(door)
     alert_if_door_unusable(door, context.plans, problems)
     context.default_plan_id = _default_plan_id(context.plans)
-    context.countries = _available_countries()
+    context.home_country = get_home_country()
+    context.countries = _available_countries(context.home_country)
     context.join_reasons = _enabled_names("Membership Join Reason", "reason")
     context.referral_sources = _enabled_names("Membership Referral Source", "source")
 
@@ -66,6 +72,12 @@ def _load_door(context, door_slug):
 def _editor_html(value, disallowed_tags):
     """Text Editor content is HTML: render it, but only after stripping anything unsafe (ruling R16)."""
     return sanitize_html(value or "", always_sanitize=True, disallowed_tags=disallowed_tags)
+
+
+def _plain_text(value):
+    """Small Text is sanitised (and `&` escaped) when saved; the page escapes it once more, so show it as
+    plain text: no markup, and an ampersand reads as an ampersand."""
+    return unescape(strip_html(sanitize_html(value or "", always_sanitize=True))).strip()
 
 
 def _default_plan_id(plans):
@@ -78,10 +90,12 @@ def _enabled_names(doctype, label_field):
     return frappe.get_all(doctype, filters={"enabled": 1}, pluck="name", order_by=f"{label_field} asc")
 
 
-def _available_countries():
-    """Only countries that exist as Country docs (the validator refuses others); Netherlands by default."""
+def _available_countries(home_country):
+    """Only countries that exist as Country docs (the validator refuses others); the home country when
+    nothing usable is configured, and no country at all when there is no home country either (#3438)."""
     settings = frappe.get_single("Verenigingen Settings")
-    raw = getattr(settings, "available_countries", None) or "Netherlands"
+    fallback = [home_country] if home_country else []
+    raw = getattr(settings, "available_countries", None) or ", ".join(fallback)
     wanted = [c.strip() for c in raw.split(",") if c.strip()]
     existing = set(frappe.get_all("Country", filters={"name": ["in", wanted]}, pluck="name"))
-    return [c for c in wanted if c in existing] or ["Netherlands"]
+    return [c for c in wanted if c in existing] or fallback

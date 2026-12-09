@@ -13,7 +13,9 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
+from verenigingen.mijnrood_sync.services.error_log_once import log_error_once_per_day
 from verenigingen.utils.service_logger import get_service_logger
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="document_import")
 
@@ -37,6 +39,7 @@ class DocumentImportService:
         self.folder_mapping: dict[int, dict] = {}  # mijnrood_folder_id -> mapping row data
         self.folder_tree: dict[int, dict] = {}  # folder_id -> folder dict
         self.root_cache: dict[int, int | None] = {}  # folder_id -> root_folder_id
+        self._logged_config_problems: set[str] = set()  # titles already handled in this run (#3431)
 
     def fetch_and_populate_folders(self) -> dict:
         """Fetch document folders from MijnRood and populate the mapping table.
@@ -308,7 +311,25 @@ class DocumentImportService:
         return national_chapter
 
     def import_all(self, dry_run: bool = False) -> dict:
-        """Main entry point for document import.
+        """Main entry point for document import; any unexpected failure lands on the status field.
+
+        The enqueued job's return value is discarded, so an exception outside the guarded steps of
+        ``_import_all`` (client construction, folder-tree build) would otherwise leave the status at
+        "Import job enqueued".
+        """
+        try:
+            return self._import_all(dry_run)
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # Record, then re-raise: a deadlock/lock-wait must reach the job runner, not become a dict.
+            self._record_import_failure(str(e)[:500], dry_run, log_traceback=True)
+            raise
+        except Exception as e:
+            error_msg = str(e)[:500]
+            self._record_import_failure(error_msg, dry_run, log_traceback=True)
+            return {"success": False, "imported": 0, "skipped": 0, "errors": [error_msg]}
+
+    def _import_all(self, dry_run: bool = False) -> dict:
+        """Body of ``import_all``.
 
         Args:
             dry_run: If True, compute counts without creating records or downloading files.
@@ -322,12 +343,9 @@ class DocumentImportService:
         # 1. Load folder mapping
         self._load_folder_mapping()
         if not self.folder_mapping:
-            return {
-                "success": False,
-                "imported": 0,
-                "skipped": 0,
-                "errors": ["No folder mappings configured. Fetch folders and configure mappings first."],
-            }
+            error_msg = "No folder mappings configured. Fetch folders and configure mappings first."
+            self._record_import_failure(error_msg, dry_run)
+            return {"success": False, "imported": 0, "skipped": 0, "errors": [error_msg]}
 
         # 2. Fetch folder tree + document list from MijnRood DB
         db_client = MijnRoodDatabaseClient(settings=self.settings)
@@ -337,13 +355,14 @@ class DocumentImportService:
                 documents = db_client.fetch_documents()
         except Exception as e:
             error_msg = str(e)[:500]
+            self._record_import_failure(error_msg, dry_run, log_traceback=True)
             return {"success": False, "imported": 0, "skipped": 0, "errors": [error_msg]}
 
         # 3. Build folder tree
         self.folder_tree = {f["id"]: f for f in folders}
 
         if not documents:
-            return {"success": True, "imported": 0, "skipped": 0, "errors": []}
+            return self._finish_empty_run(dry_run)
 
         # Dry run: just count what would be imported
         if dry_run:
@@ -351,8 +370,7 @@ class DocumentImportService:
 
         # 4. Connect SFTP and import
         sftp_client = MijnRoodSFTPClient(settings=self.settings)
-        imported = 0
-        skipped = 0
+        counts = dict.fromkeys(self._OUTCOMES, 0)
         errors = []
 
         try:
@@ -361,10 +379,7 @@ class DocumentImportService:
                 for idx, doc in enumerate(documents, 1):
                     try:
                         result = self._import_single_document(doc, sftp_client)
-                        if result == "imported":
-                            imported += 1
-                        elif result == "skipped":
-                            skipped += 1
+                        counts[result] += 1
                         # Commit per document so we don't lose progress
                         frappe.db.commit()
                     except Exception as e:
@@ -377,14 +392,19 @@ class DocumentImportService:
                     if idx % 5 == 0 or idx == total:
                         frappe.publish_realtime(
                             "document_import_progress",
-                            {"current": idx, "total": total, "imported": imported, "skipped": skipped},
+                            {
+                                "current": idx,
+                                "total": total,
+                                "imported": counts["imported"],
+                                "skipped": sum(counts.values()) - counts["imported"],
+                            },
                             doctype="MijnRood Sync Settings",
                         )
         except Exception as e:
             errors.append(f"SFTP connection error: {e}")
 
         # Update status on settings
-        status_msg = f"Imported: {imported}, Skipped: {skipped}, Errors: {len(errors)}"
+        status_msg = self._format_status(counts, len(errors))
         if errors:
             status_msg += f"\nLast errors: {'; '.join(errors[-3:])}"
         self.settings.db_set("document_import_status", status_msg[:1000])
@@ -393,10 +413,51 @@ class DocumentImportService:
 
         return {
             "success": len(errors) == 0,
-            "imported": imported,
-            "skipped": skipped,
+            "imported": counts["imported"],
+            "skipped": sum(counts.values()) - counts["imported"],
+            "skipped_duplicate": counts["skipped_duplicate"],
+            "skipped_config": counts["skipped_config"],
+            "unmapped": counts["unmapped"],
+            "skipped_no_file": counts["skipped_no_file"],
             "errors": errors,
         }
+
+    def _finish_empty_run(self, dry_run: bool) -> dict:
+        """A run with nothing to import still reports, or the status stays at "Import job enqueued" (#3431)."""
+        counts = dict.fromkeys(self._OUTCOMES, 0)
+        if not dry_run:
+            self.settings.db_set("document_import_status", self._format_status(counts, 0))
+            self.settings.db_set("last_document_import", now_datetime())
+            frappe.db.commit()
+        return {"success": True, "imported": 0, "skipped": 0, "errors": []}
+
+    _OUTCOMES = ("imported", "skipped_duplicate", "skipped_config", "unmapped", "skipped_no_file")
+
+    @classmethod
+    def _format_status(cls, counts: dict, error_count: int) -> str:
+        """Status line staff read: duplicates, config problems and unmapped folders are told apart (#3431)."""
+        status = (
+            f"Imported: {counts['imported']}, Skipped (duplicate): {counts['skipped_duplicate']}, "
+            f"Skipped (config): {counts['skipped_config']}, Unmapped: {counts['unmapped']}, "
+            f"Errors: {error_count}"
+        )
+        if counts["skipped_no_file"]:
+            status += f", Skipped (no file): {counts['skipped_no_file']}"
+        return status
+
+    def _record_import_failure(self, error_msg: str, dry_run: bool, log_traceback: bool = False) -> None:
+        """Put an import that never started on the settings status, where staff look.
+
+        The enqueued job's return value is discarded and ``import_documents`` leaves the status at
+        "Import job enqueued", so without this a failure before the SFTP loop reads as a job that is
+        still waiting. A dry run is interactive: its caller gets the returned dict, so it is left alone.
+        """
+        if dry_run:
+            return
+        if log_traceback:
+            frappe.log_error(title="MijnRood Document Import Failed", message=frappe.get_traceback())
+        self.settings.db_set("document_import_status", _("Import failed: {0}").format(error_msg)[:1000])
+        frappe.db.commit()
 
     def _load_folder_mapping(self):
         """Load folder mapping from settings child table.
@@ -509,7 +570,7 @@ class DocumentImportService:
         return self.folder_mapping.get(mapped_id)
 
     def _import_single_document(self, doc: dict, sftp_client) -> str:
-        """Import a single document. Returns 'imported' or 'skipped'."""
+        """Import a single document. Returns one of ``_OUTCOMES``."""
         # Resolve mapping
         mapping = self._get_mapping_for_document(doc)
         if mapping is None:
@@ -518,12 +579,12 @@ class DocumentImportService:
                 doc.get("id"),
                 doc.get("folder_id"),
             )
-            return "skipped"
+            return "unmapped"
 
         upload_filename = doc.get("upload_file_name")
         if not upload_filename:
             logger.warning("Skipping document %s: no upload_file_name", doc.get("id"))
-            return "skipped"
+            return "skipped_no_file"
 
         # Download file
         content = sftp_client.download_file(upload_filename)
@@ -540,7 +601,7 @@ class DocumentImportService:
                 file_hash[:12],
                 existing,
             )
-            return "skipped"
+            return "skipped_duplicate"
 
         # Determine organization name from mapping
         org_type = mapping["organization_type"]
@@ -551,7 +612,12 @@ class DocumentImportService:
                 doc.get("id"),
                 org_type,
             )
-            return "skipped"
+            self._log_config_problem(
+                doc,
+                f"{org_type} mapping of folder {self._folder_label(doc)} has no entity",
+                f"The folder mapping has organization_type={org_type} but no {org_type} is set.",
+            )
+            return "skipped_config"
 
         # Validate the target organization exists
         if not frappe.db.exists(org_type, org_name):
@@ -561,7 +627,12 @@ class DocumentImportService:
                 org_type,
                 org_name,
             )
-            return "skipped"
+            self._log_config_problem(
+                doc,
+                f"{org_type} '{org_name}' does not exist",
+                f"The folder mapping targets {org_type} '{org_name}', which does not exist.",
+            )
+            return "skipped_config"
 
         doc_type = mapping["document_type"]
         original_name = doc.get("name") or upload_filename
@@ -641,6 +712,30 @@ class DocumentImportService:
             org_name,
         )
         return "imported"
+
+    def _folder_label(self, doc: dict) -> str:
+        """Name of the mapped (root) folder a document resolves to, for the config Error Log title."""
+        mapped_id = self._resolve_mapped_folder(doc.get("folder_id"))
+        folder = self.folder_tree.get(mapped_id) or {}
+        return f"{folder.get('name') or mapped_id} (id {mapped_id})"
+
+    def _log_config_problem(self, doc: dict, problem: str, detail: str) -> None:
+        """Error Log one distinct mapping problem per day, no mail (#3431).
+
+        A config-error skip repeats on every run until staff fix the mapping, so the key is the problem,
+        not the document. ``_logged_config_problems`` spares the per-document Error Log lookup within a run.
+        """
+        title = f"{self.CONFIG_ERROR_PREFIX}: {problem}"[:140]
+        if title in self._logged_config_problems:
+            return
+        self._logged_config_problems.add(title)
+        log_error_once_per_day(
+            title,
+            f"{detail}\nFirst affected MijnRood document: {doc.get('id')} ({doc.get('name')}).\n"
+            "Fix the Document Folder Mapping on MijnRood Sync Settings.",
+        )
+
+    CONFIG_ERROR_PREFIX = "MijnRood document import config"
 
     def _compute_folder_path(self, folder_id: int, tree: dict) -> str:
         """Compute full folder path like 'Financien / 2024'."""

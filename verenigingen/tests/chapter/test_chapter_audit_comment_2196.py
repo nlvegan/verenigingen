@@ -126,15 +126,6 @@ class TestChapterAuditComment2196(EnhancedTestCase):
         self.assertTrue(result.get("success"), result)
         self.assertTrue(any("Rejected membership request" in c for c in new), new)
 
-    def test_update_writes_audit_comment(self):
-        member = self._audit_member_2196("Update")
-        self.add_member_to_test_chapter(member.name, self.chapter.name)
-        result, new = self._as_board(
-            lambda: self._manager().update_member_info(member.name, enabled=False)
-        )
-        self.assertTrue(result.get("success"), result)
-        self.assertTrue(any("Updated member" in c for c in new), new)
-
     def test_add_member_writes_audit_comment(self):
         member = self._audit_member_2196("Add")
         result, new = self._as_board(lambda: self._manager().add_member(member.name, notify=False))
@@ -193,7 +184,9 @@ class TestChapterAuditComment2196(EnhancedTestCase):
             self.assertFalse(frappe.has_permission("Comment", "create"))
         before = set(self._comments())
         with self.as_user(email):
-            response = leave_chapter(member.name, self.chapter.name, "moving 2196")
+            response = leave_chapter(
+                member_name=member.name, chapter_name=self.chapter.name, leave_reason="moving 2196"
+            )
         self.assertEqual(response, {"success": True, "removed": True})
         new = [c for c in self._comments() if c not in before]
         self.assertEqual(len(new), 1, new)

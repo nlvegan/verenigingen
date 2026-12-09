@@ -53,7 +53,6 @@ from verenigingen.tests.test_site_timezone_today import (
     site_a_day_ahead_of_process,
     site_timezone_diverging_from_process,
 )
-from verenigingen.verenigingen.doctype.member.member_utils import generate_mandate_reference
 from verenigingen.verenigingen_payments.services.batch_validation_service import BatchValidationService
 
 
@@ -144,20 +143,13 @@ class TestMollieDueDateWindowUsesSiteToday(FrappeTestCase):
 
 
 class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
-    """member_utils:748 and sepa_mandate_manager:495 -- a `unique: 1` field.
+    """sepa_mandate_manager:495 -- a `unique: 1` field.
 
-    Both stamp ``M-{member_id}-{YYYYMMDD}-{seq}`` into ``SEPA Mandate.mandate_id``,
-    which `sepa_mandate.json` declares ``unique: 1``. `member_utils` is the half with
-    the REACHABLE defect: it takes the date string from one clock and bounds its
-    same-day sequence lookup with ``creation >= <midnight>`` from the other, and
-    ``creation`` is site-written. Where the site is behind the process, a mandate
-    created minutes ago falls outside that window, the sequence resets to 001, and the
-    suggested reference duplicates one that already exists.
-
-    The manager's own lookup is keyed ONLY on the date string inside `mandate_id`, with
-    no ``creation`` filter, so a wrong clock there mislabels the day but cannot by
-    itself collide. Both are fixed; the asymmetry is why `member_utils` gets the
-    fixture-backed test rather than only the cheap one.
+    The manager stamps ``M-{member_id}-{YYYYMMDD}-{seq}`` into ``SEPA Mandate.mandate_id``,
+    which `sepa_mandate.json` declares ``unique: 1``. Its lookup is keyed ONLY on the
+    date string inside `mandate_id`, so a wrong clock mislabels the day. (#637 also fixed
+    a second generator in `member_utils` whose `creation >= <midnight>` window mixed the
+    two clocks and could collide; that copy was deleted in #3913.)
 
     The lever guarantees the two clocks name different calendar days, so every
     assertion below is red with its fix reverted, in either direction, at any hour.
@@ -191,39 +183,6 @@ class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
                 "the day inside mandate_id must be the day the row's own creation and "
                 "sign_date name, and those are site-tz",
             )
-
-    def test_member_utils_stamps_the_site_day(self):
-        """The half with the reachable collision. Untested until #637's review.
-
-        Calls the real whitelisted endpoint against a real Member, so the
-        `creation >= <midnight>` filter beside the date stamp is exercised too.
-        """
-        with site_timezone_diverging_from_process() as site_today:
-            suggested = generate_mandate_reference(self.member.name)["mandate_reference"]
-            self.assertEqual(
-                self._day_of(suggested),
-                site_today.strftime("%Y%m%d"),
-                "the suggested reference's day must be the SITE's -- it is compared "
-                "against SEPA Mandate.creation, which Frappe writes on the site clock",
-            )
-
-    def test_the_two_generators_agree_on_the_day(self):
-        """They write the same `unique: 1` column, so they must name the same day.
-
-        This calls BOTH functions. An earlier version called only the manager and
-        compared it to `getdate()`, which made it a rename of the test above rather
-        than a second guard.
-        """
-        manager = SEPAMandateManager()
-        with site_timezone_diverging_from_process() as site_today:
-            suggested = generate_mandate_reference(self.member.name)["mandate_reference"]
-            allocated = manager.generate_mandate_reference(self.member.name, member_id="TZ637")
-            self.assertEqual(
-                self._day_of(suggested),
-                self._day_of(allocated),
-                "the suggesting and allocating generators must stamp the same day",
-            )
-            self.assertEqual(self._day_of(suggested), site_today.strftime("%Y%m%d"))
 
 
 class TestNoNaiveProcessClockCalendarReads(FrappeTestCase):
@@ -430,6 +389,63 @@ class TestNoNaiveProcessClockCalendarReads(FrappeTestCase):
             "so the day agrees with every other date this app stores (#628, #637):\n"
             + "\n".join(offenders),
         )
+
+    #: The same guard over the repo's ``scripts/`` tree (#686). ``scripts/`` is not
+    #: shipped, but ``scripts/monitoring/zabbix_integration.py`` is the Zabbix metrics
+    #: endpoint and builds "since midnight" bounds for site-clock DB columns, so the
+    #: class was live there. Paths are relative to ``scripts/``.
+    SCRIPTS_EXEMPT = {
+        # A manual Mollie API probe: the range goes to the Mollie API, the same carve-out
+        # as balance_transaction_processor above (#637 leaves that clock question open).
+        "test_balance_transaction_processing.py",
+        # A finished one-off "Phase 1" report: it hardcodes /home/frappe paths, never
+        # imports frappe (so has no site clock to read), and the date is only a banner.
+        "deployment/deploy_phase_1_final.py",
+    }
+
+    @classmethod
+    def _scripts_root(cls):
+        return os.path.join(os.path.dirname(cls._app_root()), "scripts")
+
+    def _scripts_modules(self):
+        root = self._scripts_root()
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in ("node_modules", "__pycache__")]
+            for fn in sorted(filenames):
+                if fn.endswith(".py"):
+                    path = os.path.join(dirpath, fn)
+                    yield os.path.relpath(path, root), path
+
+    def test_scripts_read_no_process_calendar(self):
+        walked = 0
+        offenders = []
+        for rel, path in self._scripts_modules():
+            walked += 1
+            if rel in self.SCRIPTS_EXEMPT:
+                continue
+            try:
+                reads = self.calendar_reads(path)
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for lineno, spelling in reads:
+                offenders.append(f"scripts/{rel}:{lineno} {spelling}")
+        self.assertGreater(walked, 50, "the scripts/ walk found (almost) nothing; the guard is vacuous")
+        self.assertEqual(
+            offenders,
+            [],
+            "these scripts read the PROCESS calendar; use frappe.utils.getdate()/now_datetime() "
+            "so the day agrees with the site clock the DB columns are written on (#686):\n"
+            + "\n".join(offenders),
+        )
+
+    def test_every_scripts_exemption_still_names_a_real_offender(self):
+        root = self._scripts_root()
+        stale = []
+        for rel in sorted(self.SCRIPTS_EXEMPT):
+            path = os.path.join(root, rel)
+            if not os.path.exists(path) or not self.calendar_reads(path):
+                stale.append(rel)
+        self.assertEqual(stale, [], f"scripts exemptions that no longer name an offender: {stale}")
 
     def test_every_exemption_still_names_a_real_offender(self):
         """An exemption that no longer applies is a hole nobody will notice.

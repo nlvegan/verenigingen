@@ -12,6 +12,7 @@ from verenigingen.utils.member_utils import (
     require_login,
 )
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def get_context(context):
@@ -123,6 +124,9 @@ def submit_contact_request():
             "redirect": "/contact_request?submitted=1",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error creating contact request: {str(e)}", "Contact Request Error")
         frappe.response["message"] = {

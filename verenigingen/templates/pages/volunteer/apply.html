@@ -396,12 +396,20 @@ document.getElementById('volunteer-application-form').addEventListener('submit',
         const result = await response.json();
         const responseData = unwrapOperationResult(result.message);
 
-        if (responseData) {
+        if (responseData && responseData.membership_application_error) {
+            // The volunteer application is saved, but the optional membership sign-up failed (#2653).
+            messageContainer.innerHTML = `
+                <div class="alert alert-warning">
+                    <h4 class="font-bold mb-2">{{ _("Volunteer application received") }}</h4>
+                    <p>{{ _("Your membership sign-up could not be completed:") }} ${escapeHtml(responseData.membership_application_error)}</p>
+                </div>
+            `;
+        } else if (responseData) {
             messageContainer.innerHTML = `
                 <div class="alert alert-success">
                     <h4 class="font-bold mb-2">{{ _("Application Submitted Successfully!") }}</h4>
                     <p>{{ _("Thank you for your interest in volunteering. We'll review your application and contact you soon.") }}</p>
-                    <p class="mt-2"><strong>{{ _("Application ID:") }}</strong> ${escapeHtml(responseData.application_id || 'Submitted')}</p>
+                    <p class="mt-2">{{ _("If you have volunteered with us before, or are already a member, we may have emailed you a link to confirm your application. Nothing changes until you follow it.") }}</p>
                 </div>
             `;
             e.target.reset();

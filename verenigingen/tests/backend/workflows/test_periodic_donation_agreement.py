@@ -8,6 +8,7 @@ from frappe.utils import today, add_years, add_months, getdate
 from datetime import datetime
 from unittest.mock import patch
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 
 class TestPeriodicDonationAgreement(EnhancedTestCase):
@@ -234,38 +235,39 @@ class TestPeriodicDonationAgreement(EnhancedTestCase):
 
     def test_link_donation_to_agreement(self):
         """Test linking donations to agreements"""
-        # Mock justified: External Service - email service, not business logic under test
-        with patch('frappe.sendmail') as mock_email:
-            # Create agreement
-            agreement = frappe.new_doc("Periodic Donation Agreement")
-            agreement.donor = self.test_donor.name
-            agreement.agreement_type = "Private Written"
-            agreement.start_date = today()
-            agreement.annual_amount = 1200
-            agreement.payment_frequency = "Monthly"
-            agreement.payment_method = "Bank Transfer"
-            agreement.status = "Active"
-            agreement.agreement_duration_years = "5 Years (ANBI Minimum)"
+        # An Active agreement's after_insert sends its confirmation through
+        # EmailService -> frappe.sendmail in-process, so that insert (and only
+        # that one) is patched. Donation.insert only enqueues a job (#1003).
+        agreement = frappe.new_doc("Periodic Donation Agreement")
+        agreement.donor = self.test_donor.name
+        agreement.agreement_type = "Private Written"
+        agreement.start_date = today()
+        agreement.annual_amount = 1200
+        agreement.payment_frequency = "Monthly"
+        agreement.payment_method = "Bank Transfer"
+        agreement.status = "Active"
+        agreement.agreement_duration_years = "5 Years (ANBI Minimum)"
+        with patch("frappe.sendmail"):
             agreement.insert()
 
-            # Get or create a mode of payment
-            mode_of_payment = "Cash"  # Standard ERPNext mode of payment
-            if not frappe.db.exists("Mode of Payment", mode_of_payment):
-                mode_doc = frappe.new_doc("Mode of Payment")
-                mode_doc.mode_of_payment = mode_of_payment
-                mode_doc.enabled = 1
-                mode_doc.type = "Cash"
-                mode_doc.insert()
+        # Get or create a mode of payment
+        mode_of_payment = "Cash"  # Standard ERPNext mode of payment
+        if not frappe.db.exists("Mode of Payment", mode_of_payment):
+            mode_doc = frappe.new_doc("Mode of Payment")
+            mode_doc.mode_of_payment = mode_of_payment
+            mode_doc.enabled = 1
+            mode_doc.type = "Cash"
+            mode_doc.insert()
 
-            # Create donation with agreement link
-            donation = frappe.new_doc("Donation")
-            donation.donor = self.test_donor.name
-            donation.donation_date = today()
-            donation.amount = 100
-            donation.mode_of_payment = mode_of_payment
-            donation.periodic_donation_agreement = agreement.name
-            donation.paid = 1
-            donation.insert()
+        # Create donation with agreement link
+        donation = frappe.new_doc("Donation")
+        donation.donor = self.test_donor.name
+        donation.donation_date = today()
+        donation.amount = 100
+        donation.mode_of_payment = mode_of_payment
+        donation.periodic_donation_agreement = agreement.name
+        donation.paid = 1
+        donation.insert()
 
         # Verify real database changes and field references
         self.assertEqual(donation.donor, self.test_donor.name)
@@ -403,7 +405,7 @@ class TestPeriodicDonationAgreement(EnhancedTestCase):
 
         # Verify cancellation
         self.assertEqual(agreement.status, "Cancelled")
-        self.assertEqual(getdate(agreement.cancellation_date), getdate(today()))
+        assert_written_today(self, agreement.cancellation_date)
         self.assertEqual(agreement.cancellation_reason, "Donor requested cancellation")
         self.assertEqual(agreement.cancellation_processed_by, frappe.session.user)
 

@@ -467,15 +467,14 @@ function update_tax_identifiers(frm, values) {
 		callback(r) {
 			if (r.message && r.message.success) {
 				frappe.show_alert({
-					message: r.message.message || __('Tax identifiers updated successfully'),
+					// OperationResult nested schema: ok(message=...) lands in meta.message (#1485)
+					message: getSuccessMessage(r.message, __('Tax identifiers updated successfully')),
 					indicator: 'green'
 				});
 				frm.reload_doc();
 			} else {
-				const error_msg =
-					r.message && r.message.message
-						? r.message.message
-						: __('Failed to update tax identifiers. Please try again.');
+				// The failure text is error.message on the nested schema (#1485)
+				const error_msg = getErrorMessage(r.message, __('Failed to update tax identifiers. Please try again.'));
 				frappe.show_alert({
 					message: error_msg,
 					indicator: 'red'
@@ -499,10 +498,17 @@ function validate_bsn(bsn) {
 		},
 		callback(r) {
 			if (r.message) {
+				// validate_bsn returns an OperationResult: `valid` is under data, the text under
+				// meta.message (success) or error.message (failure) (#1485)
+				const result = unwrapOperationResult(r.message);
+				const valid = Boolean(result && result.valid);
+				const fallback = valid ? __('BSN is valid') : __('BSN is invalid');
 				frappe.msgprint({
 					title: __('BSN Validation Result'),
-					message: r.message.message || (r.message.valid ? __('BSN is valid') : __('BSN is invalid')),
-					indicator: r.message.valid ? 'green' : 'red'
+					message: r.message.success
+						? getSuccessMessage(r.message, fallback)
+						: getErrorMessage(r.message, fallback),
+					indicator: valid ? 'green' : 'red'
 				});
 			} else {
 				frappe.msgprint({
@@ -531,9 +537,16 @@ function validate_bsn_field(frm) {
 				bsn
 			},
 			callback(r) {
-				if (r.message && !r.message.valid) {
+				if (!r.message) {
+					return;
+				}
+				// Same envelope as validate_bsn above (#1485)
+				const result = unwrapOperationResult(r.message);
+				if (!(result && result.valid)) {
 					frappe.show_alert({
-						message: r.message.message,
+						message: r.message.success
+							? getSuccessMessage(r.message, __('BSN is invalid'))
+							: getErrorMessage(r.message, __('BSN is invalid')),
 						indicator: 'orange'
 					});
 				}
@@ -578,10 +591,11 @@ function generate_anbi_report(frm) {
 				callback(r) {
 					if (r.message && r.message.success) {
 						// Show report in a dialog or download as Excel
-						show_anbi_report(r.message);
+						// The report lives under r.message.data on the nested schema (#1485)
+						show_anbi_report(unwrapOperationResult(r.message));
 					} else {
 						frappe.show_alert({
-							message: r.message ? r.message.message : __('Error generating report'),
+							message: getErrorMessage(r.message, __('Error generating report')),
 							indicator: 'red'
 						});
 					}
@@ -595,29 +609,35 @@ function generate_anbi_report(frm) {
 }
 
 function show_anbi_report(report_data) {
+	const esc = frappe.utils.escape_html;
 	// Create a detailed report dialog
 	const report_html = `
-		<h4>ANBI Report - ${frappe.datetime.str_to_user(report_data.report_date)}</h4>
-		<p><strong>Period:</strong> ${frappe.datetime.str_to_user(report_data.period.from)} to ${frappe.datetime.str_to_user(report_data.period.to)}</p>
-		<p><strong>Total Donations:</strong> ${report_data.summary.total_donations}</p>
-		<p><strong>Total Amount:</strong> €${report_data.summary.total_amount.toFixed(2)}</p>
+		<h4>ANBI Report - ${esc(frappe.datetime.str_to_user(report_data.report_date))}</h4>
+		<p><strong>Period:</strong> ${esc(frappe.datetime.str_to_user(report_data.period.from))} to ${esc(frappe.datetime.str_to_user(report_data.period.to))}</p>
+		<p><strong>Total Donations:</strong> ${esc(report_data.summary.total_donations)}</p>
+		<p><strong>Total Amount:</strong> €${esc(report_data.summary.total_amount.toFixed(2))}</p>
 		<p><strong>Includes Tax IDs:</strong> ${report_data.summary.includes_tax_ids ? 'Yes' : 'No'}</p>
 		<hr>
-		<button class="btn btn-primary btn-sm" onclick="download_anbi_report('${encodeURIComponent(JSON.stringify(report_data))}')">
+		<button class="btn btn-primary btn-sm anbi-report-download">
 			<i class="fa fa-download"></i> Download as Excel
 		</button>
 	`;
 
-	frappe.msgprint({
+	const dialog = frappe.msgprint({
 		title: __('ANBI Report Generated'),
 		message: report_html,
 		wide: true
 	});
+
+	// The report (donor names included) is handed to the handler through this closure. It used to
+	// be JSON in an inline onclick="...('${encodeURIComponent(...)}')": encodeURIComponent leaves
+	// ' unescaped, so a donor name containing ' broke out of the string and ran as script (#2586).
+	dialog.$wrapper.find('.anbi-report-download').on('click', () => {
+		window.download_anbi_report(report_data);
+	});
 }
 
-window.download_anbi_report = function (report_data_encoded) {
-	const report_data = JSON.parse(decodeURIComponent(report_data_encoded));
-
+window.download_anbi_report = function (report_data) {
 	// Convert to CSV format for Excel
 	let csv = 'Donation ID,Date,Amount,Donor Name,Donor Type,ANBI Agreement Number,ANBI Agreement Date,Purpose';
 	if (report_data.summary.includes_tax_ids) {

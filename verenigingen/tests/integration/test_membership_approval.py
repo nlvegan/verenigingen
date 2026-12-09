@@ -31,6 +31,7 @@ import time
 
 from verenigingen.api.membership_application_review import _approve_membership_application_locked
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.harness_logger import get_harness_logger
 import unittest
 
 
@@ -472,7 +473,9 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         else:
                             frappe.logger().info(f"Approval failed as expected: {result.get('error', 'Unknown error')}")
                     except Exception as e:
-                        frappe.logger().info(f"Exception raised as expected: {str(e)}")
+                        # WARNING via get_harness_logger, NOT frappe.logger().info (#485): this
+                        # handler swallows ANY exception, so an unexpected one must be visible.
+                        get_harness_logger("membership-approval").warning(f"Exception raised as expected: {str(e)}")
                         # This is the expected behavior - validation worked
         
         # Check member status after validation test
@@ -633,8 +636,16 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
             # Mock justified: External email service, not business logic
             with patch('frappe.sendmail'):
                 # Mock justified: External service configuration, not business logic
+                # #2133: a blanket return_value made every Single read an email address, including
+                # `max_reasonable_dues_rate`, so the dues schedule validation raised a TypeError that
+                # the approval used to swallow. Only the contact email is faked; every other key is real.
+                real_get_single_value = frappe.db.get_single_value
                 with patch('frappe.db.get_single_value') as mock_settings:
-                    mock_settings.return_value = 'admin@example.com'
+                    mock_settings.side_effect = lambda doctype, field, *args, **kwargs: (
+                        'admin@example.com'
+                        if (doctype, field) == ("Verenigingen Settings", "member_contact_email")
+                        else real_get_single_value(doctype, field, *args, **kwargs)
+                    )
                     
                     # Test with invoice generation disabled
                     result = approve_core(

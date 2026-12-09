@@ -26,21 +26,21 @@ Architecture:
 
 Security:
 - Uses ignore_permissions for Customer/Address unlinking (justified: system operation)
-- Child table whitelist prevents SQL injection
 - Force deletion for cascade cleanup
 - Comprehensive error logging
 
 Dependencies:
 - Frappe ORM for document operations
-- Direct SQL for child table cleanup
+- Frappe's delete_doc removes Member's child tables (#3351)
 """
 
-from typing import TYPE_CHECKING, Dict, List, Set
+from typing import TYPE_CHECKING, Dict, List
 
 import frappe
 from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -137,20 +137,6 @@ class MemberCleanupService(StatelessService):
             ),
         )
 
-    # SECURITY: Whitelist of valid child tables to prevent SQL injection
-    VALID_CHILD_TABLES: Set[str] = {
-        "tabMember Volunteer Expenses",
-        "tabMember Payment History",
-        "tabMember IBAN History",
-        "tabMember SEPA Mandate Link",
-        "tabChapter Membership History",
-        "tabVolunteer Assignment",
-        "tabMember Fee Change History",
-        "tabMember Contact Request",
-        "tabMember CSV Import",
-        "tabMember Subscription History",
-    }
-
     def handle_member_deletion(self, member_doc: "Document") -> None:
         """
         Handle cascade deletion of related records when a Member is deleted.
@@ -168,7 +154,7 @@ class MemberCleanupService(StatelessService):
             1. Delete critical child records (Memberships, Chapter Members)
             2. Handle Customer intelligently (preserve if has transactions)
             3. Unlink Addresses (preserve for historical reference)
-            4. Clean up all child table records (prevents orphaned data)
+            4. Member's own child tables are removed by Frappe's delete_doc (#3351)
 
         Security:
             - Uses force=True for cascade deletion
@@ -183,7 +169,7 @@ class MemberCleanupService(StatelessService):
             - Chapter Members: Force delete
             - Customer: Delete if no transactions, otherwise unlink
             - Addresses: Unlink but preserve records
-            - Child tables: Direct SQL deletion for performance
+            - Child tables: left to Frappe's delete_doc (#3351)
         """
         from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule_hooks import (
             delete_dues_schedule_with_backlink_cleanup,
@@ -274,6 +260,9 @@ class MemberCleanupService(StatelessService):
                 # not the primary detection path.
                 delete_dues_schedule_with_backlink_cleanup(schedule_name, member_doc.name)
                 self.logger.info(f"Deleted orphaned Membership Dues Schedule {schedule_name}")
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+                raise
             except Exception as e:
                 self.logger.error(f"Error deleting Membership Dues Schedule {schedule_name}: {str(e)}")
                 frappe.log_error(
@@ -297,6 +286,9 @@ class MemberCleanupService(StatelessService):
                 if membership.docstatus == 1:  # Submitted
                     membership.cancel()
                 frappe.delete_doc("Membership", membership_name, force=True)
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+                raise
             except Exception as e:
                 self.logger.error(f"Error deleting Membership {membership_name}: {str(e)}")
 
@@ -312,6 +304,9 @@ class MemberCleanupService(StatelessService):
             try:
                 frappe.delete_doc("SEPA Mandate", mandate_name, force=True)
                 self.logger.info(f"Deleted SEPA Mandate {mandate_name}")
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+                raise
             except Exception as e:
                 self.logger.error(f"Error deleting SEPA Mandate {mandate_name}: {str(e)}")
 
@@ -327,6 +322,9 @@ class MemberCleanupService(StatelessService):
                 member_doc.name,
             )
             self.logger.info(f"Cleared Member references from Sales Invoices for {member_doc.name}")
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+            raise
         except Exception as e:
             self.logger.error(f"Error clearing Sales Invoice references: {str(e)}")
 
@@ -336,8 +334,16 @@ class MemberCleanupService(StatelessService):
         for chapter_member_name in chapter_members:
             try:
                 frappe.delete_doc("Chapter Member", chapter_member_name, force=True)
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+                raise
             except Exception as e:
                 self.logger.error(f"Error deleting Chapter Member {chapter_member_name}: {str(e)}")
+                # self.logger leaves no Error Log row; a stranded enrolment must be visible (#2868)
+                frappe.log_error(
+                    title="Member cleanup could not delete a Chapter Member",
+                    message=f"Chapter Member {chapter_member_name} of {member_doc.name}: {e}\n\n{frappe.get_traceback()}",
+                )
 
         # Handle Customer - preserve if has transactions
         if member_doc.customer:
@@ -361,6 +367,9 @@ class MemberCleanupService(StatelessService):
                     frappe.delete_doc("Customer", member_doc.customer, force=True)
                     self.logger.info(f"Deleted Customer {member_doc.customer}")
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+                raise
             except Exception as e:
                 self.logger.error(f"Error handling Customer {member_doc.customer}: {str(e)}")
 
@@ -368,28 +377,11 @@ class MemberCleanupService(StatelessService):
         if member_doc.primary_address:
             try:
                 self._unlink_member_from_address(member_doc, member_doc.primary_address)
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
+                raise
             except Exception as e:
                 self.logger.error(f"Error unlinking Address {member_doc.primary_address}: {str(e)}")
-
-        # Clean up all child table records to prevent orphaned data
-        # These are display/cache tables that should be removed with the parent
-        for table_name in self.VALID_CHILD_TABLES:
-            try:
-                # Verify table exists before attempting deletion
-                if not frappe.db.table_exists(table_name):
-                    continue
-
-                frappe.db.sql(
-                    f"""
-                    DELETE FROM `{table_name}`
-                    WHERE parent = %s
-                    """,
-                    member_doc.name,
-                )
-                self.logger.info(f"Cleaned up {table_name} records for {member_doc.name}")
-            except Exception as e:
-                # Some tables might not exist in all installations, so just log and continue
-                self.logger.debug(f"Could not clean up {table_name}: {str(e)}")
 
     def _find_blocked_schedules(self, member_name: str, schedule_names: List[str]) -> Dict[str, list]:
         """Read-only: which of `schedule_names` would Frappe's own
@@ -421,6 +413,14 @@ class MemberCleanupService(StatelessService):
         schedule with none is omitted entirely.
         """
         from frappe.model.delete_doc import get_dynamic_linked_docs, get_linked_docs
+        from frappe.model.dynamic_links import get_dynamic_links, invalidate_distinct_link_doctypes
+
+        # Frappe caches (12h, Redis) which doctypes each Dynamic Link field names and evicts it only
+        # on a validated save, so a row written without validation (update_child_table) leaves an
+        # entry that omits this doctype and the check below skips that table (#3120, as #3116).
+        # Frappe's eviction drops an entry only when it lacks the doctype, i.e. the stale case.
+        for df in get_dynamic_links():
+            invalidate_distinct_link_doctypes(df.parent, df.options, "Membership Dues Schedule")
 
         blocked: Dict[str, list] = {}
         for schedule_name in schedule_names:

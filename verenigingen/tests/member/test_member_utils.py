@@ -516,9 +516,11 @@ class TestMemberUtils(EnhancedTestCase):
         active_chapter = self.create_test_chapter()
         inactive_chapter = self.create_test_chapter()
 
-        # Create chapter memberships
+        # Create chapter memberships. Pending is the row that is not a current membership: an
+        # enabled Inactive (suspended) row still counts until terminated (#1536, #2768), pinned
+        # in tests/chapter/test_chapter_member_active_reads_2768.py.
         self._add_member_to_chapter(self.member.name, active_chapter.name, "Active")
-        self._add_member_to_chapter(self.member.name, inactive_chapter.name, "Inactive")
+        self._add_member_to_chapter(self.member.name, inactive_chapter.name, "Pending")
 
         # Test active-only filter
         active_chapters = get_member_chapters(self.member.name, active_only=True)
@@ -706,9 +708,6 @@ class TestDuesScheduleUtilities(EnhancedTestCase):
         # Clean up any orphaned schedules for this membership too
         self._cleanup_membership_schedules()
 
-        # Track created schedules for cleanup
-        self.created_schedules = []
-
     def _cleanup_member_schedules(self):
         """Clean up any existing dues schedules for the test member
 
@@ -780,9 +779,6 @@ class TestDuesScheduleUtilities(EnhancedTestCase):
         # Set is_template flag if needed
         if is_template:
             frappe.db.set_value("Membership Dues Schedule", schedule.name, "is_template", 1)
-
-        # Track for cleanup
-        self.created_schedules.append(schedule.name)
 
         return schedule
 

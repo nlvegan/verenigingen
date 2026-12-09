@@ -12,7 +12,6 @@ Functions:
     - get_active_sepa_mandate: Get active mandate for a member (deprecated)
     - create_and_link_mandate_enhanced: Create and link a new mandate (deprecated)
     - derive_bic_from_iban: Derive BIC from IBAN (deprecated)
-    - deactivate_old_sepa_mandates: Deactivate old mandates on IBAN change (deprecated)
     - validate_mandate_creation: Validate mandate creation parameters (deprecated)
 """
 
@@ -76,10 +75,20 @@ def get_active_sepa_mandate(member: str, iban: str = None):
     # returns something, so answering with a
     # member's DONATION mandate hid the button that would have created the
     # membership mandate their dues collection needs.
+    # Ambiguity is decided per member + purpose, WITHOUT the form's IBAN -- the canonical
+    # #607/#2289 rule (`get_active_sepa_mandate_choice`). The form always passes its IBAN,
+    # so filtering first would miss two mandates on different IBANs, and an unrelated IBAN
+    # would get None, which `sepa-utils.js` reads as "no mandate" and offers Create (#2405).
+    from verenigingen.services.payment.sepa_mandate_manager import get_active_sepa_mandate_choice
+
     manager = get_sepa_mandate_manager()
+    if get_active_sepa_mandate_choice(member, "used_for_memberships").is_ambiguous:
+        candidates = manager.get_active_mandates(member, purpose="used_for_memberships")
+        return {"mandate_ambiguous": True, "mandates": [m.name for m in candidates]}
+
     mandates = manager.get_active_mandates(member, iban=iban, purpose="used_for_memberships")
 
-    # Return first mandate or None (legacy API returned single mandate)
+    # Return the single mandate or None (legacy API returned single mandate)
     if mandates:
         m = mandates[0]  # SEPA Mandate document, not Member
         return {
@@ -226,40 +235,6 @@ def derive_bic_from_iban(iban: str):
     # Delegate to canonical implementation
     bic = _derive_bic(iban)
     return {"bic": bic} if bic else {"bic": None}
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def deactivate_old_sepa_mandates(member: str, new_iban):
-    """
-    Deactivate old SEPA mandates when IBAN changes.
-
-    .. deprecated:: 2025-10-14
-        Use :func:`verenigingen.services.payment.sepa_mandate_manager.SEPAMandateManager.deactivate_mandates_for_iban_change` instead.
-        This function will be removed in a future version.
-    """
-    import warnings
-
-    from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
-
-    warnings.warn(
-        "deactivate_old_sepa_mandates() is deprecated. Use SEPAMandateManager.deactivate_mandates_for_iban_change() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    # Delegate to service
-    manager = get_sepa_mandate_manager()
-    result = manager.deactivate_mandates_for_iban_change(member, new_iban)
-
-    # Convert ValidationResult to legacy dict format (standardized response)
-    if result.valid:
-        return {"success": True, "valid": True, **(result.data or {})}
-    else:
-        response = {"success": False, "valid": False, "error": result.message}
-        if result.errors:
-            response["errors"] = result.errors
-        return response
 
 
 @frappe.whitelist()

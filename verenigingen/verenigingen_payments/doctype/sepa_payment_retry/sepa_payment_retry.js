@@ -310,13 +310,20 @@ function schedule_new_retry(frm) {
 					invoice_id: frm.doc.invoice
 				},
 				callback(r) {
+					// retry_failed_payment returns the nested OperationResult envelope: the text is
+					// meta.message on success and error.message on failure, never top level (#3381)
 					if (r.message && r.message.success) {
 						frappe.show_alert({
-							message: r.message.message,
+							message: getSuccessMessage(r.message, __('Payment retry scheduled')),
 							indicator: 'green'
 						});
 						frm.reload_doc();
 						dialog.hide();
+					} else {
+						frappe.show_alert({
+							message: getErrorMessage(r.message, __('Payment retry failed')),
+							indicator: 'red'
+						});
 					}
 				}
 			});

@@ -23,6 +23,7 @@ from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import high_security_api
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.types import AuditEventType, AuditSeverity, OperationType
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 # Simple development-only decorator to avoid circular dependency
@@ -79,7 +80,29 @@ class SEPAAuditLogger:
         "batch_generation",
         "bank_submission",
         "payment_processing",
+        # Refusal/failure/read events of the SEPA batch UI endpoints (#3128). They were literals in
+        # neither this set nor the API Audit Log Select, so the audit write was refused. SEPA Audit
+        # Log.action is a free Data field and process_type falls back to "Batch Generation".
+        "sepa_batch_creation_validation_failed",
+        "sepa_batch_creation_duplicate_date",
+        "sepa_batch_creation_invoice_validation_failed",
+        "sepa_batch_creation_system_error",
+        "sepa_invoice_validation_json_error",
+        "sepa_validation_constraints_retrieved",
     }
+
+    # User-input refusals of the SEPA batch UI (a bad date, a duplicate batch date, an invalid invoice
+    # list). The refusal worked as designed, so these are recorded "Compliant" whatever their log
+    # severity: "Exception" would raise the HIGH "Critical Security Events" dashboard alert
+    # (security_monitoring_dashboard._get_active_security_alerts) for an ordinary user typo (#3128).
+    # "Compliant" here means the validation control worked, NOT that a batch was created.
+    SEPA_USER_REFUSAL_EVENT_TYPES = frozenset(
+        {
+            "sepa_batch_creation_validation_failed",
+            "sepa_batch_creation_duplicate_date",
+            "sepa_batch_creation_invoice_validation_failed",
+        }
+    )
 
     # Retention policies (days)
     RETENTION_POLICIES = {
@@ -153,6 +176,11 @@ class SEPAAuditLogger:
         }
         return severity_mapping.get(severity, "Pending Review")
 
+    def _sepa_compliance_status(self, event_type: str, severity: str) -> str:
+        if event_type in self.SEPA_USER_REFUSAL_EVENT_TYPES:
+            return "Compliant"
+        return self._map_severity_for_sepa(severity)
+
     def _map_event_to_sepa_process_type(self, event_type: str) -> str:
         """Map event type to SEPA Audit Log process_type options"""
         process_type_mapping = {
@@ -166,6 +194,13 @@ class SEPAAuditLogger:
             "payment_processing": "Payment Processing",
             "sepa_batch_processed": "Payment Processing",
             "sepa_invoice_loaded": "Payment Processing",
+            # #3128: explicit, so the batch UI's refusal/failure/read events are a deliberate choice
+            "sepa_batch_creation_validation_failed": "Batch Generation",
+            "sepa_batch_creation_duplicate_date": "Batch Generation",
+            "sepa_batch_creation_invoice_validation_failed": "Batch Generation",
+            "sepa_batch_creation_system_error": "Batch Generation",
+            "sepa_invoice_validation_json_error": "Batch Generation",
+            "sepa_validation_constraints_retrieved": "Batch Generation",
         }
         return process_type_mapping.get(event_type, "Batch Generation")
 
@@ -268,6 +303,9 @@ class SEPAAuditLogger:
 
             return event_id
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:  # swallow-ok: false-positive - truthy failed_<ts> id, not a falsy swallow
             # Fallback logging if audit system fails
             frappe.log_error(f"Audit logging failed for event {event_type}: {str(e)}", "Audit System Error")
@@ -346,7 +384,9 @@ class SEPAAuditLogger:
                     "timestamp": audit_event["timestamp"],
                     "process_type": self._map_event_to_sepa_process_type(audit_event["event_type"]),
                     "action": audit_event["event_type"],
-                    "compliance_status": self._map_severity_for_sepa(audit_event["severity"]),
+                    "compliance_status": self._sepa_compliance_status(
+                        audit_event["event_type"], audit_event["severity"]
+                    ),
                     "user": audit_event["user"],
                     "details": json.dumps(audit_event["details"], default=str),
                     "sensitive_data": audit_event["sensitive_data"],
@@ -477,6 +517,9 @@ class SEPAAuditLogger:
             if recent_events >= threshold_config["count"]:
                 self._trigger_security_alert(event_type, recent_events, threshold_config)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Alert checking failed: {str(e)}", "Audit Alert Error")
 
@@ -535,6 +578,9 @@ class SEPAAuditLogger:
             # Send notification to administrators
             self._send_security_notification(alert_message, event_type, count)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Security alert failed: {str(e)}", "Security Alert Error")
 
@@ -576,6 +622,9 @@ class SEPAAuditLogger:
                     cooldown_scope=event_type,
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Security notification failed: {str(e)}", "Security Notification Error")
 

@@ -25,10 +25,9 @@ Never throw exceptions - all errors returned as OperationResult.fail().
 Public API Methods:
 - validate_mandate_creation_api: Returns OperationResult[Dict] (validation results)
 - create_mandate_api: Returns OperationResult[Dict] (mandate creation results)
-- deactivate_mandates_for_iban_change_api: Returns OperationResult[Dict] (deactivation results)
 
 Migration Status: ✅ COMPLETE (2025-11-24)
-- All 3 critical API endpoints migrated from dict-based to OperationResult pattern
+- All critical API endpoints migrated from dict-based to OperationResult pattern
 - FINANCIAL operation classification preserved
 - Type-safe error handling with comprehensive mandate metadata
 
@@ -52,7 +51,11 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
-from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    DATABASE_ERROR,
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+)
 
 if TYPE_CHECKING:
     # Quoted in annotations only; imported at call time to avoid a module-load cycle.
@@ -449,14 +452,12 @@ class SEPAMandateManager(StatelessService):
         # should be the day the row's own `creation` and `sign_date` name, and those are
         # site-tz. Three of the five writers of this field were already site-clock
         # (`sepa_mandate_management.py:87,94` via nowdate(), `member_utils.py:394,904`
-        # via now()); this and `member_utils.generate_mandate_reference` were the two
-        # outliers (#637).
+        # via now()); this was one of two outliers (#637; the other, a second generator
+        # in `member_utils`, was deleted in #3913 -- this is now the only one).
         #
         # Scope, stated narrowly: this generator's own sequence lookup is keyed ONLY on
         # the date string in `mandate_id`, with no `creation` filter, so a wrong clock
-        # here mislabels the day but cannot by itself produce a duplicate. The
-        # reachable collision is in `member_utils`, which mixes the two clocks inside
-        # one query; see the comment there.
+        # here mislabels the day but cannot by itself produce a duplicate.
         now = now_datetime()
         date_str = now.strftime("%Y%m%d")
         base_pattern = f"M-{member_id_safe}-{date_str}"
@@ -635,6 +636,9 @@ class SEPAMandateManager(StatelessService):
                 validated_holder = member_doc.full_name
 
             # Step 5: Create the SEPA Mandate document
+            # Savepoint so a Step 6 failure takes the inserted Draft with it (#3102).
+            mandate_savepoint = f"sepa_create_{frappe.generate_hash(length=8)}"
+            frappe.db.savepoint(mandate_savepoint)
             mandate = frappe.new_doc("SEPA Mandate")
             mandate.member = member
             mandate.member_name = member_doc.full_name
@@ -664,17 +668,42 @@ class SEPAMandateManager(StatelessService):
                 )
 
             # Step 6: Link mandate to member's sepa_mandates child table
-            self._link_mandate_to_member(member_doc, mandate)
+            try:
+                self._link_mandate_to_member(member_doc, mandate)
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 already destroyed the savepoint; the outer handler re-raises.
+                raise
+            except Exception:
+                # Do not leave the Draft behind: a retry would meet the duplicate-IBAN check (#3102).
+                rollback_to_savepoint(mandate_savepoint)
+                raise
+
+            data = {
+                "mandate_name": mandate.name,
+                "mandate_id": mandate_id,
+                "iban": validated_iban,
+                "bic": validated_bic,
+                "status": mandate.status,
+            }
+
+            # The after_insert/on_update hooks contain a failed member-integration step (they
+            # only msgprint it). The mandate row and its member link are persisted by now
+            # (Step 6 raises if the link is missing), so this stays a success, but a caller
+            # must not be told "created successfully" with the failure invisible (#2992).
+            warnings = list(mandate.flags.get("lifecycle_errors") or [])
+            if warnings:
+                data["warnings"] = warnings
+                return ValidationResult.success(
+                    # Fixed text: this reaches member-callable endpoints, so the raw driver
+                    # error stays in data["warnings"] and the Error Log row the failing step wrote.
+                    _(
+                        "SEPA mandate {0} created, but some follow-up steps failed; staff have been notified"
+                    ).format(mandate_id),
+                    data=data,
+                )
 
             return ValidationResult.success(
-                _("SEPA mandate {0} created successfully").format(mandate_id),
-                data={
-                    "mandate_name": mandate.name,
-                    "mandate_id": mandate_id,
-                    "iban": validated_iban,
-                    "bic": validated_bic,
-                    "status": mandate.status,
-                },
+                _("SEPA mandate {0} created successfully").format(mandate_id), data=data
             )
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -858,95 +887,6 @@ class SEPAMandateManager(StatelessService):
             self.logger.error(f"Error syncing SEPA mandates for member {member}: {e}")
             return ValidationResult.failure(_("Error syncing SEPA mandates: {0}").format(str(e)))
 
-    # ========== Mandate Lifecycle Methods ==========
-
-    def deactivate_mandates_for_iban_change(self, member: str, new_iban: str) -> ValidationResult:
-        """
-        Deactivate old SEPA mandates when member's IBAN changes.
-
-        Consolidates:
-        - member.py:2639 deactivate_old_sepa_mandates()
-
-        Args:
-            member: Member name/ID
-            new_iban: New IBAN (mandates with different IBANs will be deactivated)
-
-        Returns:
-            ValidationResult with deactivation details
-
-        Examples:
-            >>> manager = SEPAMandateManager()
-            >>> result = manager.deactivate_mandates_for_iban_change(
-            ...     "Assoc-Member-001",
-            ...     "NL91ABNA0417164300"
-            ... )
-            >>> result.valid
-            True
-            >>> result.data["deactivated_count"]
-            2
-        """
-        try:
-            # Normalize new IBAN for comparison
-            new_iban_normalized = self._normalize_iban(new_iban)
-
-            # Get all active mandates
-            active_mandates = self.get_active_mandates(member)
-
-            deactivated_count = 0
-            deactivated_mandates = []
-
-            for mandate_info in active_mandates:
-                # Only deactivate mandates with different IBAN
-                mandate_iban_normalized = self._normalize_iban(mandate_info.iban)
-
-                if mandate_iban_normalized != new_iban_normalized:
-                    mandate_doc = frappe.get_doc("SEPA Mandate", mandate_info.name)
-
-                    # Deactivate the mandate
-                    # Note: Field name is 'cancelled_date' not 'cancellation_date' per DocType schema
-                    mandate_doc.status = "Cancelled"
-                    mandate_doc.is_active = 0
-                    mandate_doc.cancelled_date = today()
-                    mandate_doc.cancellation_reason = (
-                        f"IBAN changed from {mandate_info.iban} to {new_iban} on {today()}"
-                    )
-
-                    # Save with audit trail using secure operations
-                    deactivation_result = secure_document_operation(
-                        operation="save",
-                        doc=mandate_doc,
-                        justification=f"Deactivate SEPA mandate {mandate_info.mandate_id} due to IBAN change for member {member}",
-                        required_permissions=["SEPA Mandate:write"],
-                    )
-
-                    if not deactivation_result.success:
-                        self.logger.error(
-                            f"Failed to deactivate mandate {mandate_info.mandate_id}: {'; '.join(deactivation_result.errors)}"
-                        )
-                        continue  # Skip this mandate and continue with others
-
-                    deactivated_count += 1
-                    deactivated_mandates.append(
-                        {"mandate_id": mandate_info.mandate_id, "old_iban": mandate_info.iban}
-                    )
-
-                    self.logger.info(
-                        f"Deactivated SEPA mandate {mandate_info.mandate_id} for member {member} due to IBAN change"
-                    )
-
-            return ValidationResult.success(
-                _("Deactivated {0} mandate(s) due to IBAN change").format(deactivated_count),
-                data={"deactivated_count": deactivated_count, "deactivated_mandates": deactivated_mandates},
-            )
-
-        except NON_RESUMABLE_DB_ERRORS:
-            # 1213 already rolled the transaction back, 1205 left it half-applied: a failure
-            # RESULT would let the caller carry on against that (#2869, rule from #2700).
-            raise
-        except Exception as e:
-            self.logger.error(f"Error deactivating mandates for member {member}: {e}")
-            return ValidationResult.failure(_("Error deactivating mandates: {0}").format(str(e)))
-
     # ========== Discrepancy Detection Methods ==========
 
     def check_discrepancies(self) -> Dict[str, Any]:
@@ -1008,6 +948,10 @@ class SEPAMandateManager(StatelessService):
             for member_data in members_with_direct_debit:
                 try:
                     self._check_member_mandate_discrepancies(member_data, results)
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                    # result would let the caller carry on against that (#2969, rule from #2700).
+                    raise
                 except Exception as e:
                     results["errors"].append(
                         {"member": member_data.name, "error": str(e), "action": "member_processing_failed"}
@@ -1032,6 +976,10 @@ class SEPAMandateManager(StatelessService):
 
             return results
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+            # result would let the caller carry on against that (#2969, rule from #2700).
+            raise
         except Exception as e:
             self.logger.error(f"Error in scheduled SEPA mandate discrepancy check: {e}")
             return {"error": str(e)}
@@ -1090,6 +1038,10 @@ class SEPAMandateManager(StatelessService):
                         results["auto_fixed"].append(
                             {**discrepancy, "action": "deactivated_old_mandate", "reason": "IBAN changed"}
                         )
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                        # result would let the caller carry on against that (#2969, rule from #2700).
+                        raise
                     except Exception as e:
                         results["errors"].append(
                             {**discrepancy, "error": str(e), "action": "failed_to_deactivate"}
@@ -1119,6 +1071,10 @@ class SEPAMandateManager(StatelessService):
                                     "reason": "minor_name_difference",
                                 }
                             )
+                        except NON_RESUMABLE_DB_ERRORS:
+                            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+                            # result would let the caller carry on against that (#2969, rule from #2700).
+                            raise
                         except Exception as e:
                             results["errors"].append(
                                 {**discrepancy, "error": str(e), "action": "failed_to_update_name"}
@@ -1259,6 +1215,10 @@ The following settings are required for SEPA processing but are not configured:
 Please configure these in Verenigingen Payments Settings before processing SEPA mandates.
 """
             return ""
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+            # result would let the caller carry on against that (#2969, rule from #2700).
+            raise
         except Exception as e:
             return f"\nWARNING: Could not check company SEPA settings: {str(e)}\n"
 
@@ -1453,41 +1413,6 @@ def create_mandate_api(
     result = manager.create_mandate(
         member=member, iban=iban, bic=bic, account_holder_name=account_holder_name, mandate_id=mandate_id
     )
-
-    if result.valid:
-        return OperationResult.ok(result.data or {}, message=result.message)
-    else:
-        return OperationResult.fail(result.message, errors=result.errors, data=result.data)
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def deactivate_mandates_for_iban_change_api(member: str, new_iban: str) -> OperationResult[Dict[str, Any]]:
-    """
-    API endpoint to deactivate old mandates when IBAN changes.
-
-    Args:
-        member: Member name/ID
-        new_iban: New IBAN
-
-    Returns:
-        OperationResult[Dict]: Deactivation result with affected mandates
-
-    Note:
-        - Never throws exceptions for validation failures (returns failed
-          OperationResult); an ownership violation still raises
-          frappe.PermissionError (frappe.DoesNotExistError only if the
-          CALLER has no member record of their own -- #1328 collapsed the
-          "unknown member" and "foreign member" branches into a single
-          PermissionError so a non-admin caller cannot tell them apart),
-          same as every other validate_member_ownership() call site in
-          the app
-        - Critical API with FINANCIAL operation classification
-    """
-    validate_member_ownership(member, allow_admin=True)
-
-    manager = get_sepa_mandate_manager()
-    result = manager.deactivate_mandates_for_iban_change(member, new_iban)
 
     if result.valid:
         return OperationResult.ok(result.data or {}, message=result.message)

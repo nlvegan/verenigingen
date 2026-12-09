@@ -1,6 +1,6 @@
 """#2869: SEPAMandateManager must not flatten 1213/1205 into a ValidationResult.failure.
 
-``create_mandate``, ``sync_member_mandates`` and ``deactivate_mandates_for_iban_change`` each end
+``create_mandate`` and ``sync_member_mandates`` each end
 in ``except Exception: return ValidationResult.failure(...)``. A deadlock (1213) means the server
 already rolled the whole transaction back, so a caller reading ``result.valid == False`` carried
 on against a transaction that no longer held its earlier writes; a lock wait timeout (1205) leaves
@@ -10,7 +10,7 @@ result contract, which the control tests pin.
 The lock errors are injected, not provoked (a real deadlock needs a second connection), BELOW the
 swallowing handler: inside ``validate_mandate_creation`` (a ``frappe.db.exists``), at the
 ``SEPA Mandate`` insert (underneath ``secure_document_operation``, which itself re-raises these),
-and at the ``get_all`` that the sync/deactivate paths issue. Each test asserts from the
+and at the ``get_all`` that the sync path issues. Each test asserts from the
 traceback that the error was raised inside the manager module, so a neighbour re-raising cannot
 make it pass.
 """
@@ -117,14 +117,6 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
                     error, lambda: self.manager.sync_member_mandates(self.member.name)
                 )
 
-    def test_deactivate_mandates_propagates_lock_errors(self):
-        for error in LOCK_ERRORS:
-            with self.subTest(error=error.__name__), self._get_all_raising(error):
-                self._assert_propagates_from_manager(
-                    error,
-                    lambda: self.manager.deactivate_mandates_for_iban_change(self.member.name, self.iban),
-                )
-
     # -- the opposite harm: everything else keeps the result contract -----------------
 
     def test_invalid_iban_still_returns_a_failure_result(self):
@@ -149,9 +141,6 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
         self.assertIn("injected", result.message)
         with self._get_all_raising(frappe.ValidationError):
             self.assertFalse(self.manager.sync_member_mandates(self.member.name).valid)
-            self.assertFalse(
-                self.manager.deactivate_mandates_for_iban_change(self.member.name, self.iban).valid
-            )
 
     # -- F1: the lock error is raised at the DRIVER, so it passes through every layer of the
     # real path: SEPA Mandate insert -> after_insert -> lifecycle service -> member integration
@@ -279,9 +268,6 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
             self.assertFalse(self._create().valid)
         with self._get_all_raising(error):
             self.assertFalse(self.manager.sync_member_mandates(self.member.name).valid)
-            self.assertFalse(
-                self.manager.deactivate_mandates_for_iban_change(self.member.name, self.iban).valid
-            )
 
     def test_a_non_lock_driver_error_on_the_member_write_is_contained_at_each_layer(self):
         """OperationalError(1064) at the cursor on ``UPDATE tabMember``: the integration service
@@ -296,7 +282,7 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
             self.assertFalse(integration.update_member_mandate_relationship(mandate)["success"])
             self.assertTrue(service._update_member_mandate_status(mandate, "Active"))  # errors returned (#3101)
             mandate.status = "Active"
-            self.assertIn("success", service.handle_status_transition(mandate, "Pending"))
+            self.assertIn("success", service.handle_status_transition(mandate, "Draft"))
 
     def test_a_non_lock_database_error_inside_the_lifecycle_service_is_contained(self):
         """Raised INSIDE the lifecycle layer (the integration service contains the member write
@@ -310,10 +296,9 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
 
         mandate, service = self._saved_mandate(), self._lifecycle()
         mandate.status = "Active"
-        mandate.cancellation_date = frappe.utils.today()
         for label, call in (
             ("update_member_mandate_status", lambda: service._update_member_mandate_status(mandate, "x")),
-            ("handle_status_transition", lambda: service.handle_status_transition(mandate, "Pending")),
+            ("handle_status_transition", lambda: service.handle_status_transition(mandate, "Draft")),
             ("process_mandate_cancellation", lambda: service.process_mandate_cancellation(mandate)),
             ("handle_mandate_creation", lambda: service.handle_mandate_creation(mandate)),
             ("handle_mandate_update", lambda: service.handle_mandate_update(mandate)),
@@ -325,7 +310,7 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
                 except Exception as exc:  # noqa: BLE001 - the assertion below names it
                     self.fail(f"{label}: a non-lock database error escaped as {type(exc).__name__}")
         for method, call in (
-            ("send_mandate_status_notification", lambda: service.process_mandate_cancellation(mandate)),
+            ("send_mandate_cancelled_notification", lambda: service.process_mandate_cancellation(mandate)),
             ("send_mandate_created_notification", lambda: service.handle_mandate_creation(mandate)),
             ("send_mandate_created_notification", lambda: service.handle_mandate_update(mandate)),
         ):
@@ -382,13 +367,12 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
 
     def test_lifecycle_handle_status_transition_propagates_for_each_target_status(self):
         service = self._lifecycle()
-        for old_status, new_status in (("Pending", "Active"), ("Active", "Cancelled"), ("Active", "Expired")):
+        for old_status, new_status in (("Draft", "Active"), ("Active", "Cancelled"), ("Active", "Expired")):
             with self.subTest(new_status=new_status):
                 mandate = self._saved_mandate()
                 mandate.status = new_status
-                # SEPA Mandate has no cancellation_date field, so _handle_cancellation's read of it
-                # raises AttributeError (swallowed into the result) before reaching the member write
-                mandate.cancellation_date = frappe.utils.today()
+                # _handle_cancellation writes the real ``cancelled_date`` (#2989), so the Cancelled
+                # target reaches the member write like the other two
                 self._assert_1213_propagates(lambda: service.handle_status_transition(mandate, old_status))
 
     def test_lifecycle_process_mandate_cancellation_propagates(self):
@@ -417,7 +401,7 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
         service = self._lifecycle()
         mandate = self._saved_mandate()
         mandate.status = "Active"
-        with self._notifier_raising("send_mandate_status_notification"):
+        with self._notifier_raising("send_mandate_cancelled_notification"):
             with self.assertRaises(frappe.QueryDeadlockError):
                 service.process_mandate_cancellation(mandate, "test")
         mandate = self._saved_mandate()

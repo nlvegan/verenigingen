@@ -30,14 +30,12 @@ _build_child_table_mapping::5
 _build_excluded_patterns::2
 _build_valid_patterns::2
 _by_name::2
-_call_name::4  # clone family, 6 near-identical pair(s)
 _commit::3  # clone family, 3 near-identical pair(s)
 _convert_doctypes_for_compatibility::6
 _counts::4  # clone family, 3 near-identical pair(s)
 _different::2
 _disables_raise::2
 _dotted::3  # clone family, 1 near-identical pair(s)
-_dotted_name::2
 _explain::4  # clone family, 3 near-identical pair(s)
 _extract_function_name::2
 _extract_handlers::2
@@ -66,7 +64,6 @@ _is_test_file::3
 _is_test_path::3
 _iter_api_python_files::2
 _iter_files::2
-_iter_py::5  # clone family, 6 near-identical pair(s)
 _iter_python_files::3  # clone family, 1 near-identical pair(s)
 _kinds::2
 _load::6  # clone family, 15 near-identical pair(s)
@@ -77,7 +74,7 @@ _names::2
 _near::2  # clone family, 1 near-identical pair(s)
 _own_calls::2  # clone family, 1 near-identical pair(s)
 _own_nodes::4  # clone family, 1 near-identical pair(s)
-_parse::3  # clone family, 1 near-identical pair(s)
+_parse::3
 _propagates::2  # clone family, 1 near-identical pair(s)
 _qualnames::5  # clone family, 3 near-identical pair(s)
 _record::2
@@ -86,7 +83,7 @@ _run::5
 _run_gate::3
 _run_main::2
 _same::2
-_scan::12  # clone family, 7 near-identical pair(s)
+_scan::12  # clone family, 6 near-identical pair(s)
 _scan_file::3
 _scan_python_file::2
 _should_skip::2
@@ -102,6 +99,6 @@ _to_title_case::2  # clone family, 1 near-identical pair(s)
 _tree::6
 _unrelated::2  # clone family, 1 near-identical pair(s)
 _validate_file::2
-_write::12  # clone family, 7 near-identical pair(s)
+_write::7
 _write_app::2
 _write_baseline::2

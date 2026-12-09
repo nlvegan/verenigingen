@@ -12,7 +12,10 @@ from frappe import _
 
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    row_left_out_of_file,
+)
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
@@ -30,6 +33,23 @@ class BatchProcessingService:
         self.config_service = sepa_config_service
         self.validation_service = batch_validation_service
 
+    def refuse_if_rolled_back(self, batch_name: str, action: str) -> None:
+        """Refuse any re-processing of a Rolled Back batch (#3074, maintainer ruling).
+
+        A rollback cancels the batch's Payment Entries and mandate usage, and leaves its rows
+        Pending. Collecting them again from THIS batch would book new Payment Entries and skew
+        FRST/RCUR sequencing; re-collection happens only through a NEW batch. The PERSISTED
+        status is read (not the in-memory one), because every writer of "Rolled Back" uses
+        db.set_value and the caller's doc may predate it.
+        """
+        if frappe.db.get_value("Direct Debit Batch", batch_name, "status") == "Rolled Back":
+            frappe.throw(
+                _(
+                    "Batch {0} was rolled back and cannot be {1}. Collect these invoices again "
+                    "by creating a new batch."
+                ).format(batch_name, action)
+            )
+
     def mark_batch_invoices_as_paid(self, batch_doc) -> int:
         """
         Mark all invoices in the batch as paid and create payment entries.
@@ -46,6 +66,8 @@ class BatchProcessingService:
         """
         if batch_doc.docstatus != 1:
             frappe.throw(_("Batch must be submitted before marking invoices as paid"))
+
+        self.refuse_if_rolled_back(batch_doc.name, _("marked as processed"))
 
         # #1242: a submitted batch is not proof a SEPA file was ever sent to a
         # bank -- on_submit() defers generation (leaving sepa_file_generated=0)
@@ -154,8 +176,10 @@ class BatchProcessingService:
         Only a Submitted or Processed batch is refreshed: any other status (Rolled Back,
         Partially Failed, ...) records a decision this recompute must not overwrite.
         """
-        persisted = frappe.db.get_value("Direct Debit Batch", batch_doc.name, "status")
-        if persisted not in ("Submitted", "Processed"):
+        persisted = frappe.db.get_value(
+            "Direct Debit Batch", batch_doc.name, ["status", "submitted_on"], as_dict=True
+        )
+        if not batch_is_submitted(persisted):
             return
         collected = frappe.db.count(
             "Direct Debit Batch Invoice", {"parent": batch_doc.name, "status": "Successful"}

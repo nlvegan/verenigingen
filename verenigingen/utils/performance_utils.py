@@ -227,6 +227,9 @@ def cached(ttl: int = 300, key_func: Callable = None):
                 cache_key = key_func(*args, **kwargs)
             else:
                 cache_key = f"{func.__module__}.{func.__name__}:{hash(str(args) + str(kwargs))}"
+            # CacheManager._cache is process-wide and one worker can serve several
+            # sites that share a chapter name or user e-mail (#3382, sibling of #1935).
+            cache_key = f"{getattr(frappe.local, 'site', None) or '__no_site__'}:{cache_key}"
 
             # Try to get from cache
             result = CacheManager.get(cache_key)
@@ -439,7 +442,7 @@ def create_recommended_indexes():
             if not existing_indexes:
                 # Create the index
                 columns_str = ", ".join(f"`{col}`" for col in index_info["columns"])
-                frappe.db.sql(
+                frappe.db.sql_ddl(
                     f"""
                     CREATE INDEX `{index_info['index']}`
                     ON `{index_info['table']}` ({columns_str})

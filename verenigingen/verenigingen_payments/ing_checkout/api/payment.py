@@ -13,11 +13,12 @@ import frappe
 from frappe import _
 from frappe.utils import get_url
 
-from verenigingen.utils.member_utils import get_current_user_member_name
+from verenigingen.utils.member_utils import get_current_user_member_name, member_solely_holds_customer
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
 from verenigingen.verenigingen_payments.ing_checkout.api.mandate import _is_staff, _refuse_mandate_access
 from verenigingen.verenigingen_payments.ing_checkout.client import PayNLError, get_client
+from verenigingen.verenigingen_payments.utils import charge_amount
 
 # Namespace of the return token minted into the ING return URL and checked by
 # templates/pages/payment_success.py (#2038); distinct from "payment_success" (Mollie).
@@ -46,6 +47,7 @@ def _caller_owns_reference(reference_doctype, reference_name) -> bool:
     # Looked up for every doctype so a Member- or Payment Plan Payment-referenced order costs the
     # same queries as an invoice-referenced (or unknown) one (#1328).
     member_customer = frappe.db.get_value("Member", current_member, "customer") if current_member else None
+    sole_customer_holder = member_solely_holds_customer(current_member, member_customer)
     if reference_doctype == "Member":
         owner = frappe.db.get_value("Member", reference_name, "name")
         mine = current_member
@@ -53,10 +55,15 @@ def _caller_owns_reference(reference_doctype, reference_name) -> bool:
         owner = frappe.db.get_value("Payment Plan Payment", reference_name, "member")
         mine = current_member
     elif reference_doctype == "Sales Invoice":
-        # Same customer rule as mandate.py. Two Members linked to one Customer both pass it
-        # (recorded limitation, not settled here: #2493).
-        owner = frappe.db.get_value("Sales Invoice", reference_name, "customer")
-        mine = member_customer
+        # Same customer rule as mandate.py. A blank-member invoice is claimed through its Customer
+        # alone, which is refused when another Member shares that Customer (#2493).
+        invoice = frappe.db.get_value("Sales Invoice", reference_name, ["customer", "member"], as_dict=True)
+        if invoice and invoice.member:
+            # A member-set invoice belongs to that Member alone, whatever Customer they share.
+            owner, mine = invoice.member, current_member
+        else:
+            owner = invoice.customer if invoice else None
+            mine = member_customer if sole_customer_holder else None
     else:
         return False
     return bool(owner and mine and owner == mine)
@@ -204,7 +211,7 @@ def create_ideal_order(
             - success: bool
             - transaction_id: Pay.nl order ID
             - redirect_url: URL to redirect user for payment
-            - reference: Structured reference (DOCTYPE_CODE:DOCUMENT_NAME)
+            - reference: Structured reference (DOCTYPE_CODE-DOCUMENT_NAME; Pay.nl refuses ":" with a 422, #2057)
             - message: Status message
     """
     try:
@@ -216,6 +223,14 @@ def create_ideal_order(
         # This prevents users from creating payments for documents they cannot access
         ref_doc = frappe.get_doc(reference_doctype, reference_name)
         ref_doc.check_permission("read")
+
+        # Ownership (#2814) is enforced by create_ideal_payment BEFORE this runs; that gate, not
+        # check_permission("read") above (which a board member passes for a foreign invoice),
+        # is what keeps a forbidden invoice's settled state unobservable. A direct caller of
+        # create_ideal_order is trusted and sees this refusal (measured, #3023).
+        amount = _ing_amount_to_charge(ref_doc, amount)
+        if amount is None:
+            return {"success": False, "message": _("There is nothing left to pay on this document.")}
 
         # Get settings
         from verenigingen.verenigingen_payments.doctype.ing_checkout_settings.ing_checkout_settings import (
@@ -243,7 +258,8 @@ def create_ideal_order(
         )
 
         # Create structured reference for reliable parsing
-        # Format: DOCTYPE_CODE:DOCUMENT_NAME
+        # Format: DOCTYPE_CODE-DOCUMENT_NAME. Not ':' (#2057): Pay.nl Order:Create answers 422
+        # "reference: Deze waarde is niet geldig" for a colon; '-' and digits were accepted.
         DOCTYPE_CODES = {
             "Sales Invoice": "SINV",
             "Member": "MEM",
@@ -251,7 +267,7 @@ def create_ideal_order(
             "Payment Plan Payment": "PPP",
         }
         doctype_code = DOCTYPE_CODES.get(reference_doctype, reference_doctype[:4].upper())
-        reference = f"{doctype_code}:{reference_name}"
+        reference = f"{doctype_code}-{reference_name}"
 
         # Convert amount to cents using Decimal to avoid float precision issues
         # e.g., 19.99 * 100 = 1998.9999... with floats, but 1999 with Decimal
@@ -341,6 +357,30 @@ def create_ideal_order(
             "success": False,
             "message": _("An unexpected error occurred"),
         }
+
+
+def _ing_amount_to_charge(ref_doc, caller_amount):
+    """What Pay.nl is asked to collect for ``ref_doc``; None means refuse (nothing to collect).
+
+    A Sales Invoice charges its ``outstanding_amount`` (maintainer ruling #2225, as for Mollie):
+    a caller-sent figure is ignored. The paid webhook books the amount stored on the ING
+    Checkout Transaction, so a caller amount below the outstanding left the invoice "Partly
+    Paid" and one above it booked an unallocated credit (#3023). A draft is refused because its
+    outstanding mirrors grand_total (#209/#856); a settled or over-credited invoice has nothing
+    left. A Payment Plan Payment charges its own ``amount`` through the same
+    ``_resolve_reference_amount`` the guest PaymentHook route uses (#3076); the paid webhook
+    books that row amount, so a lower caller figure was booked as paid in full. A row with no
+    positive amount is refused. Other reference doctypes (Member) have no server-side amount
+    source and keep the caller's: a product decision, not settled here.
+    """
+    if ref_doc.doctype == "Payment Plan Payment":
+        from verenigingen.verenigingen_payments.hooks.api import _resolve_reference_amount
+
+        row_amount = _resolve_reference_amount("Payment Plan Payment", ref_doc)
+        return row_amount if row_amount > 0 else None
+    if ref_doc.doctype != "Sales Invoice":
+        return caller_amount
+    return charge_amount.sales_invoice_charge_amount(ref_doc)
 
 
 def build_default_return_url(reference_doctype: str, reference_name: str) -> str:
