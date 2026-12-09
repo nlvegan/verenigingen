@@ -97,9 +97,10 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
                 # Derive BIC if not present
                 bic = member.bic
                 if not bic and member.iban:
-                    bic_result = derive_bic_from_iban(member.iban)
-                    if bic_result and bic_result.get("bic"):
-                        bic = bic_result["bic"]
+                    # Returns Optional[str], not a dict (#4071). None (bank not in the
+                    # table) leaves the BIC empty: SEPA Core needs none for an NL IBAN
+                    # and SEPA Mandate.bic is not mandatory.
+                    bic = derive_bic_from_iban(member.iban)
 
                 # Create mandate
                 mandate = frappe.get_doc(

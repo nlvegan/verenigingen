@@ -120,6 +120,72 @@ class TestCreateMissingSepaMandatesRealCreate(_SepaMemberMixin, EnhancedTestCase
         self.assertEqual(mandate.iban, member.iban)
 
 
+class TestCreateMissingSepaMandatesBic4071(_SepaMemberMixin, EnhancedTestCase):
+    """#4071: the real-create sweep crashed on `str.get` for a member with an IBAN and no BIC.
+
+    `derive_bic_from_iban` returns `Optional[str]`. Probe shortcut, stated: the member's
+    `bic` is cleared with `db.set_value` after creation, because Member validation fills it
+    on save and the state under test is "IBAN on file, BIC not". The sweep itself is driven
+    through the real endpoint with `dry_run=False`.
+    """
+
+    def _no_bic_member_4071(self, **overrides):
+        member = self._make_sepa_member(**overrides)
+        frappe.db.set_value("Member", member.name, "bic", "", update_modified=False)
+        return member
+
+    def _sweep_one_4071(self, member):
+        result = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)
+        mandate = frappe.db.get_value(
+            "SEPA Mandate",
+            {"member": member.name, "status": "Active", "is_active": 1},
+            ["name", "bic"],
+            as_dict=True,
+        )
+        return result["results"], mandate
+
+    def test_member_with_iban_and_no_bic_gets_a_mandate_with_the_derived_bic(self):
+        from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
+
+        member = self._no_bic_member_4071()
+        expected_bic = derive_bic_from_iban(member.iban)
+        self.assertTrue(expected_bic, "fixture IBAN must have a derivable BIC")
+
+        results, mandate = self._sweep_one_4071(member)
+
+        self.assertEqual(results["errors"], [])
+        self.assertEqual(results["created"], 1)
+        self.assertIsNotNone(mandate, "the sweep must create the mandate")
+        self.assertEqual(mandate.bic, expected_bic)
+
+    def test_member_bic_on_file_is_kept_not_overwritten_by_the_derived_one(self):
+        from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
+
+        member = self._make_sepa_member()
+        on_file_bic = "ZZZZNL2X"
+        self.assertNotEqual(on_file_bic, derive_bic_from_iban(member.iban))
+        frappe.db.set_value("Member", member.name, "bic", on_file_bic, update_modified=False)
+
+        results, mandate = self._sweep_one_4071(member)
+
+        self.assertEqual(results["errors"], [])
+        self.assertEqual(mandate.bic, on_file_bic)
+
+    def test_iban_with_no_derivable_bic_still_gets_a_mandate_without_a_bic(self):
+        """SEPA Core needs no BIC for an in-area IBAN and `SEPA Mandate.bic` is not mandatory."""
+        from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
+
+        unknown_bank_iban = "NL51ZZZZ0123456789"
+        self.assertIsNone(derive_bic_from_iban(unknown_bank_iban), "control: IBAN must be underivable")
+        member = self._no_bic_member_4071(iban=unknown_bank_iban)
+
+        results, mandate = self._sweep_one_4071(member)
+
+        self.assertEqual(results["errors"], [])
+        self.assertIsNotNone(mandate)
+        self.assertFalse(mandate.bic)
+
+
 class TestFixSpecificMemberSepaMandate(_SepaMemberMixin, EnhancedTestCase):
     def test_empty_member_name_raises(self):
         with self.assertRaises(frappe.ValidationError):
