@@ -64,6 +64,10 @@ class _MollieClientFake:
         self._raises = raises
         self.captured = {}
 
+    def get_payment(self, payment_id):
+        # A payment with no booked Payment Entry is capped against Mollie's amountRemaining (#4078).
+        return types.SimpleNamespace(amount_remaining={"value": "1000.00", "currency": "EUR"})
+
     def create_refund(self, payment_id, refund_data, idempotency_key=None):
         self.captured["payment_id"] = payment_id
         self.captured["refund_data"] = refund_data

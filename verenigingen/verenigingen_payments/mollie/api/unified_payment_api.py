@@ -355,11 +355,29 @@ def test_webhook_processing():
         return {"status": "test_error", "message": str(e)}
 
 
-def _reserve_refund_or_throw(payment_id, amount, description):
+def _check_against_mollie_remaining(client, payment_id, amount):
+    """Refuse a refund above Mollie's own amountRemaining; fail closed when it is unreadable."""
+    unverified = _("Could not verify the refundable amount for this payment; refund not sent.")
+    try:
+        remaining = client.get_payment(payment_id).amount_remaining
+        remaining_value = float(extract_amount_value(remaining))
+    except Exception:
+        frappe.log_error(
+            title="Refund remaining amount unreadable",
+            message=f"Could not read amountRemaining of {payment_id}:\n{frappe.get_traceback()}",
+        )
+        frappe.throw(unverified)
+    if amount is not None and amount > remaining_value:
+        frappe.throw(_("Only {0} is refundable on this payment").format(remaining_value))
+
+
+def _reserve_refund_or_throw(client, payment_id, amount, description):
     """Cap and key a raw-payment-id refund through the same core as refund_utility (#4078).
 
     Returns ``(amount, idempotency_key)``; ``amount`` stays None only for a payment with no
-    booked Payment Entry (full refund, left to Mollie's own remaining-amount check).
+    booked Payment Entry (full refund). That payment is capped against Mollie's
+    ``amountRemaining``, fetched first; if it cannot be read the refund is refused (maintainer
+    ruling on #4078, fail closed).
     """
     pe = frappe.db.get_value(
         "Payment Entry",
@@ -378,6 +396,8 @@ def _reserve_refund_or_throw(payment_id, amount, description):
         amount = max_amount
     if error:
         frappe.throw(error["message"])
+    if not pe:
+        _check_against_mollie_remaining(client, payment_id, amount)
 
     error, idempotency_key = reserve_refund_within_cap(
         payment_id, amount, description, max_amount, pe.name if pe else None
@@ -423,7 +443,8 @@ def initiate_refund():
         # Use unified system for refund creation
         from ..core.client import MollieClient
 
-        amount, idempotency_key = _reserve_refund_or_throw(payment_id, amount, description)
+        client = MollieClient()
+        amount, idempotency_key = _reserve_refund_or_throw(client, payment_id, amount, description)
 
         # Prepare refund data
         refund_data = {"description": description}
@@ -431,7 +452,6 @@ def initiate_refund():
             refund_data["amount"] = {"currency": "EUR", "value": f"{amount:.2f}"}
 
         # Create refund using unified client
-        client = MollieClient()
         refund = client.create_refund(payment_id, refund_data, idempotency_key=idempotency_key)
 
         return {
