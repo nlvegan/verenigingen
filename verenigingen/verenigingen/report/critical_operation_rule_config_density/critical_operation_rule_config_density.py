@@ -34,7 +34,6 @@ BEHAVIOR_FIELDS = [
     "batch_rate_limit_period_seconds",
     "apply_batch_limits_to",
     "audit_level",
-    "alert_on_execution",
     "enable_business_validation",
     "ip_restrictions",
     "time_restrictions",
@@ -77,7 +76,6 @@ def _config_signature(row):
         row.batch_rate_limit_period_seconds,
         row.apply_batch_limits_to or "",
         row.audit_level or "",
-        1 if row.alert_on_execution else 0,
         1 if row.enable_business_validation else 0,
         1 if (_truthy(row.ip_restrictions) or _truthy(row.time_restrictions)) else 0,
         1 if (row.allow_system_user or _truthy(row.bypass_validations)) else 0,
@@ -108,11 +106,11 @@ def _batch_label(sig):
 
 def _flags_label(sig):
     flags = []
-    if sig[9]:
+    if sig[8]:
         flags.append("business")
-    if sig[10]:
+    if sig[9]:
         flags.append("restriction")
-    if sig[11]:
+    if sig[10]:
         flags.append("escalation")
     return ", ".join(flags)
 
@@ -140,7 +138,6 @@ def _build_rows(groups, total):
                 "scope": sig[3],
                 "batch": _batch_label(sig),
                 "audit_level": sig[7],
-                "alert": _("yes") if sig[8] else "",
                 "flags": _flags_label(sig),
                 "example_endpoints": examples,
             }
@@ -203,7 +200,6 @@ def _get_columns():
         {"label": _("Scope"), "fieldname": "scope", "fieldtype": "Data", "width": 90},
         {"label": _("Batch"), "fieldname": "batch", "fieldtype": "Data", "width": 150},
         {"label": _("Audit"), "fieldname": "audit_level", "fieldtype": "Data", "width": 90},
-        {"label": _("Alert"), "fieldname": "alert", "fieldtype": "Data", "width": 60},
         {"label": _("Flags"), "fieldname": "flags", "fieldtype": "Data", "width": 140},
         {
             "label": _("Example Endpoints"),

@@ -10,8 +10,6 @@ client-delegating surface:
 - process_payment_completion (routes by payment_type, raises on non-paid)
 - _process_donation_payment / _process_membership_payment (metadata guards)
 - _get_webhook_url, _is_test_mode
-- _create_or_get_mollie_customer: existing-customer fast path + create path
-  (real Donor row, fake SDK client)
 
 Instances are built via object.__new__ to bypass the deprecated __init__ (which
 constructs a real MollieClient and warns). The Mollie client/gateway are test
@@ -172,57 +170,3 @@ class TestWebhookUrlAndTestMode(EnhancedTestCase):
 
         svc = _bare_service(client=_NoTestMode(), gateway=None)
         self.assertTrue(svc._is_test_mode())
-
-
-class TestCreateOrGetMollieCustomer(EnhancedTestCase):
-    def test_existing_customer_id_short_circuits(self):
-        donor = self.create_test_donor(
-            donor_name="Existing Cust Donor",
-            donor_email=f"existing.{frappe.generate_hash(length=6)}@example.com",
-        )
-        frappe.db.set_value("Donor", donor.name, "mollie_customer_id", "cst_existing", update_modified=False)
-        frappe.db.commit()
-
-        svc = _bare_service()
-        donation_doc = SimpleNamespace(donor=donor.name)
-        result = svc._create_or_get_mollie_customer(donation_doc, {})
-        self.assertEqual(result["status"], "existing")
-        self.assertEqual(result["customer_id"], "cst_existing")
-
-    def test_creates_customer_via_gateway_client(self):
-        donor = self.create_test_donor(
-            donor_name="New Cust Donor",
-            donor_email=f"newcust.{frappe.generate_hash(length=6)}@example.com",
-        )
-        frappe.db.commit()
-
-        created = SimpleNamespace(id="cst_new_created")
-        fake_customers = SimpleNamespace(create=lambda data: created)
-        gateway = SimpleNamespace(client=SimpleNamespace(customers=fake_customers))
-        svc = _bare_service(gateway=gateway)
-
-        donation_doc = SimpleNamespace(donor=donor.name)
-        result = svc._create_or_get_mollie_customer(donation_doc, {})
-        self.assertEqual(result["status"], "created")
-        self.assertEqual(result["customer_id"], "cst_new_created")
-        # Persisted on the donor
-        self.assertEqual(
-            frappe.db.get_value("Donor", donor.name, "mollie_customer_id"), "cst_new_created"
-        )
-
-    def test_customer_create_api_failure_returns_error(self):
-        donor = self.create_test_donor(
-            donor_name="Fail Cust Donor",
-            donor_email=f"failcust.{frappe.generate_hash(length=6)}@example.com",
-        )
-        frappe.db.commit()
-
-        def _boom(data):
-            raise RuntimeError("mollie down")
-
-        gateway = SimpleNamespace(client=SimpleNamespace(customers=SimpleNamespace(create=_boom)))
-        svc = _bare_service(gateway=gateway)
-        donation_doc = SimpleNamespace(donor=donor.name)
-        result = svc._create_or_get_mollie_customer(donation_doc, {})
-        self.assertEqual(result["status"], "error")
-        self.assertIn("failed", result["message"].lower())

@@ -125,8 +125,10 @@ DEFAULT_BASELINE = Path(__file__).with_name("public_js_endpoint_baseline.txt")
 
 # `method: 'verenigingen.foo.bar'` / `method: "verenigingen.foo.bar"`
 # `frappe.xcall('verenigingen.foo.bar', ...)`
+# `get_query() { return { query: 'verenigingen.foo.bar' } }` (#3789): a link-field search
+# function, dispatched by frappe.desk.search like a call, so it dangles the same way.
 CALL_RE = re.compile(
-    r"""(?:method\s*:\s*|frappe\.xcall\(\s*)['"]([A-Za-z_][A-Za-z0-9_.]*)['"]"""
+    r"""(?:method\s*:\s*|query\s*:\s*|frappe\.xcall\(\s*)['"]([A-Za-z_][A-Za-z0-9_.]*)['"]"""
 )
 
 

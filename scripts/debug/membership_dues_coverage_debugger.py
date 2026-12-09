@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from frappe.utils import getdate, today, date_diff, add_days, flt
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def run_full_debug():
     """Run comprehensive debugging of the coverage analysis system"""
     
@@ -469,7 +469,7 @@ def generate_solution_recommendations():
     return results
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def quick_coverage_test(member_name=None):
     """Quick test of coverage analysis for a specific member"""
     
@@ -544,7 +544,7 @@ def quick_coverage_test(member_name=None):
     return "\n".join(results)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_coverage_fields():
     """Create the missing custom coverage fields in Sales Invoice"""
     

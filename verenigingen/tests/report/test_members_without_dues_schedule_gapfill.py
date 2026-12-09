@@ -177,27 +177,30 @@ class TestMembersWithoutDuesScheduleGapFill(VereningingenTestCase):
             {
                 "dues_schedule_status": '<span class="indicator orange">Overdue</span>',
                 "days_overdue": 14,
+                "next_invoice_date": add_days(today(), -14),
                 "dues_rate": 7.0,
                 "billing_frequency": "Weekly",
             }
         ]
         summary = report.get_report_summary(rows)
         labels = {s["label"]: s["value"] for s in summary}
-        # Weekly: rate * (days / 7) = 7 * (14 / 7) = 14
+        # Weekly: 2 running weeks missed * 7 = 14
         self.assertEqual(labels["Estimated Overdue Amount"], 14.0)
 
     def test_report_summary_monthly_billing_estimate(self):
         rows = [
             {
                 "dues_schedule_status": '<span class="indicator red">Critical</span>',
-                "days_overdue": 30,
+                "days_overdue": 20,
+                "next_invoice_date": add_days(today(), -20),
                 "dues_rate": 30.0,
                 "billing_frequency": "Monthly",
             }
         ]
         summary = report.get_report_summary(rows)
         labels = {s["label"]: s["value"] for s in summary}
-        # Monthly: rate * (days / 30) = 30 * (30 / 30) = 30
+        # Monthly: one running period began 20 days ago and is unbilled, so 1 * 30
+        # (a second would only begin a month after that).
         self.assertEqual(labels["Estimated Overdue Amount"], 30.0)
 
     def test_report_summary_skips_rows_without_rate(self):

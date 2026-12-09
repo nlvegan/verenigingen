@@ -32,12 +32,13 @@ Run with:
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.utils import getdate, nowdate
+from frappe.utils import nowdate
 
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     start_full_rest_import,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 ABBR = "EBST"
@@ -115,7 +116,7 @@ class _StartImportBase(EnhancedTestCase):
         cls._ensure_accounts()
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         cls._setup_settings()
         frappe.db.commit()
 
@@ -325,28 +326,6 @@ class _StartImportBase(EnhancedTestCase):
         cls._make_ledger_map(RECEIVABLE_LEDGER, cls.receivable, "EBST Debtors")
         cls._make_ledger_map(PAYABLE_LEDGER, cls.payable, "EBST Creditors")
 
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        year = getdate().year
-        fy_name = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy_name:
-            fy_name = f"EBST-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy_name):
-                fy = frappe.new_doc("Fiscal Year")
-                fy.year = fy_name
-                fy.year_start_date = f"{year}-01-01"
-                fy.year_end_date = f"{year}-12-31"
-                fy.insert(ignore_permissions=True)
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
-
     # ---- shared mutation builder ----
 
     def _unique_mutation_id(self):
@@ -525,19 +504,62 @@ class TestStartImportPerTypeExceptionCaptured(_StartImportBase):
     def test_fetch_exception_for_one_type_does_not_abort_run(self):
         """If fetch_mutations_by_type RAISES for one type, that error is captured
         in stats['errors'] and the loop continues to the next type. Overall run
-        still reports success."""
+        is reported as NOT successful (#3896)."""
         doc = self._make_migration()
         # Type 2 raises; type 7 returns [] cleanly.
-        fake = _FakeIterator(per_type={7: []}, raise_for={2})
+        fake = _IncompleteFetchIterator(per_type={7: []}, raise_for={2})
 
         with patch(ITERATOR_TARGET, new=fake):
             result = start_full_rest_import(doc.name, mutation_types=[2, 7])
 
-        self.assertTrue(result["success"], msg=f"unexpected failure: {result}")
+        # #3896: this pinned success True while the iterator swallowed page failures; a
+        # failed fetch leaves a partly imported period.
+        self.assertFalse(result["success"], msg=f"incomplete import reported as success: {result}")
+        self.assertEqual(result["aborted_types"], ["Sales Invoices"])
         # Both types were attempted (loop continued past the raising one).
         self.assertEqual(sorted(fake.requested_types), [2, 7])
         joined = "\n".join(result["stats"]["errors"])
         self.assertIn("Error importing mutation type 2", joined)
+
+
+class _IncompleteFetchIterator(_FakeIterator):
+    def fetch_mutations_by_type(self, mutation_type, limit=500):
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
+        self.requested_types.append(mutation_type)
+        if mutation_type in self._raise_for:
+            raise IncompleteMutationFetchError(f"page failed for type {mutation_type} at offset 500")
+        return list(self._per_type.get(mutation_type, []))
+
+
+class TestStartImportIncompleteFetchNotMarkedDone(_StartImportBase):
+    def test_incomplete_fetch_is_not_reported_as_plain_completed(self):
+        """#3896: a type whose fetch came back incomplete is a counted failure AND the
+        migration doc must not end as a plain 'Import completed'."""
+        doc = self._make_migration()
+        fake = _IncompleteFetchIterator(per_type={7: []}, raise_for={2})
+
+        with patch(ITERATOR_TARGET, new=fake):
+            result = start_full_rest_import(doc.name, mutation_types=[2, 7])
+
+        self.assertFalse(result["success"])
+        self.assertIn("Sales Invoices", result["error"])
+        joined = "\n".join(result["stats"]["errors"])
+        self.assertIn("offset 500", joined)
+        doc.reload()
+        self.assertEqual(doc.failed_records, 1)
+        self.assertIn("WITH ABORTS", doc.current_operation)
+        self.assertNotEqual(doc.current_operation, "Import completed")
+
+    def test_other_fetch_errors_still_end_as_plain_completed_control(self):
+        """Control: unchanged behaviour for a generic error (pinned by the test above in
+        section 6), so the marker above is specific to the incomplete-fetch error."""
+        doc = self._make_migration()
+        fake = _FakeIterator(per_type={7: []}, raise_for={2})
+        with patch(ITERATOR_TARGET, new=fake):
+            start_full_rest_import(doc.name, mutation_types=[2, 7])
+        doc.reload()
+        self.assertEqual(doc.current_operation, "Import completed")
 
 
 # ---------------------------------------------------------------------------
@@ -611,10 +633,10 @@ class TestStartImportAbortsOnNonResumableError(_StartImportBase):
                 frappe.conf["eboekhouden_use_new_processors"] = orig_flag
 
         # The overall run does not crash: the per-type loop catches the abort of
-        # THIS type and (there being no further types here) finishes normally --
-        # the documented "abort the batch, not necessarily the whole migration"
-        # design from the issue.
-        self.assertTrue(result.get("success"), msg=f"unexpected failure: {result}")
+        # THIS type and finishes -- but an aborted type is a partly imported period, so
+        # the run is reported as NOT successful (#3896; this used to pin success True).
+        self.assertFalse(result.get("success"), msg=f"aborted type reported as success: {result}")
+        self.assertEqual(len(result["aborted_types"]), 1)
 
         migration.reload()
         # Guard against the count assertions below going vacuously true: if `ok_id`
@@ -691,7 +713,7 @@ class TestStartImportAbortsOnConnectionLoss(_StartImportBase):
             else:
                 frappe.conf["eboekhouden_use_new_processors"] = orig_flag
 
-        self.assertTrue(result.get("success"), msg=f"unexpected failure: {result}")
+        self.assertFalse(result.get("success"), msg=f"aborted type reported as success: {result}")  # #3896
 
         migration.reload()
         self.assertTrue(
@@ -755,7 +777,7 @@ class TestStartImportConnectionLossBeforeMutationsAssigned(_StartImportBase):
             else:
                 frappe.conf["eboekhouden_use_new_processors"] = orig_flag
 
-        self.assertTrue(result.get("success"), msg=f"unexpected failure: {result}")
+        self.assertFalse(result.get("success"), msg=f"aborted type reported as success: {result}")  # #3896
         self.assertTrue(
             frappe.db.exists("Journal Entry", {"eboekhouden_mutation_nr": str(ok_id)}),
             "test precondition: type 7's mutation must have imported before type 1's fetch failed",
@@ -822,10 +844,11 @@ class TestStartImportType0OpeningBalances(_StartImportBase):
         frappe.db.commit()
 
     def _make_opening_balance_je(self):
-        """Pre-create a balanced draft Opening Entry JE tagged OPENING_BALANCE so
+        """Pre-create a balanced, SUBMITTED Opening Entry JE tagged OPENING_BALANCE so
         _import_opening_balances' already-imported early-return fires (success +
         journal_entry) with no API call. Two plain asset lines => balanced, no
-        party required."""
+        party required. Submitted, not draft: since #3548 a draft OPENING_BALANCE is a
+        stale leftover that a rerun replaces, not an import."""
         offset = self._make_account("EBST OB Offset", "", "Asset")
         je = frappe.new_doc("Journal Entry")
         je.company = COMPANY
@@ -841,6 +864,7 @@ class TestStartImportType0OpeningBalances(_StartImportBase):
             {"account": offset, "credit_in_account_currency": 100, "cost_center": self.cost_center},
         )
         je.insert(ignore_permissions=True)
+        je.submit()
         return je
 
     @staticmethod
