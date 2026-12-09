@@ -257,8 +257,8 @@ class TestInitiateRefund(_ApiTestBase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["refund_id"], "re_1")
         self.assertEqual(result["payment_id"], "tr_1")
-        # No amount supplied -> refund_data carries only the description (full refund).
-        self.assertNotIn("amount", client.captured["refund_data"])
+        # No amount supplied and no booked PE -> a full refund of Mollie's amountRemaining (#4078).
+        self.assertEqual(client.captured["refund_data"]["amount"], {"currency": "EUR", "value": "1000.00"})
 
     def test_partial_refund_passes_amount(self):
         refund = types.SimpleNamespace(id="re_2", amount={"value": "5.00", "currency": "EUR"})

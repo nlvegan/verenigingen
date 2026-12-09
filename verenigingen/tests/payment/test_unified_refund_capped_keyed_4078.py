@@ -10,6 +10,7 @@ Run:
         --module verenigingen.tests.payment.test_unified_refund_capped_keyed_4078
 """
 
+import json
 from contextlib import contextmanager
 
 import frappe
@@ -33,9 +34,11 @@ class _RemainingSession(_RecordingSession):
     def __init__(self, remaining="100.00", get_status=200):
         super().__init__([None] * 4)
         self.remaining, self.get_status, self.gets = remaining, get_status, 0
+        self.posted_amounts = []
 
     def request(self, method, url, headers=None, **kwargs):
         if method != "GET":
+            self.posted_amounts.append(((kwargs.get("data") and json.loads(kwargs["data"]) or {}).get("amount") or {}).get("value"))
             return super().request(method, url, headers=headers, **kwargs)
         self.gets += 1
         if self.get_status != 200:
@@ -57,11 +60,22 @@ class TestUnifiedRefundCappedAndKeyed(_SdkBoundaryCase):
         super().setUp()
         ensure_mollie_reversal_accounts()
         self.payment_id = f"tr_uni_{frappe.generate_hash(length=8)}"
-        self.pe = self.create_test_payment_entry(
-            payment_type="Receive", paid_amount=100.0, reference_no=self.payment_id
-        )
+        self.pe = self._receive_pe_4078(self.payment_id, 100.0)
         self.session = _RecordingSession([None] * 8)
         self.mollie_client_over(self.session)
+
+    def _receive_pe_4078(self, payment_id, amount, submit=True, party=None):
+        # The fixture defaults to a DRAFT; a draft is not booked money, so the PE-backed tests
+        # must submit (the draft case has its own test).
+        extra = {"party": party} if party else {}
+        return self.create_test_payment_entry(
+            payment_type="Receive",
+            company=self._bank_company,
+            paid_amount=amount,
+            reference_no=payment_id,
+            submit=submit,
+            **extra,
+        )
 
     @contextmanager
     def _as_admin_form_4078(self, **form):
@@ -102,7 +116,7 @@ class TestUnifiedRefundCappedAndKeyed(_SdkBoundaryCase):
     def test_a_different_amount_or_payment_is_a_different_refund(self):
         # Controls for an always-same-key fix.
         other_id = f"tr_oth_{frappe.generate_hash(length=8)}"
-        self.create_test_payment_entry(payment_type="Receive", paid_amount=100.0, reference_no=other_id)
+        self._receive_pe_4078(other_id, 100.0)
         self._call_unified_refund_4078(amount="40")
         self._call_unified_refund_4078(amount="25")
         self._call_unified_refund_4078(payment_id=other_id, amount="40")
@@ -180,6 +194,52 @@ class TestUnifiedRefundCappedAndKeyed(_SdkBoundaryCase):
         # Payments with a booked PE keep the local cap; the session here answers GET without
         # amountRemaining, so a fetch-dependent path would refuse.
         self.assertEqual(self._call_unified_refund_4078(amount="40")["status"], "success")
+
+    def test_a_draft_payment_entry_is_not_booked_money_so_mollie_remaining_caps(self):
+        draft_id = f"tr_draft_{frappe.generate_hash(length=8)}"
+        self._receive_pe_4078(draft_id, 100.0, submit=False)
+        session = _RemainingSession("30.00")
+        self._use_session_4078(session)
+        self.assertIs(self._call_unified_refund_4078(payment_id=draft_id, amount="80"), frappe.ValidationError)
+        self.assertEqual(session.post_keys, [])
+        self.assertEqual(session.gets, 1, "a draft must route to the Mollie-remaining cap")
+
+    def test_several_submitted_payment_entries_for_one_payment_are_refused(self):
+        shared_id = f"tr_multi_{frappe.generate_hash(length=8)}"
+        self._receive_pe_4078(shared_id, 100.0)
+        customer = frappe.get_doc(
+            {"doctype": "Customer", "customer_name": f"Multi4078 {frappe.generate_hash(length=6)}"}
+        ).insert()
+        self.track_doc("Customer", customer.name)
+        self._receive_pe_4078(shared_id, 40.0, party=customer.name)
+        self.assertIs(self._call_unified_refund_4078(payment_id=shared_id, amount="10"), frappe.ValidationError)
+        self.assertEqual(self.session.post_keys, [])
+
+    def test_an_absent_amount_remaining_is_unreadable_with_or_without_an_amount(self):
+        session = _RemainingSession(remaining=None)
+        self._use_session_4078(session)
+        self.expectErrorLog("Refund remaining amount unreadable")
+        bare_id = f"tr_bare_{frappe.generate_hash(length=8)}"
+        for form in ({"amount": "5"}, {}):
+            with self._as_admin_form_4078(payment_id=bare_id, **form):
+                with self.assertRaises(frappe.ValidationError) as ctx:
+                    unified_payment_api.initiate_refund()
+            self.assertIn("Could not verify the refundable amount", str(ctx.exception))
+        self.assertEqual(session.post_keys, [])
+
+    def test_no_pe_full_refund_sends_exactly_what_mollie_has_left(self):
+        session = _RemainingSession("42.50")
+        self._use_session_4078(session)
+        bare_id = f"tr_bare_{frappe.generate_hash(length=8)}"
+        self.assertEqual(self._call_unified_refund_4078(payment_id=bare_id)["status"], "success")
+        self.assertEqual(len(session.post_keys), 1)
+        self.assertEqual(session.posted_amounts, ["42.50"])
+
+    def test_a_zero_amount_is_refused_not_read_as_a_full_refund(self):
+        # Deliberate, unruled tightening (#4078): "0" used to mean "no amount" = full refund.
+        for zero in ("0", 0, "0.00"):
+            self.assertIs(self._call_unified_refund_4078(amount=zero), frappe.ValidationError, zero)
+        self.assertEqual(self.session.post_keys, [])
 
     def test_access_is_unchanged(self):
         self.assertIn(unified_payment_api.initiate_refund, frappe.whitelisted)

@@ -355,52 +355,68 @@ def test_webhook_processing():
         return {"status": "test_error", "message": str(e)}
 
 
-def _check_against_mollie_remaining(client, payment_id, amount):
-    """Refuse a refund above Mollie's own amountRemaining; fail closed when it is unreadable."""
-    unverified = _("Could not verify the refundable amount for this payment; refund not sent.")
+def _mollie_amount_remaining(client, payment_id):
+    """Mollie's own amountRemaining for the payment; refuses when it cannot be read (fail closed).
+
+    An absent amountRemaining (Mollie omits it for an unrefundable payment) is unreadable, not 0
+    and not unlimited: extract_amount_value(None) would silently turn it into "0.00".
+    """
     try:
         remaining = client.get_payment(payment_id).amount_remaining
-        remaining_value = float(extract_amount_value(remaining))
+        return float(remaining["value"])
     except Exception:
         frappe.log_error(
             title="Refund remaining amount unreadable",
             message=f"Could not read amountRemaining of {payment_id}:\n{frappe.get_traceback()}",
         )
-        frappe.throw(unverified)
-    if amount is not None and amount > remaining_value:
-        frappe.throw(_("Only {0} is refundable on this payment").format(remaining_value))
+        frappe.throw(_("Could not verify the refundable amount for this payment; refund not sent."))
+
+
+def _booked_payment_entry(payment_id):
+    """The one submitted Receive Payment Entry of this Mollie payment, or None.
+
+    reference_no is only unique per (reference_no, Receive, party), so several can match; summing
+    or picking one would cap against the wrong figure, so that is refused. A draft is not booked
+    money and does not count.
+    """
+    rows = frappe.get_all(
+        "Payment Entry",
+        filters={"reference_no": payment_id, "payment_type": "Receive", "docstatus": 1},
+        fields=["name", "paid_amount"],
+        limit=2,
+    )
+    if len(rows) > 1:
+        frappe.throw(_("Several payment entries reference this payment; refund it from the Payment Entry."))
+    return rows[0] if rows else None
 
 
 def _reserve_refund_or_throw(client, payment_id, amount, description):
     """Cap and key a raw-payment-id refund through the same core as refund_utility (#4078).
 
-    Returns ``(amount, idempotency_key)``; ``amount`` stays None only for a payment with no
-    booked Payment Entry (full refund). That payment is capped against Mollie's
-    ``amountRemaining``, fetched first; if it cannot be read the refund is refused (maintainer
-    ruling on #4078, fail closed).
+    Returns ``(amount, idempotency_key)``. A payment with a submitted Payment Entry is capped
+    locally (paid amount minus booked reversals); one without is capped against Mollie's
+    ``amountRemaining``, fetched first, and refused if that cannot be read (maintainer ruling on
+    #4078). A missing amount means a full refund of what the cap leaves. The no-PE path takes no
+    lock: two different amounts each under the remainder can both pass here and Mollie's own check
+    backstops the total.
     """
-    pe = frappe.db.get_value(
-        "Payment Entry",
-        {"reference_no": payment_id, "payment_type": "Receive", "docstatus": ["<", 2]},
-        ["name", "paid_amount"],
-        as_dict=True,
-    )
-    max_amount = pe.paid_amount if pe else None
+    pe = _booked_payment_entry(payment_id)
     # "0" must not read as "no amount" (a full refund): only a missing/blank amount does.
     amount = None if amount in (None, "") else amount
     error = _validate_float_amount(amount)
-    if amount is not None and not error:
+    if not error and amount is not None:
         amount = float(amount)
-        error = _validate_refund_amount(amount, max_amount if pe else float("inf"))
-    if not error and amount is None and pe:
-        amount = max_amount
     if error:
         frappe.throw(error["message"])
-    if not pe:
-        _check_against_mollie_remaining(client, payment_id, amount)
+    cap = pe.paid_amount if pe else _mollie_amount_remaining(client, payment_id)
+    if amount is None:
+        amount = cap
+    error = _validate_refund_amount(amount, cap)
+    if error:
+        frappe.throw(error["message"])
 
     error, idempotency_key = reserve_refund_within_cap(
-        payment_id, amount, description, max_amount, pe.name if pe else None
+        payment_id, amount, description, pe.paid_amount if pe else None, pe.name if pe else None
     )
     if error:
         frappe.throw(error["message"])
