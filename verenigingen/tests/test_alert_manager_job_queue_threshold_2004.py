@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 import frappe
+from frappe.utils.background_jobs import generate_qname, get_redis_conn
 from rq.job import Job
+from rq.queue import Queue
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.alert_manager import AlertManager
@@ -66,9 +68,16 @@ class TestJobQueueThreshold2004(EnhancedTestCase):
         def mail(self_, group, subject, body, bypass_cooldown=False):
             mails.append((group, subject, bypass_cooldown))
 
-        with patch(f"{RQ_JOB_MODULE}.fetch_job_ids", fetch_job_ids), patch.object(
-            Job, "fetch_many", staticmethod(fetch_many)
-        ), patch.object(AlertManager, "_email_alert_recipients", mail):
+        # RQJob.get_matching_job_ids walks get_queues() = Queue.all(), which lists only queues
+        # registered in Redis. A fresh CI Redis has none, so no job id was ever fetched and the
+        # alert never fired; a dev bench with workers has them. Pin the one queue we fake.
+        queues = [Queue(generate_qname("default"), connection=get_redis_conn())]
+
+        with patch(f"{RQ_JOB_MODULE}.get_queues", lambda connection=None: queues), patch(
+            f"{RQ_JOB_MODULE}.fetch_job_ids", fetch_job_ids
+        ), patch.object(Job, "fetch_many", staticmethod(fetch_many)), patch.object(
+            AlertManager, "_email_alert_recipients", mail
+        ):
             AlertManager().check_performance_alerts()
         return mails
 
