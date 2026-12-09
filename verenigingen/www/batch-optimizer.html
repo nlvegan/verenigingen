@@ -258,13 +258,13 @@ function generatePreviewHtml(data) {
         <div class="row mb-3">
             <div class="col-md-4">
                 <div class="metric-card">
-                    <h4>${data.preview.length}</h4>
+                    <h4>${escapeHtml(data.preview.length)}</h4>
                     <p class="mb-0">{{ _("Batches") }}</p>
                 </div>
             </div>
             <div class="col-md-4">
                 <div class="metric-card">
-                    <h4>${data.eligible_invoices}</h4>
+                    <h4>${escapeHtml(data.eligible_invoices)}</h4>
                     <p class="mb-0">{{ _("Invoices") }}</p>
                 </div>
             </div>
@@ -278,20 +278,20 @@ function generatePreviewHtml(data) {
     `;
 
     data.preview.forEach(batch => {
-        const riskClass = `risk-${batch.risk_level.toLowerCase()}`;
+        const riskClass = `risk-${escapeHtml(String(batch.risk_level).toLowerCase())}`;
         html += `
             <div class="batch-card ${riskClass}">
                 <div class="row">
                     <div class="col-md-8">
-                        <h5>{{ _("Batch") }} #${batch.batch_number}</h5>
-                        <p class="mb-1"><strong>{{ _("Invoices:") }}</strong> ${batch.invoice_count}</p>
+                        <h5>{{ _("Batch") }} #${escapeHtml(batch.batch_number)}</h5>
+                        <p class="mb-1"><strong>{{ _("Invoices:") }}</strong> ${escapeHtml(batch.invoice_count)}</p>
                         <p class="mb-1"><strong>{{ _("Amount:") }}</strong> €${new Intl.NumberFormat('nl-NL').format(batch.total_amount)}</p>
                         <p class="mb-1"><strong>{{ _("Customers:") }}</strong> ${batch.customers.length}</p>
-                        <p class="mb-0"><small class="text-muted">{{ _("Sample invoices:") }} ${batch.sample_invoices.join(', ')}</small></p>
+                        <p class="mb-0"><small class="text-muted">{{ _("Sample invoices:") }} ${escapeHtml(batch.sample_invoices.join(', '))}</small></p>
                     </div>
                     <div class="col-md-4 text-right">
                         <span class="badge badge-${batch.risk_level === 'High' ? 'danger' : batch.risk_level === 'Medium' ? 'warning' : 'success'}">
-                            ${batch.risk_level} {{ _("Risk") }}
+                            ${escapeHtml(batch.risk_level)} {{ _("Risk") }}
                         </span>
                     </div>
                 </div>
@@ -323,7 +323,7 @@ function createOptimalBatches() {
                 displayCreationResults(data);
                 loadEligibleInvoices(); // Refresh eligible count
             } else {
-                frappe.msgprint(__("Error creating batches:") + " " + (data ? data.error : 'Unknown error'));
+                frappe.msgprint(__("Error creating batches:") + " " + escapeHtml(data ? data.error : 'Unknown error'));
             }
         },
         error: function() {
@@ -340,19 +340,19 @@ function displayCreationResults(data) {
     let html = `
         <div class="alert alert-success">
             <h5>{{ _("✅ Batch Creation Successful!") }}</h5>
-            <p>${data.message}</p>
+            <p>${escapeHtml(data.message)}</p>
         </div>
 
         <div class="row mb-4">
             <div class="col-md-3">
                 <div class="metric-card">
-                    <h4>${data.batches_created}</h4>
+                    <h4>${escapeHtml(data.batches_created)}</h4>
                     <p class="mb-0">{{ _("Batches Created") }}</p>
                 </div>
             </div>
             <div class="col-md-3">
                 <div class="metric-card">
-                    <h4>${report.summary.average_batch_size}</h4>
+                    <h4>${escapeHtml(report.summary.average_batch_size)}</h4>
                     <p class="mb-0">{{ _("Avg Batch Size") }}</p>
                 </div>
             </div>
@@ -364,7 +364,7 @@ function displayCreationResults(data) {
             </div>
             <div class="col-md-3">
                 <div class="metric-card">
-                    <h4>${efficiency}%</h4>
+                    <h4>${escapeHtml(efficiency)}%</h4>
                     <p class="mb-0">{{ _("Efficiency Score") }}</p>
                 </div>
             </div>
@@ -374,19 +374,19 @@ function displayCreationResults(data) {
     `;
 
     report.batch_details.forEach(batch => {
-        const riskClass = `risk-${batch.risk_level.toLowerCase()}`;
+        const riskClass = `risk-${escapeHtml(String(batch.risk_level).toLowerCase())}`;
         html += `
             <div class="batch-card ${riskClass}">
                 <div class="row">
                     <div class="col-md-8">
-                        <h6><a href="/app/direct-debit-batch/${batch.name}" target="_blank">${batch.name}</a></h6>
-                        <p class="mb-1"><strong>{{ _("Invoices:") }}</strong> ${batch.invoice_count}</p>
+                        <h6><a href="/app/direct-debit-batch/${encodeURIComponent(batch.name)}" target="_blank">${escapeHtml(batch.name)}</a></h6>
+                        <p class="mb-1"><strong>{{ _("Invoices:") }}</strong> ${escapeHtml(batch.invoice_count)}</p>
                         <p class="mb-1"><strong>{{ _("Amount:") }}</strong> €${new Intl.NumberFormat('nl-NL').format(batch.total_amount)}</p>
-                        <p class="mb-0"><strong>{{ _("Type:") }}</strong> ${batch.batch_type}</p>
+                        <p class="mb-0"><strong>{{ _("Type:") }}</strong> ${escapeHtml(batch.batch_type)}</p>
                     </div>
                     <div class="col-md-4 text-right">
                         <span class="badge badge-${batch.risk_level === 'High' ? 'danger' : batch.risk_level === 'Medium' ? 'warning' : 'success'}">
-                            ${batch.risk_level} {{ _("Risk") }}
+                            ${escapeHtml(batch.risk_level)} {{ _("Risk") }}
                         </span>
                     </div>
                 </div>

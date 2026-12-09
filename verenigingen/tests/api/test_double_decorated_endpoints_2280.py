@@ -137,7 +137,8 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
         self.assertIsInstance(error, frappe.PermissionError)
         # the declaration says so too (it used to advertise GET and POST)
         endpoint = frappe.get_attr(cmd)
-        self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[endpoint], ["POST"])
+        # list(): frappe now registers a tuple (#3823)
+        self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[endpoint]), ["POST"])
 
     def test_get_workflow_status_ticks_one_bucket_and_reports_the_real_status(self):
         """get_workflow_status ran two decorated endpoints; when the first was refused it silently
@@ -165,13 +166,15 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
         auditor = self._user_with_profile_2280("Verenigingen Auditor")
         self._member_for_user_2280(auditor)
         cmd = PAY + "get_next_payment"
-        result, error, buckets = self._dispatch_2280(cmd, auditor, "GET")
+        # POST: secured endpoints are POST-only at dispatch unless they opt in to GET with methods=; these
+        # cases are about the security TIER, not the verb (the verb refusal is test_get_open_writers_w2).
+        result, error, buckets = self._dispatch_2280(cmd, auditor, "POST")
         self.assertIsNone(error)
         self.assertTrue(result["success"], result)
         self.assertTicksOnly(cmd, buckets)
 
         member_only = self._user_with_profile_2280("Verenigingen Member")
-        _, error, _ = self._dispatch_2280(cmd, member_only, "GET")
+        _, error, _ = self._dispatch_2280(cmd, member_only, "POST")
         self.assertIsInstance(error, frappe.PermissionError)
 
     def test_get_next_payment_for_another_member_still_needs_a_real_high_grant(self):
@@ -183,11 +186,11 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
 
         bare_staff = self._user_with_bare_role_2280("Verenigingen Staff")
         self._member_for_user_2280(bare_staff)
-        result, error, _ = self._dispatch_2280(cmd, bare_staff, "GET", member=other.name)
+        result, error, _ = self._dispatch_2280(cmd, bare_staff, "POST", member=other.name)
         self.assertIsNone(error)
         self.assertFalse(result["success"], "a bare-role caller read another member's next payment")
         self.assertIn("Access denied", result["error"]["message"])
-        result, error, _ = self._dispatch_2280(cmd, bare_staff, "GET")  # own record: MEDIUM
+        result, error, _ = self._dispatch_2280(cmd, bare_staff, "POST")  # own record: MEDIUM
         self.assertTrue(result["success"], result)
 
         for profile in ("Verenigingen Staff", "Verenigingen Treasurer"):
@@ -195,13 +198,13 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
                 holder = self._user_with_profile_2280(profile)
                 self._member_for_user_2280(holder)
                 audited_before = self._audit_counts_2280()
-                result, error, _ = self._dispatch_2280(cmd, holder, "GET", member=other.name)
+                result, error, _ = self._dispatch_2280(cmd, holder, "POST", member=other.name)
                 self.assertIsNone(error)
                 self.assertTrue(result["success"], result)
                 self.assertEqual(
                     dict(self._audit_counts_2280() - audited_before), {"get_payment_schedule": 1}
                 )
-                result, _, buckets = self._dispatch_2280(cmd, holder, "GET")  # own record
+                result, _, buckets = self._dispatch_2280(cmd, holder, "POST")  # own record
                 self.assertTrue(result["success"], result)
                 self.assertTicksOnly(cmd, buckets)
 

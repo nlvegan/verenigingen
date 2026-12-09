@@ -13,7 +13,7 @@ Key optimizations:
 - Cached chapter management feature status check
 - Pre-built postal code mapping for fast lookups
 - Batch processing to avoid repeated database queries
-- Memory-efficient pattern matching
+- Matching delegated to PostalCodeValidator, the matcher Chapter itself uses
 
 Performance improvements:
 - Reduces N×M queries to 1-2 queries for batch operations
@@ -21,11 +21,15 @@ Performance improvements:
 - Eliminates redundant Chapter document loads
 """
 
-import re
 from typing import Dict, List, Optional, Tuple
 
 import frappe
-from frappe.utils import cint
+
+from verenigingen.utils.settings_utils import read_chapter_management_flag
+
+from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
+    PostalCodeValidator,
+)
 
 
 class OptimizedChapterLookup:
@@ -40,14 +44,13 @@ class OptimizedChapterLookup:
     def is_chapter_management_enabled(self) -> bool:
         """Cached check for chapter management feature status"""
         if self._chapter_management_enabled is None:
-            try:
-                settings = frappe.get_single("Verenigingen Settings")
-                self._chapter_management_enabled = cint(getattr(settings, "enable_chapter_management", 0))
-            except Exception:
-                frappe.log_error("Failed to check chapter management setting")
-                # Disabled for THIS call only; caching False would switch the
-                # feature off for the life of the object (#733).
+            flag = read_chapter_management_flag()
+            if flag is None:
+                # The read failed (already logged, fail closed, #3906). Disabled for THIS
+                # call only; caching False would switch the feature off for the life of
+                # the object (#733).
                 return False
+            self._chapter_management_enabled = flag
 
         return self._chapter_management_enabled
 
@@ -123,43 +126,6 @@ class OptimizedChapterLookup:
 
         return patterns
 
-    def _test_postal_code_match(self, postal_code: str, pattern: str) -> bool:
-        """Test if postal code matches pattern (simplified version)"""
-        if not postal_code or not pattern:
-            return False
-
-        # Normalize both
-        postal_code = postal_code.strip().replace(" ", "").upper()
-        pattern = pattern.strip().replace(" ", "").upper()
-
-        # Exact match
-        if postal_code == pattern:
-            return True
-
-        # Range match (e.g., "1000-1999")
-        if "-" in pattern:
-            try:
-                start, end = pattern.split("-", 1)
-                # Sanitize - remove trailing asterisks
-                start = start.strip().rstrip("*")
-                end = end.strip().rstrip("*")
-                start_num = int(start)
-                end_num = int(end)
-                postal_num = int(postal_code[: len(start)])
-                return start_num <= postal_num <= end_num
-            except (ValueError, IndexError):
-                pass
-
-        # Prefix match (e.g., "10*" or "10")
-        if pattern.endswith("*"):
-            prefix = pattern[:-1]
-            return postal_code.startswith(prefix)
-        else:
-            # Default prefix match for numeric patterns
-            # Sanitize pattern by removing trailing asterisks
-            clean_pattern = pattern.rstrip("*")
-            return postal_code.startswith(clean_pattern)
-
     def get_chapter_postal_mapping(self) -> Dict[str, List[Dict]]:
         """Get cached postal code mapping, refreshing if needed"""
         if self._chapter_postal_mapping is None or self._needs_cache_refresh():
@@ -180,15 +146,16 @@ class OptimizedChapterLookup:
         if not postal_code or not self.is_chapter_management_enabled():
             return []
 
-        postal_code = postal_code.strip().replace(" ", "").upper()
         mapping = self.get_chapter_postal_mapping()
+        validator = PostalCodeValidator()
 
         matching_chapters = []
 
         # Check all patterns in mapping
         for pattern_key, chapter_list in mapping.items():
             for chapter_info in chapter_list:
-                if self._test_postal_code_match(postal_code, chapter_info["pattern"]):
+                # One matcher for Chapter and this lookup (#3925)
+                if validator.test_postal_code_match(postal_code, [chapter_info["pattern"]]):
                     # Avoid duplicates
                     if not any(c["name"] == chapter_info["name"] for c in matching_chapters):
                         matching_chapters.append(

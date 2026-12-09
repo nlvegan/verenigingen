@@ -84,7 +84,6 @@ def get_context(context):
         "Administrator",  # Standard Frappe admin role
         Roles.VERENIGINGEN_ADMIN,
         "Verenigingen Treasurer",
-        "Verenigingen System Administrator",
     ]
     can_generate_invoices = any(role in user_roles for role in financial_roles)
     can_approve = any(role in user_roles for role in financial_roles)

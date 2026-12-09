@@ -479,14 +479,21 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     if (r.message) {
                         // Handle OperationResult response format
-                        // OperationResult returns: { success, data: {...}, timestamp, message }
+                        // OperationResult (nested): success {success, data, meta: {message}},
+                        // failure {success: false, error: {message}, meta: {extracted_iban?}} (#3381)
                         let result;
-                        if (r.message.success !== undefined && r.message.data !== undefined) {
+                        if (r.message.success === true && r.message.data !== undefined) {
                             // OperationResult format - unwrap to match showResults expectations
                             result = {
-                                success: r.message.success,
+                                success: true,
                                 ...r.message.data,
-                                message: r.message.message || r.message.data.message
+                                message: getSuccessMessage(r.message, r.message.data.message)
+                            };
+                        } else if (r.message.success === false) {
+                            result = {
+                                success: false,
+                                message: getErrorMessage(r.message, 'Unknown error occurred'),
+                                extracted_iban: (r.message.meta || {}).extracted_iban
                             };
                         } else {
                             // Legacy format
@@ -852,10 +859,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function formatErrorResults(result) {
         let html = '<h4><i class="fa fa-exclamation-circle"></i> Import Failed</h4>';
-        html += '<p><strong>Error:</strong> ' + (result.message || 'Unknown error occurred') + '</p>';
+        html += '<p><strong>Error:</strong> ' + escapeHtml(result.message || 'Unknown error occurred') + '</p>';
 
         if (result.extracted_iban) {
-            html += '<p><strong>Extracted IBAN:</strong> ' + result.extracted_iban + '</p>';
+            html += '<p><strong>Extracted IBAN:</strong> ' + escapeHtml(result.extracted_iban) + '</p>';
             html += '<p class="text-info">You may need to create a Bank Account record with this IBAN, or use manual mode to select an existing account.</p>';
         }
 
