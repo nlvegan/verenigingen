@@ -28,6 +28,7 @@ class TestDebugPaymentExportRules1058(EnhancedTestCase):
     def test_each_endpoint_is_whitelisted_and_resolves_to_its_own_rule(self):
         # The fixture is what fresh installs load; load it here so a site synced before this fixture
         # row existed is not mistaken for a missing row. Commit stubbed to keep the writes in rollback.
+        # Mock justified: Infrastructure - the setup function commits; keep the writes in the rollback
         self.enterContext(patch("frappe.db.commit"))
         execute()
         fallback = frappe.db.get_value(
