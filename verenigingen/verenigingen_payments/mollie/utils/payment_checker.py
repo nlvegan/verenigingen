@@ -5,6 +5,7 @@ Check real Mollie payments for our test subscription
 import frappe
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.verenigingen_payments.mollie.core.client import retried_sdk_read
 from verenigingen.verenigingen_payments.utils.payment_gateways import PaymentGatewayFactory
 
 
@@ -41,7 +42,7 @@ def check_subscription_payments():
         print(f"   Amount: {subscription.amount['currency']} {subscription.amount['value']}")
 
         # Check for payments associated with this subscription
-        payments = gateway.client.payments.list()
+        payments = retried_sdk_read("list_payments", lambda: gateway.client.payments.list())
         subscription_payments = []
 
         print("\n💳 Recent Payments:")
@@ -98,7 +99,7 @@ def list_all_mollie_payments():
         gateway = PaymentGatewayFactory.get_gateway("Mollie", "Default")
 
         # Get recent payments
-        payments = gateway.client.payments.list(limit=20)
+        payments = retried_sdk_read("list_payments", lambda: gateway.client.payments.list(limit=20))
 
         print("📋 Recent Mollie Payments (last 20):")
         payment_list = []

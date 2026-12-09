@@ -114,7 +114,7 @@ SCRIPT = textwrap.dedent(
             calls["mollie"].append(frappe.session.user)
             return {{"status": "success"}}
 
-        def ing_finalizer(name, payment_reference=None, status=None):
+        def ing_finalizer(name, payment_reference=None, status=None, **kwargs):
             calls["ing"].append(frappe.session.user)
             return {{"status": "success"}}
 

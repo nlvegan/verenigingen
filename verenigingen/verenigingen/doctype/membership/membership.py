@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
-from frappe.exceptions import QueryDeadlockError
+from frappe.exceptions import QueryDeadlockError, QueryTimeoutError
 from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
@@ -17,6 +17,11 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.security.constant_time import safe_compare_digest
+from verenigingen.utils.transaction_errors import (
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
 
@@ -61,6 +66,10 @@ class Membership(Document):
                         f"coordinated by Member.create_membership_on_approval"
                     )
                     return
+            except QueryDeadlockError:
+                # 1213 rolled the transaction back; proceeding would update the Member on top of
+                # a half-empty submit (#3353, same rule as #3203).
+                raise
             except Exception as e:
                 # If coordination check fails, proceed with normal updates
                 frappe.logger().warning(
@@ -778,6 +787,11 @@ class Membership(Document):
         if not self.member:
             return
 
+        # The duration is a display string that nothing recalculates, so a lock wait timeout (1205)
+        # must not abort the submit (maintainer ruling on #3203). It can leave the Member save
+        # half-applied, hence the savepoint: only this update is undone, never the submit's work.
+        savepoint = safe_savepoint_name("member_duration", frappe.generate_hash(length=8))
+        frappe.db.savepoint(savepoint)
         try:
             from verenigingen.services.member.utils.membership_duration_service import (
                 update_member_duration_fields,
@@ -792,11 +806,20 @@ class Membership(Document):
                 member_doc.save()
                 duration = result.data.get("duration") if result.data else None
                 frappe.logger().info(f"Updated membership duration for {self.member}: {duration}")
+            release_savepoint_if_present(savepoint)
         except QueryDeadlockError:
-            # 1213 rolled the whole transaction back: submitting on top of that commits a
-            # half-empty unit of work (#3203, rule from #2700). 1205 is deliberately left to the
-            # handler below until the maintainer rules on it.
+            # 1213 rolled the whole transaction back, savepoints included: rolling back to ours
+            # would raise 1305, and submitting on top of it commits a half-empty unit of work
+            # (#3203, rule from #2700).
             raise
+        except QueryTimeoutError as e:
+            # 1205 leaves the transaction and this savepoint intact (innodb_rollback_on_timeout=OFF),
+            # so undo the partly-applied Member save and carry on.
+            rollback_to_savepoint(savepoint)
+            frappe.log_error(
+                title="Membership duration update timed out (lock wait)",
+                message=f"Rolled back the duration update for {self.member}: {str(e)}",
+            )
         except Exception as e:
             frappe.log_error(
                 title="Membership duration update failed",

@@ -21,6 +21,9 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 class TestMembershipImportFailure2133(EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        # The orchestrator is a process-wide singleton and its queued alerts survive across modules, so
+        # another test in the same shard can leave some behind (CI saw 3 where this test queues 1).
+        get_related_records_orchestrator().discard_pending_alerts()
         suffix = frappe.generate_hash(length=6)
         self.member = self.create_test_member(first_name="Below", last_name=f"Minimum{suffix}")
         self.membership_type = self.create_test_membership_type("Min24 2133", minimum_amount=24)

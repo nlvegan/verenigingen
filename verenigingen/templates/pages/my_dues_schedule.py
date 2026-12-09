@@ -8,6 +8,7 @@ from frappe.utils import add_days, add_months, flt, format_date, getdate, now_da
 
 from verenigingen.services.billing.billing_period_calculator import get_periods_per_year
 from verenigingen.templates.pages.payment_dashboard import get_current_dues_schedule
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_portal_utils import setup_portal_context
 from verenigingen.utils.member_utils import get_current_user_member_name_required
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
@@ -109,7 +110,6 @@ def get_payment_data(member):
                 "amount": flt(invoice.grand_total, 2),
                 "status": status,
                 "description": _("Invoice {0}").format(invoice.name),
-                "invoice_link": f"/app/sales-invoice/{invoice.name}",
             }
         )
 
@@ -145,7 +145,6 @@ def get_payment_timeline(member):
                 "amount": flt(payment.paid_amount, 2),
                 "status": "Paid",
                 "description": _("Payment {0}").format(payment.name),
-                "invoice_link": f"/app/payment-entry/{payment.name}",
             }
         )
 
@@ -170,7 +169,6 @@ def get_payment_timeline(member):
                 "amount": flt(invoice.outstanding_amount, 2),
                 "status": "Due",
                 "description": _("Invoice {0}").format(invoice.name),
-                "invoice_link": f"/app/sales-invoice/{invoice.name}",
             }
         )
 
@@ -294,7 +292,7 @@ def get_next_payment(member):
     return next_invoice
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 @self_service_api(operation_type=OperationType.MEMBER_DATA, implicit_allowed=True)
 def export_schedule():
     """Export dues schedule as CSV via Frappe response download."""
@@ -309,7 +307,15 @@ def export_schedule():
     writer = csv.writer(output)
     writer.writerow([_("Date"), _("Amount"), _("Status"), _("Description")])
     for payment in payment_data:
-        writer.writerow([payment["date"], payment["amount"], payment["status"], payment["description"]])
+        # amount stays numeric; text cells are neutralised against formulas (#3831)
+        writer.writerow(
+            [
+                payment["date"],
+                payment["amount"],
+                neutralise_csv_cell(payment["status"]),
+                neutralise_csv_cell(payment["description"]),
+            ]
+        )
     csv_content = output.getvalue()
 
     # Serve file via Frappe response mechanism

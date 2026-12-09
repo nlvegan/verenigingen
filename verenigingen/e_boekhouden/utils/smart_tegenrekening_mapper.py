@@ -17,7 +17,7 @@ For new integrations, use:
     from verenigingen.e_boekhouden.utils.eboekhouden_improved_item_naming import get_or_create_item_improved
 
 History: Created alongside improved_item_naming in commit e0fc5752 but never integrated
-into production invoice processing pipeline (invoice_helpers.py, transaction_utils.py).
+into production invoice processing pipeline (invoice_helpers.py).
 """
 
 import frappe
