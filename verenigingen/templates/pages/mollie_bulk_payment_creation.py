@@ -20,7 +20,9 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.settings_utils import populate_mollie_context
+from verenigingen.verenigingen_payments.mollie.core.client import retried_sdk_read
 from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     split_mollie_customer_ids,
 )
@@ -51,15 +53,7 @@ def get_context(context):
 
 def has_admin_access():
     """Check if current user has access to bulk payment creation tool"""
-    allowed_roles = [
-        Roles.SYSTEM_MANAGER,
-        "Administrator",
-        Roles.VERENIGINGEN_ADMIN,
-        Roles.VERENIGINGEN_STAFF,
-        "Treasurer",
-    ]
-    user_roles = frappe.get_roles(frappe.session.user)
-    return any(role in allowed_roles for role in user_roles)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 @frappe.whitelist(allow_guest=False)
@@ -447,15 +441,19 @@ def create_bulk_payments(payments_json: str) -> Dict:
                 # Generate idempotency key to prevent duplicate subscriptions
                 # Based on customer + amount + date - same combination = same key
                 idempotency_data = f"{customer_id}:{amount}:{charge_date}"
-                _idempotency_key = hashlib.sha256(idempotency_data.encode()).hexdigest()[:32]  # noqa: F841
+                idempotency_key = hashlib.sha256(idempotency_data.encode()).hexdigest()[:32]
 
                 # Check for duplicate subscriptions (same customer, amount, start date)
                 # Skip cancelled subscriptions - they didn't actually charge the customer
                 is_duplicate = False
                 try:
-                    customer = mollie_client.customers.get(customer_id)
+                    customer = retried_sdk_read(
+                        "get_customer", lambda: mollie_client.customers.get(customer_id)
+                    )
                     # Check existing subscriptions
-                    existing_subscriptions = customer.subscriptions.list()
+                    existing_subscriptions = retried_sdk_read(
+                        "list_customer_subscriptions", lambda: customer.subscriptions.list()
+                    )
                     for existing_sub in existing_subscriptions:
                         # Skip cancelled subscriptions - allow retry after cancellation
                         sub_status = getattr(existing_sub, "status", "")
@@ -463,7 +461,8 @@ def create_bulk_payments(payments_json: str) -> Dict:
                             continue
 
                         # Check by start date and amount
-                        sub_start = getattr(existing_sub, "startDate", None)
+                        # SDK objects are dicts: "startDate" is a key, the attribute is start_date (#4010)
+                        sub_start = existing_sub.start_date
                         sub_amount = getattr(existing_sub, "amount", {})
                         sub_amount_value = (
                             float(sub_amount.get("value", 0)) if isinstance(sub_amount, dict) else 0
@@ -481,8 +480,17 @@ def create_bulk_payments(payments_json: str) -> Dict:
                             )
                             break
                 except Exception as dup_check_error:
-                    # If duplicate check fails, log but continue with subscription creation
-                    frappe.logger().warning(f"Duplicate check failed for {customer_id}: {dup_check_error}")
+                    # Fail closed (#3582, maintainer ruling 2026-12-05): the check was already
+                    # retried by retried_sdk_read; creating without knowing whether a
+                    # subscription exists could bill the member twice. Error this row only.
+                    result["status"] = "error"
+                    result["error"] = f"Could not verify duplicate subscriptions: {dup_check_error}"
+                    frappe.log_error(
+                        title="Bulk subscription duplicate check failed",
+                        message=f"customer {customer_id}: {dup_check_error}",
+                    )
+                    results.append(result)
+                    continue
 
                 if is_duplicate:
                     results.append(result)
@@ -498,6 +506,7 @@ def create_bulk_payments(payments_json: str) -> Dict:
                     mandate_id=mandate_id,
                     start_date=charge_date,
                     times=times,
+                    idempotency_key=idempotency_key,
                 )
 
                 if create_result.get("status") == "error" or create_result.get("error"):

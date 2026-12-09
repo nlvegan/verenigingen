@@ -154,7 +154,13 @@ def test_function():
         if pre_commit_config.exists():
             content = pre_commit_config.read_text()
             self.assertIn("import-path-validator", content, "Pre-commit should include import path validator")
-            self.assertIn("deprecated-function-checker", content, "Pre-commit should include deprecated function checker")
+            # The codanna-based checker was unhooked: it needs a codanna binary this bench
+            # does not have and hung every commit with no output (#1035 thread, 2026-12-05).
+            self.assertNotIn(
+                "codanna_deprecated_checker.py",
+                content,
+                "Pre-commit must not run the codanna deprecated-function checker",
+            )
             print("✅ Pre-commit hooks configured with import validation")
         else:
             print("ℹ️  Pre-commit config not found - may not be in use")

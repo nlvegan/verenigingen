@@ -64,36 +64,34 @@ frappe.ui.form.on('Expense Claim', {
 		});
 
 		// Set up the expense_approver query filter
-		// This needs to be in setup() to be applied before the form loads
+		// This needs to be in setup() to be applied before the form loads.
+		// One server query serves every case (chapter board, team's chapter, HRMS department
+		// list) so it can leave the claimant out of their own list (#3228).
 		frm.set_query('expense_approver', () => {
-			// If custom_chapter is set, filter by chapter board members
-			if (frm.doc.custom_chapter) {
-				return {
-					query: 'verenigingen.api.expense_claim_queries.get_chapter_expense_approvers',
-					filters: {
-						chapter: frm.doc.custom_chapter
-					}
-				};
-			}
-
-			// If custom_team is set, filter by team's chapter board members
-			if (frm.doc.custom_team) {
-				return {
-					query: 'verenigingen.api.expense_claim_queries.get_team_expense_approvers',
-					filters: {
-						team: frm.doc.custom_team
-					}
-				};
-			}
-
-			// Default: show all users with Expense Approver role
-			// Note: We can't easily filter by role using standard filters
-			// This will show all users, but the custom query will be used when chapter/team is set
-			return {};
+			return {
+				query: 'verenigingen.api.expense_claim_queries.get_expense_claim_approvers',
+				filters: {
+					employee: frm.doc.employee,
+					doctype: frm.doc.doctype,
+					chapter: frm.doc.custom_chapter,
+					team: frm.doc.custom_team
+				}
+			};
 		});
 	},
 
 	refresh(frm) {
+		// A Basic board seat is view-only (#1716): offer no way to change or decide the claim
+		if (frm.doc.__onload && frm.doc.__onload.view_only_seat) {
+			frm.disable_save();
+			frm.set_read_only();
+			frm.dashboard.add_comment(
+				__('Your Basic board seat can view this expense claim but not change or decide it.'),
+				'orange',
+				true
+			);
+		}
+
 		// Add "View Member Record" button if employee is linked
 		if (frm.doc.employee && !frm.doc.__islocal) {
 			// Check if this employee is linked to a member

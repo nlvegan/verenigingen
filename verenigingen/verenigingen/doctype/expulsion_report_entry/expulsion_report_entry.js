@@ -251,23 +251,7 @@ function set_query_filters(frm) {
 	// Filter members to only show those with executed terminations
 	frm.set_query('member_id', () => {
 		return {
-			query: 'frappe.client.get_list',
-			filters: {
-				doctype: 'Member',
-				filters: [
-					[
-						'Member',
-						'name',
-						'in',
-						frappe.db
-							.get_list('Membership Termination Request', {
-								filters: { status: 'Executed' },
-								fields: ['member']
-							})
-							.then((r) => r.map((d) => d.member))
-					]
-				]
-			}
+			query: 'verenigingen.verenigingen.doctype.expulsion_report_entry.member_query.get_members_with_executed_termination'
 		};
 	});
 

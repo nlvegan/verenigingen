@@ -61,8 +61,6 @@ const frappeGlobals = {
 	VolunteerUtils: 'readonly',
 	ChapterUtils: 'readonly',
 	ChapterHistoryUtils: 'readonly',
-	ChapterConfig: 'readonly',
-	ChapterValidation: 'readonly',
 	TerminationUtils: 'readonly',
 	UIUtils: 'readonly',
 	// Service classes

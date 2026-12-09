@@ -1731,7 +1731,7 @@ class TestAccountCreationManagerEnhancedFactory(EnhancedTestCase):
         request = self.create_test_account_creation_request(source_record=member.name, request_type="Member")
 
         # Verify realistic data characteristics
-        self.assertIn("@test.invalid", request.email)  # Test marker
+        self.assertIn("@example.com", request.email)  # Test marker
         self.assertTrue(len(request.full_name) > 5)  # Realistic name length
         self.assertIsNotNone(request.business_justification)
 
