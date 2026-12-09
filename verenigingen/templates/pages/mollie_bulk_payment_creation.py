@@ -486,8 +486,17 @@ def create_bulk_payments(payments_json: str) -> Dict:
                             )
                             break
                 except Exception as dup_check_error:
-                    # If duplicate check fails, log but continue with subscription creation
-                    frappe.logger().warning(f"Duplicate check failed for {customer_id}: {dup_check_error}")
+                    # Fail closed (#3582, maintainer ruling 2026-12-05): the check was already
+                    # retried by retried_sdk_read; creating without knowing whether a
+                    # subscription exists could bill the member twice. Error this row only.
+                    result["status"] = "error"
+                    result["error"] = f"Could not verify duplicate subscriptions: {dup_check_error}"
+                    frappe.log_error(
+                        title="Bulk subscription duplicate check failed",
+                        message=f"customer {customer_id}: {dup_check_error}",
+                    )
+                    results.append(result)
+                    continue
 
                 if is_duplicate:
                     results.append(result)

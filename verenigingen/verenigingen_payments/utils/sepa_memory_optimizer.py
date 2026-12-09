@@ -471,6 +471,11 @@ class SEPABatchPaginator:
 
         snapshot = self.memory_monitor.take_snapshot()
 
+        # A failed reading (valid=False, #3513) is not "0 MB, memory is low": growing the
+        # page on it is the opposite of fail-safe. Keep the current size.
+        if not snapshot.valid:
+            return
+
         # Adjust based on memory usage
         if snapshot.process_memory_mb > self.config.memory_threshold_mb:
             # Reduce page size if memory is high
@@ -621,7 +626,8 @@ class SEPAStreamProcessor:
 
         # Final memory snapshot
         final_snapshot = self.memory_monitor.take_snapshot("stream_processing_complete")
-        results["final_memory_mb"] = final_snapshot.process_memory_mb
+        # None, not 0.0, when the reading failed (#3513).
+        results["final_memory_mb"] = final_snapshot.process_memory_mb if final_snapshot.valid else None
 
         return results
 
@@ -687,13 +693,18 @@ def get_memory_usage_stats() -> Dict[str, Any]:
     monitor = SEPAMemoryMonitor()
     snapshot = monitor.take_snapshot("api_request")
 
+    # A failed reading (valid=False, #3513) reports None for every reading, never zeros.
+    def reading(value):
+        return value if snapshot.valid else None
+
     return {
-        "current_memory_mb": snapshot.process_memory_mb,
-        "system_memory_percent": snapshot.system_memory_percent,
-        "available_memory_mb": snapshot.available_memory_mb,
-        "allocated_objects": snapshot.allocated_objects,
-        "query_cache_size": snapshot.query_cache_size,
-        "frappe_cache_size": snapshot.frappe_cache_size,
+        "reading_valid": snapshot.valid,
+        "current_memory_mb": reading(snapshot.process_memory_mb),
+        "system_memory_percent": reading(snapshot.system_memory_percent),
+        "available_memory_mb": reading(snapshot.available_memory_mb),
+        "allocated_objects": reading(snapshot.allocated_objects),
+        "query_cache_size": reading(snapshot.query_cache_size),
+        "frappe_cache_size": reading(snapshot.frappe_cache_size),
         "timestamp": snapshot.timestamp,
         "trend": monitor.get_memory_trend(minutes=5),
     }
@@ -772,14 +783,23 @@ def force_memory_cleanup() -> Dict[str, Any]:
     after_snapshot = monitor.take_snapshot("after_cleanup")
 
     # Calculate improvement
-    memory_freed = before_snapshot.process_memory_mb - after_snapshot.process_memory_mb
+    # A failed reading (valid=False, #3513) is not 0 MB: freed/before/after are None then,
+    # otherwise "freed" would read as the whole process size (or negative).
+    both_valid = before_snapshot.valid and after_snapshot.valid
+
+    def reading(snapshot, value):
+        return value if snapshot.valid else None
 
     return {
         "success": True,
-        "memory_before_mb": before_snapshot.process_memory_mb,
-        "memory_after_mb": after_snapshot.process_memory_mb,
-        "memory_freed_mb": memory_freed,
-        "objects_before": before_snapshot.allocated_objects,
-        "objects_after": after_snapshot.allocated_objects,
-        "objects_freed": before_snapshot.allocated_objects - after_snapshot.allocated_objects,
+        "memory_before_mb": reading(before_snapshot, before_snapshot.process_memory_mb),
+        "memory_after_mb": reading(after_snapshot, after_snapshot.process_memory_mb),
+        "memory_freed_mb": (
+            before_snapshot.process_memory_mb - after_snapshot.process_memory_mb if both_valid else None
+        ),
+        "objects_before": reading(before_snapshot, before_snapshot.allocated_objects),
+        "objects_after": reading(after_snapshot, after_snapshot.allocated_objects),
+        "objects_freed": (
+            before_snapshot.allocated_objects - after_snapshot.allocated_objects if both_valid else None
+        ),
     }
