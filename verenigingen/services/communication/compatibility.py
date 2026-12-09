@@ -23,6 +23,7 @@ See: docs/patterns/OPERATION_RESULT_PATTERN.md
 """
 
 import logging
+import re
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
@@ -33,6 +34,19 @@ from verenigingen.utils.operation_result import OperationResult
 from .email_service import get_email_service
 
 logger = logging.getLogger(__name__)
+
+
+def _get_sepa_html_template(template: str) -> Optional[str]:
+    """The shipped html for `template`, unless an Email Template row of that name exists.
+
+    A staff-edited Email Template row keeps precedence. The name is code-supplied, but this
+    wrapper is public, so only plain identifiers are looked up on disk.
+    """
+    if not re.fullmatch(r"[a-z0-9_]+", template) or frappe.db.exists("Email Template", template):
+        return None
+    from verenigingen.verenigingen_payments.utils.sepa_notifications import SEPAMandateNotificationManager
+
+    return SEPAMandateNotificationManager()._get_template(template)
 
 
 # Compatibility wrapper for SEPA notifications
@@ -59,7 +73,26 @@ def send_sepa_email(
     try:
         email_service = get_email_service()
 
-        if template:
+        file_html = _get_sepa_html_template(template) if template else None
+        if file_html is not None:
+            # No Email Template row: render the shipped html file, the same source the
+            # SEPA batch path renders (#4129), so there is one copy of each mail's text.
+            from verenigingen.verenigingen_payments.utils.sepa_notifications import (
+                SEPAMandateNotificationManager,
+            )
+
+            body = frappe.render_template(
+                file_html, SEPAMandateNotificationManager()._prepare_context(dict(context or {}))
+            )
+            result = email_service._send_email_internal(
+                recipients=recipients if isinstance(recipients, list) else [recipients],
+                subject=subject,
+                content=body,
+                reference_doctype="Member" if member else None,
+                reference_name=member,
+                **kwargs,
+            )
+        elif template:
             # Use template-based sending
             result = email_service.send_templated_email(
                 template_name=template,
