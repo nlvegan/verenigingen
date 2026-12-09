@@ -24,10 +24,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
-from verenigingen.utils.validation_utilities import AgeValidator
+from verenigingen.verenigingen.doctype.volunteer.volunteer import (
+    MemberStatusNotEligibleError,
+    VolunteerAlreadyExistsError,
+    VolunteerTooYoungError,
+    create_volunteer_for_member,
+)
 
 
 class VolunteerCreationOutcome(Enum):
@@ -164,29 +168,6 @@ class BulkVolunteerCreationService(StatelessService):
 
     def __init__(self):
         super().__init__(service_name="BulkVolunteerCreationService")
-        self._settings = None
-
-    @property
-    def settings(self):
-        """Lazy-load Verenigingen Settings"""
-        if self._settings is None:
-            self._settings = frappe.get_single("Verenigingen Settings")
-        return self._settings
-
-    @property
-    def minimum_volunteer_age(self) -> int:
-        """Get minimum volunteer age from settings.
-
-        Sourced via AgeValidator._get_configurable_min_age, the same gate the
-        desk path uses. There is deliberately no hardcoded fallback: a prior
-        `self.settings.get("minimum_volunteer_age") or 16` silently accepted
-        the exact missing/zero setting that gate refuses on, so an unattended
-        bulk import could apply a threshold the interactive path considers a
-        configuration error (#673). Raises frappe.ValidationError when unset,
-        which _create_volunteer_for_member's own except frappe.ValidationError
-        turns into a VALIDATION_ERROR outcome for that member.
-        """
-        return AgeValidator._get_configurable_min_age("volunteer")
 
     def create_volunteers_for_members(
         self,
@@ -332,68 +313,46 @@ class BulkVolunteerCreationService(StatelessService):
                     details={"existing_volunteer": existing_vol},
                 )
 
-            # Check member status
-            if member_data.status not in self.VALID_VOLUNTEER_STATUSES:
-                return VolunteerCreationResult(
-                    member_name=member_name,
-                    outcome=VolunteerCreationOutcome.MEMBER_INACTIVE,
-                    error_message=f"Member status '{member_data.status}' not eligible for volunteering",
-                    details={"status": member_data.status},
-                )
-
-            # Check age requirement
-            if member_data.birth_date:
-                from dateutil.relativedelta import relativedelta
-
-                age = relativedelta(getdate(today()), getdate(member_data.birth_date)).years
-                if age < self.minimum_volunteer_age:
-                    return VolunteerCreationResult(
-                        member_name=member_name,
-                        outcome=VolunteerCreationOutcome.MEMBER_TOO_YOUNG,
-                        error_message=f"Member age {age} below minimum {self.minimum_volunteer_age}",
-                        details={"age": age, "minimum_age": self.minimum_volunteer_age},
-                    )
-
-            # Determine volunteer name
-            volunteer_display_name = self._get_volunteer_display_name(member_data)
-
-            # Create volunteer record
-            volunteer = frappe.get_doc(
-                {
-                    "doctype": "Volunteer",
-                    "volunteer_name": volunteer_display_name,
-                    "member": member_name,
-                    "status": "New",
-                    "start_date": member_data.member_since or today(),
-                }
-            )
-
-            # Copy user link if exists
-            if member_data.user:
-                volunteer.user = member_data.user
-
-            # Set flag to bypass workflow during bulk creation
-            volunteer.flags.ignore_workflow = True
-
-            # Insert the volunteer
-            volunteer.insert()
-
-            # Update member's volunteer_record reference
-            frappe.db.set_value(
-                "Member",
-                member_name,
-                "volunteer_record",
-                volunteer.name,
-                update_modified=False,
+            # The status gate, the age rule (Volunteer.validate), the display name and the
+            # Member.volunteer_record link all live in the one shared creator (#3911).
+            # Bulk creation is the only caller that gates on member status.
+            member = frappe.get_doc("Member", member_name)
+            volunteer = create_volunteer_for_member(
+                member,
+                allowed_member_statuses=self.VALID_VOLUNTEER_STATUSES,
+                # Bypass workflow during bulk creation
+                flags={"ignore_workflow": True},
             )
 
             return VolunteerCreationResult(
                 member_name=member_name,
                 outcome=VolunteerCreationOutcome.CREATED,
                 volunteer_name=volunteer.name,
-                details={"volunteer_display_name": volunteer_display_name},
+                details={"volunteer_display_name": volunteer.volunteer_name},
             )
 
+        except VolunteerAlreadyExistsError as e:
+            # Created by someone else between the pre-check above and the insert.
+            return VolunteerCreationResult(
+                member_name=member_name,
+                outcome=VolunteerCreationOutcome.ALREADY_EXISTS,
+                volunteer_name=e.volunteer_name,
+                details={"existing_volunteer": e.volunteer_name},
+            )
+        except MemberStatusNotEligibleError as e:
+            return VolunteerCreationResult(
+                member_name=member_name,
+                outcome=VolunteerCreationOutcome.MEMBER_INACTIVE,
+                error_message=str(e),
+                details={"status": e.status},
+            )
+        except VolunteerTooYoungError as e:
+            return VolunteerCreationResult(
+                member_name=member_name,
+                outcome=VolunteerCreationOutcome.MEMBER_TOO_YOUNG,
+                error_message=f"Member age {e.age} below minimum {e.minimum_age}",
+                details={"age": e.age, "minimum_age": e.minimum_age},
+            )
         except frappe.PermissionError as e:
             return VolunteerCreationResult(
                 member_name=member_name,
@@ -428,26 +387,6 @@ class BulkVolunteerCreationService(StatelessService):
                 outcome=VolunteerCreationOutcome.UNEXPECTED_ERROR,
                 error_message=str(e)[:200],
             )
-
-    def _get_volunteer_display_name(self, member_data) -> str:
-        """Determine the display name for the volunteer"""
-        if member_data.full_name:
-            return member_data.full_name
-
-        # Build name from components
-        parts = []
-        if member_data.first_name:
-            parts.append(member_data.first_name)
-        if member_data.tussenvoegsel:
-            parts.append(member_data.tussenvoegsel)
-        if member_data.last_name:
-            parts.append(member_data.last_name)
-
-        if parts:
-            return " ".join(parts)
-
-        # Fallback
-        return member_data.email or f"Volunteer-{member_data.name}"
 
     def _update_summary_counts(
         self,

@@ -366,32 +366,6 @@ class TestBulkVolunteerCreationService(EnhancedTestCase):
         summary = svc.create_volunteers_for_members([member.name])
         self.assertEqual(summary.already_existed, 1)
 
-    def test_minimum_volunteer_age_property_refuses_when_unconfigured(self):
-        """The `minimum_volunteer_age` property itself, in isolation, must not
-        paper over an unset/zero setting with a hardcoded 16 (#673) -- that
-        disagreed with `AgeValidator._get_configurable_min_age`, which
-        deliberately throws on the same input rather than silently
-        substituting a number.
-
-        A prior version of this test drove the full
-        `create_volunteers_for_members` pipeline (member -> real
-        `Volunteer.insert()`). That masked a regression in THIS property
-        specifically: `.insert()` triggers `Volunteer.validate_volunteer_age`,
-        which independently calls the same `_get_configurable_min_age` and
-        raises on its own -- so reverting only this property back to `or 16`
-        left that version of this test green (found by a second skeptical
-        review of #673's PR). Access the property directly instead -- no
-        Volunteer is ever constructed, so the downstream gate cannot mask this
-        site's own regression.
-        """
-        from verenigingen.tests.support.verenigingen_settings import pinned_setting
-
-        svc = self._get_service()
-        with pinned_setting("minimum_volunteer_age", 0):
-            with self.assertRaises(frappe.ValidationError) as ctx:
-                _ = svc.minimum_volunteer_age
-        self.assertIn("minimum_volunteer_age", str(ctx.exception))
-
     def test_create_volunteer_refuses_and_clears_messages_when_minimum_volunteer_age_unconfigured(self):
         """`_create_volunteer_for_member`'s `except frappe.ValidationError` must
         catch the config-error ValidationError (fail closed, VALIDATION_ERROR
@@ -427,47 +401,6 @@ class TestBulkVolunteerCreationService(EnhancedTestCase):
         self.assertEqual(summary.results[0].outcome, VolunteerCreationOutcome.VALIDATION_ERROR)
         self.assertIn("minimum_volunteer_age", summary.results[0].error_message)
         self.assertFalse(frappe.db.exists("Volunteer", {"member": member.name}))
-
-    # -- _get_volunteer_display_name --
-
-    def test_get_volunteer_display_name_full_name(self):
-        """_get_volunteer_display_name uses full_name when available."""
-        svc = self._get_service()
-        mock_data = frappe._dict(
-            full_name="Jan de Vries",
-            first_name="Jan",
-            tussenvoegsel="de",
-            last_name="Vries",
-            email="jan@test.example",
-            name="M-001",
-        )
-        self.assertEqual(svc._get_volunteer_display_name(mock_data), "Jan de Vries")
-
-    def test_get_volunteer_display_name_from_parts(self):
-        """_get_volunteer_display_name builds name from components when full_name is empty."""
-        svc = self._get_service()
-        mock_data = frappe._dict(
-            full_name="",
-            first_name="Jan",
-            tussenvoegsel="de",
-            last_name="Vries",
-            email="jan@test.example",
-            name="M-001",
-        )
-        self.assertEqual(svc._get_volunteer_display_name(mock_data), "Jan de Vries")
-
-    def test_get_volunteer_display_name_fallback_email(self):
-        """_get_volunteer_display_name falls back to email then member name."""
-        svc = self._get_service()
-        mock_data = frappe._dict(
-            full_name="",
-            first_name="",
-            tussenvoegsel="",
-            last_name="",
-            email="jan@test.example",
-            name="M-001",
-        )
-        self.assertEqual(svc._get_volunteer_display_name(mock_data), "jan@test.example")
 
     # -- retry_failed_creations --
 
