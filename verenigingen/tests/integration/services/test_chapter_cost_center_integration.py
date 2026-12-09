@@ -19,7 +19,7 @@ from frappe.utils import today
 
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.chapter_utils import get_member_primary_chapter
+from verenigingen.services.chapter.chapter_utils import get_member_primary_chapter
 
 
 def _get_root_cost_center(company, company_abbr):
