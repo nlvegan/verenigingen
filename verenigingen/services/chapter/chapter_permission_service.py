@@ -373,21 +373,15 @@ class ChapterPermissionService(StatelessService):
             return False
 
         # Get chapters where requesting member is board member
-        requesting_board_chapters = frappe.db.sql(
-            """
-            SELECT parent FROM `tabChapter Board Member`
-            WHERE volunteer = %s AND is_active = 1
-            """,
-            (requesting_volunteer,),
-            as_dict=True,
-        )
+        # A seat on a deactivated Chapter Role confers nothing (#3135).
+        requesting_board_chapters = get_seats_with_active_role(requesting_volunteer)
 
         if not requesting_board_chapters:
             return False
 
         # Check for intersection
         target_chapter_set = {ch.parent for ch in target_chapters}
-        requesting_chapter_set = {ch.parent for ch in requesting_board_chapters}
+        requesting_chapter_set = {seat.chapter for seat in requesting_board_chapters}
 
         return bool(target_chapter_set & requesting_chapter_set)
 
@@ -409,6 +403,32 @@ class ChapterPermissionService(StatelessService):
 def get_chapter_permission_service() -> ChapterPermissionService:
     """Get singleton instance of ChapterPermissionService."""
     return ChapterPermissionService()
+
+
+def volunteer_has_active_board_seat(volunteer: Optional[str], chapter: str) -> bool:
+    """True when the volunteer holds an active seat on an ACTIVE Chapter Role of the chapter.
+
+    A seat on a deactivated Chapter Role is not board membership (#3135, #3315, #2958). Keyed by VOLUNTEER; a member-keyed counterpart
+    (`has_active_board_seat(member_name, chapter_name)`, chapter_utils) is coming in #3317 and the two are to
+    be consolidated later. The
+    inner join also drops a seat whose role row no longer exists (fail closed).
+    """
+    if not volunteer:
+        return False
+
+    return bool(
+        frappe.db.sql(
+            """
+            SELECT cbm.name
+            FROM `tabChapter Board Member` cbm
+            JOIN `tabChapter Role` cr ON cr.name = cbm.chapter_role
+            WHERE cbm.parent = %s AND cbm.volunteer = %s
+                AND cbm.is_active = 1 AND cr.is_active = 1
+            LIMIT 1
+            """,
+            (chapter, volunteer),
+        )
+    )
 
 
 def get_user_board_chapters(user: Optional[str] = None) -> List[dict]:

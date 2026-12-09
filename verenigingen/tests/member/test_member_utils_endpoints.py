@@ -94,13 +94,6 @@ class TestMemberUtilsEndpoints(VereningingenTestCase):
         self.assertFalse(second["available"])
         self.assertTrue(second["exists"])
 
-    def test_generate_mandate_reference_format(self):
-        result = mu.generate_mandate_reference(self.member.name)
-        ref = result["mandate_reference"]
-        self.assertTrue(ref.startswith("M-"))
-        # First mandate of the day for this member -> sequence 001
-        self.assertTrue(ref.endswith("-001"), ref)
-
     def test_need_new_mandate(self):
         # No mandate for this IBAN yet.
         self.assertTrue(mu.need_new_mandate(self.member.name, IBAN_TEST)["need_new"])

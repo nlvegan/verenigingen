@@ -1523,10 +1523,10 @@ def suspend_member_safe(
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user suspension: {str(pe)}")
                     # Continue with other operations even if user suspension fails
-                    pass
-
-                results["user_suspended"] = True
-                results["actions_taken"].append(f"User account suspended ({user_email})")
+                else:
+                    # #3564: only a save that went through is a suspension
+                    results["user_suspended"] = True
+                    results["actions_taken"].append(f"User account suspended ({user_email})")
 
         # 3. Suspend team memberships if requested
         if suspend_teams:
@@ -1648,9 +1648,10 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails
-
-                results["user_unsuspended"] = True
-                results["actions_taken"].append(f"User account reactivated ({user_email})")
+                else:
+                    # #3564: only a save that went through is a reactivation
+                    results["user_unsuspended"] = True
+                    results["actions_taken"].append(f"User account reactivated ({user_email})")
 
         # 3. Restore team memberships that suspension soft-disabled. Suspension
         # records each disabled row with a marker in its `notes`, so this only

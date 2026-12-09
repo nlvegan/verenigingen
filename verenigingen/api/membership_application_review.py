@@ -795,7 +795,11 @@ def _approve_membership_application_locked(
     create_member_iban_history(member)
 
     reviewer_row_written = _create_pending_row_for_reviewer_chapter(member, chapter)
-    reviewer_row_reenabled = bool(_reenable_ended_row_before_invoice(member, [chapter]))
+    # The applied chapter's ended row is reactivated too (#3272, ruling 2026-11-25), before the invoice so that
+    # the primary-chapter rule (#2966) sees both rows Active. Chapters the approval does not name are untouched.
+    reenabled_chapters = _reenable_ended_row_before_invoice(member, [chapter, applied_chapter])
+    reviewer_row_reenabled = chapter in reenabled_chapters
+    applied_row_reenabled = applied_chapter != chapter and applied_chapter in reenabled_chapters
     activated_chapters = _activate_pending_rows_before_invoice(member, applied_chapter, chapter)
 
     approval_fields = _prepare_approval_fields(member, membership_type, notes)
@@ -819,6 +823,8 @@ def _approve_membership_application_locked(
     assign_member_to_chapter(member, chapter)
     if reviewer_row_written or reviewer_row_reenabled:
         activated_chapters += _finish_reviewer_chapter_row(member, chapter, reenabled=reviewer_row_reenabled)
+    if applied_row_reenabled:
+        activated_chapters += _finish_reviewer_chapter_row(member, applied_chapter, reenabled=True)
     _tell_boards_of_activated_joins(member, activated_chapters)
     if chapter:
         member.reload()

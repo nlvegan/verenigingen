@@ -28,6 +28,7 @@ from verenigingen.verenigingen_payments.api.dd_batch_optimizer import (
     create_optimal_batches,
 )
 from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_financial_admin_emails
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_is_submitted
 
 
 def daily_batch_optimization():
@@ -748,7 +749,7 @@ def get_batch_optimization_stats():
                 "creation": [">=", add_days(getdate(), -30)],
                 "batch_description": ["like", "%Auto-optimized%"],
             },
-            fields=["name", "total_amount", "entry_count", "creation", "status"],
+            fields=["name", "total_amount", "entry_count", "creation", "status", "submitted_on"],
         )
 
         if not recent_batches:
@@ -765,7 +766,7 @@ def get_batch_optimization_stats():
 
         total_amount = sum(batch.total_amount for batch in recent_batches)
         total_invoices = sum(batch.entry_count for batch in recent_batches)
-        processed_batches = len([b for b in recent_batches if b.status in ["Submitted", "Processed"]])
+        processed_batches = len([b for b in recent_batches if batch_is_submitted(b)])
 
         stats = {
             "total_batches": len(recent_batches),

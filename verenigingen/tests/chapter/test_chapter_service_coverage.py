@@ -454,6 +454,22 @@ class TestChapterMatchingService(EnhancedTestCase):
 
         self.assertGreaterEqual(len(result), 4)
 
+    def test_get_chapters_by_postal_code_full_code_at_range_upper_bound(self):
+        """#3918: a full code at a range's upper bound ("1099AB" in "1000-1099")
+        must suggest the chapter; one past the bound ("1100AB") must not."""
+        edge = self.create_test_chapter(
+            chapter_name=f"Postal Edge Svc {frappe.generate_hash(length=6)}",
+            postal_codes="1000-1099",
+            published=1,
+        )
+        svc = self._get_service()
+
+        at_bound = [c["name"] for c in svc.get_chapters_by_postal_code("1099AB")]
+        past_bound = [c["name"] for c in svc.get_chapters_by_postal_code("1100AB")]
+
+        self.assertIn(edge.name, at_bound)
+        self.assertNotIn(edge.name, past_bound)
+
     def test_suggest_chapters_for_member_returns_list(self):
         """suggest_chapters_for_member returns a list."""
         member = self.create_test_member(first_name="Match", last_name="Test")

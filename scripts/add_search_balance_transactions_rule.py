@@ -24,8 +24,7 @@ new_rule = {
     "rate_limit_calls": 100,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
 }
 
 def main():
