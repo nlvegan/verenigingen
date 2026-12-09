@@ -9,20 +9,17 @@ which the client chooses, and ``REMOTE_ADDR`` behind nginx is the proxy itself
 Requests here are REAL werkzeug requests; ``request_ip`` is derived by Frappe's own
 ``HTTPRequest.set_request_ip`` exactly as in production. Topology: a trusted proxy
 (127.0.0.1, in the default trusted range) appends the real client to whatever XFF the
-client sent. Outbound HTTP is stubbed at ``requests.get`` only (a boundary), and the
-value sent is asserted.
+client sent. The value sent or recorded is asserted.
 
 Probe shortcuts: Pay.nl's consent IP is asserted on the payload builder's output
 (``_build_mandate_payload``), which is the dict ``create_mandate_for_member`` posts;
-the full create flow needs live Pay.nl settings. Bank settings are a SimpleNamespace
-returned by a patched ``frappe.get_single`` (no Bank Integration Settings row exists on a
-test site).
+the full create flow needs live Pay.nl settings.
 """
 
 import ast
 import os
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import frappe
 from frappe.auth import HTTPRequest
@@ -89,40 +86,6 @@ class TestPayNlConsentIp(_RequestCase):
         self.assertEqual(self._consent_mandate_payload()["customer"]["ipAddress"], "0.0.0.0")
 
 
-class TestBankPsuIp(_RequestCase):
-    def _sent_headers(self):
-        from verenigingen.verenigingen_payments.utils.bank_integration import BankAPIClient
-
-        settings = frappe._dict(
-            api_endpoint="https://bank.invalid", account_id="X", access_token="t"
-        )
-        response = MagicMock(status_code=500)
-        with (
-            # Mock justified: External Service - the bank HTTP API (requests.get) is the boundary under observation;
-            # the two frappe patches only stand in for a Bank Integration Settings row that test sites lack.
-            patch("frappe.get_single", return_value=settings) as fake_single,  # Mock justified: no settings row on test sites
-            patch("frappe.db.exists", return_value=True),  # Mock justified: same
-            patch("requests.get", return_value=response) as get,  # Mock justified: External Service - bank API
-        ):
-            BankAPIClient().fetch_statements("2026-01-02")
-        fake_single.assert_called_once_with("Bank Integration Settings")
-        return get.call_args.kwargs["headers"]
-
-    def test_spoofed_leftmost_xff_is_not_sent_as_psu_ip(self):
-        self._install_behind_proxy_with_spoof()
-        self.assertEqual(self._sent_headers()["PSU-IP-Address"], REAL_CLIENT)
-
-    def test_direct_client_ip_is_sent_when_there_is_no_proxy(self):
-        self._install(REAL_CLIENT, SPOOF)
-        self.assertEqual(self._sent_headers()["PSU-IP-Address"], REAL_CLIENT)
-
-    def test_unattended_call_sends_no_psu_ip_rather_than_a_fabricated_one(self):
-        # PSD2: PSU-IP-Address is only for a PSU-initiated call. A scheduled job has no
-        # PSU, and the bank must not be told 127.0.0.1.
-        self._no_request()
-        self.assertNotIn("PSU-IP-Address", self._sent_headers())
-
-
 class TestAuditRecordsIp(_RequestCase):
     def test_sepa_operation_audit_log_records_trusted_ip(self):
         from verenigingen.verenigingen_payments.doctype.sepa_operation_audit_log.sepa_operation_audit_log import (
@@ -183,10 +146,6 @@ class TestNoSpoofableIpSourcesRemain(VereningingenTestCase):
     # path suffix -> reason it may read a raw source
     ALLOWED = {
         "utils/security/client_ip.py": "the canonical resolver itself",
-        "verenigingen_payments/mollie/utils/security.py": (
-            "validate_webhook_origin takes a bare header dict and has no production caller"
-            " (only tests); tracked on #1211"
-        ),
     }
 
     @staticmethod

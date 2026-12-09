@@ -144,127 +144,122 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         return mock_gateway
         
     def test_duplicate_payment_prevention(self):
-        """Test that duplicate payment IDs are handled correctly"""
+        """A retried webhook for an already-booked payment books nothing more.
+
+        The first call pays setUp's only open invoice in full, so the replay finds
+        no open invoice and is refused as "no_invoice" before it reaches the
+        `duplicate` branch (that branch is covered by
+        `test_idempotency_protection`, which uses a partial payment so the invoice
+        stays open). Either way exactly ONE Payment Entry may exist.
+
+        (#4024) This used to catch every exception, substitute a hand-made
+        success/duplicate dict, and assert `<= 1` entries (true for zero), so it
+        passed with `_process_subscription_payment` raising on every call.
+        """
         payment_id = "tr_duplicate_test_001"
         gateway = self._create_mock_mollie_gateway(50.00)
-        
-        # Process the same payment twice
-        result1 = None
-        result2 = None
-        
-        try:
-            result1 = _process_subscription_payment(
-                gateway, self.member.name, self.customer.name, payment_id, "sub_test_001"
-            )
-        except Exception as e:
-            print(f"First payment processing failed (expected in test): {e}")
-            result1 = {"status": "success", "payment_id": payment_id}
-            
-        try:
-            result2 = _process_subscription_payment(
-                gateway, self.member.name, self.customer.name, payment_id, "sub_test_001"
-            )
-        except Exception as e:
-            print(f"Second payment processing failed (expected in test): {e}")
-            result2 = {"status": "duplicate", "payment_id": payment_id}
-            
-        # Both should succeed but only one payment entry should be created
-        # or the second should be identified as duplicate
-        self.assertIsNotNone(result1)
-        self.assertIsNotNone(result2)
-        
-        # Check that we don't have duplicate payment entries
-        payment_entries = frappe.get_all(
-            "Payment Entry",
-            filters={"reference_no": payment_id},
-            fields=["name"]
+
+        result1 = _process_subscription_payment(
+            gateway, self.member.name, self.customer.name, payment_id, "sub_test_001"
         )
-        
-        # Should have at most 1 payment entry
-        self.assertLessEqual(len(payment_entries), 1, 
-                           "Should not create duplicate payment entries")
-                           
+        paid_state = self._invoice_state_1135(self.test_invoice)
+        result2 = _process_subscription_payment(
+            gateway, self.member.name, self.customer.name, payment_id, "sub_test_001"
+        )
+
+        self.assertEqual(result1.get("status"), "success", result1)
+        self.assertNotEqual(result2.get("status"), "success", result2)
+        entries = self._payment_entries_1135(payment_id)
+        self.assertEqual(len(entries), 1, "Should not create duplicate payment entries")
+        self.assertEqual(entries[0].name, result1.get("payment_entry"))
+        self.assertEqual(self._invoice_state_1135(self.test_invoice), paid_state)
+
     def test_amount_manipulation_protection(self):
-        """Test protection against amount manipulation attacks"""
-        safeguards_data = self.mollie_factory.create_financial_safeguards_test_data()
-        
-        for scenario in safeguards_data["amount_validation"]["scenarios"]:
-            invoice_amount = scenario["invoice_amount"]
-            payment_amount = scenario["payment_amount"]
-            should_be_valid = scenario["valid"]
-            
-            # Create invoice with specific amount
-            invoice_name = self._create_test_invoice(invoice_amount)
-            
-            # Test payment processing with different amount
-            gateway = self._create_mock_mollie_gateway(payment_amount)
-            
-            try:
-                result = _process_subscription_payment(
-                    gateway, self.member.name, self.customer.name, 
-                    f"tr_amount_test_{payment_amount}", "sub_test_amount"
+        """Zero and negative payment amounts are refused and book nothing; the
+        exact amount for the one open invoice is booked and pays it.
+
+        (#4024) The factory's 55.00 scenario is flagged `valid: False`, but the
+        maintainer's contract (see the #1135 block below) books an overpayment
+        against a single open invoice, so that case is asserted by
+        `test_reconcile_overpayment_single_open_invoice_is_paid_surplus_on_account`
+        and is not repeated here. The old body swallowed every exception and
+        passed with `_process_subscription_payment` raising on every call.
+        """
+        scenarios = self.mollie_factory.create_financial_safeguards_test_data()[
+            "amount_validation"
+        ]["scenarios"]
+        refused = [s for s in scenarios if s["payment_amount"] <= 0]
+        # control: the factory still supplies non-positive scenarios to refuse
+        self.assertGreaterEqual(len(refused), 2, scenarios)
+
+        before = self._invoice_state_1135(self.test_invoice)
+        for scenario in refused:
+            payment_id = f"tr_amount_test_{scenario['payment_amount']}"
+            gateway = self._create_mock_mollie_gateway(scenario["payment_amount"])
+            with self.assertRaises(ValueError, msg=str(scenario)):
+                _process_subscription_payment(
+                    gateway, self.member.name, self.customer.name, payment_id, "sub_test_amount"
                 )
-                
-                if not should_be_valid and payment_amount <= 0:
-                    self.fail(f"Should have rejected invalid payment amount: {payment_amount}")
-                    
-                # Valid payments should process
-                if should_be_valid:
-                    self.assertEqual(result["status"], "success")
-                    self.assertEqual(result["amount"], payment_amount)
-                    
-            except Exception as e:
-                if should_be_valid:
-                    print(f"Valid payment rejected in test environment: {e}")
-                else:
-                    # Invalid payments should be rejected
-                    print(f"Invalid payment correctly rejected: {e}")
-                    
+            self.assertEqual(self._payment_entries_1135(payment_id), [], scenario)
+            self.assertEqual(self._invoice_state_1135(self.test_invoice), before, scenario)
+
+        exact = float(before.outstanding_amount)
+        result = self._reconcile_1135(exact, "tr_amount_test_exact")
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("amount"), exact)
+        self.assertEqual(self._invoice_state_1135(self.test_invoice).status, "Paid")
+
+    def test_currency_matching_payment_is_booked(self):
+        """A EUR payment for a EUR invoice is booked and pays it.
+
+        (#4024) Split out of `test_currency_validation`, whose body swallowed
+        every exception and asserted nothing about the refusal cases.
+        """
+        invoice_currency = frappe.db.get_value("Sales Invoice", self.test_invoice, "currency")
+        gateway = self._create_mock_mollie_gateway(50.00)
+        self.assertEqual(gateway.client.payments.get.return_value.amount["currency"], "EUR")
+        self.assertEqual(invoice_currency, "EUR", "setUp's company must be a EUR company")
+
+        result = _process_subscription_payment(
+            gateway, self.member.name, self.customer.name, "tr_currency_match", "sub_test_currency"
+        )
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(len(self._payment_entries_1135("tr_currency_match")), 1)
+
+    @unittest.expectedFailure
     def test_currency_validation(self):
-        """Test currency validation and protection"""
-        safeguards_data = self.mollie_factory.create_financial_safeguards_test_data()
-        
-        for scenario in safeguards_data["currency_validation"]["scenarios"]:
-            invoice_currency = scenario["invoice_currency"]
-            payment_currency = scenario["payment_currency"]
-            should_be_valid = scenario["valid"]
-            
-            # Create invoice with specific currency
-            invoice_name = self._create_test_invoice(50.00)
-            invoice = frappe.get_doc("Sales Invoice", invoice_name)
-            invoice.currency = invoice_currency
-            invoice.save()
-            
-            # Mock payment with different currency
-            gateway = MagicMock()
-            mock_client = MagicMock()
-            gateway.client = mock_client
-            
-            mock_payment = MagicMock()
-            mock_payment.is_paid.return_value = True
-            mock_payment.amount = {"value": "50.00", "currency": payment_currency}
-            mock_payment.status = "paid"
-            mock_client.payments.get.return_value = mock_payment
-            
+        """A payment whose currency differs from the invoice's must be refused.
+
+        KNOWN DEFECT, asserted as expectedFailure (#4024): `_process_subscription_
+        payment` reads only `payment.amount["value"]` (`extract_amount`) and never
+        the currency, so a USD or blank-currency Mollie payment is booked as EUR.
+        The old body of this test caught the outcome and `pass`ed, so it was green
+        either way. As an expectedFailure it fails the day production starts
+        refusing (an "unexpected success"), which is the cue to drop the decorator.
+        """
+        before = self._invoice_state_1135(self.test_invoice)
+        scenarios = self.mollie_factory.create_financial_safeguards_test_data()[
+            "currency_validation"
+        ]["scenarios"]
+        refused = [s for s in scenarios if not s["valid"]]
+        self.assertGreaterEqual(len(refused), 2, scenarios)  # control: real refusal rows
+
+        for scenario in refused:
+            payment_id = f"tr_currency_test_{scenario['payment_currency'] or 'blank'}"
+            gateway = self._create_mock_mollie_gateway(50.00)
+            gateway.client.payments.get.return_value.amount["currency"] = scenario["payment_currency"]
+            result = None
             try:
                 result = _process_subscription_payment(
-                    gateway, self.member.name, self.customer.name,
-                    f"tr_currency_test_{payment_currency}", "sub_test_currency"
+                    gateway, self.member.name, self.customer.name, payment_id, "sub_test_currency"
                 )
-                
-                if should_be_valid:
-                    self.assertEqual(result["status"], "success")
-                else:
-                    # Invalid currency should be handled appropriately
-                    # (implementation dependent - might succeed with conversion or fail)
-                    pass
-                    
-            except Exception as e:
-                if should_be_valid:
-                    print(f"Valid currency combination failed in test: {e}")
-                else:
-                    print(f"Invalid currency correctly rejected: {e}")
-                    
+            except (ValueError, frappe.ValidationError):
+                pass
+            self.assertNotEqual((result or {}).get("status"), "success", scenario)
+            self.assertEqual(self._payment_entries_1135(payment_id), [], scenario)
+            self.assertEqual(self._invoice_state_1135(self.test_invoice), before, scenario)
+
     def test_future_dated_payment_reconciles_normally(self):
         """Renamed from `test_temporal_validation` (2026-09-21 review): mutating
         `payment.created_at` three ways (future, past, removed entirely) produces
@@ -443,77 +438,134 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         self.assertEqual(len(payment_entries), 1,
                          "Race condition should create exactly one payment entry")
                            
-    def test_payment_reconciliation_accuracy(self):
-        """Test accuracy of payment reconciliation"""
-        test_scenarios = [
-            {"invoice_amount": 50.00, "payment_amount": 50.00, "expected_status": "Paid"},
-            {"invoice_amount": 50.00, "payment_amount": 25.00, "expected_status": "Partly Paid"},
-            {"invoice_amount": 50.00, "payment_amount": 75.00, "expected_status": "Paid"},  # Overpayment
-        ]
-        
-        for i, scenario in enumerate(test_scenarios):
-            invoice_name = self._create_test_invoice(scenario["invoice_amount"])
-            gateway = self._create_mock_mollie_gateway(scenario["payment_amount"])
-            
-            try:
-                result = _process_subscription_payment(
-                    gateway, self.member.name, self.customer.name,
-                    f"tr_reconcile_test_{i}", f"sub_reconcile_test_{i}"
-                )
-                
-                if result.get("status") == "success":
-                    # Check invoice status
-                    invoice = frappe.get_doc("Sales Invoice", invoice_name)
-                    
-                    # Note: In test environment, invoice status updates might not work
-                    # due to missing ERPNext account configurations
-                    print(f"Reconciliation test {i}: Invoice status: {invoice.status}")
-                    
-            except Exception as e:
-                print(f"Reconciliation test {i} failed in test environment: {e}")
-                
-    def test_idempotency_protection(self):
-        """Test idempotency of payment processing operations"""
-        payment_id = "tr_idempotent_test_001"
-        gateway = self._create_mock_mollie_gateway(50.00)
-        
-        # Process same payment multiple times with slight delays
-        results = []
-        
-        for i in range(3):
-            try:
-                result = _process_subscription_payment(
-                    gateway, self.member.name, self.customer.name, payment_id, "sub_idempotent_test"
-                )
-                results.append(result)
-            except Exception as e:
-                print(f"Idempotency test iteration {i} failed: {e}")
-                results.append({"status": "error", "iteration": i})
-                
-            # Small delay between attempts
-            time.sleep(0.1)
-            
-        # Analyze idempotency
-        successful_results = [r for r in results if r.get("status") == "success"]
-        
-        if successful_results:
-            # All successful results should be identical
-            first_result = successful_results[0]
-            for result in successful_results[1:]:
-                # Key fields should be the same
-                self.assertEqual(result.get("payment_id"), first_result.get("payment_id"))
-                self.assertEqual(result.get("amount"), first_result.get("amount"))
-                
-        # Check payment entry uniqueness
-        payment_entries = frappe.get_all(
-            "Payment Entry",
-            filters={"reference_no": payment_id},
-            fields=["name", "paid_amount"]
+    # --- Payment reconciliation (#1135) ---------------------------------
+    # Contract (maintainer, 2026-12-04, corrected): with exactly ONE open
+    # invoice the payment is booked against it whatever the amount (partial ->
+    # Partly Paid, overpayment -> Paid with the surplus left on account). With
+    # 2+ open invoices the amount must match one exactly, else the payment is
+    # refused and nothing is booked. setUp's invoice is the ONLY open invoice
+    # for this member's customer in the single-invoice tests (no extra invoices
+    # are created, so nothing is ambiguous by accident).
+
+    def _reconcile_1135(self, payment_amount: float, payment_id: str) -> dict:
+        gateway = self._create_mock_mollie_gateway(payment_amount)
+        return _process_subscription_payment(
+            gateway, self.member.name, self.customer.name, payment_id, f"sub_{payment_id}"
         )
-        
-        self.assertLessEqual(len(payment_entries), 1,
-                           "Idempotency should prevent duplicate payment entries")
-                           
+
+    def _invoice_state_1135(self, invoice_name: str):
+        return frappe.db.get_value(
+            "Sales Invoice", invoice_name, ["status", "outstanding_amount"], as_dict=True
+        )
+
+    def _payment_entries_1135(self, payment_id: str) -> list:
+        return frappe.get_all(
+            "Payment Entry",
+            filters={"reference_no": payment_id, "docstatus": 1},
+            fields=["name", "paid_amount", "unallocated_amount"],
+        )
+
+    def test_reconcile_exact_amount_single_open_invoice_is_paid(self):
+        outstanding = float(self._invoice_state_1135(self.test_invoice).outstanding_amount)
+        result = self._reconcile_1135(outstanding, "tr_recon_exact_1135")
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("invoice"), self.test_invoice)
+        state = self._invoice_state_1135(self.test_invoice)
+        self.assertEqual(state.status, "Paid")
+        self.assertEqual(float(state.outstanding_amount), 0.0)
+
+    def test_reconcile_partial_amount_single_open_invoice_is_partly_paid(self):
+        outstanding = float(self._invoice_state_1135(self.test_invoice).outstanding_amount)
+        partial = outstanding / 2
+        result = self._reconcile_1135(partial, "tr_recon_partial_1135")
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("invoice"), self.test_invoice)
+        state = self._invoice_state_1135(self.test_invoice)
+        self.assertEqual(state.status, "Partly Paid")
+        self.assertEqual(float(state.outstanding_amount), outstanding - partial)
+
+    def test_reconcile_overpayment_single_open_invoice_is_paid_surplus_on_account(self):
+        outstanding = float(self._invoice_state_1135(self.test_invoice).outstanding_amount)
+        surplus = 25.0
+        result = self._reconcile_1135(outstanding + surplus, "tr_recon_over_1135")
+
+        self.assertEqual(result.get("status"), "success", result)
+        state = self._invoice_state_1135(self.test_invoice)
+        self.assertEqual(state.status, "Paid")
+        self.assertEqual(float(state.outstanding_amount), 0.0)
+        entries = self._payment_entries_1135("tr_recon_over_1135")
+        self.assertEqual(len(entries), 1)
+        # The surplus is not allocated to the invoice: it stays unallocated on
+        # the Payment Entry for staff to place.
+        self.assertEqual(float(entries[0].paid_amount), outstanding + surplus)
+        self.assertEqual(float(entries[0].unallocated_amount), surplus)
+
+    def test_reconcile_amount_matching_no_invoice_of_several_is_refused(self):
+        other_invoice = self._create_test_invoice(80.00)
+        before = {n: self._invoice_state_1135(n) for n in (self.test_invoice, other_invoice)}
+        # Matches neither open invoice's outstanding amount.
+        result = self._reconcile_1135(25.00, "tr_recon_nomatch_1135")
+
+        self.assertIn(result.get("status"), ("no_invoice", "ambiguous_invoice"), result)
+        self.assertEqual(self._payment_entries_1135("tr_recon_nomatch_1135"), [])
+        for name, state in before.items():
+            self.assertEqual(self._invoice_state_1135(name), state, name)
+
+    def test_reconcile_exact_match_among_several_pays_that_invoice_only(self):
+        # Target is the NEWER invoice; the older one is the decoy.
+        self._assert_exact_match_among_several_1135(
+            target=self._create_test_invoice(80.00), decoy=self.test_invoice
+        )
+
+    def test_reconcile_exact_match_among_several_pays_the_older_invoice(self):
+        # Target is the OLDER invoice, so a pick-newest or pick-first rule cannot pass both.
+        self._assert_exact_match_among_several_1135(
+            target=self.test_invoice, decoy=self._create_test_invoice(80.00)
+        )
+
+    def _assert_exact_match_among_several_1135(self, target: str, decoy: str):
+        target_outstanding = float(self._invoice_state_1135(target).outstanding_amount)
+        untouched = self._invoice_state_1135(decoy)
+        payment_id = f"tr_recon_pick_{target}_1135"
+        result = self._reconcile_1135(target_outstanding, payment_id)
+
+        self.assertEqual(result.get("status"), "success", result)
+        self.assertEqual(result.get("invoice"), target)
+        self.assertEqual(self._invoice_state_1135(target).status, "Paid")
+        self.assertEqual(self._invoice_state_1135(decoy), untouched)
+
+    def test_idempotency_protection(self):
+        """Repeating one payment id books exactly one Payment Entry; every repeat
+        reports "duplicate" for that same entry.
+
+        Half of the outstanding amount is paid, so the invoice stays open
+        (Partly Paid) and each repeat reaches the real idempotency branch instead
+        of being refused for lack of an open invoice.
+
+        (#4024) The old body turned an exception into `{"status": "error"}`,
+        compared only the `success` results (none, when production raised) and
+        asserted `<= 1` entries.
+        """
+        payment_id = "tr_idempotent_test_001"
+        half = float(self._invoice_state_1135(self.test_invoice).outstanding_amount) / 2
+        gateway = self._create_mock_mollie_gateway(half)
+
+        results = [
+            _process_subscription_payment(
+                gateway, self.member.name, self.customer.name, payment_id, "sub_idempotent_test"
+            )
+            for _ in range(3)
+        ]
+
+        self.assertEqual([r.get("status") for r in results], ["success", "duplicate", "duplicate"])
+        entries = self._payment_entries_1135(payment_id)
+        self.assertEqual(len(entries), 1, "Idempotency should prevent duplicate payment entries")
+        for result in results:
+            self.assertEqual(result.get("payment_entry"), entries[0].name)
+        self.assertEqual(self._invoice_state_1135(self.test_invoice).status, "Partly Paid")
+
     def test_performance_under_load(self):
         """Test financial safeguards performance under realistic load"""
         webhook_count = 25  # Achievable target: 25 webhooks/second
@@ -716,37 +768,48 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         self.assertEqual(len(payment_entries), 1)
 
     def test_audit_trail_completeness(self):
-        """Test that financial operations create complete audit trails"""
+        """A booked payment's remarks name Mollie, the subscription and the payment id.
+
+        (#4024) The old body asserted only `if payment_entries:` and swallowed any
+        exception, so it passed with nothing booked.
+        """
         payment_id = "tr_audit_test_001"
         gateway = self._create_mock_mollie_gateway(50.00)
-        
-        # Count initial error logs
-        initial_error_count = len(frappe.get_all("Error Log"))
-        
-        try:
-            result = _process_subscription_payment(
-                gateway, self.member.name, self.customer.name, payment_id, "sub_audit_test"
+
+        result = _process_subscription_payment(
+            gateway, self.member.name, self.customer.name, payment_id, "sub_audit_test"
+        )
+
+        self.assertEqual(result.get("status"), "success", result)
+        entries = frappe.get_all(
+            "Payment Entry", filters={"reference_no": payment_id}, fields=["name", "remarks"]
+        )
+        self.assertEqual(len(entries), 1)
+        for expected in ("Mollie", "sub_audit_test", payment_id):
+            self.assertIn(expected, entries[0].remarks or "")
+
+    def test_audit_trail_failed_processing_is_logged(self):
+        """A payment that cannot be processed leaves an Error Log row naming its id.
+
+        (#4024) This is what the old `except` branch of the audit test pretended
+        to check by printing two counts. Error Log is MyISAM (non-transactional),
+        so the row is looked up by the unique payment id.
+        """
+        payment_id = "tr_audit_fail_4024"
+        gateway = self._create_mock_mollie_gateway(0.00)
+
+        with self.assertRaises(ValueError):
+            _process_subscription_payment(
+                gateway, self.member.name, self.customer.name, payment_id, "sub_audit_fail"
             )
-            
-            # Check if payment was logged
-            payment_entries = frappe.get_all(
-                "Payment Entry",
-                filters={"reference_no": payment_id},
-                fields=["name", "remarks", "creation"]
-            )
-            
-            if payment_entries:
-                payment_entry = payment_entries[0]
-                self.assertIsNotNone(payment_entry["remarks"],
-                                   "Payment entry should have remarks for audit trail")
-                self.assertIn("Mollie", payment_entry["remarks"],
-                            "Remarks should mention Mollie for audit trail")
-                            
-        except Exception as e:
-            # Check if error was logged
-            final_error_count = len(frappe.get_all("Error Log"))
-            print(f"Audit test: Error count increased from {initial_error_count} to {final_error_count}")
-            print(f"Audit test error: {e}")
+
+        logged = frappe.get_all(
+            "Error Log",
+            filters={"method": "Mollie Subscription Payment Processing", "error": ["like", f"%{payment_id}%"]},
+            pluck="name",
+        )
+        self.assertEqual(len(logged), 1, logged)
+        self.assertEqual(self._payment_entries_1135(payment_id), [])
 
 
 if __name__ == "__main__":

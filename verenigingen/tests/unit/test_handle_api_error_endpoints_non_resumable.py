@@ -400,19 +400,24 @@ class TestEveryHandleApiErrorEndpointReRaisesNonResumableErrors(VereningingenTes
 
         50 since #2897 (maintainer ruling) dropped the HTTP exposure from the private helper
         ``sepa_xml_enhanced_generator._resolve_batch_sequence_type``; its absence is asserted
-        so the count cannot stay at 50 by it coming back while another endpoint is lost."""
+        so the count cannot stay at 50 by it coming back while another endpoint is lost.
+
+        51 since #3067 added ``volunteer_application.confirm_volunteer_reapplication`` (the
+        emailed-link confirm of a dormant volunteer's re-application); asserted by name so the
+        count cannot stay at 51 by losing it while gaining something else."""
         endpoints = list(self._whitelisted_handle_api_error_functions())
         found = {f"{p.relative_to(APP_ROOT)}:{n.name}" for p, n in endpoints}
         self.assertEqual(
             len(endpoints),
-            50,
-            f"expected 50 whitelisted @handle_api_error endpoints "
-            f"(#481's 50 + #1727's 2 - #1866's 1 - #2897's 1), "
+            51,
+            f"expected 51 whitelisted @handle_api_error endpoints "
+            f"(#481's 50 + #1727's 2 - #1866's 1 - #2897's 1 + #3067's 1), "
             f"found {len(endpoints)}: " + ", ".join(sorted(found)),
         )
         for name in ("submit_short_application", "confirm_short_application"):
             self.assertIn(f"api/short_application.py:{name}", found)
         self.assertNotIn("api/suspension_api.py:get_suspension_list", found)
+        self.assertIn("api/volunteer_application.py:confirm_volunteer_reapplication", found)
         for name in ("quick_approve_application", "quick_approve_join_request"):
             self.assertIn(f"api/chapter_dashboard_api.py:{name}", found)
         self.assertNotIn("api/chapter_dashboard_api.py:quick_approve_member", found)

@@ -12,8 +12,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -28,8 +27,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -44,8 +42,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -60,8 +57,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -76,8 +72,7 @@
     "rate_limit_calls": 50,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -92,8 +87,7 @@
     "rate_limit_calls": 50,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -108,8 +102,7 @@
     "rate_limit_calls": 100,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -124,8 +117,7 @@
     "rate_limit_calls": 100,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -140,8 +132,7 @@
     "rate_limit_calls": 100,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -156,8 +147,7 @@
     "rate_limit_calls": 100,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -172,8 +162,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -188,8 +177,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -204,8 +192,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -220,8 +207,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -236,8 +222,7 @@
     "rate_limit_calls": 10,
     "rate_limit_period_seconds": 600,
     "rate_limit_scope": "per_ip",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -252,8 +237,7 @@
     "rate_limit_calls": 30,
     "rate_limit_period_seconds": 300,
     "rate_limit_scope": "per_ip",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -268,8 +252,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 300,
     "rate_limit_scope": "per_ip",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -284,8 +267,7 @@
     "rate_limit_calls": 60,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "minimal",
-    "alert_on_execution": 0
+    "audit_level": "minimal"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -300,8 +282,7 @@
     "rate_limit_calls": 60,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "minimal",
-    "alert_on_execution": 0
+    "audit_level": "minimal"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -316,8 +297,7 @@
     "rate_limit_calls": 60,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "minimal",
-    "alert_on_execution": 0
+    "audit_level": "minimal"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -332,8 +312,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -348,8 +327,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -364,8 +342,7 @@
     "rate_limit_calls": 20,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -380,8 +357,7 @@
     "rate_limit_calls": 10,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 1
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -396,8 +372,7 @@
     "rate_limit_calls": 10,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 1
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -412,8 +387,7 @@
     "rate_limit_calls": 10,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 1
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -428,8 +402,7 @@
     "rate_limit_calls": 30,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -444,8 +417,7 @@
     "rate_limit_calls": 30,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   },
   {
     "doctype": "Critical Operation Rule",
@@ -460,7 +432,6 @@
     "rate_limit_calls": 30,
     "rate_limit_period_seconds": 3600,
     "rate_limit_scope": "per_user",
-    "audit_level": "standard",
-    "alert_on_execution": 0
+    "audit_level": "standard"
   }
 ]

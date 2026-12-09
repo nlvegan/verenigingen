@@ -666,12 +666,16 @@ def log_notification_comment(member, subject):
                 "content": f"Notification sent: {subject}",
             }
         )
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+        # WHY system_operation: this job runs as whoever triggered the mandate event (execute_job
+        # restores the enqueuer), often a portal member who has neither Comment:create nor an
+        # escalation role, so the notice record was dropped (#2572, ruling #2218). Only this insert
+        # skips the DocPerm check; the Comment stays owned by that user, permissions are unchanged,
+        # and the subject is a system-built template string.
         comment_result = secure_document_operation(
             operation="insert",
             doc=comment_doc,
             justification=f"Log SEPA notification sent to member {member}: {subject}",
-            required_permissions=["Comment:create"],
+            system_operation=True,
         )
         if not comment_result.success:
             # Truncate error message to avoid Error Log field length issues
