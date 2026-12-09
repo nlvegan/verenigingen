@@ -426,10 +426,13 @@ def create_mode_of_payment(method):
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_anbi_donations_for_reporting(from_date, to_date):
     """Get all ANBI donations requiring Belastingdienst reporting"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_anbi_donations_for_reporting(from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_anbi_donations_for_reporting(from_date, to_date)
 
 
 @frappe.whitelist()
@@ -471,30 +474,39 @@ def generate_anbi_agreement_number():
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donations_by_chapter(chapter: str, from_date=None, to_date=None):
     """Get all donations earmarked for a specific chapter"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donations_by_chapter(chapter, from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donations_by_chapter(chapter, from_date, to_date)
 
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donations_by_campaign(campaign, from_date=None, to_date=None):
     """Get all donations for a specific campaign"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donations_by_campaign(campaign, from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donations_by_campaign(campaign, from_date, to_date)
 
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donation_summary_by_purpose(from_date=None, to_date=None):
     """Get donation summary grouped by purpose type"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donation_summary_by_purpose(from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donation_summary_by_purpose(from_date, to_date)
 
 
 @frappe.whitelist()
@@ -512,10 +524,13 @@ def create_chapter_donation(donor: str, amount, chapter: str, date=None, donatio
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donation_accounting_summary(from_date=None, to_date=None):
     """Get donation accounting summary with GL account details"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donation_accounting_summary(from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donation_accounting_summary(from_date, to_date)
 
 
 @frappe.whitelist()
@@ -531,10 +546,13 @@ def reconcile_donation_accounts():
 @high_security_api(operation_type=OperationType.REPORTING)
 def create_donation_allocation_report(chapter: str = None, from_date=None, to_date=None):
     """Create detailed allocation report for chapter or overall donations"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.create_donation_allocation_report(chapter, from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().create_donation_allocation_report(chapter, from_date, to_date)
 
 
 def update_campaign_progress(doc, method):
