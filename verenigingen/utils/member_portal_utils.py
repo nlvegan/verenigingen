@@ -254,8 +254,6 @@ def set_no_member_context(context):
     context.no_member_record = True
     context.error_title = _("Account not linked to a membership")
     context.error_message = get_not_linked_message()
-    try:
-        context.support_email = frappe.db.get_single_value("Verenigingen Settings", "support_email")
-    except Exception:
-        frappe.log_error("Failed to fetch support_email from Verenigingen Settings")
-        context.support_email = None
+    from verenigingen.utils.email_utils import get_support_contact_email
+
+    context.support_email = get_support_contact_email(allow_placeholder=False)
