@@ -18,6 +18,11 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import (
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
@@ -952,10 +957,17 @@ class InvoiceGenerator(MemberCostCenterResolver):
             retry_delay = 0.1  # Start with 100ms
 
             for attempt in range(max_retries):
+                # #4121: Frappe posts GL (controller on_submit) BEFORE the doc_events
+                # hooks and has no savepoint around submit, so a hook failure would leave
+                # docstatus=1 + GL while this method reports submitted=False. The savepoint
+                # makes a failed attempt leave the draft intact.
+                savepoint_name = safe_savepoint_name("dues_invoice_submit", invoice.name)
+                frappe.db.savepoint(savepoint_name)
                 try:
                     invoice.flags.ignore_version = True
                     invoice.flags.ignore_links = True
                     invoice.submit()
+                    release_savepoint_if_present(savepoint_name)
                     submitted = True
                     if attempt > 0:
                         self.logger.info(f"Invoice {invoice.name} auto-submitted after {attempt} retries")
@@ -964,6 +976,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
                     break  # Success - exit retry loop
 
                 except frappe.QueryDeadlockError as deadlock_error:
+                    self._undo_failed_submit(invoice, savepoint_name)
                     if attempt < max_retries - 1:
                         # Retry with exponential backoff
                         import time
@@ -984,6 +997,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
                 except Exception as submit_error:
                     reraise_if_job_timeout(submit_error)  # #2235: never turn an RQ job timeout into a result
+                    self._undo_failed_submit(invoice, savepoint_name)
                     # Non-deadlock submission failure is a critical error - don't retry
                     error_msg = f"Invoice created but submission failed: {str(submit_error)}"
                     self.logger.error(
@@ -995,6 +1009,17 @@ class InvoiceGenerator(MemberCostCenterResolver):
             self.logger.info(f"Invoice {invoice.name} kept as draft per settings")
 
         return OperationResult.ok(invoice, submitted=submitted, coverage_tracked=True)
+
+    def _undo_failed_submit(self, invoice: Any, savepoint_name: str) -> None:
+        """Roll a failed submit back to the draft the caller inserted (#4121).
+
+        After a real 1213 the savepoint is gone (the server rolled everything back, the
+        draft included): ``rollback_to_savepoint`` returns False and there is nothing
+        to reload. After a 1205 or any ordinary error the transaction is live, so the
+        posting is undone and the in-memory doc is re-read to match the DB.
+        """
+        if rollback_to_savepoint(savepoint_name):
+            invoice.reload()
 
 
 def get_invoice_generator(schedule_doc) -> InvoiceGenerator:
