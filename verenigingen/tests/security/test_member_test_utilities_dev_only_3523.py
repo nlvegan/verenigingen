@@ -48,11 +48,11 @@ class TestMemberTestUtilitiesDevOnly3523(EnhancedTestCase):
         env = EnvironBuilder(path=f"/api/method/{cmd}", data=args, method="POST").get_environ()
         original, in_test = frappe.session.user, frappe.flags.in_test
         frappe.set_user(user)
-        frappe.flags.in_test = False
+        frappe.flags.in_test = False  # Mock justified: Infrastructure
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd.
         frappe.local.request = Request(env)
-        frappe.local.form_dict = frappe._dict(args)
-        frappe.local.response = frappe._dict()
+        frappe.local.form_dict = frappe._dict(args)  # Mock justified: Infrastructure
+        frappe.local.response = frappe._dict()  # Mock justified: Infrastructure
         try:
             try:
                 return ("ok", frappe.handler.execute_cmd(cmd))

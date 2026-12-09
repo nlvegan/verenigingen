@@ -49,14 +49,14 @@ class TestWebhookCredentialsIsCritical2774(VereningingenTestCase):
         env = EnvironBuilder(path=f"/api/method/{CMD}", data={}, method="POST").get_environ()
         original, in_test = frappe.session.user, frappe.flags.in_test
         frappe.set_user(user)
-        frappe.flags.in_test = False
+        frappe.flags.in_test = False  # Mock justified: Infrastructure
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd;
         # dispatch, the security wrapper and the endpoint body are real.
         frappe.local.request = Request(env)
-        frappe.local.form_dict = frappe._dict()
+        frappe.local.form_dict = frappe._dict()  # Mock justified: Infrastructure
         # Mock justified: Infrastructure - request-local response and log reset, as the server does
         frappe.local.response = frappe._dict()
-        frappe.local.message_log = []
+        frappe.local.message_log = []  # Mock justified: Infrastructure
         try:
             try:
                 frappe.handler.execute_cmd(CMD)

@@ -125,7 +125,7 @@ class TestCampaignRecentDonations3546(EnhancedTestCase):
         previous_user = frappe.session.user
         frappe.set_user(self.staff_3546.name)
         frappe.local.request = request  # Mock justified: Infrastructure
-        frappe.local.response = frappe._dict(docs=[])
+        frappe.local.response = frappe._dict(docs=[])  # Mock justified: Infrastructure
         try:
             run_doc_method(method="get_recent_donations", docs=json.dumps(doc, default=str), args="{}")
             rows = json.loads(frappe.as_json(frappe.local.response.get("message")))
