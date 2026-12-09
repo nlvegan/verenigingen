@@ -8,6 +8,7 @@ from typing import Any, Dict
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
+from frappe.utils import flt
 
 from verenigingen.services.termination.termination_utils import get_latest_executed_termination_type
 from verenigingen.utils.application_helpers import (
@@ -662,6 +663,54 @@ def _only_if_selectable_chapter(chapter_name):
     if chapter and chapter.published and chapter.status == "Active":
         return chapter_name
     return None
+
+
+# The dues template is public data (get_dues_schedules publishes it); this adds nothing beyond the
+# template's own suggestion for the income the visitor typed. 120 per 10 minutes per visitor IP
+# covers a debounced calculator and stops scraping the template through probing (#2129).
+@frappe.whitelist(allow_guest=True)
+@rate_limit(limit=120, seconds=600)
+@public_api(operation_type=OperationType.PUBLIC)
+def get_income_contribution_suggestion(
+    schedule: str, monthly_income, billing_frequency: str = None
+) -> OperationResult[Dict[str, Any]]:
+    """The server's suggested contribution for a monthly income on one Income-Based dues template."""
+    from verenigingen.services.billing.progressive_dues_service import (
+        InvalidProgressiveConfiguration,
+        UnsupportedBillingFrequency,
+        get_progressive_dues_service,
+    )
+    from verenigingen.services.member.application.membership_application_service import (
+        get_membership_application_service,
+    )
+
+    # One refusal for an unknown, non-template, inactive or non-income template: nothing here may
+    # tell a guest which of those it was.
+    template = get_membership_application_service().get_public_income_template(schedule)
+    if template is None:
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
+    try:
+        suggestion = get_progressive_dues_service().calculate_income_suggestion(
+            template, flt(monthly_income), billing_frequency
+        )
+    except InvalidProgressiveConfiguration as e:
+        # A public template an admin misconfigured: the guest sees the usual refusal, staff get a trace.
+        # Only reachable for templates that are already public, so it tells a guest nothing new.
+        frappe.log_error(
+            title="Income suggestion: misconfigured dues template",
+            message=f"{template.name}: {e}",
+        )
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
+    except (UnsupportedBillingFrequency, ValueError):
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
+    return OperationResult.ok(
+        {
+            "amount": suggestion.amount,
+            "percentage": suggestion.percentage,
+            "position": suggestion.position,
+            "billing_frequency": suggestion.billing_frequency,
+        }
+    )
 
 
 @frappe.whitelist(allow_guest=True)

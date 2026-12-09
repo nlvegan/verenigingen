@@ -18,6 +18,8 @@ import uuid
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.notification_state import own_notification_keys
+from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.utils.constants import Roles
 from verenigingen.verenigingen_payments.utils.sepa_alerting_system import (
     AlertSeverity,
@@ -215,7 +217,8 @@ class TestR5EmailDispatchParity(EnhancedTestCase):
     def test_send_email_notification_uses_email_service(self):
         # Parity: _send_email_notification must route through the unified
         # EmailService.send_simple_email (the cluster norm) with the same
-        # recipient / subject / body / SEPA-Alert reference the old make() used.
+        # recipient / subject / body the old make() used. #3656: no reference -- there is no
+        # 'SEPA Alert' DocType, and this alert carries no Direct Debit Batch.
         # Patching the EmailService is an external-boundary (email side-effect)
         # stub, not a business-logic mock -- the method swallows exceptions, so
         # asserting the call args is the only way to pin real behavior.
@@ -240,8 +243,76 @@ class TestR5EmailDispatchParity(EnhancedTestCase):
             recipients=["ops@example.com"],
             subject="R5 parity alert",
             message="body",
-            reference_doctype="SEPA Alert",
-            reference_name="R5_ALERT_PARITY",
             notification_key=SEPA_ALERT_NOTIFICATION_KEY,  # #2002: enable switch + cooldown apply
             cooldown_scope="R5_ALERT_PARITY:0",  # one window per alert and escalation level
         )
+
+    def _queued_reference(self, recipient):
+        """The Email Queue row the real (unstubbed) EmailService wrote for ``recipient``."""
+        parents = frappe.get_all("Email Queue Recipient", filters={"recipient": recipient}, pluck="parent")
+        self.assertEqual(len(parents), 1, f"expected exactly one queued mail to {recipient}, got {parents}")
+        return frappe.db.get_value(
+            "Email Queue", parents[0], ["reference_doctype", "reference_name"], as_dict=True
+        )
+
+    def _recipient(self):
+        """A fresh address, with the notification key enabled/uncooled and an outgoing account present
+        (EmailService reports success without queueing when either is missing). The harness's
+        frappe.sendmail capture is stopped so the REAL Email Queue row is what gets asserted (as in
+        test_member_mail_on_retry_exhaustion_3103)."""
+        self._stop_email_patches()
+        own_notification_keys(self, SEPA_ALERT_NOTIFICATION_KEY)
+        ensure_outgoing_email_account(self)
+        return f"r3656-{uuid.uuid4().hex[:8]}@example.com"
+
+    def _alert(self, details):
+        from verenigingen.verenigingen_payments.utils.sepa_alerting_system import SEPAAlert
+
+        return SEPAAlert(
+            alert_id=f"R3656_{uuid.uuid4().hex[:8]}",
+            alert_type="threshold_breach_test",
+            severity=AlertSeverity.WARNING,
+            title=f"R3656 {uuid.uuid4().hex}",
+            message="m",
+            details=details,
+            timestamp=frappe.utils.get_datetime(),
+        )
+
+    def _notification_data(self, alert):
+        return {
+            "subject": alert.title,
+            "message": "body",
+            "alert_data": alert.to_dict(),
+            "severity": "warning",
+        }
+
+    def test_alert_mail_references_its_direct_debit_batch_3656(self):
+        batch = self.create_test_direct_debit_batch(invoice_count=1)
+        alert = self._alert({"batch_name": batch.name})
+        recipient = self._recipient()
+        SEPAAlertingSystem()._send_email_notification(recipient, self._notification_data(alert))
+        row = self._queued_reference(recipient)
+        self.assertEqual(row.reference_doctype, "Direct Debit Batch")
+        self.assertEqual(row.reference_name, batch.name)
+
+    def test_alert_mail_without_batch_has_no_reference_3656(self):
+        alert = self._alert({"metric_name": "x"})
+        recipient = self._recipient()
+        SEPAAlertingSystem()._send_email_notification(recipient, self._notification_data(alert))
+        row = self._queued_reference(recipient)
+        self.assertFalse(row.reference_doctype)
+        self.assertFalse(row.reference_name)
+
+    def test_escalation_mail_references_batch_or_nothing_3656(self):
+        batch = self.create_test_direct_debit_batch(invoice_count=1)
+        system = SEPAAlertingSystem()
+        expected = {
+            "with_batch": (self._alert({"batch_name": batch.name}), ("Direct Debit Batch", batch.name)),
+            "without": (self._alert({"metric_name": "x"}), (None, None)),
+        }
+        for label, (alert, ref) in expected.items():
+            recipient = self._recipient()
+            system._get_notification_recipients = lambda alert, r=recipient: [r]
+            system._escalate_alert(alert)
+            row = self._queued_reference(recipient)
+            self.assertEqual((row.reference_doctype or None, row.reference_name or None), ref, label)

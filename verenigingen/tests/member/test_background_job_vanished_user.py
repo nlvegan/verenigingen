@@ -33,13 +33,18 @@ class TestBackgroundJobVanishedUser(VereningingenTestCase):
     def setUp(self):
         super().setUp()
         self._prior_lang = getattr(frappe.local, "lang", "en")
+        self._had_job = hasattr(frappe.local, "job")
         self._prior_job = getattr(frappe.local, "job", None)
         self.ghost = f"ghost-1970-{frappe.generate_hash(length=6)}@example.com"
         self.assertFalse(frappe.db.exists("User", self.ghost))
 
     def tearDown(self):
         frappe.local.lang = self._prior_lang
-        frappe.local.job = self._prior_job
+        # Restore ABSENCE as absence: is_valid_http_method skips its check on hasattr(local, "job") (#3980).
+        if self._had_job:
+            frappe.local.job = self._prior_job
+        elif hasattr(frappe.local, "job"):
+            del frappe.local.job
         super().tearDown()
 
     def test_missing_request_with_vanished_job_user_returns_benign_failure(self):

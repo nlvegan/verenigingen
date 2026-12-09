@@ -41,10 +41,19 @@
           data-shape="{{ door.form_shape|e }}"
           data-plans='{{ plans | tojson }}'
           data-default-plan="{{ (default_plan_id or '')|e }}"
-          data-require-iban="{{ 1 if door.require_iban else 0 }}">
+          data-require-iban="{{ 1 if door.require_iban else 0 }}"
+          data-home-country="{{ (home_country or '')|e }}">
         <div class="wl-hp" aria-hidden="true">
             <label>Laat dit veld leeg <input type="text" name="leave_this_empty" tabindex="-1" autocomplete="off" value=""></label>
         </div>
+
+    {% if door.access_codes %}
+        <section class="wl-card mb-6">
+            <label class="wl-label" for="access_code">{{ (door.access_code_label or _("Access code")) | e }} *</label>
+            <input class="wl-input" type="text" name="access_code" id="access_code" autocomplete="off" required>
+            {% if access_code_help %}<p class="wl-hint mt-1">{{ access_code_help | e }}</p>{% endif %}
+        </section>
+    {% endif %}
 
     {% if door.form_shape == "Regular" %}
         <section class="wl-card mb-6">
@@ -135,7 +144,8 @@
             <div class="mb-4">
                 <label class="wl-label" for="country">{{ _("Country") }} *</label>
                 <select class="wl-input" name="country" id="country">
-                    {% for c in countries %}<option value="{{ c | e }}" {{ "selected" if c == "Netherlands" else "" }}>{{ c | e }}</option>{% endfor %}
+                    {% if not home_country %}<option value="" selected>{{ _("Choose") }}</option>{% endif %}
+                    {% for c in countries %}<option value="{{ c | e }}" {{ "selected" if c == home_country else "" }}>{{ c | e }}</option>{% endfor %}
                 </select>
             </div>
             <div class="mb-4"><label class="wl-label" for="email">{{ _("Email") }} *</label>

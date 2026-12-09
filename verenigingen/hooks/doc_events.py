@@ -326,6 +326,7 @@ doc_events = {
         # return booked against another invoice.
         "on_submit": [
             "verenigingen.events.invoice_events.emit_invoice_submitted",
+            "verenigingen.services.billing.sales_invoice_hooks.extend_membership_renewal_on_submit",
             "verenigingen.utils.background_jobs.queue_credit_note_payment_history_update_handler",
             "verenigingen.utils.cache_invalidation.on_document_submit",
         ],
@@ -399,6 +400,7 @@ doc_events = {
     # FINANCIAL SYSTEM - EXPENSES
     # =========================================================================
     "Expense Claim": {
+        "onload": "verenigingen.utils.account_group_validation_hooks.flag_view_only_expense_claim",
         "validate": "verenigingen.utils.account_group_validation_hooks.validate_expense_claim",
         "on_update_after_submit": "verenigingen.events.delayed_expense_hooks.schedule_member_expense_history_update",
         "on_submit": [

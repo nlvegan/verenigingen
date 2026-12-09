@@ -992,37 +992,26 @@ class _MembershipApplication {
 			return;
 		}
 
-		const today = new Date();
-		const birth = new Date(birthDate);
-		let age = today.getFullYear() - birth.getFullYear();
-		const monthDiff = today.getMonth() - birth.getMonth();
-
-		if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
-			age--;
-		}
-
-		// Show age warnings
-		if (age < 16) {
-			ageWarning
-				.html(
-					'<strong>Note:</strong> You must be at least 16 years old to become a member. Please contact us if you have questions.'
-				)
-				.show();
-		} else if (age < 18) {
-			ageWarning
-				.html('<strong>Note:</strong> You are under 18. Parental consent may be required for membership.')
-				.show();
-		} else if (age > 120) {
-			ageWarning
-				.html(
-					'<strong>Please check your birth date:</strong> The entered date would make you over 120 years old.'
-				)
-				.show();
-		} else {
-			ageWarning.hide();
-		}
-
-		return age;
+		// Age limits are Verenigingen Settings, so the server decides (#3908); this
+		// only renders its answer. Guest-allowed: the application form is a public page.
+		frappe.call({
+			method: 'verenigingen.api.membership_application.validate_birth_date',
+			args: { birth_date: birthDate },
+			silent: true,
+			callback: (r) => {
+				// ignore a late answer for a birth date the user has since changed
+				if ($('#birth_date').val() !== birthDate) {
+					return;
+				}
+				const result = r.message || {};
+				const text = result.success ? result.data && result.data.warning : result.error && result.error.message;
+				if (text) {
+					ageWarning.text(text).show();
+				} else {
+					ageWarning.hide();
+				}
+			}
+		});
 	}
 
 	bindCustomValidationEvents() {
@@ -1263,8 +1252,6 @@ class _MembershipApplication {
 			selected_membership_type: this.state.get('selected_membership_type') || $('#membership_type').val() || '',
 			selected_dues_schedule:
 				this.state.get('selected_dues_schedule') || $('#selected_dues_schedule').val() || '',
-			selected_billing_frequency:
-				this.state.get('selected_billing_frequency') || $('#selected_billing_frequency').val() || '',
 			custom_contribution_fee:
 				this.state.get('custom_contribution_fee') ||
 				this.state.get('contribution_amount') ||

@@ -1368,7 +1368,10 @@ def check_application_status(application_id):
 
 
 def create_pending_chapter_membership(member, chapter_name):
-    """Create pending Chapter Member record during application submission"""
+    """Create the Pending Chapter Member record the approval activates.
+
+    Raises when the row cannot be written (#3204); returns None only for missing inputs or a missing chapter.
+    """
     if not member or not chapter_name:
         return None
 
@@ -1426,17 +1429,17 @@ def create_pending_chapter_membership(member, chapter_name):
         frappe.logger().info(f"Created pending Chapter Member record for {member.name} in {chapter_name}")
         return chapter_member
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
-        # Use shorter error message to avoid title length issues
-        try:
-            frappe.log_error(
-                f"Chapter membership creation failed: {str(e)[:150]}",
-                "Chapter Setup Error",
-            )
-        except Exception:
-            # Fallback logging if error log creation fails
-            frappe.logger().error(f"Chapter membership creation failed for {member.name}")
-        return None
+        # Re-raised (#3204, as #2975 does for the activation): the approval is the only production caller
+        # and must fail, not continue with no chapter row. The Error Log row survives the approval's
+        # rollback (Error Log is MyISAM).
+        frappe.log_error(
+            title="Chapter Setup Error",
+            message=f"Chapter membership creation failed for {member.name} in {chapter_name}: {e}",
+        )
+        raise
 
 
 def activate_pending_chapter_membership(member, chapter_name):

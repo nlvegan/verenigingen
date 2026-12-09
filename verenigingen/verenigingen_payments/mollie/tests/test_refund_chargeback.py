@@ -194,9 +194,11 @@ class TestMollieRefundChargebackBusinessLogic(EnhancedTestCase):
 
         with self.assertQueryCount(self.refund_performance_baselines["webhook_refund_processing"]):
             # Process webhook with dict payload
-            webhook_result = self.webhook_processor.process_refund_webhook(
+            webhook_result = self.webhook_processor.process_reversal_webhook(
                 payment_id=self.test_payment_id,
-                refund_data=refund_webhook_payload,
+                reversal_id=refund_webhook_payload["id"],
+                amount=float(refund_webhook_payload["amount"]["value"]),
+                reversal_type="refund",
             )
 
         # Validate webhook processing results
@@ -269,9 +271,11 @@ class TestMollieRefundChargebackBusinessLogic(EnhancedTestCase):
         security_validation = self.simulate_mollie_webhook_security(full_refund_webhook_payload)
 
         # Process webhook with dict payload
-        webhook_result = self.webhook_processor.process_refund_webhook(
+        webhook_result = self.webhook_processor.process_reversal_webhook(
             payment_id=self.test_payment_id,
-            refund_data=full_refund_webhook_payload,
+            reversal_id=full_refund_webhook_payload["id"],
+            amount=float(full_refund_webhook_payload["amount"]["value"]),
+            reversal_type="refund",
         )
 
         # Verify complete reversal
@@ -388,9 +392,12 @@ class TestMollieRefundChargebackBusinessLogic(EnhancedTestCase):
             security_validation = self.simulate_mollie_webhook_security(chargeback_webhook_payload)
 
             # Process through chargeback webhook processor with dict payload
-            chargeback_result = self.webhook_processor.process_chargeback_webhook(
+            chargeback_result = self.webhook_processor.process_reversal_webhook(
                 payment_id=self.test_payment_id,
-                chargeback_data=chargeback_webhook_payload,
+                reversal_id=chargeback_webhook_payload["id"],
+                amount=float(chargeback_webhook_payload["amount"]["value"]),
+                reversal_type="chargeback",
+                reason=chargeback_webhook_payload["reason"],
             )
 
         # Validate chargeback processing
