@@ -13,11 +13,9 @@
 scripts/admin/role_renamer.py::Role Profile Role::1
 scripts/debug/board/debug_board_console.py::Person::1
 scripts/maintenance/rename_roles_with_prefix.py::Role Profile Role::1
-scripts/monitoring/zabbix_integration.py::Volunteer Expense::1
 scripts/validation/features/test_member_portal_fix.py::Volunteer Expense::3
 verenigingen/email/automated_campaigns.py::Campaign Execution Log::1
 verenigingen/email/simplified_email_manager.py::Newsletter::2
-verenigingen/tests/backend/components/test_termination_impact.py::Verenigingen Chapter Board Member::2
 verenigingen/tests/backend/comprehensive/test_chapter_membership_validation_edge_cases.py::Volunteer Expense::1
 verenigingen/tests/backend/comprehensive/test_dd_batch_edge_cases.py::DD Conflict Report::2
 verenigingen/tests/backend/comprehensive/test_dd_batch_edge_cases.py::DD Security Audit Log::4
@@ -39,7 +37,6 @@ verenigingen/tests/workflows/test_security_comprehensive_advanced.py::GDPR Delet
 verenigingen/tests/workflows/test_security_comprehensive_advanced.py::Member Consent::4
 verenigingen/tests/workflows/test_sepa_processing_pipeline.py::SEPA Mandate Renewal::2
 verenigingen/tests/workflows/test_volunteer_board_finance_persona.py::Volunteer Expense::4
-verenigingen/utils/security/security_monitoring.py::Security Alert::1
 verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.py::Donor Type::1
 verenigingen/verenigingen/report/users_by_team/validation_script.py::Team Member Role::1
 verenigingen/verenigingen/report/volunteer_interest_analysis/volunteer_interest_analysis.py::Member Volunteer Interest::1

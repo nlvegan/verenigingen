@@ -17,9 +17,24 @@ copy-paste across the two files.
 """
 
 import frappe
-from frappe.utils import today
+from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+
+
+def free_batch_date_for_create(offset_days=3):
+    """First weekday on/after today+`offset_days` holding no non-cancelled Direct Debit Batch.
+
+    The create endpoints refuse a date that already holds any batch with docstatus != 2 ("Batch
+    already exists for date ..."), and that check runs BEFORE invoice validation, so a fixed date
+    that an earlier module in the shard already used turns a success or a business-rule refusal
+    into the wrong refusal (#3055 merge-queue drops, 2026-11-30)."""
+    day = getdate(add_days(today(), offset_days))
+    while day.weekday() >= 5 or frappe.db.exists(
+        "Direct Debit Batch", {"batch_date": str(day), "docstatus": ["!=", 2]}
+    ):
+        day = getdate(add_days(day, 1))
+    return day
 
 
 def customer_only_invoice(test_case, first_name, currency="EUR"):
@@ -130,13 +145,8 @@ class BatchRowBankDataFromMandateMixin:
         return row
 
     def _create_with_rows(self, rows):
-        from frappe.utils import add_days, getdate
-
-        batch_date = getdate(add_days(today(), 3))
-        while batch_date.weekday() >= 5:
-            batch_date = getdate(add_days(batch_date, 1))
         return self._create_endpoint(
-            batch_date=str(batch_date), batch_type="CORE", invoice_list=rows
+            batch_date=str(free_batch_date_for_create()), batch_type="CORE", invoice_list=rows
         )
 
     def _assert_refused_and_nothing_written(self, result, invoice_name):

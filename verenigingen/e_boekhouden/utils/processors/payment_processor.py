@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_status import (
     record_pool_outcome,
 )
 
+from ..party_resolver import AmbiguousPartyMatch, EBoekhoudenPartyResolver
 from .base_processor import BaseTransactionProcessor
 
 
@@ -950,21 +951,24 @@ class PaymentProcessor(BaseTransactionProcessor):
 
                     # First try relation_id (most reliable)
                     relation_id = party_info.get("relation_id")
+                    relation_refused = False
                     if relation_id:
                         try:
-                            # Check if we have a mapping from relation_id to Customer/Supplier
                             expected_party_type = party_info.get("party_type")
-
-                            # Look up by E-Boekhouden relation ID
-                            party_name = frappe.db.get_value(
-                                expected_party_type, {"eboekhouden_relation_id": str(relation_id)}, "name"
-                            )
+                            party_name = self._resolve_relation_party(relation_id, expected_party_type)
 
                             if party_name:
                                 party_type = expected_party_type
                                 self.debug_info.append(
                                     f"Resolved party via relation_id {relation_id} to {party_type}: {party_name}"
                                 )
+                        except AmbiguousPartyMatch:
+                            # #3473/#3189: refused on purpose; the name chain below would pick one twin
+                            relation_refused = True
+                            self.debug_info.append(
+                                f"Relation {relation_id} matches several parties by name: "
+                                "Bank Transaction created without party"
+                            )
                         except NON_RESUMABLE_DB_ERRORS:
                             raise  # #3061: do not fall back to name matching after a lock error
                         except Exception as e:
@@ -973,7 +977,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                             self.debug_info.append("⚠️ Trying party name matching instead")
 
                     # If relation_id didn't work, try party name (with optional auto-create)
-                    if not party_name:
+                    if not party_name and not relation_refused:
                         extracted_name = party_info.get("party_name")
                         if extracted_name:
                             try:
@@ -998,7 +1002,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                                         iban = parsed_desc.get("iban")
 
                                     party_name, created_new = parser.find_or_create_party(
-                                        extracted_name, expected_party_type, iban
+                                        extracted_name, expected_party_type, iban, exact_only=True
                                     )
 
                                     if created_new:
@@ -1012,13 +1016,13 @@ class PaymentProcessor(BaseTransactionProcessor):
                                     party_type = expected_party_type
                                 else:
                                     # Auto-create disabled - just try to match existing
-                                    field_name = (
-                                        "customer_name"
-                                        if expected_party_type == "Customer"
-                                        else "supplier_name"
+                                    # #3487: exact/case-insensitive match; several matches raise
+                                    from verenigingen.e_boekhouden.utils.bank_transaction_parser import (
+                                        BankTransactionParser,
                                     )
-                                    party_name = frappe.db.get_value(
-                                        expected_party_type, {field_name: extracted_name}, "name"
+
+                                    party_name = BankTransactionParser()._match_party_by_name_exactly(
+                                        extracted_name, expected_party_type
                                     )
 
                                     if party_name:
@@ -1032,6 +1036,12 @@ class PaymentProcessor(BaseTransactionProcessor):
                                             f"Bank Transaction will be created without party link "
                                             f"(auto-create disabled)"
                                         )
+                            except AmbiguousPartyMatch:
+                                # #3487: refused on purpose (logged by the matcher); BT stays party-less
+                                self.debug_info.append(
+                                    f"Name '{extracted_name}' matches several parties: "
+                                    "Bank Transaction created without party"
+                                )
                             except NON_RESUMABLE_DB_ERRORS:
                                 # #3061: re-raise whatever the auto-create setting says; with it
                                 # off the handler below used to log and create the BT party-less.
@@ -1194,6 +1204,25 @@ class PaymentProcessor(BaseTransactionProcessor):
             )
             raise
 
+    def _resolve_relation_party(self, relation_id, party_type: str) -> Optional[str]:
+        """Party for an e-Boekhouden relation id (#3473): by relation code, else the shared resolver.
+
+        The resolver (#3189 name adoption, ambiguity refusal) may create a party, so it only runs
+        when ``auto_create_parties_from_bank_transactions`` is on, as the name chain below does.
+        Raises ``AmbiguousPartyMatch`` when the relation's name fits several uncoded parties.
+        """
+        coded = frappe.db.get_value(party_type, {"eboekhouden_relation_code": str(relation_id)}, "name")
+        if coded:
+            return coded
+        if not frappe.db.get_single_value(
+            "E-Boekhouden Settings", "auto_create_parties_from_bank_transactions"
+        ):
+            return None
+        resolver = EBoekhoudenPartyResolver()
+        if party_type == "Customer":
+            return resolver.resolve_customer(relation_id, raise_on_ambiguous=True)
+        return resolver.resolve_supplier(relation_id, raise_on_ambiguous=True)
+
     def _update_bank_transaction_party(self, bank_transaction_name: str, party_info: Dict[str, Any]):
         """
         Update Bank Transaction with party information when it exists but doesn't have party data.
@@ -1230,7 +1259,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                     iban = parsed_desc.get("iban")
 
                 party_name, created_new = parser.find_or_create_party(
-                    extracted_name, expected_party_type, iban
+                    extracted_name, expected_party_type, iban, exact_only=True
                 )
 
                 if created_new:
@@ -1244,8 +1273,12 @@ class PaymentProcessor(BaseTransactionProcessor):
                 party_type = expected_party_type
             else:
                 # Auto-create disabled - just try to match existing
-                field_name = "customer_name" if expected_party_type == "Customer" else "supplier_name"
-                party_name = frappe.db.get_value(expected_party_type, {field_name: extracted_name}, "name")
+                # #3487: exact/case-insensitive match; several matches raise AmbiguousPartyMatch
+                from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
+
+                party_name = BankTransactionParser()._match_party_by_name_exactly(
+                    extracted_name, expected_party_type
+                )
 
                 if party_name:
                     party_type = expected_party_type
@@ -1262,6 +1295,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                     f"Updated Bank Transaction {bank_transaction_name} with party: {party_type} - {party_name}"
                 )
 
+        except AmbiguousPartyMatch:
+            # #3487: refused on purpose (logged by the matcher); the Bank Transaction stays party-less
+            self.debug_info.append(f"Name '{extracted_name}' matches several parties: not linked")
         except NON_RESUMABLE_DB_ERRORS:
             raise  # #3061: this handler used to fall off the end after the party write
         except Exception as e:

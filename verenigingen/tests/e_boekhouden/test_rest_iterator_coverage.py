@@ -29,6 +29,8 @@ Run with:
 import unittest
 from unittest.mock import MagicMock
 
+from requests.exceptions import ConnectionError
+
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 
 
@@ -193,14 +195,103 @@ class TestFetchMutationsByType(unittest.TestCase):
         # The summary amount must stay OUT of the type-2 detail.
         self.assertNotIn("amount", result[0])
 
-    def test_unexpected_format_breaks_with_empty_result(self):
-        # A non-wrapped (list) response is unexpected -> log + break, empty result.
+    def test_unexpected_format_raises_instead_of_returning_empty(self):
+        # A non-wrapped (list) response means the page could not be read -> the fetch is
+        # incomplete and must say so (#3896), not return [] as if the type had no data.
         it = _iterator(lambda *a, **k: FakeResponse(200, [{"id": 1}]))
-        self.assertEqual(it.fetch_mutations_by_type(mutation_type=5), [])
+        with self.assertRaises(Exception) as ctx:
+            it.fetch_mutations_by_type(mutation_type=5)
+        self.assertEqual(type(ctx.exception).__name__, "IncompleteMutationFetchError")
 
-    def test_non_200_breaks_with_empty_result(self):
+    def test_non_200_raises_instead_of_returning_empty(self):
         it = _iterator(lambda *a, **k: FakeResponse(503, None))
-        self.assertEqual(it.fetch_mutations_by_type(mutation_type=5), [])
+        with self.assertRaises(Exception) as ctx:
+            it.fetch_mutations_by_type(mutation_type=5)
+        self.assertEqual(type(ctx.exception).__name__, "IncompleteMutationFetchError")
+        self.assertIn("503", str(ctx.exception))
+
+    def _three_page_transport(self, fail_page=None, fail_with=None):
+        """limit=2: pages of 2, 2, 1 summaries; page ``fail_page`` (1-based) fails."""
+        pages = {
+            1: FakeResponse(200, {"items": [{"id": 1}, {"id": 2}]}),
+            2: FakeResponse(200, {"items": [{"id": 3}, {"id": 4}]}),
+            3: FakeResponse(200, {"items": [{"id": 5}]}),
+        }
+        calls = {"n": 0}
+
+        def transport(method, url, params=None, **kw):
+            calls["n"] += 1
+            page = params["offset"] // 2 + 1
+            if page == fail_page:
+                if isinstance(fail_with, Exception):
+                    raise fail_with
+                return fail_with
+            return pages[page]
+
+        return transport, calls
+
+    def _with_details(self, transport):
+        it = _iterator(transport)
+        it.fetch_mutation_detail = lambda mid: {"id": mid, "type": 5}
+        return it
+
+    def test_page_two_of_three_failing_raises_and_returns_nothing(self):
+        # Red before #3896: returned pages 1 only ([1, 2]) as if complete.
+        transport, calls = self._three_page_transport(fail_page=2, fail_with=FakeResponse(500, None))
+        it = self._with_details(transport)
+        with self.assertRaises(Exception) as ctx:
+            it.fetch_mutations_by_type(mutation_type=5, limit=2)
+        self.assertEqual(type(ctx.exception).__name__, "IncompleteMutationFetchError")
+        # Names the failing offset (page 2 starts at offset 2), and page 3 was never tried.
+        self.assertIn("offset 2", str(ctx.exception))
+        self.assertEqual(calls["n"], 2)
+
+    def test_page_two_exception_raises_and_chains_cause(self):
+        transport, _ = self._three_page_transport(fail_page=2, fail_with=ConnectionError("reset"))
+        it = self._with_details(transport)
+        with self.assertRaises(Exception) as ctx:
+            it.fetch_mutations_by_type(mutation_type=5, limit=2)
+        self.assertEqual(type(ctx.exception).__name__, "IncompleteMutationFetchError")
+        self.assertIsInstance(ctx.exception.__cause__, ConnectionError)
+
+    def test_all_pages_ok_returns_full_list(self):
+        # Control: same three pages, none failing -> every mutation.
+        transport, _ = self._three_page_transport()
+        it = self._with_details(transport)
+        result = it.fetch_mutations_by_type(mutation_type=5, limit=2)
+        self.assertEqual([m["id"] for m in result], [1, 2, 3, 4, 5])
+
+    def test_transient_failure_recovered_by_transport_retry_returns_full_list(self):
+        # Fake at the real boundary (requests.get inside the retry transport): page 2
+        # answers 503 once, then 200. The existing retry must absorb it -> full list.
+        from unittest.mock import patch
+
+        bodies = {
+            0: {"items": [{"id": 1}, {"id": 2}]},
+            2: {"items": [{"id": 3}, {"id": 4}]},
+            4: {"items": [{"id": 5}]},
+        }
+        sent = {"page2": 0}
+
+        def fake_get(url, headers=None, params=None, timeout=None):
+            offset = params["offset"]
+            if offset == 2:
+                sent["page2"] += 1
+                if sent["page2"] == 1:
+                    transient = FakeResponse(503, None)
+                    transient.headers = {}  # the retry delay reads Retry-After
+                    return transient
+            return FakeResponse(200, bodies[offset])
+
+        it = EBoekhoudenRESTIterator(settings=_make_settings())
+        it._get_headers = lambda: {}
+        it.fetch_mutation_detail = lambda mid: {"id": mid, "type": 5}
+        mixin = "verenigingen.e_boekhouden.utils.http_client_mixin"
+        with patch(mixin + ".requests.get", side_effect=fake_get), patch(mixin + ".time.sleep"):
+            result = it.fetch_mutations_by_type(mutation_type=5, limit=2)
+
+        self.assertEqual(sent["page2"], 2)  # failed once, retried once
+        self.assertEqual([m["id"] for m in result], [1, 2, 3, 4, 5])
 
     def test_progress_callback_invoked(self):
         responses = [

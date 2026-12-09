@@ -72,6 +72,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.logging_reserved_keys import merge_ctx_prefixed
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -392,6 +393,20 @@ def scrub_metadata(value: Any) -> Any:
     return value
 
 
+# Context keys log_error discards instead of prefixing. This is its long-standing list, narrower
+# than LOG_RECORD_RESERVED_KEYS (it lacks exc_text, exc_info, stack_info, message, asctime and
+# taskName): those are kept as ``ctx_<key>`` and cannot collide, so the gap raises nothing (#2977).
+# Do not widen it without deciding to drop that context from the log.
+_LOG_ERROR_DROPPED_KEYS = frozenset(
+    {
+        "name", "msg", "args", "levelname", "levelno", "pathname", "filename", "module", "lineno",
+        "funcName", "created", "msecs", "relativeCreated", "thread", "threadName", "processName",
+        "process",
+        "trace_id",  # Already added by log_error itself
+    }
+)  # fmt: skip
+
+
 def log_error(error: Exception, context: Dict[str, Any] = None, module: str = None) -> str:
     """
     Log an error with standardized formatting, context, and trace ID.
@@ -423,29 +438,7 @@ def log_error(error: Exception, context: Dict[str, Any] = None, module: str = No
     }
 
     # Add context without overwriting logging's reserved fields
-    for key, value in safe_context.items():
-        # Avoid reserved logging fields that could cause conflicts
-        if key not in [
-            "name",
-            "msg",
-            "args",
-            "levelname",
-            "levelno",
-            "pathname",
-            "filename",
-            "module",
-            "lineno",
-            "funcName",
-            "created",
-            "msecs",
-            "relativeCreated",
-            "thread",
-            "threadName",
-            "processName",
-            "process",
-            "trace_id",  # Already added above
-        ]:
-            error_context[f"ctx_{key}"] = value
+    merge_ctx_prefixed(error_context, safe_context, _LOG_ERROR_DROPPED_KEYS)
 
     # Log the error with safe context
     logger.error(
@@ -746,7 +739,7 @@ ERROR_HANDLING_CONFIG = {
     "max_error_message_length": 1000,
     "log_sensitive_data": False,
     "include_stack_trace": True,
-    "error_notification_roles": [Roles.SYSTEM_MANAGER, "Verenigingen System Admin"],
+    "error_notification_roles": [Roles.SYSTEM_MANAGER],
     "critical_error_threshold": 10,  # Number of errors before alerting
 }
 
