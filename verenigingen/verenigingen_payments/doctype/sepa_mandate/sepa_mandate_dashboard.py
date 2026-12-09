@@ -1,4 +1,18 @@
+import json
+
 import frappe
+from frappe import _
+
+from verenigingen.utils.security.api_security_framework import standard_api
+from verenigingen.utils.security.permission_aware_open_count import get_open_count as get_standard_open_count
+
+DUES_SCHEDULE = "Membership Dues Schedule"
+_GROUPS = (
+    ("Donations", "Donation"),
+    ("Periodic Donation Agreements", "Periodic Donation Agreement"),
+    ("Membership Dues Schedules", DUES_SCHEDULE),
+)
+_GROUP_DOCTYPES = {doctype for _label, doctype in _GROUPS}
 
 
 def get_data():
@@ -30,7 +44,11 @@ def get_data():
     # otherwise see how many Donations a mandate has. This function runs per request.
     return {
         "fieldname": "sepa_mandate",
-        "transactions": _donation_transactions(),
+        "transactions": _connection_groups(),
+        # Membership Dues Schedule has no field holding the mandate, so Frappe's own
+        # counter cannot find it; our method looks it up through the mandate's member.
+        "method": f"{__name__}.get_open_count",
+        "non_standard_fieldnames": {DUES_SCHEDULE: "member"},
         "reports": [
             {
                 "label": "Mandate Usage Report",
@@ -41,15 +59,57 @@ def get_data():
     }
 
 
-def _donation_transactions():
-    """The Donations group, or nothing when the session user cannot read Donation.
-    Fails closed: if the permission check itself errors, the group is withheld."""
+def _connection_groups():
+    """The groups the session user may read, in display order. Fails closed per group."""
+    groups = []
+    for label, doctype in _GROUPS:
+        if _can_read(doctype):
+            groups.append({"label": label, "items": [doctype]})
+    return groups
+
+
+def _can_read(doctype):
+    """Whether the session user may read `doctype`; a failing check withholds the group."""
     try:
-        can_read_donations = frappe.has_permission("Donation", "read")
-    except Exception:  # swallow-ok: best-effort (fail closed: [] withholds the group; logged below)
+        return bool(frappe.has_permission(doctype, "read"))
+    except Exception:  # swallow-ok: best-effort (fail closed: False withholds the group; logged below)
         frappe.log_error(
-            title="SEPA Mandate dashboard: Donation permission check failed",
+            title=f"SEPA Mandate dashboard: {doctype} permission check failed",
             message=frappe.get_traceback(),
         )
-        return []
-    return [{"label": "Donations", "items": ["Donation"]}] if can_read_donations else []
+        return False
+
+
+@frappe.whitelist()
+@standard_api()
+def get_open_count(doctype: str, name: str, items=None):
+    """Connection counts for a SEPA Mandate, Frappe's shape plus the dues schedules.
+
+    The Desk form calls this instead of `frappe.desk.notifications.get_open_count`
+    (dashboard `method`). Items are re-gated against the caller's read permission here,
+    so a direct call cannot ask for a group the dashboard would have hidden."""
+    if doctype != "SEPA Mandate":
+        frappe.throw(_("Not permitted"), frappe.PermissionError)
+    requested = json.loads(items) if isinstance(items, str) else list(items or [])
+    allowed = [d for d in requested if d in _GROUP_DOCTYPES and _can_read(d)]
+    standard = [d for d in allowed if d != DUES_SCHEDULE]
+    result = get_standard_open_count(doctype, name, standard)
+    if DUES_SCHEDULE in allowed:
+        result["count"]["external_links_found"].append(_dues_schedule_connection(name))
+    return result
+
+
+def _dues_schedule_connection(mandate_name):
+    """The mandate's member's schedules, listed by name so the badge opens exactly them.
+    `get_list` applies the viewer's row-level permissions on top of the doctype gate."""
+    member = frappe.db.get_value("SEPA Mandate", mandate_name, "member")
+    names = (
+        frappe.get_list(DUES_SCHEDULE, filters={"member": member}, pluck="name", limit=100) if member else []
+    )
+    return {
+        "doctype": DUES_SCHEDULE,
+        "fieldname": "member",
+        "count": len(names),
+        "open_count": 0,
+        "names": names,
+    }
