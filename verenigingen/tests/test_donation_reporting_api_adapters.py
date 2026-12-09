@@ -34,10 +34,9 @@ class TestDonationReportingApiAdapters(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         frappe.set_user("Administrator")
-        chapters = frappe.get_all("Chapter", limit=1, pluck="name")
-        if not chapters:
-            self.skipTest("No Chapter available on test site")
-        self.chapter = chapters[0]
+        # Own the Chapter (tracked, drained at teardown): scanning for one is order-dependent
+        # and skips every test on a site that has none.
+        self.chapter = self.create_chapter(chapter_name=f"TEST DonRep Chapter {frappe.generate_hash()[:8]}").name
         self.donor = self.create_test_donor(donor_name="Adapter Donor")
         self.create_test_donation(
             donor=self.donor.name,
@@ -96,3 +95,39 @@ class TestDonationReportingApiAdapters(EnhancedTestCase):
                 continue
             with self.assertRaises(frappe.ValidationError, msg=name):
                 getattr(doc_api, name)(*self._args(name, "bad", None))
+
+    def test_bad_date_leaves_no_echo_of_the_input_in_message_log_on_the_raw_path(self):
+        """getdate() frappe.throws "<input> is not a valid date string." which lands in
+        message_log BEFORE it raises; the client must only see our own refusal."""
+        for name in PAIRS:
+            raw_input = "<strong>bad</strong>"
+            before = len(frappe.local.message_log)
+            with self.assertRaises(frappe.ValidationError, msg=name):
+                getattr(doc_api, name)(*self._args(name, raw_input, "2025-01-01"))
+            leaked = [m for m in frappe.local.message_log[before:] if "bad" in str(m)]
+            self.assertEqual(leaked, [], f"{name}: raw input echoed in message_log")
+
+    def test_wrapped_path_pins_message_context_and_failure_text(self):
+        from unittest import mock
+
+        from verenigingen.services.donation.reporting_service import DonationReportingService
+
+        args = (str(add_days(getdate(), -1)), str(add_days(getdate(), 1)))
+        ok = svc_api.get_anbi_donations_for_reporting(*args)
+        self.assertEqual(ok["meta"]["message"], f"Retrieved {len(ok['data'])} ANBI donations")
+
+        bad = svc_api.get_anbi_donations_for_reporting("bad", "2025-01-01")
+        self.assertEqual(bad["error"]["message"], "Invalid date format. Please use YYYY-MM-DD format.")
+        self.assertEqual(bad["meta"]["context"]["operation"], "anbi_reporting")
+        self.assertEqual(bad["meta"]["context"]["params"], {"from_date": "bad", "to_date": "2025-01-01"})
+
+        # Fault injected at the service seam (not a DB state) to reach the except branch.
+        with mock.patch.object(
+            DonationReportingService, "get_anbi_donations_for_reporting", side_effect=RuntimeError("boom")
+        ):
+            failed = svc_api.get_anbi_donations_for_reporting(*args)
+        self.assertFalse(failed["success"])
+        self.assertEqual(
+            failed["error"]["message"], "Unable to retrieve ANBI donations. Please contact support."
+        )
+        self.assertEqual(failed["meta"]["context"]["operation"], "anbi_reporting")

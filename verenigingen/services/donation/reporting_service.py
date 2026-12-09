@@ -457,9 +457,13 @@ def validate_report_dates(*dates) -> None:
     for value in dates:
         if not value:
             continue
+        # getdate() frappe.throws, which appends the raw input to message_log before
+        # raising; trim back so only our own refusal reaches the client.
+        logged = len(frappe.local.message_log)
         try:
             getdate(value)
         except Exception:
+            del frappe.local.message_log[logged:]
             raise frappe.ValidationError(_("Invalid date format. Please use YYYY-MM-DD format."))
 
 
