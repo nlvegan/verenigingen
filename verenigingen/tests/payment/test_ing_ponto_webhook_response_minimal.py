@@ -107,7 +107,7 @@ class TestIngWebhookAck(_GuestWebhookCase):
         return self._post(dotted, raw=raw, headers={"X-Pay-Signature": sig})
 
     def _ing_order_payload(self, order_id):
-        return {"id": order_id, "object": {"reference": "nope", "amount": {"value": 2500}}}
+        return {"id": order_id, "object": {"reference": "nope", "amount": {"value": 2500, "currency": "EUR"}}}
 
     def test_accepted_payment_is_acked_without_the_result(self):
         order_id = f"EX-{frappe.generate_hash(length=8)}"
@@ -117,6 +117,16 @@ class TestIngWebhookAck(_GuestWebhookCase):
         # control: the processing really ran, so the ack hides something that existed
         self.assertTrue(frappe.db.exists("ING Checkout Transaction", {"transaction_id": order_id}))
         self.assertEqual(messages, [])
+
+    def test_non_eur_payment_for_an_unknown_order_is_refused_with_400_and_not_stored(self):
+        """#3619: the same exchange in USD is refused at the endpoint, and no row is stored."""
+        order_id = f"EX-{frappe.generate_hash(length=8)}"
+        payload = self._ing_order_payload(order_id)
+        payload["object"]["amount"]["currency"] = "USD"
+        body, status, messages = self._signed(f"{ING}.handle_payment", payload)
+        self.assertEqual((status, body), (400, {"status": "error"}))
+        self.assertEqual(messages, [])
+        self.assertFalse(frappe.db.exists("ING Checkout Transaction", {"transaction_id": order_id}))
 
     def test_accepted_mandate_is_acked_without_the_result(self):
         body, status, _ = self._signed(f"{ING}.handle_mandate", self._ing_order_payload(f"MD-{frappe.generate_hash(length=8)}"))

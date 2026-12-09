@@ -60,6 +60,7 @@ import time
 import frappe
 from frappe.utils import cint
 
+from verenigingen.utils.board_seat import ACTIVE_ROLE_SEAT_JOIN, get_seats_with_active_role
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import (
     get_member_name_for_board_access,
@@ -117,11 +118,12 @@ def _query_user_chapter_memberships(user):
     # No try/except: a DB error must not read as "no seats" nor be memoised as [] for the
     # rest of the request. It propagates, and the caller fails closed.
     user_chapters = frappe.db.sql(
-        """
+        f"""
         SELECT DISTINCT cbm.parent as chapter_name
         FROM `tabChapter Board Member` cbm
         JOIN `tabVolunteer` v ON cbm.volunteer = v.name
         JOIN `tabMember` m ON v.member = m.name
+        {ACTIVE_ROLE_SEAT_JOIN}
         WHERE m.user = %s AND cbm.is_active = 1
     """,
         (user,),
@@ -150,12 +152,12 @@ def get_user_treasurer_chapters_cached(user, cache_key=None):
 def _query_user_treasurer_chapters(user):
     # No try/except, for the same reason as _query_user_chapter_memberships.
     treasurer_chapters = frappe.db.sql(
-        """
+        f"""
         SELECT DISTINCT cbm.parent as chapter_name
         FROM `tabChapter Board Member` cbm
         JOIN `tabVolunteer` v ON cbm.volunteer = v.name
         JOIN `tabMember` m ON v.member = m.name
-        JOIN `tabChapter Role` cr ON cbm.chapter_role = cr.name
+        {ACTIVE_ROLE_SEAT_JOIN}
         WHERE m.user = %s
         AND cbm.is_active = 1
         AND cr.permissions_level = 'Financial'
@@ -165,6 +167,44 @@ def _query_user_treasurer_chapters(user):
     )
 
     return [c.chapter_name for c in treasurer_chapters]
+
+
+# #1596 maintainer rulings (2026-12-02, 2026-12-03): any active board seat may READ the Members
+# of its chapter; only an Admin, Financial (treasurer) or Membership seat may WRITE them; Basic
+# stays read-only. "Membership" is not an option Chapter Role.permissions_level offers today
+# (Basic/Financial/Admin); it is kept so this agrees with
+# chapter_security.get_user_manageable_chapters, which names the same pair.
+_MEMBER_WRITE_SEAT_LEVELS = ("Admin", "Financial", "Membership")
+_MEMBER_READ_PTYPES = frozenset({"read", "select", "print", "email", "export", "report"})
+
+
+def get_user_member_write_chapters_cached(user):
+    """Chapters where `user` holds an active seat that may WRITE Member records (#1596)."""
+    if not user:
+        return []
+
+    return _request_memo("member_write", user, _query_user_member_write_chapters)
+
+
+def _query_user_member_write_chapters(user):
+    # No try/except, for the same reason as _query_user_chapter_memberships.
+    rows = frappe.db.sql(
+        """
+        SELECT DISTINCT cbm.parent as chapter_name
+        FROM `tabChapter Board Member` cbm
+        JOIN `tabVolunteer` v ON cbm.volunteer = v.name
+        JOIN `tabMember` m ON v.member = m.name
+        JOIN `tabChapter Role` cr ON cbm.chapter_role = cr.name
+        WHERE m.user = %s
+        AND cbm.is_active = 1
+        AND cr.is_active = 1
+        AND cr.permissions_level IN %s
+    """,
+        (user, _MEMBER_WRITE_SEAT_LEVELS),
+        as_dict=True,
+    )
+
+    return [r.chapter_name for r in rows]
 
 
 def invalidate_board_seat_memo():
@@ -317,10 +357,11 @@ def _get_board_chapters_for_member(member_name):
 
     try:
         rows = frappe.db.sql(
-            """
+            f"""
             SELECT DISTINCT cbm.parent as chapter_name
             FROM `tabChapter Board Member` cbm
             JOIN `tabVolunteer` v ON cbm.volunteer = v.name
+            {ACTIVE_ROLE_SEAT_JOIN}
             WHERE v.member = %s AND cbm.is_active = 1
             """,
             member_name,
@@ -522,6 +563,13 @@ def has_member_permission(doc, user=None, ptype=None):
             # Use cached function to get user's chapters
             user_chapter_names = get_user_chapter_memberships_cached(user, get_cache_key())
 
+            # #1596: a Basic seat reads but never writes a Member, so for any
+            # write-like ptype only the chapters where the user holds an Admin/Financial/Membership seat
+            # count. None/"read"-like ptypes keep every active seat.
+            is_read_like = ptype is None or ptype in _MEMBER_READ_PTYPES
+            if user_chapter_names and not is_read_like:
+                user_chapter_names = get_user_member_write_chapters_cached(user)
+
             if user_chapter_names:
                 # include_pending=True: Member is the doctype a membership
                 # application IS, and its Chapter Member row is "Pending" until
@@ -532,7 +580,10 @@ def has_member_permission(doc, user=None, ptype=None):
                 if _is_member_in_chapters(member_name, user_chapter_names, include_pending=True):
                     return True
 
-                # Fallback: check if user has a termination request for this member
+                # Fallback: check if user has a termination request for this member.
+                # Read-like only (#1596): the request check passes for ANY active seat, so
+                # for write it would hand a Basic seat (even one held next to an Admin seat
+                # on another chapter) the write the chapter check just refused.
                 termination_requests = frappe.db.sql(
                     """
                     SELECT name
@@ -543,7 +594,7 @@ def has_member_permission(doc, user=None, ptype=None):
                     as_dict=True,
                 )
 
-                if termination_requests:
+                if is_read_like and termination_requests:
                     for req in termination_requests:
                         if has_membership_termination_request_permission(req.name, user, "read"):
                             frappe.logger().debug(
@@ -1821,11 +1872,7 @@ def can_access_termination_functions(user=None):
     volunteer_records = frappe.get_all("Volunteer", filters={"member": requesting_member}, fields=["name"])
 
     for volunteer_record in volunteer_records:
-        board_positions = frappe.get_all(
-            "Chapter Board Member",
-            filters={"volunteer": volunteer_record.name, "is_active": 1},
-            fields=["name"],
-        )
+        board_positions = get_seats_with_active_role(volunteer_record.name)
 
         if board_positions:
             return True
@@ -1858,15 +1905,11 @@ def get_chapter_member_permission_query(user):
     )
 
     for volunteer_record in volunteer_records:
-        board_positions = frappe.get_all(
-            "Chapter Board Member",
-            filters={"volunteer": volunteer_record.name, "is_active": 1},
-            fields=["parent"],
-        )
+        board_positions = get_seats_with_active_role(volunteer_record.name)
 
         for position in board_positions:
-            if position.parent not in user_chapters:
-                user_chapters.append(position.parent)
+            if position.chapter not in user_chapters:
+                user_chapters.append(position.chapter)
 
     # Build permission filter (escape values to prevent SQL injection)
     conditions = [f"`tabChapter Member`.member = {frappe.db.escape(requesting_member)}"]  # Own records
@@ -1905,15 +1948,11 @@ def get_termination_permission_query(user):
     volunteer_records = frappe.get_all("Volunteer", filters={"member": requesting_member}, fields=["name"])
 
     for volunteer_record in volunteer_records:
-        board_positions = frappe.get_all(
-            "Chapter Board Member",
-            filters={"volunteer": volunteer_record.name, "is_active": 1},
-            fields=["parent"],
-        )
+        board_positions = get_seats_with_active_role(volunteer_record.name)
 
         for position in board_positions:
-            if position.parent not in user_chapters:
-                user_chapters.append(position.parent)
+            if position.chapter not in user_chapters:
+                user_chapters.append(position.chapter)
 
     # Add national chapter if configured
     try:

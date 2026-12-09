@@ -46,15 +46,7 @@ def get_context(context):
 
 def has_payment_processing_access():
     """Check if current user has access to payment processing page"""
-    return user_has_any_role(
-        [
-            Roles.SYSTEM_MANAGER,
-            "Administrator",
-            Roles.VERENIGINGEN_ADMIN,
-            Roles.VERENIGINGEN_STAFF,
-            "Treasurer",
-        ]
-    )
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 # =============================================================================

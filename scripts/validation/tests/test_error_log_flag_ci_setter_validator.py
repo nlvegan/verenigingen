@@ -298,6 +298,121 @@ class TestErrorLogFlagCiSetterValidator(unittest.TestCase):
         self.assertIn("suppressed", output)
         self.assertIn("anything at all, no review needed", output)
 
+    # -- #1192: the harness root where the flag is READ ------------------------
+
+    def test_default_scan_roots_include_the_harness_utils_dir(self):
+        roots = v.default_paths()
+        self.assertIn(str(v.REPO_ROOT / "verenigingen" / "tests" / "utils"), roots)
+
+    def test_python_monkeypatch_setenv_is_a_setting(self):
+        path = self._write(
+            "setter.py",
+            """\
+            def test_x(monkeypatch):
+                monkeypatch.setenv("VERENIGINGEN_FAIL_ON_ERROR_LOG", "1")
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_python_os_putenv_is_a_setting(self):
+        path = self._write(
+            "setter.py",
+            """\
+            import os
+
+            os.putenv("VERENIGINGEN_FAIL_ON_ERROR_LOG", "1")
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_setenv_of_another_variable_is_not_a_setting(self):
+        path = self._write(
+            "other.py",
+            """\
+            def test_x(monkeypatch):
+                monkeypatch.setenv("SOME_OTHER_VARIABLE", "1")
+            """,
+        )
+        self.assertEqual(self._findings(path), [])
+
+    def test_a_reader_is_not_a_setting(self):
+        path = self._write(
+            "reader.py",
+            """\
+            import os
+
+            A = os.environ.get("VERENIGINGEN_FAIL_ON_ERROR_LOG", "")
+            B = os.getenv("VERENIGINGEN_FAIL_ON_ERROR_LOG")
+            C = os.environ["VERENIGINGEN_FAIL_ON_ERROR_LOG"]
+            """,
+        )
+        self.assertEqual(self._findings(path), [])
+
+    def test_the_real_harness_reader_dir_is_clean_and_is_actually_scanned(self):
+        utils = v.REPO_ROOT / "verenigingen" / "tests" / "utils"
+        reader = utils / "error_log_guard.py"
+        # Control: the file that READS the flag exists and is part of this scan.
+        self.assertIn(reader, list(v._iter_files([str(utils)])))
+        self.assertIn("os.environ.get(FAIL_ON_ERROR_LOG_ENV", reader.read_text(encoding="utf-8"))
+        result = v.scan([str(utils)])
+        self.assertEqual(result.findings, [])
+        self.assertEqual(result.unscannable, [])
+
+    def test_setters_via_the_harness_constant_are_settings(self):
+        for body in (
+            'os.environ[FAIL_ON_ERROR_LOG_ENV] = "1"',
+            'os.environ.update({FAIL_ON_ERROR_LOG_ENV: "1"})',
+            'os.environ.setdefault(FAIL_ON_ERROR_LOG_ENV, "1")',
+            'monkeypatch.setenv(FAIL_ON_ERROR_LOG_ENV, "1")',
+            'os.putenv(FAIL_ON_ERROR_LOG_ENV, "1")',
+            'os.environ[error_log_guard.FAIL_ON_ERROR_LOG_ENV] = "1"',
+            'subprocess.run(c, env={FAIL_ON_ERROR_LOG_ENV: "1"})',
+        ):
+            with self.subTest(body=body):
+                path = self._write("c.py", "import os\n" + body + "\n")
+                self.assertEqual(len(self._findings(path)), 1)
+
+    def test_setter_via_a_module_level_alias_is_a_setting(self):
+        path = self._write(
+            "alias.py",
+            """\
+            import os
+
+            MY_FLAG = "VERENIGINGEN_FAIL_ON_ERROR_LOG"
+            os.environ[MY_FLAG] = "1"
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_constant_readers_and_patch_dict_are_not_settings(self):
+        path = self._write(
+            "cr.py",
+            """\
+            import os
+            from unittest.mock import patch
+
+            a = os.environ.get(FAIL_ON_ERROR_LOG_ENV, "")
+            with patch.dict(os.environ, {FAIL_ON_ERROR_LOG_ENV: "1"}, clear=False):
+                pass
+            """,
+        )
+        self.assertEqual(self._findings(path), [])
+
+    def test_environ_update_kwarg_form_is_a_setting(self):
+        path = self._write(
+            "kw.py",
+            """\
+            import os
+
+            os.environ.update(VERENIGINGEN_FAIL_ON_ERROR_LOG="1")
+            """,
+        )
+        self.assertEqual(len(self._findings(path)), 1)
+
+    def test_environ_update_of_another_kwarg_is_not_a_setting(self):
+        path = self._write("kw2.py", 'import os\nos.environ.update(OTHER="1")\n')
+        self.assertEqual(self._findings(path), [])
+
     # -- non-Python, non-text extensions are skipped ---------------------------
 
     def test_unrecognised_extension_is_not_scanned(self):

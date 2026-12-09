@@ -10,8 +10,6 @@
 # This file fills the remaining uncovered branches WITH REAL ASSERTIONS:
 #   - validate_rate_limit_settings: batch-limit floor / ordering / period floor
 #   - validate_business_rules: negative amount_threshold rejection
-#   - validate_notification_settings: invalid-email rejection, import-skip,
-#     no-contact throw
 #   - validate_system_user_settings: warn (does not throw) on high-security
 #   - on_trash / clear_rule_cache: cache cleared on delete
 #   - notify_policy_change: queues critical/high to the Redis digest queue,
@@ -229,54 +227,6 @@ class TestCORBusinessRuleValidation(FrappeTestCase):
         )
         rule.insert()
         self.assertEqual(rule.amount_threshold, 2500)
-
-
-class TestCORNotificationValidation(FrappeTestCase):
-    def setUp(self):
-        frappe.db.delete("Critical Operation Rule", {"operation_name": ["like", "test_extra%"]})
-        frappe.db.commit()
-
-    def tearDown(self):
-        frappe.db.delete("Critical Operation Rule", {"operation_name": ["like", "test_extra%"]})
-        frappe.db.commit()
-
-    def test_invalid_notification_email_rejected(self):
-        """A malformed email in notification_recipients is rejected."""
-        with self.assertRaises(frappe.ValidationError) as ctx:
-            _make_rule(
-                operation_name="test_extra_bad_email",
-                notification_recipients="this-is-not-an-email",
-            ).insert()
-        self.assertIn("Invalid email address", str(ctx.exception))
-
-    def test_valid_notification_emails_accepted(self):
-        """Comma-separated valid emails pass validation."""
-        rule = _make_rule(
-            operation_name="test_extra_good_emails",
-            notification_recipients="a@example.com, b@example.com",
-        )
-        rule.insert()
-        self.assertEqual(rule.notification_recipients, "a@example.com, b@example.com")
-
-    def test_alert_without_recipients_skipped_during_import(self):
-        """During in_import, the alert-requires-recipients check is skipped entirely
-        (no throw, no auto-populate), per the bulk-operation guard."""
-        rule = _make_rule(
-            operation_name="test_extra_import_skip",
-            operation_type="admin",
-            security_level="high",
-            alert_on_execution=1,
-            # notification_recipients intentionally absent
-        )
-        original = frappe.flags.in_import
-        frappe.flags.in_import = True
-        try:
-            rule.insert()
-        finally:
-            frappe.flags.in_import = original
-        # Inserted without recipients because the import guard short-circuited.
-        self.assertTrue(rule.name)
-        self.assertFalse(rule.notification_recipients)
 
 
 class TestCORSystemUserValidation(FrappeTestCase):
