@@ -605,8 +605,6 @@ verenigingen/verenigingen_payments/mollie/api/unified_payment_api.py::test_webho
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.cancel_subscription::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_customer::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_mandate::1
-verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_payment::1
-verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_refund::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_subscription::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.debug_customer::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.debug_mandate::1

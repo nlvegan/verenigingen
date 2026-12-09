@@ -158,6 +158,17 @@ class TestRefundDoubleSubmit(_SdkBoundaryCase):
     def test_a_different_reason_is_a_different_refund(self):
         self.assertNotEqual(self._refund(40.0, "a"), self._refund(40.0, "b"))
 
+    def test_a_different_payment_is_a_different_refund(self):
+        # Same amount, reason and reversal state (0, 0) on two distinct Mollie payments.
+        other_id = f"tr_oth_{frappe.generate_hash(length=8)}"
+        other_pe = self.create_test_payment_entry(
+            payment_type="Receive", paid_amount=100.0, reference_no=other_id
+        )
+        first = self._refund(40.0)
+        result = initiate_refund(payment_entry_name=other_pe.name, amount=40.0, reason="double click")
+        self.assertEqual(result["status"], "success", result)
+        self.assertNotEqual(first, self.session.post_keys[-1])
+
     def test_once_a_reversal_is_booked_the_same_amount_is_a_new_refund(self):
         # Real booked reversal row (as the webhook writes it), so the guard state really moved.
         first = self._refund(40.0)
