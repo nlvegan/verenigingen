@@ -246,16 +246,12 @@ class DuesSchedulePermissionService(StatelessService):
         if not member_name:
             return False
 
-        # Get member's active, ENABLED chapters. get_member_chapters(active_only=True)
-        # only filters on status='Active' -- it has other callers (application status
-        # page, member portal, reports) that legitimately keep showing a chapter
-        # membership for informational/self-view purposes even after
-        # remove_member(permanent=False) leaves enabled=0/status='Active', so this
-        # board-finance permission gate queries Chapter Member directly instead of
-        # widening that shared utility's semantics (#1562, matching #1543's approach
-        # of keeping board-permission enabled checks local rather than touching a
-        # shared helper with unrelated callers). Mirrors the enabled=1 requirement in
-        # check_document_permission and get_permission_query_conditions below.
+        # Get member's active, ENABLED chapters. This gate stays a local query rather than
+        # using get_member_chapters(active_only=True): that helper (since #2768) counts any
+        # enabled, non-Pending row, so a suspended (enabled=1/Inactive) row would pass, and
+        # a board-finance permission needs the stricter Active status (#1562, matching
+        # #1543's approach of keeping board-permission checks local). Mirrors the enabled=1
+        # requirement in check_document_permission and get_permission_query_conditions below.
         chapters = frappe.db.get_all(
             "Chapter Member",
             filters={"member": member_name, "status": "Active", "enabled": 1},

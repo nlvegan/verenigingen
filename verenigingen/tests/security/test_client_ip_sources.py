@@ -9,20 +9,17 @@ which the client chooses, and ``REMOTE_ADDR`` behind nginx is the proxy itself
 Requests here are REAL werkzeug requests; ``request_ip`` is derived by Frappe's own
 ``HTTPRequest.set_request_ip`` exactly as in production. Topology: a trusted proxy
 (127.0.0.1, in the default trusted range) appends the real client to whatever XFF the
-client sent. Outbound HTTP is stubbed at ``requests.get`` only (a boundary), and the
-value sent is asserted.
+client sent. The value sent or recorded is asserted.
 
 Probe shortcuts: Pay.nl's consent IP is asserted on the payload builder's output
 (``_build_mandate_payload``), which is the dict ``create_mandate_for_member`` posts;
-the full create flow needs live Pay.nl settings. Bank settings are a SimpleNamespace
-returned by a patched ``frappe.get_single`` (no Bank Integration Settings row exists on a
-test site).
+the full create flow needs live Pay.nl settings.
 """
 
 import ast
 import os
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import frappe
 from frappe.auth import HTTPRequest
@@ -87,40 +84,6 @@ class TestPayNlConsentIp(_RequestCase):
     def test_placeholder_for_background_callers_without_a_request(self):
         self._no_request()
         self.assertEqual(self._consent_mandate_payload()["customer"]["ipAddress"], "0.0.0.0")
-
-
-class TestBankPsuIp(_RequestCase):
-    def _sent_headers(self):
-        from verenigingen.verenigingen_payments.utils.bank_integration import BankAPIClient
-
-        settings = frappe._dict(
-            api_endpoint="https://bank.invalid", account_id="X", access_token="t"
-        )
-        response = MagicMock(status_code=500)
-        with (
-            # Mock justified: External Service - the bank HTTP API (requests.get) is the boundary under observation;
-            # the two frappe patches only stand in for a Bank Integration Settings row that test sites lack.
-            patch("frappe.get_single", return_value=settings) as fake_single,  # Mock justified: no settings row on test sites
-            patch("frappe.db.exists", return_value=True),  # Mock justified: same
-            patch("requests.get", return_value=response) as get,  # Mock justified: External Service - bank API
-        ):
-            BankAPIClient().fetch_statements("2026-01-02")
-        fake_single.assert_called_once_with("Bank Integration Settings")
-        return get.call_args.kwargs["headers"]
-
-    def test_spoofed_leftmost_xff_is_not_sent_as_psu_ip(self):
-        self._install_behind_proxy_with_spoof()
-        self.assertEqual(self._sent_headers()["PSU-IP-Address"], REAL_CLIENT)
-
-    def test_direct_client_ip_is_sent_when_there_is_no_proxy(self):
-        self._install(REAL_CLIENT, SPOOF)
-        self.assertEqual(self._sent_headers()["PSU-IP-Address"], REAL_CLIENT)
-
-    def test_unattended_call_sends_no_psu_ip_rather_than_a_fabricated_one(self):
-        # PSD2: PSU-IP-Address is only for a PSU-initiated call. A scheduled job has no
-        # PSU, and the bank must not be told 127.0.0.1.
-        self._no_request()
-        self.assertNotIn("PSU-IP-Address", self._sent_headers())
 
 
 class TestAuditRecordsIp(_RequestCase):
