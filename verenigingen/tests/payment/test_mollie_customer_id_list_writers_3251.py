@@ -52,6 +52,7 @@ class _FakeSubscription:
         self.owner, self.id = owner, subscription_id
         self.status, self.next_payment_date, self.mandate_id, self.amount = "active", None, None, None
         self.interval, self.created_at = "1 month", None
+        self.metadata = {}
 
     def update(self, data):
         self.owner.updates.append((self.owner.id, self.id, data))
@@ -59,30 +60,69 @@ class _FakeSubscription:
         return self
 
 
+class _FakePage4011(list):
+    """One page of a Mollie list: iterates its items, and has no next page."""
+
+    def get_next(self):
+        return None
+
+
 class _FakeSubscriptions:
     def __init__(self, owner, held):
         self.owner, self.held = owner, held
+        # id -> (metadata, status) for subscriptions that are not a plain active one (#4011).
+        self.described, self.creates = {}, []
+
+    def list(self, **params):
+        if self.owner.fail:
+            raise self.owner.fail
+        page = _FakePage4011()
+        for subscription_id in sorted(self.held):
+            subscription = _FakeSubscription(self.owner, subscription_id)
+            subscription.metadata, subscription.status = self.described.get(subscription_id, ({}, "active"))
+            page.append(subscription)
+        return page
 
     def get(self, subscription_id):
+        if self.owner.fail_get:
+            raise self.owner.fail_get  # fails ONLY the single-subscription read (#4011)
         if self.owner.fail:
             raise self.owner.fail
         if subscription_id not in self.held:
             raise _real_not_found_3251(subscription_id)
-        return _FakeSubscription(self.owner, subscription_id)
+        found = _FakeSubscription(self.owner, subscription_id)
+        found.metadata, found.status = self.described.get(subscription_id, ({}, "active"))
+        return found
 
     def delete(self, subscription_id):
         self.get(subscription_id)
         self.owner.deleted.append((self.owner.id, subscription_id))
 
     def create(self, data=None, idempotency_key="", **params):
+        if self.owner.fail_create:
+            raise self.owner.fail_create
+        self.creates.append((dict(data or {}), idempotency_key))
+        # Mollie replays the first answer for a reused Idempotency-Key (#4011); same key, same object.
+        for earlier_key, earlier_id in self.keyed_4011():
+            if idempotency_key and earlier_key == idempotency_key:
+                replay = _FakeSubscription(self.owner, earlier_id)
+                replay.metadata, replay.status = self.described[earlier_id]
+                return replay
         subscription_id = f"sub_new{frappe.generate_hash(length=8)}"
         self.held.add(subscription_id)
+        self.described[subscription_id] = ((data or {}).get("metadata") or {}, "active")
+        self.created_keys = getattr(self, "created_keys", []) + [(idempotency_key, subscription_id)]
         return _FakeSubscription(self.owner, subscription_id)
+
+    def keyed_4011(self):
+        return getattr(self, "created_keys", [])
 
 
 class _FakeCustomer:
     def __init__(self, customer_id, held, updates):
         self.id, self.updates, self.deleted, self.fail = customer_id, updates, [], None
+        self.fail_create = None
+        self.fail_get = None
         self.subscriptions = _FakeSubscriptions(self, held)
 
 
@@ -91,13 +131,16 @@ class FakeMollieSdk:
 
     def __init__(self, customers):
         self.asked, self.created, self.updates = [], [], []
+        self.get_fail = {}  # customer id -> the error customers.get raises for it (#4011)
         self._customers = {cid: _FakeCustomer(cid, held, self.updates) for cid, held in customers.items()}
         self.customers = self
 
     def get(self, customer_id):
         self.asked.append(customer_id)
+        if customer_id in self.get_fail:
+            raise self.get_fail[customer_id]
         if customer_id not in self._customers:
-            raise RuntimeError(f"Mollie: no customer {customer_id!r}")
+            raise _real_not_found_3251(customer_id)  # real Mollie answers an unknown customer with a 404 (#4011)
         return self._customers[customer_id]
 
     def all_deleted(self):

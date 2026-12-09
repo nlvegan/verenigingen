@@ -653,6 +653,16 @@ NOTIFICATION_KEYS = {
         "priority": PRIORITY_HIGH,
         "recipient_policy": POLICY_ROLE_BASED,
     },
+    "mollie_orphan_subscription": {
+        "label": "Mollie Subscription Without a Local Record (Admin)",
+        "category": CATEGORY_PAYMENT,
+        "description": "Sent when a new subscription for a member was refused because Mollie already holds a live "
+        "subscription for that member that no local record references (an earlier create whose answer was lost). "
+        "It is NOT adopted and no second one is created; staff reconcile by hand. Sent once per member. The mail "
+        "names the member, the Mollie customer and subscription ids.",
+        "priority": PRIORITY_HIGH,
+        "recipient_policy": POLICY_ROLE_BASED,
+    },
     "mollie_invoice_payment_unbookable": {
         "label": "Mollie Invoice Payment Could Not Be Booked (Admin)",
         "category": CATEGORY_PAYMENT,
@@ -1000,6 +1010,7 @@ REQUIRES_ACTION_KEYS = frozenset(
         "mollie_payment_not_found",
         "ponto_orphaned_payment",
         "mollie_forward_payment_staff_cancelled",
+        "mollie_orphan_subscription",
         "mollie_ambiguous_party",
         "mollie_invoice_payment_unbookable",
         "door_unavailable",
