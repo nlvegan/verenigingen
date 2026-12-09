@@ -611,7 +611,10 @@ def get_member_chapters(member_name: str, active_only: bool = True) -> List[str]
         # Build filters
         filters = {"member": member_name}
         if active_only:
-            filters["status"] = "Active"
+            # enabled and not Pending (#1536: a suspended, Inactive row still counts). Status-only
+            # counted the enabled=0/Active row remove_member(permanent=False) leaves.
+            filters["enabled"] = 1
+            filters["status"] = ["!=", "Pending"]
 
         # Get chapter names (stored in parent field)
         chapter_names = frappe.db.get_all(
@@ -803,6 +806,22 @@ def get_volunteer_name_for_user(user_email: str) -> Optional[str]:
     except Exception as e:
         frappe.logger().error(f"Error looking up volunteer for user {user_email}: {str(e)}")
         return None
+
+
+def get_volunteer_record_for_user(user_email: str) -> Optional[frappe._dict]:
+    """The caller's Volunteer as ``{name, volunteer_name, member}``, or None.
+
+    #3902 (maintainer ruling 2026-12-06): the direct ``Volunteer.user`` link wins over
+    ``Volunteer.member`` -> ``Member.user``. The ORDER lives only in
+    ``get_volunteer_name_for_user``; the volunteer portal pages call this accessor
+    instead of re-inlining the lookup.
+    """
+    volunteer_name = get_volunteer_name_for_user(user_email)
+    if not volunteer_name:
+        return None
+    return frappe.db.get_value(
+        "Volunteer", volunteer_name, ["name", "volunteer_name", "member"], as_dict=True
+    )
 
 
 # ============================================================================

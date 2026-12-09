@@ -20,6 +20,7 @@ def get_default_cost_center(
     company: str,
     debug_info: Optional[list] = None,
     exclude_patterns: Optional[List[str]] = None,
+    use_eboekhouden_setting: bool = False,
 ) -> Optional[str]:
     """
     Get the most appropriate default cost center for a company.
@@ -28,6 +29,10 @@ def get_default_cost_center(
     the best cost center for general transactions.
 
     Fallback Priority:
+        0. Only when use_eboekhouden_setting=True (e-Boekhouden callers; other
+           consumers such as Mollie keep the plain heuristics):
+           E-Boekhouden Settings.default_cost_center, if it exists, is enabled,
+           is a non-group cost center and belongs to ``company`` (#3895)
         1. Company's configured default cost center (cost_center field)
         2. Cost center named "Main" (common convention)
         3. Cost center with same name as company
@@ -39,6 +44,7 @@ def get_default_cost_center(
         debug_info: Optional list to append debug messages
         exclude_patterns: Additional patterns to exclude (case-insensitive).
                          Default excludes "magazine" cost centers.
+        use_eboekhouden_setting: Honour E-Boekhouden Settings.default_cost_center first.
 
     Returns:
         Cost center name if found, None if no suitable cost center exists
@@ -54,6 +60,12 @@ def get_default_cost_center(
         exclude_patterns = EXCLUDED_COST_CENTER_PATTERNS.copy()
     else:
         exclude_patterns = exclude_patterns + EXCLUDED_COST_CENTER_PATTERNS
+
+    # PRIORITY 0: Explicit migration setting beats every heuristic below
+    configured = _get_configured_cost_center(company) if use_eboekhouden_setting else None
+    if configured:
+        debug_info.append(f"Using E-Boekhouden Settings default cost center: {configured}")
+        return configured
 
     # PRIORITY 1: Company's configured default cost center
     company_default = _get_company_default_cost_center(company)
@@ -239,6 +251,23 @@ def get_default_cost_center_or_raise(
 
     debug_info.append(f"ERROR: {error_msg}")
     frappe.throw(error_msg, title="Cost Center Configuration Error")
+
+
+def _get_configured_cost_center(company: str) -> Optional[str]:
+    """E-Boekhouden Settings.default_cost_center when it is usable for ``company``.
+
+    A stale or foreign value (deleted, disabled, a group, another company's) is ignored
+    rather than raised, so the heuristics still apply; Link validation does not run on
+    the setting after the cost center is changed.
+    """
+    configured = frappe.db.get_single_value("E-Boekhouden Settings", "default_cost_center")
+    if not configured:
+        return None
+    return frappe.db.get_value(
+        "Cost Center",
+        {"name": configured, "company": company, "is_group": 0, "disabled": 0},
+        "name",
+    )
 
 
 def _get_company_default_cost_center(company: str) -> Optional[str]:
