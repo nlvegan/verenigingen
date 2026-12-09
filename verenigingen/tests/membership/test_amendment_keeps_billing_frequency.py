@@ -223,8 +223,10 @@ class TestAmendmentKeepsBillingFrequency(ScheduleFrequencyFixtureMixin, Verening
         """Wrong fix: returning get_active_or_paused_schedule alone picks the Paused row
         (get_value orders creation DESC, so the Paused row is made the NEWER one).
 
-        Probe shortcut: the doctype refuses a second live schedule per member, so the pair is
-        built by pausing the original (real service), inserting a copy, then swapping the two
+        Probe shortcut: the doctype refuses a second live schedule per member (a Paused one
+        counts as live since #4015), so the pair is built by pausing the original (real service),
+        inserting a copy with flags.from_amendment (the validator bypass the amendment path
+        itself uses, which is how production can hold such a pair), then swapping the two
         statuses with db.set_value."""
         from verenigingen.services.billing.dues_schedule_lifecycle_service import (
             DuesScheduleLifecycleService,
@@ -236,6 +238,7 @@ class TestAmendmentKeepsBillingFrequency(ScheduleFrequencyFixtureMixin, Verening
         other.status = "Active"
         other.billing_frequency = "Annual"
         other.dues_rate = float(self.old_schedule.dues_rate) + 11
+        other.flags.from_amendment = True
         other.insert()
         self.track_doc("Membership Dues Schedule", other.name)
         frappe.db.set_value("Membership Dues Schedule", self.old_schedule.name, "status", "Active")
