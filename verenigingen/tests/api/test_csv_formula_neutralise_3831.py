@@ -98,13 +98,15 @@ class TestVolunteerSkillsExportNeutralised(EnhancedTestCase):
 
 
 class TestMt940CsvExportNeutralised(EnhancedTestCase):
+    # The hostile text sits in the per-transaction EREF, which is what the Reference Number
+    # column carries (#3839); the :20: statement reference is ordinary.
     STATEMENT = """ABNANL2A
-:20:@REF{n}
+:20:STMT{n}
 :25:NL02ABNA0123456789
 :28C:00001/001
 :60F:C231201EUR1000,00
 :61:2312011201D150,00NTRFNONREF//BANKREF001
-:86:/CNTP/NL44RABO0123456789/RABONL2U/Jan/Amsterdam/NL//REMI/USTD//Dues/EREF/E1/
+:86:/CNTP/NL44RABO0123456789/RABONL2U/Jan/Amsterdam/NL//REMI/USTD//Dues/EREF/@REF{n}/
 :62F:C231201EUR850,00
 -"""
 

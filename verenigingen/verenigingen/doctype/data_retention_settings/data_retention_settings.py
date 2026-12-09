@@ -31,7 +31,7 @@ class DataRetentionSettings(Document):
             )
         return rows
 
-    @frappe.whitelist()
+    @frappe.whitelist(methods=["POST"])
     def reset_category_policies(self):
         """Replace the table with the code defaults (button + patch use this)."""
         self.set("category_policies", [])

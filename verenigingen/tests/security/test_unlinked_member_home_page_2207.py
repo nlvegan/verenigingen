@@ -147,7 +147,8 @@ class TestUnlinkedMemberHomePage2207(EnhancedTestCase):
                     out["login"] = json.loads(login.get_data(as_text=True))
                     h["Cookie"] = "; ".join(c.split(";")[0] for c in login.headers.get_all("Set-Cookie"))
                 for key, path in [("endpoint", endpoint)] + [(p, p) for p in {list(paths)!r}]:
-                    r = client.get(path, headers=h)
+                    # The endpoint is POST-only (its caller, frappe.call, POSTs); pages are plain GET routes.
+                    r = (client.post if key == "endpoint" else client.get)(path, headers=h)
                     out[key] = {{"status": r.status_code, "body": r.get_data(as_text=True)}}
                 return out
 

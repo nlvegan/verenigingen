@@ -13,6 +13,7 @@ from frappe.utils import today
 
 from verenigingen.templates.pages.volunteer import profile
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.member_utils import get_volunteer_record_for_user
 
 
 class TestVolunteerProfilePage(EnhancedTestCase):
@@ -84,7 +85,7 @@ class TestVolunteerProfilePage(EnhancedTestCase):
 
     def test_get_user_volunteer_record_resolves_by_member(self):
         with self.as_user(self.user_email):
-            rec = profile.get_user_volunteer_record()
+            rec = get_volunteer_record_for_user(frappe.session.user)
         self.assertIsNotNone(rec)
         self.assertEqual(rec["name"], self.volunteer.name)
 
