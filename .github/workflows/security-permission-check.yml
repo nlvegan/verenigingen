@@ -39,8 +39,8 @@ permissions:
 jobs:
   permission-bypass-check:
     name: Check Permission Bypasses
-    # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the self-hosted runner, fork PRs stay GitHub-hosted. Required checks stay hosted.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64"]') }}
+    # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Required checks stay hosted.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 5
 
     steps:
