@@ -1109,6 +1109,18 @@ def process_individual_return(return_item):
                     "action": "Matched invoice has no submitted SEPA Direct Debit payment to reverse",
                 }
 
+            # #4005: the batch row, the mandate usage and the batch status still say
+            # "collected"; record the return on them. The reversal stands either way, but a
+            # failure here cannot be retried by a repeat return (the PE is cancelled).
+            from verenigingen.verenigingen_payments.services.batch_processing_service import (
+                RETURN_RECORD_FAILED,
+                batch_processing_service,
+            )
+
+            row_outcome = batch_processing_service.record_returned_collection(
+                invoice_name, reversed_payment_entry, return_item
+            )
+
             # Dunning (#3347): keyed on the cancelled Payment Entry, so a return is counted once.
             from verenigingen.services.billing.sepa_return_dunning_service import record_failed_collection
 
@@ -1131,6 +1143,12 @@ def process_individual_return(return_item):
                 "status": "processed",
                 "action": "Payment reversed and member notified",
             }
+            if row_outcome == RETURN_RECORD_FAILED:
+                result["row_update_failed"] = True
+                result["action"] += (
+                    "; batch row / mandate usage NOT marked returned, "
+                    "see Error Log 'SEPA Return Batch Row Update Failed'"
+                )
             if dunning_outcome == "failed":
                 result["dunning_failed"] = True
                 result["action"] += "; dunning FAILED, see Error Log 'SEPA Return Dunning Failed'"
@@ -1231,14 +1249,6 @@ def reverse_failed_sepa_payment(invoice_name, return_item):
                     return_item.get("return_reason", "Unknown")
                 ),
             )
-
-            # #4005: the batch row, the mandate usage and the batch status still say
-            # "collected"; record the return on them (best effort, the reversal stands).
-            from verenigingen.verenigingen_payments.services.batch_processing_service import (
-                batch_processing_service,
-            )
-
-            batch_processing_service.record_returned_collection(invoice_name, payment_entry.name, return_item)
 
             return payment_entry.name
 

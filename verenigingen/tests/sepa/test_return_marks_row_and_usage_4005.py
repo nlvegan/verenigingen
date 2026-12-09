@@ -12,6 +12,8 @@ NOT covered here, on purpose: the invoice staying locked by the open-batch predi
 leaves the row carrying the marker it will read.
 """
 
+from unittest import mock
+
 import frappe
 from frappe.utils import add_days, today
 
@@ -85,6 +87,7 @@ class TestReturnMarksRowAndUsage4005(EnhancedTestCase):
         )
         self.assertEqual(result["status"], "processed", result)
         self.assertEqual(result["invoice"], row.invoice)
+        return result
 
     def test_fixture_is_the_collected_state_before_the_return(self):
         """Control: both rows Successful, both usages Collected, batch Processed, and the
@@ -154,3 +157,103 @@ class TestReturnMarksRowAndUsage4005(EnhancedTestCase):
             }
         )
         self.assertEqual(before, (self._row4005(self.returned4005), self._usage4005(self.returned4005)))
+
+    def test_the_row_of_the_cancelled_payment_entry_is_marked_not_the_newest_row(self):
+        """The same invoice sits in two batches (re-presented), the NEWER row by creation in a
+        batch the Payment Entry does not belong to. The return must mark the older batch's row,
+        the one the cancelled PE collected (`reference_no`), and leave the newer one alone.
+
+        PROBE SHORTCUT (declared): the newer batch is built by the factory for another invoice
+        and its row is then re-pointed at this invoice with set_value, because the create path
+        refuses an invoice already in a batch."""
+        newer = self._factory4005.create_test_direct_debit_batch(
+            batch_date=_next_weekday(add_days(today(), 9)), invoice_count=1
+        )
+        newer_row = newer.invoices[0]
+        frappe.db.set_value(
+            "Direct Debit Batch Invoice",
+            newer_row.name,
+            {"invoice": self.returned4005.invoice, "status": "Successful"},
+        )
+        pe_batch = frappe.db.get_value(
+            "Payment Entry",
+            {"reference_no": self.batch4005.name, "party": frappe.db.get_value(
+                "Sales Invoice", self.returned4005.invoice, "customer")},
+            "reference_no",
+        )
+        self.assertEqual(pe_batch, self.batch4005.name, "fixture: the PE points at the older batch")
+        self.assertGreater(
+            frappe.db.get_value("Direct Debit Batch Invoice", newer_row.name, "creation"),
+            frappe.db.get_value("Direct Debit Batch Invoice", self.returned4005.name, "creation"),
+        )
+
+        self._return4005(self.returned4005)
+
+        self.assertEqual(self._row4005(self.returned4005).status, "Failed")
+        self.assertEqual(self._row4005(newer_row).status, "Successful")
+
+    def test_a_failed_row_update_is_reported_and_leaves_the_rows_as_they_were(self):
+        """Fault injected at SEPAMandateUsage.mark_as_returned (after the row write): the whole
+        record rolls back to its savepoint, the reversal stands, and the result tells staff."""
+        from verenigingen.verenigingen_payments.doctype.sepa_mandate_usage.sepa_mandate_usage import (
+            SEPAMandateUsage,
+        )
+
+        self.expectErrorLog("SEPA Return Batch Row Update Failed")
+        # Mock justified: fault injection at the boundary to reach the failure branch.
+        with mock.patch.object(SEPAMandateUsage, "mark_as_returned", side_effect=RuntimeError("boom")):
+            result = self._return4005(self.returned4005)
+
+        self.assertTrue(result.get("row_update_failed"), result)
+        self.assertIn("SEPA Return Batch Row Update Failed", result["action"])
+        self.assertEqual(self._row4005(self.returned4005).status, "Successful")
+        self.assertEqual(self._usage4005(self.returned4005).status, "Collected")
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", self.returned4005.invoice, "outstanding_amount"),
+            frappe.db.get_value("Sales Invoice", self.returned4005.invoice, "grand_total"),
+            "the reversal itself must stand",
+        )
+
+    def test_both_rows_returned_leaves_the_batch_partially_processed_with_no_successful_row(self):
+        """PINS CURRENT BEHAVIOUR for the predicate slice: refresh_batch_status_from_rows skips a
+        batch that is already Partially Processed, so returning the second row does not move the
+        batch to Failed. The batch status cannot be trusted to say "nothing collected"; read the
+        rows (row_returned_by_bank)."""
+        from verenigingen.verenigingen_payments.utils.sepa_constants import row_returned_by_bank
+
+        self._return4005(self.returned4005)
+        self._return4005(self.kept4005)
+
+        self.assertEqual(
+            frappe.db.get_value("Direct Debit Batch", self.batch4005.name, "status"),
+            "Partially Processed",
+        )
+        self.assertEqual(
+            frappe.db.count(
+                "Direct Debit Batch Invoice", {"parent": self.batch4005.name, "status": "Successful"}
+            ),
+            0,
+        )
+        for row in (self.returned4005, self.kept4005):
+            current = self._row4005(row)
+            self.assertTrue(row_returned_by_bank(current.status, current.result_code))
+
+    def test_a_processed_one_row_batch_goes_failed_when_its_only_row_is_returned(self):
+        """The case the docstring DOES promise: a Processed batch losing its last collected row."""
+        single = self._factory4005.create_test_direct_debit_batch(
+            batch_date=_next_weekday(add_days(today(), 10)), invoice_count=1
+        )
+        self._collect_and_return_single4005(single)
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", single.name, "status"), "Failed")
+
+    def _collect_and_return_single4005(self, single):
+        from verenigingen.verenigingen_payments.services.batch_processing_service import (
+            batch_processing_service,
+        )
+
+        single.sepa_file_generated = 1
+        single.save()
+        single.submit()
+        self.assertEqual(batch_processing_service.mark_batch_invoices_as_paid(single), 1)
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", single.name, "status"), "Processed")
+        self._return4005(single.invoices[0])

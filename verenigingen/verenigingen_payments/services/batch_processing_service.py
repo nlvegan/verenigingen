@@ -24,6 +24,10 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     InvoiceManagementUtilities,
 )
 
+RETURN_RECORDED = "recorded"
+RETURN_NO_ROW = "no_row"
+RETURN_RECORD_FAILED = "failed"
+
 if TYPE_CHECKING:
     from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
 
@@ -172,7 +176,7 @@ class BatchProcessingService:
         )
         self._mark_mandate_usage_collected(row.invoice)
 
-    def record_returned_collection(self, invoice_name: str, payment_entry_name: str, return_item) -> None:
+    def record_returned_collection(self, invoice_name: str, payment_entry_name: str, return_item) -> str:
         """Record that the bank RETURNED this invoice's booked collection (#4005).
 
         Called by the return flow after it cancelled the Payment Entry. The batch row goes
@@ -182,16 +186,26 @@ class BatchProcessingService:
         writes as the collected path: the caller's transaction owns atomicity with the
         cancellation. Only a Successful row is touched, so a repeat is a no-op.
 
-        Best effort, like the dunning write beside it: the reversal has already happened and
-        must not become an "error" result. A failure is rolled back to its own savepoint and
-        logged, leaving the row Successful (the pre-#4005 state).
+        The batch status comes from `refresh_batch_status_from_rows`, which only refreshes a
+        Submitted or Processed batch. So a Processed batch that loses its last collected row
+        in this one step goes Failed; but a batch already Partially Processed is NOT refreshed,
+        and with every row returned one by one it stays Partially Processed with no Successful
+        row left. Consumers must read the rows (`row_returned_by_bank`), not the batch status.
+
+        Returns RETURN_RECORDED, RETURN_NO_ROW (no Successful batch row: not a batch
+        collection, or already recorded) or RETURN_RECORD_FAILED. A failure is rolled back to
+        its own savepoint and logged, leaving the row Successful (the pre-#4005 state); the
+        reversal that called this is already done and must not become an "error" result, but
+        a repeat return cannot retry it (the Payment Entry is cancelled), so the caller tells
+        staff.
         """
         savepoint = "sepa_return_record_row"
         frappe.db.savepoint(savepoint)
         try:
             row = self._successful_row_for_returned_payment(invoice_name, payment_entry_name)
             if not row:
-                return
+                frappe.db.release_savepoint(savepoint)
+                return RETURN_NO_ROW
             code = (return_item.get("return_code") or "").strip()
             reason = return_item.get("return_reason") or ""
             frappe.db.set_value(
@@ -207,10 +221,12 @@ class BatchProcessingService:
             self._mark_mandate_usage_returned(invoice_name, code, reason)
             self.refresh_batch_status_from_rows(frappe.get_doc("Direct Debit Batch", row.parent))
             frappe.db.release_savepoint(savepoint)
+            return RETURN_RECORDED
         except NON_RESUMABLE_DB_ERRORS:
             raise
-        # The reversal is already done; the cause goes to the Error Log.
-        except Exception:  # swallow-ok: best-effort
+        # Not silent: rolled back to the savepoint, logged to the Error Log, and reported to
+        # the caller as RETURN_RECORD_FAILED so staff are told.
+        except Exception:  # swallow-ok: logged + outcome returned to the caller
             rollback_to_savepoint(savepoint)
             frappe.log_error(
                 title="SEPA Return Batch Row Update Failed",
@@ -220,6 +236,7 @@ class BatchProcessingService:
                     f"could not be marked returned.\n\n{frappe.get_traceback()}"
                 ),
             )
+            return RETURN_RECORD_FAILED
 
     def _successful_row_for_returned_payment(self, invoice_name: str, payment_entry_name: str):
         """The Successful batch row the cancelled Payment Entry collected, else the newest one.
@@ -252,7 +269,7 @@ class BatchProcessingService:
         first: an invoice retried after an earlier return has several."""
         usage_name = frappe.db.get_value(
             "SEPA Mandate Usage",
-            {"reference_name": invoice_name, "status": "Collected"},
+            {"reference_doctype": "Sales Invoice", "reference_name": invoice_name, "status": "Collected"},
             "name",
             order_by="creation desc",
         )
