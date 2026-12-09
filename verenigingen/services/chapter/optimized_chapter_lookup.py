@@ -26,7 +26,6 @@ from typing import Dict, List, Optional, Tuple
 import frappe
 
 from verenigingen.utils.settings_utils import read_chapter_management_flag
-
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
 )
