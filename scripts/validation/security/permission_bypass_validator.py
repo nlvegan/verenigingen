@@ -253,6 +253,95 @@ def find_variable_bypass_lines(content: str) -> List[int]:
     return sorted(set(lines))
 
 
+def _is_bypass_value(node: ast.AST) -> bool:
+    """False only for a literal falsy constant (False/None/0); anything else may bypass."""
+    return not (isinstance(node, ast.Constant) and not node.value)
+
+
+def _dict_expr_sets_bypass(node: ast.AST) -> bool:
+    """True for a literal `{"ignore_permissions": X}` or `dict(ignore_permissions=X)`."""
+    if isinstance(node, ast.Dict):
+        return any(
+            isinstance(k, ast.Constant) and k.value == "ignore_permissions" and _is_bypass_value(v)
+            for k, v in zip(node.keys, node.values)
+        )
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        return any(kw.arg == "ignore_permissions" and _is_bypass_value(kw.value) for kw in node.keywords)
+    return False
+
+
+def _scope_bypass_names(scope: ast.AST) -> Set[str]:
+    """Names bound, directly in this scope (not nested defs), to a bypass dict.
+
+    Binding = `n = {...}` / `n = dict(...)` / `n: T = ...`, or a later
+    `n["ignore_permissions"] = X`. Flow order is ignored on purpose: a name that
+    carries the key anywhere in the scope is treated as carrying it at the call.
+    """
+    names: Set[str] = set()
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+        targets, value = [], None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if value is None:
+            continue
+        for t in targets:
+            if isinstance(t, ast.Name) and _dict_expr_sets_bypass(value):
+                names.add(t.id)
+            elif (
+                isinstance(t, ast.Subscript)
+                and isinstance(t.value, ast.Name)
+                and isinstance(t.slice, ast.Constant)
+                and t.slice.value == "ignore_permissions"
+                and _is_bypass_value(value)
+            ):
+                names.add(t.value.id)
+    return names
+
+
+def find_unpacked_bypass_lines(content: str) -> List[int]:
+    """Line numbers of `f(**D)` where D carries an `ignore_permissions` key (#3532).
+
+    Scope, stated precisely: D is either a dict literal / `dict(...)` written in
+    the call itself, or a plain local name bound (in the same or an enclosing
+    function/module scope) to such a literal or assigned
+    `name["ignore_permissions"] = ...`. A dict built elsewhere (a parameter, a
+    call result, `dict.update`, `setdefault`, a comprehension) is NOT resolved.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+    lines: Set[int] = set()
+
+    def visit(scope: ast.AST, inherited: Set[str]) -> None:
+        bound = inherited | _scope_bypass_names(scope)
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(node, bound)
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+            if not isinstance(node, ast.Call):
+                continue
+            for kw in node.keywords:
+                if kw.arg is None and (
+                    _dict_expr_sets_bypass(kw.value)
+                    or (isinstance(kw.value, ast.Name) and kw.value.id in bound)
+                ):
+                    lines.add(kw.value.lineno)
+
+    visit(tree, set())
+    return sorted(lines)
+
+
 def find_string_literal_spans(content: str) -> List[Tuple[int, int, int, int]]:
     """(lineno, col, end_lineno, end_col) of every str literal / f-string.
 
@@ -297,7 +386,7 @@ def find_permission_bypasses(file_path: str) -> List[PermissionBypassFinding]:
     # Pattern to find ignore_permissions=True
     pattern = r'ignore_permissions\s*=\s*True'
 
-    variable_lines = set(find_variable_bypass_lines(content))
+    variable_lines = set(find_variable_bypass_lines(content)) | set(find_unpacked_bypass_lines(content))
     string_spans = None  # parsed lazily: most lines never match
 
     for i, line in enumerate(lines, 1):
