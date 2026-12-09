@@ -89,6 +89,9 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
             else:
                 # The one locked allocator (#4031). The old `count(today) + 1` ignored
                 # deleted rows and took no lock, so it could mint a duplicate id.
+                # The allocator's family lock is held until this request's transaction ends and
+                # the loop does not commit, so a long batch holds it for the whole batch: other
+                # mandate writers wait, and can hit 1205 after innodb_lock_wait_timeout.
                 mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
                 # Derive BIC if not present

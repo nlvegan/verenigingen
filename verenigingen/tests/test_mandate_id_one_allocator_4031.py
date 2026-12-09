@@ -16,6 +16,7 @@ Three kinds of test, none of them a stub of the thing under test:
 
 import ast
 import functools
+import hashlib
 import os
 import re
 import threading
@@ -301,14 +302,21 @@ def _session_to_completion(site, body, key):
     return out
 
 
-def _remove_probe_rows(site, tag):
+def _family_key(prefix, suffix=""):
+    """The tabSeries row the allocator locks for one id family."""
+    return "sepa_mandate_id:" + hashlib.md5(f"{prefix}\0{suffix}".encode()).hexdigest()
+
+
+def _remove_probe_rows(site, tag, series_keys):
+    """Delete this test's own probe rows and its own series keys, nothing site-wide."""
 
     def body():
         frappe.db.sql("DELETE FROM `tabSEPA Mandate` WHERE name LIKE %s", (f"PROBE4031-%{tag}%",))
-        frappe.db.sql("DELETE FROM `tabSeries` WHERE name LIKE 'sepa_mandate_id:%%' AND `current` = 0")
+        for key in series_keys:
+            frappe.db.sql("DELETE FROM `tabSeries` WHERE name = %s", (key,))
         frappe.db.sql("COMMIT")
 
-    _session_to_completion(site, body, "cleanup")
+    return _session_to_completion(site, body, "cleanup")
 
 
 class TestAllocationIsSerialised(VereningingenTestCase):
@@ -321,12 +329,17 @@ class TestAllocationIsSerialised(VereningingenTestCase):
         super().setUp()
         self.site = frappe.local.site
         self.tag = frappe.generate_hash(length=6).upper()
+        self.series_keys = []
 
     def tearDown(self):
-        _remove_probe_rows(self.site, self.tag)
+        outcome = _remove_probe_rows(self.site, self.tag, self.series_keys)
         super().tearDown()
+        self.assertNotIn("cleanup_error", outcome, outcome)
 
-    def _race(self, pattern):
+    def _race(self, prefix):
+        """Race two allocations of the family `<prefix>####`."""
+        pattern = f"{prefix}.####"
+        self.series_keys.append(_family_key(prefix))
         out = {}
         allocated, go = threading.Event(), threading.Event()
         service = sepa_mandate_identity_service
@@ -365,11 +378,11 @@ class TestAllocationIsSerialised(VereningingenTestCase):
 
     def test_empty_range_first_id_of_a_family(self):
         """The first id of a month: no row in the prefix at all."""
-        self._assert_serialised(self._race(f"ZQ{self.tag}-.YY.-.MM.-.####"))
+        self._assert_serialised(self._race(f"ZQ{self.tag}-"))
 
     def test_row_after_the_range(self):
         """A committed row sorts AFTER the prefix (the other lock shape the review measured)."""
-        pattern = f"AAQ{self.tag}-.YY.-.MM.-.####"
+        prefix = f"AAQ{self.tag}-"
         out = _session_to_completion(
             self.site,
             lambda: (frappe.db.sql(PROBE_ROW, (f"PROBE4031-{self.tag}-after", f"ZZZ-after-{self.tag}-0001")),
@@ -377,11 +390,29 @@ class TestAllocationIsSerialised(VereningingenTestCase):
             "seed",
         )
         self.assertNotIn("seed_error", out, out)
-        self._assert_serialised(self._race(pattern))
+        self._assert_serialised(self._race(prefix))
+
+    def test_existing_series_row_over_an_empty_range(self):
+        """The common production path: the family's series row is already committed (every
+        allocation after the first), so the allocator's `SELECT ... FOR UPDATE` on it, not the
+        INSERT IGNORE, is what serialises. Without that lock S2 deadlocks S1 (1213)."""
+        prefix = f"EX{self.tag}-"
+        key = _family_key(prefix)
+        self.series_keys.append(key)
+        out = _session_to_completion(
+            self.site,
+            lambda: (
+                frappe.db.sql("INSERT IGNORE INTO `tabSeries` (`name`, `current`) VALUES (%s, 0)", (key,)),
+                frappe.db.sql("COMMIT"),
+            ),
+            "seed",
+        )
+        self.assertNotIn("seed_error", out, out)
+        self._assert_serialised(self._race(prefix))
 
     def test_control_the_second_session_continues_the_first_ones_counter(self):
         """Control: serialised means 0002 after 0001, not a skipped or reset counter."""
-        out = self._race(f"CT{self.tag}-.YY.-.MM.-.####")
+        out = self._race(f"CT{self.tag}-")
         self.assertEqual(int(out["s2"].rsplit("-", 1)[1]), int(out["s1"].rsplit("-", 1)[1]) + 1, out)
 
 
