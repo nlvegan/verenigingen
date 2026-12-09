@@ -45,6 +45,8 @@ after_sync = [
 # before sync_all replaces it, so after_migrate can tell a JSON revocation from an
 # admin's grant (#1629).
 before_migrate = [
+    # sync_fixtures re-imports fixtures/critical_operation_rule*.json over tuned rows (#3782).
+    "verenigingen.setup.critical_operation_rules_setup.snapshot_critical_operation_rules",
     "verenigingen.setup.custom_docperm_setup.snapshot_own_declared_permissions",
     # New post_model_sync patches are fragment files, not patches.txt lines (#2407). Frappe builds its
     # patch list after these hooks run, from get_patches_from_app, which this wraps.
@@ -61,6 +63,8 @@ before_install = [
 # Run after database migrations complete
 # Used for schema updates, index creation, and data backfills
 after_migrate = [
+    # Puts tuned Critical Operation Rule rows back after sync_fixtures overwrote them (#3782).
+    "verenigingen.setup.critical_operation_rules_setup.restore_site_critical_operation_rules",
     # Ensure required payment modes exist (needed for membership applications)
     "verenigingen.setup.ensure_required_payment_modes",
     # Verenigingen Settings need a Company, which a fresh install lacks (#1647): create them
