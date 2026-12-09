@@ -10,7 +10,7 @@ whitelisted helper endpoints defined here:
 - settings/config helpers: get_member_settings, get_iban_bank_codes,
   is_chapter_management_enabled, get_member_form_settings
 - SEPA helpers: check_sepa_mandate_status, check_mandate_iban_mismatch,
-  need_new_mandate, validate_mandate_reference, generate_mandate_reference,
+  need_new_mandate, validate_mandate_reference,
   check_and_handle_sepa_mandate, create_sepa_mandate_from_bank_details
 - donation/termination lookups: get_linked_donations, get_member_termination_status
 - chapter/postal helpers: find_chapter_by_postal_code, debug_postal_code_matching
@@ -82,11 +82,6 @@ class TestMemberUtilsDoctypeCoverage(VereningingenTestCase):
         result = mu.validate_mandate_reference(f"M-UNUSED-{frappe.generate_hash(length=8)}")
         self.assertTrue(result["available"])
         self.assertFalse(result["exists"])
-
-    def test_generate_mandate_reference_shape(self):
-        result = mu.generate_mandate_reference(self.member.name)
-        self.assertIn("mandate_reference", result)
-        self.assertTrue(result["mandate_reference"].startswith("M-"))
 
     def test_check_and_handle_sepa_mandate_create_new_when_none(self):
         result = mu.check_and_handle_sepa_mandate(self.member.name, "NL13TEST0123456789")

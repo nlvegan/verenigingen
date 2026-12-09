@@ -71,6 +71,10 @@ class APISecurityFramework:
     """
 
     # Predefined security profiles
+    # allowed_methods is what the WRAPPER accepts (it also guards internal calls made inside a request).
+    # The method set Frappe's dispatcher accepts for an endpoint is its registry entry, which is POST-only
+    # for every endpoint carrying one of these decorators unless @frappe.whitelist(methods=[...]) opts in
+    # (frappe_whitelist_adapter.PostOnlyByDefaultRegistry). GET here does NOT make an endpoint GET-callable.
     # Note: Authorization is handled via ROLE_PROFILE_SECURITY_MAPPING in authorization_policy.py
     # These profiles define operational constraints, not role-based access control
     SECURITY_PROFILES = {
@@ -1387,7 +1391,7 @@ def high_security_api(
     - CSRF validation required
     - Standard audit logging (key fields only)
     - No IP restrictions (allows broader access than critical)
-    - GET and POST allowed (enables data retrieval)
+    - POST-only at dispatch by default; reads opt in to GET with @frappe.whitelist(methods=["GET", "POST"])
     - 1MB max request size
     - Rate limiting enforced
 

@@ -185,6 +185,7 @@ class UnifiedWebhookWrapperService:
 
         # Collect all payment history entries first (don't save in loop)
         payment_history_entries = []
+        over_notes = []
 
         for pending_refund in pending_refunds:
             try:
@@ -238,6 +239,12 @@ class UnifiedWebhookWrapperService:
                     )
                     continue
 
+                over_note = (
+                    self._donation_over_reversal_note(payment_id, refund_amount, booked[1], booked[2])
+                    if booked
+                    else None
+                )
+
                 # Book it the same way process_reversal_webhook does, so the
                 # reversal mirrors the artefact the FORWARD payment created.
                 #
@@ -271,6 +278,7 @@ class UnifiedWebhookWrapperService:
                     continue
 
                 reversal_doctype, reversal_name = booking
+                over_notes.append(over_note)
                 self.logger.info(f"✅ Booked refund as {reversal_doctype} {reversal_name}")
 
                 # Collect payment history entry (don't save yet). Donation Payment
@@ -372,6 +380,10 @@ class UnifiedWebhookWrapperService:
                         ),
                     }
                 )
+
+        # After the history write, so a failing log_error cannot strand a booked refund without its row (#3419).
+        for over_note in over_notes:
+            self._flag_donation_over_reversal(over_note, donation.name)
 
         return refund_results
 
@@ -1583,6 +1595,37 @@ class UnifiedWebhookWrapperService:
                 "duration_seconds": duration,
             }
 
+    def _donation_over_reversal_note(
+        self, payment_id: str, amount: float, forward_doctype: str, forward_name: str
+    ) -> Optional[str]:
+        """Describe this donation reversal if it takes the reversed total above the payment, else None.
+
+        Read BEFORE booking (the total then excludes this reversal); flagged after it booked. The
+        reversal is booked as Mollie reports it: Mollie documents that ``amountRefunded`` may exceed
+        the payment amount, and a refusal would leave a real bank outflow unbooked (#3419 ruling).
+        """
+        from ..utils.reversal_idempotency import forward_payment_amount, total_reversed
+
+        paid = forward_payment_amount(forward_doctype, forward_name)
+        already = total_reversed(payment_id)
+        if flt(already + flt(amount), 2) <= paid:
+            return None
+        return (
+            f"Reversal of {flt(amount, 2)} on payment {payment_id} takes the reversed total above the "
+            f"payment: forward {forward_doctype} {forward_name} amount {paid}, already reversed {already}, "
+            f"this reversal {flt(amount, 2)}"
+        )
+
+    def _flag_donation_over_reversal(self, note: Optional[str], donation_name: str) -> None:
+        if note:
+            self.logger.error(f"⚠️ {note}")
+            frappe.log_error(
+                title="Mollie Reversal Over Payment",
+                message=note,
+                reference_doctype="Donation",
+                reference_name=donation_name,
+            )
+
     def _book_donation_reversal(
         self,
         donation_doc,
@@ -2321,6 +2364,7 @@ class UnifiedWebhookWrapperService:
             reversal_ref_doctype = None
             reversal_ref_name = None
             booking_failure = None
+            over_note = None
 
             if booked_type == "donation":
                 donation_doc = get_donation_by_payment_id(payment_id)
@@ -2335,6 +2379,7 @@ class UnifiedWebhookWrapperService:
                     frappe.log_error(title="Mollie Reversal Orphaned Booking", message=message)
                     return standardized_webhook_response("ignored", message, payment_id=payment_id)
 
+                over_note = self._donation_over_reversal_note(payment_id, amount, booked_doctype, booked_name)
                 booking = self._book_donation_reversal(
                     donation_doc=donation_doc,
                     payment_id=payment_id,
@@ -2432,6 +2477,11 @@ class UnifiedWebhookWrapperService:
                         title="Reversal Payment History Update Error",
                         message=f"Payment history update failed for {donation_doc.name} {reversal_type}: {hist_err}",
                     )
+
+            # After the history write: a failing log_error must not strand a booked reversal without its
+            # Donation row, which redelivery (answered "already processed") would never repair (#3419).
+            if reversal_ref_name:
+                self._flag_donation_over_reversal(over_note, donation_doc.name if donation_doc else None)
 
             # Create standardized result
             if reversal_ref_name and not history_failure:

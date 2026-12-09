@@ -1654,7 +1654,9 @@ function downloadReceipt(paymentId) {
         method: 'verenigingen.api.payment_dashboard.download_payment_receipt',
         args: { payment_id: paymentId },
         callback: function(r) {
-            if (!r.exc) {
+            if (verenigingen.utils.isFailureResult(r.message)) {
+                showMessage(getErrorMessage(r.message, __("Failed to download receipt")), 'error');
+            } else if (!r.exc) {
                 showMessage(__("Receipt downloaded successfully"), 'success');
             }
         }
