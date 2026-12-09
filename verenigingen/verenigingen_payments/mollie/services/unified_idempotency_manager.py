@@ -15,6 +15,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import frappe
 
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
+from verenigingen.verenigingen_payments.utils.exact_mollie_id_lookup import (
+    find_by_exact_mollie_id,
+    get_name_by_exact_mollie_id,
+)
 
 from ..exceptions import is_payment_not_found
 from ..utils.common_helpers import read_payment_field
@@ -144,11 +148,12 @@ class UnifiedIdempotencyManager:
     def _check_payment_entry_state(self, payment_id: str, result: PaymentIdempotencyCheckResult):
         """Check Payment Entry creation and submission status."""
         # Check for main payment (Receive type)
-        payment_entry = frappe.db.get_value(
+        payment_entry = find_by_exact_mollie_id(
             "Payment Entry",
-            {"reference_no": payment_id, "payment_type": "Receive", "docstatus": 1},
-            ["name", "paid_amount", "party_type", "party"],
-            as_dict=True,
+            "reference_no",
+            payment_id,
+            {"payment_type": "Receive", "docstatus": 1},
+            fields=["paid_amount", "party_type", "party"],
         )
 
         if payment_entry:
@@ -157,11 +162,12 @@ class UnifiedIdempotencyManager:
             self.logger.info(f"✅ Payment Entry found: {payment_entry.name}")
         else:
             # Check for draft or cancelled entries
-            draft_entry = frappe.db.get_value(
+            draft_entry = find_by_exact_mollie_id(
                 "Payment Entry",
-                {"reference_no": payment_id, "payment_type": "Receive"},
-                ["name", "docstatus"],
-                as_dict=True,
+                "reference_no",
+                payment_id,
+                {"payment_type": "Receive"},
+                fields=["docstatus"],
             )
             if draft_entry:
                 self.logger.warning(
@@ -519,8 +525,8 @@ class UnifiedIdempotencyManager:
         refund processing status verification into the unified system.
         """
         # Check for existing Payment Entry with this refund ID
-        existing_pe = frappe.db.exists(
-            "Payment Entry", {"reference_no": refund_id, "payment_type": "Pay", "docstatus": 1}
+        existing_pe = get_name_by_exact_mollie_id(
+            "Payment Entry", "reference_no", refund_id, {"payment_type": "Pay", "docstatus": 1}
         )
         if existing_pe:
             self.logger.info(f"Refund {refund_id} already processed as Payment Entry {existing_pe}")
@@ -556,9 +562,11 @@ class UnifiedIdempotencyManager:
         Returns:
             Payment Entry name if exists and submitted, None otherwise
         """
-        return frappe.db.exists(
+        return get_name_by_exact_mollie_id(
             "Payment Entry",
-            {"reference_no": payment_id, "payment_type": payment_type, "docstatus": 1},
+            "reference_no",
+            payment_id,
+            {"payment_type": payment_type, "docstatus": 1},
         )
 
 
