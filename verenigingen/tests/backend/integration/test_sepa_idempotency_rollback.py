@@ -42,9 +42,9 @@ class _IdempotencyRollbackBase:
         self.title = f"idem2642-{uuid.uuid4().hex}"
 
     def tearDown(self):
-        sdp._operation_cache.pop(self.key, None)
+        sdp._operation_cache.pop(sdp._memory_cache_key(self.key), None)
         try:
-            frappe.cache().delete(f"sepa_idempotency:{self.key}")
+            frappe.cache().delete(f"sepa_idempotency:{sdp._memory_cache_key(self.key)}")
         except Exception:
             pass
         if self._orig_cache is None:
@@ -139,5 +139,5 @@ class TestIdempotencyRollbackRedisCache(_IdempotencyRollbackBase, EnhancedTestCa
     def test_redis_marker_lives_in_redis_not_the_dict(self):
         """Control: this class really exercises the Redis backend."""
         execute_idempotent_operation(self.key, lambda: {"success": True}, ttl=60)
-        self.assertNotIn(self.key, sdp._operation_cache)
+        self.assertNotIn(sdp._memory_cache_key(self.key), sdp._operation_cache)
         self.assertTrue(self._marker_present())

@@ -344,7 +344,7 @@ class TestDataFactory {
 			mandate_id: `SEPA-${this.mandateCounter.toString().padStart(6, '0')}`,
 			iban: this.generateDutchIBAN(),
 			bank_account_name: 'Test Account Holder',
-			mandate_date: this.generateRecentDate(30),
+			sign_date: this.generateRecentDate(30),
 			status: this.randomChoice(['Active', 'Draft', 'Cancelled']),
 			mandate_type: 'RCUR',
 			sequence_type: 'FRST',

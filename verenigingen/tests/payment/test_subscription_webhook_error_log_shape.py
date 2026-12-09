@@ -70,7 +70,7 @@ class TestSubscriptionWebhookErrorLogShape(EnhancedTestCase):
     def test_authentication_failure_row_has_label_title_and_no_secret_headers(self):
         sentinel = "auth-sentinel-2252"
         with patch(
-            "verenigingen.utils.webhook_security.authenticate_mollie_webhook",
+            "verenigingen.verenigingen_payments.mollie.utils.webhook_security.authenticate_mollie_webhook",
             side_effect=Exception(sentinel),
         ):
             parsed, error = pg._authenticate_and_parse_subscription_payload()
@@ -89,7 +89,7 @@ class TestSubscriptionWebhookErrorLogShape(EnhancedTestCase):
     # heuristic rescues those multi-line messages); they only pin the keyword shape.
     def test_json_parse_failure_row_has_label_title(self):
         with patch(
-            "verenigingen.utils.webhook_security.authenticate_mollie_webhook",
+            "verenigingen.verenigingen_payments.mollie.utils.webhook_security.authenticate_mollie_webhook",
             return_value='{"id": "sub_x"',
         ):
             parsed, error = pg._authenticate_and_parse_subscription_payload()
@@ -98,7 +98,7 @@ class TestSubscriptionWebhookErrorLogShape(EnhancedTestCase):
 
     def test_form_parse_failure_row_has_label_title(self):
         auth = patch(
-            "verenigingen.utils.webhook_security.authenticate_mollie_webhook",
+            "verenigingen.verenigingen_payments.mollie.utils.webhook_security.authenticate_mollie_webhook",
             return_value="a=b",
         )
         # Mock justified: stdlib urllib.parse.unquote_plus is the only way to make a

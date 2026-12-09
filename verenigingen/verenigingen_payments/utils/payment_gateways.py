@@ -13,6 +13,11 @@ from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
@@ -265,7 +270,7 @@ class MollieGateway(PaymentGateway):
                 # Note this method is NOT the public donation form's path: donate.html
                 # reaches Mollie through CompletePaymentService, which validates the same
                 # value at its own metadata write. This branch serves the mollie_checkout
-                # guest endpoint and PaymentService.create_recurring_first_payment.
+                # guest endpoint.
                 subscription_interval = validate_mollie_interval(
                     form_data.get("subscription_interval", "1 month"),
                     context=f"donation {donation.name}",
@@ -989,32 +994,60 @@ class SEPAGateway(PaymentGateway):
                 # member's membership collections.
                 # Donations only: a member's membership mandate is a different
                 # collection and must not be cancelled by donating (#584).
-                superseded = cancel_active_mandates(
-                    donor.member,
-                    f"Replaced by a donation mandate for donation {donation.name}",
-                    purposes=["used_for_donations"],
-                )
-                carry_forward_purposes(mandate, superseded["purposes"])
-                mandate.used_for_donations = 1
+                return self._supersede_and_insert_mandate(donation, donor, mandate, form_data)
 
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-            mandate_result = secure_document_operation(
-                operation="insert",
-                doc=mandate,
-                justification=f"Create SEPA mandate for donation {donation.name} - {mandate.mandate_type} mandate for donor {form_data.get('donor_name', donor.donor_name)}",
-                required_permissions=["SEPA Mandate:create"],
-            )
-            if not mandate_result.success:
-                frappe.log_error(
-                    f"Failed to create SEPA mandate for donation {donation.name}: {'; '.join(mandate_result.errors)}",
-                    "SEPA Gateway Error",
-                )
-                return None
-            return mandate
+            return self._insert_donation_mandate(donation, donor, mandate, form_data)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock/lock wait leaves no transaction to carry on in; returning None
+            # would report "Failed to create SEPA mandate" over discarded state.
+            raise
         except Exception as e:
             frappe.log_error(f"SEPA mandate creation failed: {str(e)}", "SEPA Gateway Error")
             return None
+
+    def _supersede_and_insert_mandate(self, donation, donor, mandate, form_data):
+        """Cancel the member's Active donation mandate and insert its replacement, or neither.
+
+        Cancel-first is deliberate (#584); the savepoint is what makes the pair atomic (#3252):
+        secure_document_operation reports a failed insert as success=False instead of raising,
+        so without the rollback the member kept a Cancelled mandate and no replacement.
+        """
+        save_point = safe_savepoint_name("sepa_donation_mandate", donation.name)
+        frappe.db.savepoint(save_point)
+        try:
+            superseded = cancel_active_mandates(
+                donor.member,
+                f"Replaced by a donation mandate for donation {donation.name}",
+                purposes=["used_for_donations"],
+            )
+            carry_forward_purposes(mandate, superseded["purposes"])
+            mandate.used_for_donations = 1
+            created = self._insert_donation_mandate(donation, donor, mandate, form_data)
+            if created is None:
+                rollback_to_savepoint(save_point)
+            return created
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            rollback_to_savepoint(save_point)
+            raise
+
+    def _insert_donation_mandate(self, donation, donor, mandate, form_data):
+        """Insert the mandate through the secure path; None (and a logged error) on refusal."""
+        mandate_result = secure_document_operation(
+            operation="insert",
+            doc=mandate,
+            justification=f"Create SEPA mandate for donation {donation.name} - {mandate.mandate_type} mandate for donor {form_data.get('donor_name', donor.donor_name)}",
+            required_permissions=["SEPA Mandate:create"],
+        )
+        if not mandate_result.success:
+            frappe.log_error(
+                title="SEPA Gateway Error",
+                message=f"Failed to create SEPA mandate for donation {donation.name}: {'; '.join(mandate_result.errors)}",
+            )
+            return None
+        return mandate
 
     def _calculate_collection_date(self, donation):
         """Calculate SEPA collection date (usually T+2 for first collection)"""
@@ -1276,6 +1309,16 @@ class PaymentGatewayFactory:
         return list(cls._gateways.keys())
 
 
+def member_has_active_mollie_subscription(subscription_id, subscription_status):
+    """True when a member already holds a live Mollie subscription.
+
+    Member.subscription_status is a Select whose options, and the value stored from
+    Mollie's own status, are lowercase ("active", "pending", ...). Three guards compared
+    it to "Active", so none could ever fire (#4010); they all go through here now.
+    """
+    return bool(subscription_id) and subscription_status == "active"
+
+
 def _activate_subscription_after_first_payment(gateway, member_name, member_customer, payment_id):
     """
     Activate subscription after first payment establishes a mandate
@@ -1294,7 +1337,7 @@ def _activate_subscription_after_first_payment(gateway, member_name, member_cust
         member = frappe.get_doc("Member", member_name)
 
         # Skip if member already has an active subscription
-        if member.mollie_subscription_id and member.subscription_status == "Active":
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {"status": "skipped", "reason": "Member already has active subscription"}
 
         # Find any Membership Dues Schedule for this member to determine subscription details
@@ -1407,7 +1450,9 @@ def retry_failed_subscription_activations():
             member = members[0]
 
             # Skip if member already has active subscription
-            if member["mollie_subscription_id"] and member["subscription_status"] == "Active":
+            if member_has_active_mollie_subscription(
+                member["mollie_subscription_id"], member["subscription_status"]
+            ):
                 continue
 
             retry_results["members_without_subscriptions"] += 1
@@ -2054,15 +2099,18 @@ def _authenticate_and_parse_subscription_payload():
             Success: ({"subscription_id": str, "payment_id": str|None}, None)
             Error/ping: (None, response_dict)
     """
-    from verenigingen.utils.webhook_security import (
-        authenticate_mollie_webhook,
-        log_webhook_security_event,
-    )
+    from verenigingen.utils.webhook_security import log_webhook_security_event
     from verenigingen.verenigingen_payments.mollie.utils.webhook_parser import MollieWebhookParser
+    from verenigingen.verenigingen_payments.mollie.utils.webhook_security import (
+        authenticate_mollie_webhook,
+    )
 
-    # Authenticate webhook
+    # Authenticate webhook. The failure event below is written on EVERY refusal, so the
+    # authenticator's own once-per-hour signature row is skipped: with both, the Error Log
+    # row count of a refusal depended on whether that window was open, and a non-ASCII and a
+    # wrong ASCII signature were told apart by call order alone (#1164, #3903).
     try:
-        payload = authenticate_mollie_webhook()
+        payload = authenticate_mollie_webhook(log_signature_failure=False)
         log_webhook_security_event(
             "success", {"event": "webhook_authenticated", "payload_length": len(payload)}
         )
@@ -2076,7 +2124,9 @@ def _authenticate_and_parse_subscription_payload():
                 "has_signature": bool(frappe.request.headers.get("X-Mollie-Signature")),
             },
         )
-        return None, create_error_response("Webhook authentication failed", {"details": str(auth_error)})
+        # No "details": the reason (limiter state, webhook-user configuration) is in the Error
+        # Log and the security event above; the caller gets one answer whatever refused it (#3903).
+        return None, create_error_response("Webhook authentication failed")
 
     frappe.logger().info("Mollie subscription webhook received and authenticated")
     frappe.logger().info(f"Payload length: {len(payload) if payload else 0}")
@@ -2729,10 +2779,8 @@ def create_member_subscription(member_id: str, amount, interval="1 month", descr
     try:
         member = frappe.get_doc("Member", member_id)
 
-        # Check if member already has an active subscription. The
-        # subscription_status Select field stores lowercase values
-        # ("active"/"pending"/...), so the comparison must be lowercase too.
-        if member.mollie_subscription_id and member.subscription_status == "active":
+        # Check if member already has an active subscription
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {
                 "status": "error",
                 "message": _(
