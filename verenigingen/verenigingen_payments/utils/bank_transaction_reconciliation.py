@@ -2738,11 +2738,21 @@ class PaymentReconciliationManager:
             "Payment Entry", {"custom_mollie_payment_id": mollie_payment_id, "docstatus": 1}
         )
 
-        if existing:
+        if existing or self._has_booked_donation_entry(mollie_payment_id):
             self._processed_mollie_payments.add(mollie_payment_id)
             return True
 
         return False
+
+    @staticmethod
+    def _has_booked_donation_entry(mollie_payment_id):
+        """A donation is booked as a Journal Entry (Dr clearing / Cr income) keyed by the
+        payment id in `cheque_no`, never as a Payment Entry, so the Payment Entry lookup above
+        cannot see it (#4008). Maintainer ruling 2026-12-07: a SUBMITTED entry whose `cheque_no`
+        EQUALS the payment id accounts for that payment, with no new field. Exact equality is
+        the point: a refund / chargeback / counter-entry reference is `<id>_<type>_<id>`, so a
+        LIKE or prefix match would read a reversal as the payment it reverses."""
+        return bool(frappe.db.exists("Journal Entry", {"cheque_no": mollie_payment_id, "docstatus": 1}))
 
     def _mark_mollie_payment_processed(self, mollie_payment_id):
         """Mark Mollie payment as processed"""
