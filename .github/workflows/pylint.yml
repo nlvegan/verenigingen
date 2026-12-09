@@ -7,8 +7,9 @@ on:
   # matrix, and opening the PR fired it again (hence `2x Pylint` per branch).
   # PRs still run it, so nothing is lost; branch pushes no longer queue 3 jobs
   # against a shared runner ceiling.
-  push:
-    branches: [main, develop]
+  # 2026-12-06: PR only. A trunk push re-linted code its PR had already linted, and the step
+  # runs with --exit-zero, so this job reports and never gates. Measured over 12 days: ~163
+  # runner-hours (3 versions x PR + push) and zero failures.
   pull_request:
     branches: [main, develop]
 
@@ -35,7 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        # One version, matching the bench and server-tests (python 3.14). Three versions
+        # tripled the cost of an advisory report that cannot fail.
+        python-version: ["3.14"]
     steps:
     - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}
