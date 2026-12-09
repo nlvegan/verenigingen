@@ -64,9 +64,10 @@ class _MollieClientFake:
         self._raises = raises
         self.captured = {}
 
-    def create_refund(self, payment_id, refund_data):
+    def create_refund(self, payment_id, refund_data, idempotency_key=None):
         self.captured["payment_id"] = payment_id
         self.captured["refund_data"] = refund_data
+        self.captured["idempotency_key"] = idempotency_key
         if self._raises is not None:
             raise self._raises
         return self._refund

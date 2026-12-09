@@ -119,7 +119,11 @@ def _validate_refund_reason(reason: Optional[str]) -> Optional[Dict[str, Any]]:
 
 
 def _refund_idempotency_key(
-    mollie_payment_id: str, amount: float, reason: Optional[str], total_reversed: float, reversal_count: int
+    mollie_payment_id: str,
+    amount: Optional[float],
+    reason: Optional[str],
+    total_reversed: float,
+    reversal_count: int,
 ) -> str:
     """
     Key for one refund REQUEST, stable across a double submit (#4012).
@@ -132,13 +136,84 @@ def _refund_idempotency_key(
     basis = "|".join(
         [
             mollie_payment_id,
-            f"{flt(amount):.2f}",
+            "full" if amount is None else f"{flt(amount):.2f}",
             reason or "",
             f"{flt(total_reversed):.2f}",
             str(reversal_count),
         ]
     )
     return "refund-" + hashlib.sha256(basis.encode()).hexdigest()[:40]
+
+
+def reserve_refund_within_cap(
+    mollie_payment_id: str,
+    amount: Optional[float],
+    reason: Optional[str],
+    max_refund_amount: Optional[float],
+    payment_entry_name: Optional[str] = None,
+) -> tuple:
+    """
+    The one place a refund request is capped and keyed (#4012, #4078).
+
+    Locks the original Payment Entry (when there is one), sums the booked refunds AND
+    chargebacks of this Mollie payment and, when ``max_refund_amount`` is known, refuses a
+    refund of more than is left. Returns ``(error_response, None)`` on refusal, else
+    ``(None, idempotency_key)``. ``max_refund_amount=None`` means no booked payment to cap
+    against (a payment with no Payment Entry): the key still applies, Mollie's own
+    remaining-amount check is then the only cap.
+    """
+    # Use row-level locking to prevent race conditions in concurrent refunds
+    # Lock the original payment entry while we check and process
+    if payment_entry_name:
+        frappe.db.sql(
+            """SELECT name FROM `tabPayment Entry` WHERE name = %s FOR UPDATE""",
+            (payment_entry_name,),
+        )
+
+    # Check for existing refunds AND chargebacks to prevent over-refunding
+    existing_reversals = frappe.db.sql(
+        """
+        SELECT
+            COALESCE(SUM(paid_amount), 0) as total_reversed,
+            COUNT(*) as reversal_count
+        FROM `tabPayment Entry`
+        WHERE payment_type = 'Pay'
+            AND custom_original_payment_id = %s
+            AND custom_reversal_type IN ('Refund', 'Chargeback')
+            AND docstatus = 1
+    """,
+        (mollie_payment_id,),
+        as_dict=True,
+    )
+
+    reversal_data = (
+        existing_reversals[0] if existing_reversals else {"total_reversed": 0, "reversal_count": 0}
+    )
+    total_reversed = flt(reversal_data["total_reversed"])
+
+    if max_refund_amount is not None and amount > max_refund_amount - total_reversed:
+        available_amount = max_refund_amount - total_reversed
+        log_concurrent_refund_detected(
+            payment_id=mollie_payment_id,
+            attempted_amount=amount,
+            available_amount=available_amount,
+        )
+        return (
+            _create_error_response(
+                f"Only {available_amount} available for refund (already reversed: {total_reversed})",
+                error_code="INSUFFICIENT_REFUNDABLE_AMOUNT",
+                details={
+                    "available_amount": available_amount,
+                    "total_reversed": total_reversed,
+                    "reversal_count": reversal_data["reversal_count"],
+                },
+            ),
+            None,
+        )
+
+    return None, _refund_idempotency_key(
+        mollie_payment_id, amount, reason, total_reversed, reversal_data["reversal_count"]
+    )
 
 
 @frappe.whitelist()
@@ -211,50 +286,12 @@ def initiate_refund(
         else:
             amount = max_refund_amount
 
-        # Use row-level locking to prevent race conditions in concurrent refunds
-        # Lock the original payment entry while we check and process
-        frappe.db.sql(
-            """SELECT name FROM `tabPayment Entry` WHERE name = %s FOR UPDATE""",
-            (payment_entry_name,),
+        # One canonical lock + cap + content key, shared with the raw-payment-id endpoint (#4078)
+        cap_error, idempotency_key = reserve_refund_within_cap(
+            mollie_payment_id, amount, reason, max_refund_amount, payment_entry_name
         )
-
-        # Check for existing refunds AND chargebacks to prevent over-refunding
-        existing_reversals = frappe.db.sql(
-            """
-            SELECT
-                COALESCE(SUM(paid_amount), 0) as total_reversed,
-                COUNT(*) as reversal_count
-            FROM `tabPayment Entry`
-            WHERE payment_type = 'Pay'
-                AND custom_original_payment_id = %s
-                AND custom_reversal_type IN ('Refund', 'Chargeback')
-                AND docstatus = 1
-        """,
-            (mollie_payment_id,),
-            as_dict=True,
-        )
-
-        reversal_data = (
-            existing_reversals[0] if existing_reversals else {"total_reversed": 0, "reversal_count": 0}
-        )
-        total_reversed = flt(reversal_data["total_reversed"])
-        available_amount = max_refund_amount - total_reversed
-
-        if amount > available_amount:
-            log_concurrent_refund_detected(
-                payment_id=mollie_payment_id,
-                attempted_amount=amount,
-                available_amount=available_amount,
-            )
-            return _create_error_response(
-                f"Only {available_amount} available for refund (already reversed: {total_reversed})",
-                error_code="INSUFFICIENT_REFUNDABLE_AMOUNT",
-                details={
-                    "available_amount": available_amount,
-                    "total_reversed": total_reversed,
-                    "reversal_count": reversal_data["reversal_count"],
-                },
-            )
+        if cap_error:
+            return cap_error
 
         # Initialize Mollie service and create refund
         mollie_service = MolliePaymentService()
@@ -262,9 +299,7 @@ def initiate_refund(
             payment_id=mollie_payment_id,
             amount=amount,
             description=reason or f"Refund for payment {payment_entry_name}",
-            idempotency_key=_refund_idempotency_key(
-                mollie_payment_id, amount, reason, total_reversed, reversal_data["reversal_count"]
-            ),
+            idempotency_key=idempotency_key,
         )
 
         if refund_result["status"] == "success":

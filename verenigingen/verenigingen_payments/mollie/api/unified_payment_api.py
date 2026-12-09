@@ -23,6 +23,9 @@ from verenigingen.utils.service_user import restores_session_user
 from verenigingen.utils.webhook_rate_limiter import WebhookRateLimitExceeded
 from verenigingen.verenigingen_payments.utils.payment_services.logging_utils import log_webhook_received
 from verenigingen.verenigingen_payments.utils.payment_services.refund_utility import (
+    _validate_float_amount,
+    _validate_refund_amount,
+    reserve_refund_within_cap,
     validate_refund_permissions,
 )
 from verenigingen.verenigingen_payments.utils.webhook_ack import (
@@ -352,6 +355,38 @@ def test_webhook_processing():
         return {"status": "test_error", "message": str(e)}
 
 
+def _reserve_refund_or_throw(payment_id, amount, description):
+    """Cap and key a raw-payment-id refund through the same core as refund_utility (#4078).
+
+    Returns ``(amount, idempotency_key)``; ``amount`` stays None only for a payment with no
+    booked Payment Entry (full refund, left to Mollie's own remaining-amount check).
+    """
+    pe = frappe.db.get_value(
+        "Payment Entry",
+        {"reference_no": payment_id, "payment_type": "Receive", "docstatus": ["<", 2]},
+        ["name", "paid_amount"],
+        as_dict=True,
+    )
+    max_amount = pe.paid_amount if pe else None
+    # "0" must not read as "no amount" (a full refund): only a missing/blank amount does.
+    amount = None if amount in (None, "") else amount
+    error = _validate_float_amount(amount)
+    if amount is not None and not error:
+        amount = float(amount)
+        error = _validate_refund_amount(amount, max_amount if pe else float("inf"))
+    if not error and amount is None and pe:
+        amount = max_amount
+    if error:
+        frappe.throw(error["message"])
+
+    error, idempotency_key = reserve_refund_within_cap(
+        payment_id, amount, description, max_amount, pe.name if pe else None
+    )
+    if error:
+        frappe.throw(error["message"])
+    return amount, idempotency_key
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def initiate_refund():
@@ -388,14 +423,16 @@ def initiate_refund():
         # Use unified system for refund creation
         from ..core.client import MollieClient
 
+        amount, idempotency_key = _reserve_refund_or_throw(payment_id, amount, description)
+
         # Prepare refund data
         refund_data = {"description": description}
-        if amount:
-            refund_data["amount"] = {"currency": "EUR", "value": f"{float(amount):.2f}"}
+        if amount is not None:
+            refund_data["amount"] = {"currency": "EUR", "value": f"{amount:.2f}"}
 
         # Create refund using unified client
         client = MollieClient()
-        refund = client.create_refund(payment_id, refund_data)
+        refund = client.create_refund(payment_id, refund_data, idempotency_key=idempotency_key)
 
         return {
             "status": "success",
