@@ -129,6 +129,35 @@ class PlantedViolationTest(unittest.TestCase):
         self.assertEqual(len(findings), 1)
 
 
+    def test_variable_message_then_literal_title_is_flagged(self):
+        """#970: the message pre-assigned to a local, the literal title second."""
+        for ident in ("error_msg", "message", "error_message", "error", "detailed_error"):
+            with self.subTest(ident=ident):
+                findings = _flagged(
+                    "def f(tracker_name, e):\n"
+                    f"    {ident} = f'Error for {{tracker_name}}: {{e}}'\n"
+                    f"    frappe.log_error({ident}, 'Retry Queue Processing Error')\n"
+                )
+                self.assertEqual(len(findings), 1)
+
+    def test_variable_message_literal_title_three_args_only_on_frappe(self):
+        """#970 sibling of the 3-arg rule: the local `log_error(message,
+        record_type, record_data)` convention (a real site,
+        e_boekhouden_migration.py: `self.log_error(error_msg, 'account_deletion',
+        data)`) must stay quiet; frappe's own 3-arg call is flagged."""
+        local = _flagged(
+            "class Svc:\n"
+            "    def f(self, error_msg, data):\n"
+            "        self.log_error(error_msg, 'account_deletion', data)\n"
+        )
+        self.assertEqual(local, [])
+        own = _flagged(
+            "def f(error_msg, doc):\n"
+            "    frappe.log_error(error_msg, 'Some Title', doc)\n"
+        )
+        self.assertEqual(len(own), 1)
+
+
 class AcceptsCorrectCallTest(unittest.TestCase):
     """The validator must NOT flag calls already in the right order."""
 
@@ -172,15 +201,22 @@ class AcceptsCorrectCallTest(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
-    def test_bare_variable_first_argument_is_not_flagged(self):
-        """A Name/Attribute gives no static shape evidence -- deliberately out of
-        scope, to avoid guessing at `log_error(title_var, message_var)` calls that
-        are already correct."""
-        findings = _flagged(
-            "def f(msg):\n"
-            "    frappe.log_error(msg, 'Some Title')\n"
-        )
-        self.assertEqual(findings, [])
+    def test_title_named_variable_first_with_literal_second_is_not_flagged(self):
+        """#970 narrowed the old blanket "a bare variable first is never flagged"
+        rule: a bare variable first + literal second IS a swap, unless the
+        variable's own name says it is the title (`log_error(title_var,
+        'message text')` is correctly ordered). The old test here encoded the
+        false premise that a Name gives no evidence; the #970 census found 62
+        live sites of the shape, every first-argument name a message name
+        (error_msg x51, message, error_message, error, ...) and none title-named.
+        Control: test_variable_message_then_literal_title_is_flagged."""
+        for ident in ("title", "safe_title", "LOG_TITLE"):
+            with self.subTest(ident=ident):
+                findings = _flagged(
+                    f"def f({ident}):\n"
+                    f"    frappe.log_error({ident}, 'Something failed while syncing')\n"
+                )
+                self.assertEqual(findings, [])
 
     def test_three_positional_args_on_local_method_is_not_flagged(self):
         """This repo has several same-named LOCAL methods with a genuinely

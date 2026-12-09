@@ -14,6 +14,13 @@ frappe.pages['sepa_mandate_diagnostics'].on_page_load = function (wrapper) {
 	load_diagnostics(page);
 };
 
+// Server text is rendered into HTML strings below, so every interpolated value goes through sepa_diag_esc()
+// (#2586). Handlers receive ids through data attributes: escaped text inside onclick="fn('...')"
+// is decoded back to ' by the browser before the handler runs, so escaping alone cannot protect it.
+function sepa_diag_esc(value) {
+	return frappe.utils.escape_html(value == null ? '' : String(value));
+}
+
 function load_diagnostics(page) {
 	// Show loading indicator
 	$(page.body).html(
@@ -44,20 +51,20 @@ function render_diagnostics(page, data) {
 				<div class="row">
 					<div class="col-md-4">
 						<div class="text-center">
-							<h2 class="${summary.total_issues > 0 ? 'text-danger' : 'text-success'}">${summary.total_issues}</h2>
+							<h2 class="${summary.total_issues > 0 ? 'text-danger' : 'text-success'}">${sepa_diag_esc(summary.total_issues)}</h2>
 							<p class="text-muted">${__('Total Issues')}</p>
 						</div>
 					</div>
 					<div class="col-md-4">
 						<div class="text-center">
-							<h2>${summary.unique_members}</h2>
+							<h2>${sepa_diag_esc(summary.unique_members)}</h2>
 							<p class="text-muted">${__('Affected Members')}</p>
 						</div>
 					</div>
 					<div class="col-md-4">
 						<div class="text-center">
 							<p class="text-muted">${__('Last Checked')}</p>
-							<p><small>${frappe.datetime.str_to_user(summary.last_checked)}</small></p>
+							<p><small>${sepa_diag_esc(frappe.datetime.str_to_user(summary.last_checked))}</small></p>
 						</div>
 					</div>
 				</div>
@@ -79,16 +86,16 @@ function render_diagnostics(page, data) {
 
 		html += `
 			<div class="frappe-card margin-bottom">
-				<div class="frappe-card-head" data-toggle="collapse" data-target="#${issue_key}" style="cursor: pointer;">
-					<span class="indicator ${severity_class}">${issue.title}</span>
-					<span class="badge badge-${severity_class} pull-right">${issue.count}</span>
+				<div class="frappe-card-head" data-toggle="collapse" data-target="#${sepa_diag_esc(issue_key)}" style="cursor: pointer;">
+					<span class="indicator ${severity_class}">${sepa_diag_esc(issue.title)}</span>
+					<span class="badge badge-${severity_class} pull-right">${sepa_diag_esc(issue.count)}</span>
 				</div>
 				<div class="frappe-card-body">
-					<p class="text-muted">${issue.description}</p>
+					<p class="text-muted">${sepa_diag_esc(issue.description)}</p>
 					${
 						issue.count > 0 && issue_key !== 'sepa_selected_no_mandate'
 							? `
-						<button class="btn btn-sm btn-primary" onclick="fix_all_for_issue('${issue_key}')">${__('Fix All')}</button>
+						<button class="btn btn-sm btn-primary" data-issue-key="${sepa_diag_esc(issue_key)}" onclick="fix_all_for_issue(this.dataset.issueKey)">${__('Fix All')}</button>
 					`
 							: ''
 					}
@@ -103,7 +110,7 @@ function render_diagnostics(page, data) {
 							: ''
 					}
 				</div>
-				<div id="${issue_key}" class="collapse ${issue.count > 0 && issue.count <= 20 ? 'in' : ''}">
+				<div id="${sepa_diag_esc(issue_key)}" class="collapse ${issue.count > 0 && issue.count <= 20 ? 'in' : ''}">
 					<div class="frappe-card-body" style="max-height: 400px; overflow-y: auto;">
 						${render_issue_members(issue_key, issue.members)}
 					</div>
@@ -159,35 +166,35 @@ function render_issue_members(issue_type, members) {
 			}
 
 			html += `
-				<td><a href="/app/member/${member.member_id}">${member.full_name}</a></td>
-				<td><small>${member.iban || `<em class="text-muted">${__('Not set')}</em>`}</small></td>
-				<td><small>${member.bank_account_name || `<em class="text-muted">${__('Not set')}</em>`}</small></td>
+				<td><a href="/app/member/${encodeURIComponent(member.member_id)}">${sepa_diag_esc(member.full_name)}</a></td>
+				<td><small>${sepa_diag_esc(member.iban) || `<em class="text-muted">${__('Not set')}</em>`}</small></td>
+				<td><small>${sepa_diag_esc(member.bank_account_name) || `<em class="text-muted">${__('Not set')}</em>`}</small></td>
 				<td>${issue_msg}</td>
 			`;
 		} else if (issue_type === 'missing_child_table_entries') {
 			html += `
-				<td><a href="/app/member/${member.member_id}">${member.full_name}</a></td>
-				<td>${member.mandate_count}</td>
-				<td><small>${member.mandate_ids}</small></td>
+				<td><a href="/app/member/${encodeURIComponent(member.member_id)}">${sepa_diag_esc(member.full_name)}</a></td>
+				<td>${sepa_diag_esc(member.mandate_count)}</td>
+				<td><small>${sepa_diag_esc(member.mandate_ids)}</small></td>
 			`;
 		} else if (issue_type === 'orphaned_child_table_entries') {
 			html += `
-				<td><a href="/app/member/${member.member_id}">${member.full_name}</a></td>
-				<td>${member.mandate_name}</td>
-				<td>${member.mandate_reference}</td>
+				<td><a href="/app/member/${encodeURIComponent(member.member_id)}">${sepa_diag_esc(member.full_name)}</a></td>
+				<td>${sepa_diag_esc(member.mandate_name)}</td>
+				<td>${sepa_diag_esc(member.mandate_reference)}</td>
 			`;
 		} else if (issue_type === 'outdated_child_table_data') {
 			html += `
-				<td><a href="/app/member/${member.member_id}">${member.full_name}</a></td>
-				<td>${member.mandate_id}</td>
-				<td><span class="label label-info">${member.current_status}</span></td>
-				<td><span class="label label-warning">${member.child_table_status}</span></td>
+				<td><a href="/app/member/${encodeURIComponent(member.member_id)}">${sepa_diag_esc(member.full_name)}</a></td>
+				<td>${sepa_diag_esc(member.mandate_id)}</td>
+				<td><span class="label label-info">${sepa_diag_esc(member.current_status)}</span></td>
+				<td><span class="label label-warning">${sepa_diag_esc(member.child_table_status)}</span></td>
 			`;
 		} else if (issue_type === 'multiple_current_mandates') {
 			html += `
-				<td><a href="/app/member/${member.member_id}">${member.full_name}</a></td>
-				<td>${member.current_count}</td>
-				<td><small>${member.mandate_ids}</small></td>
+				<td><a href="/app/member/${encodeURIComponent(member.member_id)}">${sepa_diag_esc(member.full_name)}</a></td>
+				<td>${sepa_diag_esc(member.current_count)}</td>
+				<td><small>${sepa_diag_esc(member.mandate_ids)}</small></td>
 			`;
 		}
 
@@ -195,12 +202,12 @@ function render_issue_members(issue_type, members) {
 		html += '<td>';
 		if (issue_type === 'sepa_selected_no_mandate') {
 			if (can_fix) {
-				html += `<button class="btn btn-xs btn-primary" onclick="fix_single_member('${member.member_id}')">${__('Create Mandate')}</button>`;
+				html += `<button class="btn btn-xs btn-primary" data-member-id="${sepa_diag_esc(member.member_id)}" onclick="fix_single_member(this.dataset.memberId)">${__('Create Mandate')}</button>`;
 			} else {
-				html += `<a href="/app/member/${member.member_id}" class="btn btn-xs btn-default">${__('Edit Member')}</a>`;
+				html += `<a href="/app/member/${encodeURIComponent(member.member_id)}" class="btn btn-xs btn-default">${__('Edit Member')}</a>`;
 			}
 		} else {
-			html += `<button class="btn btn-xs btn-success" onclick="fix_single_member('${member.member_id}')">${__('Fix')}</button>`;
+			html += `<button class="btn btn-xs btn-success" data-member-id="${sepa_diag_esc(member.member_id)}" onclick="fix_single_member(this.dataset.memberId)">${__('Fix')}</button>`;
 		}
 		html += '</td></tr>';
 	});
@@ -223,7 +230,7 @@ function fix_single_member(member_id) {
 
 			if (r.message && r.message.success) {
 				frappe.show_alert({
-					message: __('Successfully fixed issues for {0}', [r.message.member_name]),
+					message: __('Successfully fixed issues for {0}', [sepa_diag_esc(r.message.member_name)]),
 					indicator: 'green'
 				});
 
@@ -231,7 +238,9 @@ function fix_single_member(member_id) {
 				load_diagnostics(cur_page.page);
 			} else {
 				frappe.show_alert({
-					message: __('Failed to fix issues: {0}', [(r.message && r.message.error) || __('Unknown error')]),
+					message: __('Failed to fix issues: {0}', [
+						sepa_diag_esc((r.message && r.message.error) || __('Unknown error'))
+					]),
 					indicator: 'red'
 				});
 			}

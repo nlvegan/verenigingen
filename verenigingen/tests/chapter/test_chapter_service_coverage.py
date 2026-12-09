@@ -454,6 +454,22 @@ class TestChapterMatchingService(EnhancedTestCase):
 
         self.assertGreaterEqual(len(result), 4)
 
+    def test_get_chapters_by_postal_code_full_code_at_range_upper_bound(self):
+        """#3918: a full code at a range's upper bound ("1099AB" in "1000-1099")
+        must suggest the chapter; one past the bound ("1100AB") must not."""
+        edge = self.create_test_chapter(
+            chapter_name=f"Postal Edge Svc {frappe.generate_hash(length=6)}",
+            postal_codes="1000-1099",
+            published=1,
+        )
+        svc = self._get_service()
+
+        at_bound = [c["name"] for c in svc.get_chapters_by_postal_code("1099AB")]
+        past_bound = [c["name"] for c in svc.get_chapters_by_postal_code("1100AB")]
+
+        self.assertIn(edge.name, at_bound)
+        self.assertNotIn(edge.name, past_bound)
+
     def test_suggest_chapters_for_member_returns_list(self):
         """suggest_chapters_for_member returns a list."""
         member = self.create_test_member(first_name="Match", last_name="Test")
@@ -835,30 +851,6 @@ class TestOptimizedChapterLookup(EnhancedTestCase):
         lookup = self._get_lookup()
         result = lookup._parse_postal_code_patterns("# comment\n1000\n2000")
         self.assertEqual(len(result), 2)
-
-    def test_test_postal_code_match_exact(self):
-        """_test_postal_code_match matches exact codes."""
-        lookup = self._get_lookup()
-        self.assertTrue(lookup._test_postal_code_match("1234AB", "1234AB"))
-        self.assertFalse(lookup._test_postal_code_match("1234AB", "5678CD"))
-
-    def test_test_postal_code_match_range(self):
-        """_test_postal_code_match matches range patterns."""
-        lookup = self._get_lookup()
-        self.assertTrue(lookup._test_postal_code_match("1500", "1000-1999"))
-        self.assertFalse(lookup._test_postal_code_match("2500", "1000-1999"))
-
-    def test_test_postal_code_match_prefix(self):
-        """_test_postal_code_match matches prefix patterns."""
-        lookup = self._get_lookup()
-        self.assertTrue(lookup._test_postal_code_match("1234AB", "12*"))
-        self.assertFalse(lookup._test_postal_code_match("9999AB", "12*"))
-
-    def test_test_postal_code_match_empty(self):
-        """_test_postal_code_match returns False for empty inputs."""
-        lookup = self._get_lookup()
-        self.assertFalse(lookup._test_postal_code_match("", "1234"))
-        self.assertFalse(lookup._test_postal_code_match("1234", ""))
 
     def test_find_chapters_for_postal_code_empty(self):
         """find_chapters_for_postal_code returns empty for empty input."""

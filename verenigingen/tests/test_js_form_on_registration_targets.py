@@ -44,15 +44,11 @@ FORM_ON_PATTERN = re.compile(r"""frappe\.ui\.form\.on\(\s*(['"])([^'"]+)\1""")
 # (doctype, path-relative-to-app) pairs the scan below already knows are dead, kept
 # out of the hard assertion so this test gates NEW occurrences of the class without
 # blocking on unrelated, already-tracked defects.
-KNOWN_DEAD_REGISTRATIONS = {
-    # Documented as an "in a JSON but not in tabDocType (unmigrated)" case in
-    # scripts/validation/doctype_name_validator.py's own docstring (measured
-    # 2026-08-31) -- a pre-existing, already-tracked condition, not a new finding.
-    ("Bank Integration Settings", "utils/doctype/bank_integration_settings/bank_integration_settings.js"),
-    # #1256's dead `frappe.ui.form.on('Expulsion Report Entry Item', {})` block was
-    # deleted outright (empty handler, doctype never existed -- nothing was dead to
-    # keep an exception for). Do not re-add an entry here for it.
-}
+KNOWN_DEAD_REGISTRATIONS: set = set()
+# (empty: the last entry, Bank Integration Settings, was deleted with its DocType in #2881.)
+# #1256's dead `frappe.ui.form.on('Expulsion Report Entry Item', {})` block was
+# deleted outright (empty handler, doctype never existed -- nothing was dead to
+# keep an exception for). Do not re-add an entry here for it.
 
 
 def _app_path():

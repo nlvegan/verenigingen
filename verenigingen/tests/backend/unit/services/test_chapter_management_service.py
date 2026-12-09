@@ -12,6 +12,7 @@ import frappe
 
 from verenigingen.services.member.chapter import ChapterManagementService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 
 
 class TestChapterManagementService(EnhancedTestCase):
@@ -38,7 +39,7 @@ class TestChapterManagementService(EnhancedTestCase):
 
     def test_is_chapter_management_enabled_true(self):
         """Test that chapter management check returns True when enabled"""
-        result = self.service.is_chapter_management_enabled()
+        result = is_chapter_management_enabled()
         self.assertTrue(result)
 
     def test_get_member_chapters_with_no_chapters(self):

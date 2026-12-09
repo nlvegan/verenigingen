@@ -314,7 +314,7 @@ function initExpenseForm() {
         }
         if (limits.regular_limit === null || amount <= limits.regular_limit) {
             return {level: '{{ _("Chapter board") }}', levelClass: 'level-basic',
-                    description: '{{ _("Can be approved by a board member of your chapter") }}'};
+                    description: '{{ _("Can be approved by an Admin or Financial board member of your chapter") }}'};
         }
         if (limits.financial_limit === null || amount <= limits.financial_limit) {
             return {level: '{{ _("Financial Level") }}', levelClass: 'level-financial',

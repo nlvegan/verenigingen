@@ -44,7 +44,7 @@ def side_rows_of(doctype: str, name: str) -> list:
 
     Read BEFORE the parent is deleted: the Chapter's links to them go with it. Chapter's
     ``after_insert`` creates a Cost Center and a Department and ``chapter.py`` has no ``on_trash``;
-    a Volunteer's creation queues an Account Creation Request and gives its User a Contact. A
+    a Volunteer's creation queues an Account Creation Request, which a worker turns into a User, an Employee and a Contact (#3427). A
     tracked-only drain never saw them, so a test whose body commits left them on the site. Whether
     a PRODUCTION Chapter delete should remove its Cost Center is an open product question; this
     only tidies what a test built.
@@ -89,7 +89,7 @@ def side_rows_of(doctype: str, name: str) -> list:
         requests = frappe.get_all(
             "Account Creation Request",
             filters={"request_type": ["in", ["Volunteer", "Both"]], "source_record": name},
-            fields=["name", "created_user"],
+            fields=["name", "created_user", "created_employee"],
         )
         # The Volunteer's own `user` link is often empty: the pipeline that makes the User (and
         # through it the Contact) records it on the request instead.
@@ -99,7 +99,26 @@ def side_rows_of(doctype: str, name: str) -> list:
             if users and created
             else []
         )
-        return [("Account Creation Request", r.name) for r in requests] + [("Contact", n) for n in contacts]
+        # #3427: the pipeline also made the User and an Employee linked to it. Order matters, the
+        # Contact and the Employee point at the User, so both go first. Only rows NOT older than the
+        # Volunteer are taken: the request may have matched an existing User by email (and its
+        # Employee), and those are not the test's.
+        made = [
+            (doctype, n)
+            for doctype, names in (
+                ("Employee", {r.created_employee for r in requests}),
+                ("User", {r.created_user for r in requests}),
+            )
+            for n in sorted(x for x in names if x)
+            if created
+            and frappe.db.exists(doctype, n)
+            and frappe.db.get_value(doctype, n, "creation") >= created
+        ]
+        return (
+            [("Account Creation Request", r.name) for r in requests]
+            + [("Contact", n) for n in contacts]
+            + made
+        )
     return []
 
 
