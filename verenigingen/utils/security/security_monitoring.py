@@ -6,21 +6,20 @@ performance tracking, and automated security testing capabilities for the
 Verenigingen API security framework.
 """
 
+import ipaddress
 import json
 import time
 from collections import defaultdict, deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, get_datetime, now_datetime
+from frappe.utils import add_days, get_datetime
 
-from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     SecurityLevel,
@@ -71,6 +70,11 @@ class SecurityIncident:
     # (#2621): `timestamp` stays the first sighting, these track the rest.
     occurrence_count: int = 1
     last_seen: Optional[datetime] = None
+    # Every source IP seen on a merged logged-in-user incident (#2740), bounded by
+    # `SecurityMonitor.MAX_SOURCE_IPS`; `source_ips_dropped` counts the events from
+    # an IP that did not fit, so a rotating-IP flood cannot grow the row.
+    source_ips: List[str] = field(default_factory=list)
+    source_ips_dropped: int = 0
 
 
 @dataclass
@@ -114,6 +118,9 @@ class SecurityMonitor:
     # oldest-first: a cheap MEDIUM flood must not push out a CRITICAL. See
     # `_evict_one_active_threat` for the order.
     MAX_INCIDENTS = 10000
+
+    # Cap on the distinct source IPs stored on one merged incident (#2740).
+    MAX_SOURCE_IPS = 50
     MAX_ACTIVE_THREATS = 10000
 
     def __init__(self):
@@ -125,8 +132,9 @@ class SecurityMonitor:
         # Monotonic id source: `len(self.incidents)` stops growing once the history
         # is capped, which would make ids repeat within a second (#1305).
         self._incident_seq = 0
-        # (incident_type, user, source_ip) -> incident_id of the open MEDIUM
-        # incident for that source (#2621). Entries go stale (resolved, evicted,
+        # (incident_type, user[, endpoint]) -> incident_id of the open MEDIUM
+        # incident for a logged-in user; Guest keys on the source IP as well
+        # (#2621, #2740). Entries go stale (resolved, evicted,
         # aged out) and are validated on lookup.
         self._open_medium_index: Dict[tuple, str] = {}
 
@@ -176,6 +184,7 @@ class SecurityMonitor:
     ):
         """Record security event for threat detection"""
         timestamp = get_datetime()
+        ip_address = self._clean_ip(ip_address)
 
         event_data = {
             "timestamp": timestamp,
@@ -200,7 +209,7 @@ class SecurityMonitor:
 
         elif event_type == MonitoringMetric.VALIDATION_ERRORS:
             self.sliding_windows["validation_errors"].append(event_data)
-            self._check_validation_threats(user, endpoint)
+            self._check_validation_threats(user, endpoint, ip_address)
 
         # Log security event - map to valid event type
         event_type_map = {
@@ -325,7 +334,7 @@ class SecurityMonitor:
                 {"failure_count": len(csrf_failures)},
             )
 
-    def _check_validation_threats(self, user: str, endpoint: str):
+    def _check_validation_threats(self, user: str, endpoint: str, ip_address: str = None):
         """Check for input validation attack patterns"""
         cutoff_time = get_datetime() - timedelta(minutes=1)
 
@@ -333,6 +342,8 @@ class SecurityMonitor:
             event
             for event in self.sliding_windows["validation_errors"]
             if event["timestamp"] > cutoff_time and event["user"] == user
+            # Anonymous visitors share one user label, so only the same IP is one actor.
+            and (not self._is_anonymous(user) or event["ip_address"] == (ip_address or "unknown"))
         ]
 
         endpoint_errors = [e for e in validation_errors if e["endpoint"] == endpoint]
@@ -346,6 +357,7 @@ class SecurityMonitor:
                 user,
                 endpoint,
                 {"error_count": len(validation_errors)},
+                observed_ip=ip_address,
             )
 
         if len(endpoint_errors) >= 10:  # Many errors on single endpoint
@@ -357,6 +369,7 @@ class SecurityMonitor:
                 user,
                 endpoint,
                 {"error_count": len(endpoint_errors)},
+                observed_ip=ip_address,
             )
 
     def _check_performance_anomalies(self, endpoint: str, response_time: float):
@@ -390,11 +403,18 @@ class SecurityMonitor:
         user: str,
         endpoint: str,
         details: Dict[str, Any],
+        observed_ip: str = None,
     ):
-        """Create new security incident, or fold a MEDIUM repeat into the open one (#2621)"""
+        """Create new security incident, or fold a MEDIUM repeat into the open one (#2621)
+
+        `observed_ip` is the IP of the event that tripped the detector; it
+        differs from `source_ip` when a detector reports the first event of its
+        window (validation errors).
+        """
+        observed_ip = observed_ip or source_ip
         if threat_level == ThreatLevel.MEDIUM:
             merge_key = self._medium_merge_key(incident_type, user, source_ip, endpoint)
-            if self._merge_into_open_medium(merge_key, details):
+            if self._merge_into_open_medium(merge_key, details, observed_ip):
                 return
 
         incident_id = f"SEC_{int(time.time())}_{self._incident_seq}"
@@ -411,7 +431,10 @@ class SecurityMonitor:
             endpoint=endpoint,
             details=details,
             last_seen=get_datetime(),
+            source_ips=[source_ip] if source_ip else [],
         )
+        if observed_ip and observed_ip not in incident.source_ips:
+            self._add_source_ip(incident, observed_ip)
 
         self.incidents.append(incident)
         self.active_threats[incident_id] = incident
@@ -445,19 +468,41 @@ class SecurityMonitor:
             frappe.enqueue(self._auto_resolve_incident, incident_id=incident_id)
 
     @staticmethod
+    def _is_anonymous(user) -> bool:
+        """Guest and the labels callers use for 'no logged-in user' (#2740)."""
+        return not user or str(user).lower() in ("guest", "unknown", "anonymous")
+
+    @staticmethod
+    def _clean_ip(ip_address):
+        """The IP in canonical form, or "invalid": a client-controlled header must not be stored verbatim."""
+        if ip_address is None:
+            return None
+        try:
+            return str(ipaddress.ip_address(str(ip_address).strip()))
+        except ValueError:
+            return "invalid"
+
+    @staticmethod
     def _medium_merge_key(incident_type, user, source_ip, endpoint) -> tuple:
-        """(type, user, ip), plus the endpoint for `endpoint_probing` only.
+        """(type, user), plus the IP for Guest and the endpoint for `endpoint_probing`.
+
+        A logged-in user is one actor wherever the requests come from, so their
+        repeats merge across IPs and the incident lists them (#2740). Guest is
+        every anonymous visitor at once, so it keeps one incident per IP.
 
         Probing is about one endpoint, so two probed endpoints must stay two
         incidents. `input_fuzzing` counts a user's errors across ALL endpoints
         (its `endpoint` is just the triggering event's), and `rate_limit_abuse`
         carries a constant, so neither keys on it.
         """
+        key = (incident_type, user)
+        if SecurityMonitor._is_anonymous(user):
+            key += (source_ip,)
         if incident_type == "endpoint_probing":
-            return (incident_type, user, source_ip, endpoint)
-        return (incident_type, user, source_ip)
+            key += (endpoint,)
+        return key
 
-    def _merge_into_open_medium(self, key, details) -> bool:
+    def _merge_into_open_medium(self, key, details, observed_ip=None) -> bool:
         """Count a repeat on the open MEDIUM incident for `key` (#2621).
 
         Only MEDIUM is ever merged: HIGH/CRITICAL each reach `audit_logger`, and
@@ -475,7 +520,16 @@ class SecurityMonitor:
         open_incident.occurrence_count += 1
         open_incident.last_seen = get_datetime()
         open_incident.details = details
+        if observed_ip and observed_ip not in open_incident.source_ips:
+            self._add_source_ip(open_incident, observed_ip)
         return True
+
+    def _add_source_ip(self, incident, ip):
+        """Record `ip` on the incident while there is room (cap: MAX_SOURCE_IPS)."""
+        if len(incident.source_ips) < self.MAX_SOURCE_IPS:
+            incident.source_ips.append(ip)
+        else:
+            incident.source_ips_dropped += 1
 
     def _enforce_incident_bounds(self):
         """Drop the oldest entries beyond the caps (#1305); dicts keep insertion order."""
@@ -625,237 +679,6 @@ class SecurityMonitor:
 
         return max(0.0, base_score)
 
-    def check_high_value_payments(self, threshold: float = 5000) -> List[Dict]:
-        """
-        Alert if a Payment Entry exceeds the threshold
-
-        Following reviewer's suggestion for business logic monitoring
-        """
-        # Site-tz clock: `Payment Entry.creation` is written on the SITE clock, so a
-        # DATABASE-clock DATE_SUB(NOW()...) cutoff drifts from it independently
-        # (#668) -- same shape as check_unusual_member_operations below (#637).
-        day_ago = now_datetime() - timedelta(days=1)
-        payments = frappe.db.sql(
-            """
-            SELECT name, paid_amount as amount, owner
-            FROM `tabPayment Entry`
-            WHERE paid_amount > %s AND creation > %s
-        """,
-            (threshold, day_ago),
-            as_dict=True,
-        )
-
-        alerts = []
-        for p in payments:
-            alerts.append(
-                {
-                    "type": "HIGH_VALUE_PAYMENT",
-                    "severity": "CRITICAL",
-                    "user": p["owner"],
-                    "message": f"Payment Entry {p['name']} for €{p['amount']} exceeds threshold.",
-                    "timestamp": frappe.utils.now(),
-                    "payment_name": p["name"],
-                    "amount": p["amount"],
-                }
-            )
-        return alerts
-
-    def check_unusual_member_operations(self) -> List[Dict]:
-        """Check for unusual member data operations"""
-        alerts = []
-        # Site-tz clock: `Member.modified` is written on the SITE clock, so a
-        # process-clock cutoff makes this "last hour" window the full offset too long
-        # (the BULK_MEMBER_UPDATE alert over-fires) or negative (a security monitor
-        # that never fires). Same shape as auth_monitoring:52 (#637).
-        now = now_datetime()
-        hour_ago = now - timedelta(hours=1)
-
-        # Check for bulk member updates
-        member_updates = frappe.db.sql(
-            """
-            SELECT owner, COUNT(*) as count
-            FROM `tabMember`
-            WHERE modified > %s
-            GROUP BY owner
-            HAVING count > 10
-        """,
-            hour_ago,
-            as_dict=True,
-        )
-
-        for update in member_updates:
-            alerts.append(
-                {
-                    "type": "BULK_MEMBER_UPDATE",
-                    "severity": "HIGH",
-                    "user": update.owner,
-                    "message": f"User updated {update.count} members in 1 hour",
-                    "timestamp": now,
-                }
-            )
-
-        return alerts
-
-    def check_financial_pattern_anomalies(self) -> List[Dict]:
-        """Check for suspicious financial patterns"""
-        alerts = []
-
-        # Site-tz clock: `Sales Invoice.creation` is written on the SITE clock (#668;
-        # same shape as check_unusual_member_operations below, #637).
-        day_ago = now_datetime() - timedelta(days=1)
-
-        # Check for round number amounts (potential fraud indicator)
-        round_amounts = frappe.db.sql(
-            """
-            SELECT name, grand_total, owner
-            FROM `tabSales Invoice`
-            WHERE creation > %s
-            AND MOD(grand_total, 100) = 0
-            AND grand_total >= 1000
-        """,
-            day_ago,
-            as_dict=True,
-        )
-
-        for invoice in round_amounts:
-            alerts.append(
-                {
-                    "type": "ROUND_AMOUNT_PATTERN",
-                    "severity": "MEDIUM",
-                    "user": invoice.owner,
-                    "message": f"Invoice {invoice.name} with round amount €{invoice.grand_total}",
-                    "timestamp": frappe.utils.now(),
-                }
-            )
-
-        # Check for unusual discount patterns
-        high_discounts = frappe.db.sql(
-            """
-            SELECT name, discount_amount, grand_total, owner
-            FROM `tabSales Invoice`
-            WHERE creation > %s
-            AND discount_amount > 0
-            AND (discount_amount / (grand_total + discount_amount)) > 0.3
-        """,
-            day_ago,
-            as_dict=True,
-        )
-
-        for invoice in high_discounts:
-            discount_percent = (
-                invoice.discount_amount / (invoice.grand_total + invoice.discount_amount)
-            ) * 100
-            alerts.append(
-                {
-                    "type": "HIGH_DISCOUNT_PATTERN",
-                    "severity": "HIGH",
-                    "user": invoice.owner,
-                    "message": f"Invoice {invoice.name} with {discount_percent:.1f}% discount",
-                    "timestamp": frappe.utils.now(),
-                }
-            )
-
-        return alerts
-
-    def monitor_policy_changes(self) -> List[Dict]:
-        """
-        Send alert on any change to Critical Operation Rule DocType
-
-        Following reviewer's suggestion for policy change monitoring
-        """
-        alerts = []
-        # Site-tz clock: `Critical Operation Rule.modified` is written on the SITE
-        # clock (#668; same shape as check_unusual_member_operations below, #637).
-        day_ago = now_datetime() - timedelta(days=1)
-        changes = frappe.db.sql(
-            """
-            SELECT name, modified_by, modified
-            FROM `tabCritical Operation Rule`
-            WHERE modified > %s
-        """,
-            day_ago,
-            as_dict=True,
-        )
-
-        for change in changes:
-            alerts.append(
-                {
-                    "type": "POLICY_CHANGE",
-                    "severity": "CRITICAL",
-                    "user": change["modified_by"],
-                    "message": f"Rule {change['name']} changed by {change['modified_by']} at {change['modified']}",
-                    "timestamp": frappe.utils.now(),
-                    "rule_name": change["name"],
-                }
-            )
-
-        return alerts
-
-    def check_sepa_operation_anomalies(self) -> List[Dict]:
-        """Check for unusual SEPA operations"""
-        alerts = []
-
-        # Site-tz clock: `SEPA Mandate.creation` is written on the SITE clock, so a
-        # DATABASE-clock DATE_SUB(NOW()...) cutoff drifts from it independently
-        # (#668, the sharpest of that sweep's 94 sites -- the shortest window).
-        # Same shape as check_unusual_member_operations below (#637).
-        hour_ago = now_datetime() - timedelta(hours=1)
-
-        # Check for rapid SEPA mandate creations
-        rapid_sepa = frappe.db.sql(
-            """
-            SELECT owner, COUNT(*) as count
-            FROM `tabSEPA Mandate`
-            WHERE creation > %s
-            GROUP BY owner
-            HAVING count > 5
-        """,
-            hour_ago,
-            as_dict=True,
-        )
-
-        for sepa in rapid_sepa:
-            alerts.append(
-                {
-                    "type": "RAPID_SEPA_CREATION",
-                    "severity": "HIGH",
-                    "user": sepa.owner,
-                    "message": f"User created {sepa.count} SEPA mandates in 1 hour",
-                    "timestamp": frappe.utils.now(),
-                }
-            )
-
-        return alerts
-
-    def detect_business_rule_anomalies(self) -> List[Dict]:
-        """
-        Comprehensive business rule anomaly detection
-
-        Combines all business logic monitoring functions
-        """
-        all_alerts = []
-
-        try:
-            # High value payments
-            all_alerts.extend(self.check_high_value_payments())
-
-            # Member operation anomalies
-            all_alerts.extend(self.check_unusual_member_operations())
-
-            # Financial pattern anomalies
-            all_alerts.extend(self.check_financial_pattern_anomalies())
-
-            # Policy changes
-            all_alerts.extend(self.monitor_policy_changes())
-
-            # SEPA operation anomalies
-            all_alerts.extend(self.check_sepa_operation_anomalies())
-
-        except Exception as e:
-            frappe.log_error(f"Business rule anomaly detection failed: {str(e)}")
-
-        return all_alerts
-
     def get_security_dashboard(self) -> Dict[str, Any]:
         """Get current security dashboard data"""
         current_metrics = self.metrics_history[-1] if self.metrics_history else None
@@ -912,86 +735,6 @@ def get_security_monitor() -> SecurityMonitor:
     if _security_monitor is None:
         _security_monitor = SecurityMonitor()
     return _security_monitor
-
-
-def run_business_rule_monitoring():
-    """
-    Background job to run business rule monitoring
-
-    This should be called periodically (e.g., every 15 minutes) to detect
-    business logic anomalies and send appropriate alerts.
-    """
-    try:
-        monitor = get_security_monitor()
-        alerts = monitor.detect_business_rule_anomalies()
-
-        for alert in alerts:
-            # Log to security audit table
-            frappe.get_doc(
-                {
-                    "doctype": "Security Alert",  # This would need to be created
-                    "alert_type": alert["type"],
-                    "severity": alert["severity"],
-                    "user": alert["user"],
-                    "message": alert["message"],
-                    "detected_at": alert["timestamp"],
-                    "alert_data": frappe.as_json(alert),
-                }
-            ).insert(ignore_permissions=True)
-
-            # Send notifications for high severity alerts
-            if alert["severity"] in ["HIGH", "CRITICAL"]:
-                try:
-                    # Get administrators who should be notified
-                    # The key's own recipients first, then enabled System Managers; never Administrator (#2095).
-                    admin_emails = resolve_admin_recipients(
-                        notification_key="business_logic_alert",
-                        default_roles=[Roles.SYSTEM_MANAGER],
-                        exclude_users=("Administrator",),
-                        key_first=True,
-                    )
-
-                    if admin_emails:
-                        subject = f"Security Alert: {alert['type']}"
-                        message = f"""
-                        <h3>Business Rule Security Alert</h3>
-                        <p><strong>Alert Type:</strong> {alert['type']}</p>
-                        <p><strong>Severity:</strong> {alert['severity']}</p>
-                        <p><strong>User:</strong> {alert['user']}</p>
-                        <p><strong>Message:</strong> {alert['message']}</p>
-                        <p><strong>Detected At:</strong> {alert['timestamp']}</p>
-
-                        <p>Please review this alert and take appropriate action if necessary.</p>
-                        """
-
-                        email_service = get_email_service()
-                        email_service.send_simple_email(
-                            recipients=admin_emails,
-                            subject=subject,
-                            message=message,
-                            send_priority=1 if alert["severity"] == "CRITICAL" else 0,
-                            notification_key="business_logic_alert",
-                        )
-                except Exception as e:
-                    # Short title: a single long positional becomes the Error Log
-                    # ``method`` (varchar 140) and overflows -> CharacterLengthExceededError.
-                    frappe.log_error(
-                        title="Business Rule Alert Notification Failed",
-                        message=f"Failed to send business rule alert notification: {str(e)}",
-                    )
-
-        frappe.logger("verenigingen.security.monitoring").info(
-            f"Business rule monitoring completed: {len(alerts)} alerts detected"
-        )
-
-    except Exception as e:
-        # Short title: a single long positional becomes the Error Log ``method``
-        # (varchar 140) and overflows -> CharacterLengthExceededError, which would
-        # turn this swallow-and-log handler into a crash.
-        frappe.log_error(
-            title="Business Rule Monitoring Failed",
-            message=f"Business rule monitoring job failed: {str(e)}",
-        )
 
 
 def analyze_security_trends(days: int = 7) -> Dict[str, Any]:

@@ -99,7 +99,10 @@ from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    row_left_out_of_file,
+)
 
 # ========================
 # PHASE 1: CONSERVATIVE APPROACH
@@ -281,10 +284,13 @@ def find_matching_sepa_batches(bank_transaction):
         filters={
             "batch_date": ["between", [date_range_start, date_range_end]],
             "docstatus": 1,  # Submitted batches only
-            "status": ["in", ["Submitted", "Processed"]],
+            # #3797: a shortfall batch keeps "Partially Collected" once submitted;
+            # submitted_on says it was sent (filtered below).
+            "status": ["in", ["Submitted", "Processed", "Partially Collected"]],
         },
-        fields=["name", "batch_date", "total_amount", "status", "entry_count"],
+        fields=["name", "batch_date", "total_amount", "status", "entry_count", "submitted_on"],
     )
+    potential_batches = [b for b in potential_batches if batch_is_submitted(b)]
 
     matches = []
     for batch in potential_batches:
@@ -887,8 +893,20 @@ def process_sepa_return_file(file_content, file_type="csv"):
         for result in processed_returns:
             status = result.get("status")
             status_counts[status] = status_counts.get(status, 0) + 1
+        # A "processed" row can still carry dunning_failed: the reversal stands but the
+        # dues schedule was not dunned (#3347). Counted here so the file-level answer
+        # cannot be a lying success; the per-row flag alone is easy to miss.
+        dunning_failed = sum(1 for result in processed_returns if result.get("dunning_failed"))
+
+        # Read by the dashboard (getErrorMessage -> "message") to show a PARTIAL result.
+        partial = {}
+        if dunning_failed:
+            from verenigingen.services.billing.sepa_return_dunning_service import dunning_failed_message
+
+            partial["message"] = dunning_failed_message(dunning_failed)
 
         return {
+            **partial,
             # "success" means every return in this file was actually APPLIED -- not
             # merely that nothing threw, which is what it used to mean and is how #576
             # stayed invisible. Any row that is not "processed" is money the bank has
@@ -899,7 +917,9 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # (log_ambiguous_refusal); "not_found" records nothing anywhere, which is
             # exactly why it may not be counted as a success. status_counts is what tells
             # the operator which of the four they are looking at.
-            "success": set(status_counts) <= {"processed"},
+            # A processed row whose dunning failed also needs a human (dunning_failed).
+            "success": set(status_counts) <= {"processed"} and not dunning_failed,
+            "dunning_failed": dunning_failed,
             "processed_returns": processed_returns,
             "total_processed": len(processed_returns),
             "status_counts": status_counts,
@@ -1089,18 +1109,32 @@ def process_individual_return(return_item):
                     "action": "Matched invoice has no submitted SEPA Direct Debit payment to reverse",
                 }
 
+            # Dunning (#3347): keyed on the cancelled Payment Entry, so a return is counted once.
+            from verenigingen.services.billing.sepa_return_dunning_service import record_failed_collection
+
+            dunning_outcome = record_failed_collection(
+                invoice_name,
+                reversed_payment_entry,
+                return_item.get("return_reason") or "",
+                return_item.get("return_code") or "",
+            )
+
             # Create failed payment record
             create_failed_payment_record(member[0], invoice_name, return_item)
 
             # Notify member of failed payment
             notify_member_of_failed_payment(member[0], invoice_name, return_item)
 
-            return {
+            result = {
                 "member_reference": return_item.get("member_reference"),
                 "invoice": invoice_name,
                 "status": "processed",
                 "action": "Payment reversed and member notified",
             }
+            if dunning_outcome == "failed":
+                result["dunning_failed"] = True
+                result["action"] += "; dunning FAILED, see Error Log 'SEPA Return Dunning Failed'"
+            return result
         else:
             return {
                 "member_reference": return_item.get("member_reference"),
@@ -1336,8 +1370,9 @@ def find_original_sepa_batch_for_return(return_transaction):
             # taken to a bank, so it must not be offered as a return's
             # origin. Filtering on this Check field -- not a status
             # allowlist -- is deliberate: the sibling
-            # find_matching_sepa_batches() filters
-            # status in ("Submitted", "Processed") for FORWARD matching
+            # find_matching_sepa_batches() keeps only batches for which
+            # sepa_constants.batch_is_submitted() holds (status Submitted or
+            # Processed, or a shortfall batch with submitted_on set) for FORWARD matching
             # (which batch produced a successful deposit), but a return
             # correlates most plausibly to a batch that WAS sent and then
             # came back "Failed"/"Partially Failed" -- copying that allowlist

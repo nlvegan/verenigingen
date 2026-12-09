@@ -739,9 +739,9 @@ def test_security_integration():
     from verenigingen.utils.security.security_monitoring import get_security_monitor
     monitor = get_security_monitor()
 
-    # Test business rule monitoring
-    alerts = monitor.detect_business_rule_anomalies()
-    print(f"✓ Security monitoring working, {len(alerts)} alerts detected")
+    # Test the security dashboard
+    dashboard = monitor.get_security_dashboard()
+    print(f"✓ Security monitoring working, {len(dashboard['active_incidents'])} active incidents")
 
     print("All integration tests passed!")
 
@@ -1050,8 +1050,7 @@ def configure_environment_security():
         # Relaxed security for development
         dev_overrides = {
             "rate_limit_calls": 1000,  # Higher limits
-            "rate_limit_period_seconds": 60,  # Shorter periods
-            "alert_on_execution": 0  # No alerts
+            "rate_limit_period_seconds": 60  # Shorter periods
         }
 
         update_rules_for_environment(dev_overrides)
@@ -1061,7 +1060,6 @@ def configure_environment_security():
         prod_overrides = {
             "rate_limit_calls": 10,  # Lower limits
             "rate_limit_period_seconds": 3600,  # Longer periods
-            "alert_on_execution": 1,  # Enable alerts
             "requires_justification": 1  # Require justification
         }
 

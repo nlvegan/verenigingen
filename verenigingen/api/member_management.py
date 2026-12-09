@@ -742,7 +742,7 @@ def extract_transaction_data_improved(transaction):
     try:
         from frappe.utils import getdate
 
-        from verenigingen.utils.sepa_parser import parse_sepa_structured_data
+        from verenigingen.verenigingen_payments.utils.sepa_parser import parse_sepa_structured_data
 
         data = transaction.data if hasattr(transaction, "data") else {}
 
