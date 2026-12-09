@@ -18,12 +18,16 @@ planted-shape control so the scanner itself cannot go blind.
 """
 
 import ast
-from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
 import frappe
 
+from verenigingen.tests.support.email_driver_faults import (
+    QUEUE_INSERT,
+    TEMPLATE_SELECT,
+    EmailCallerLockErrorAssertions,
+)
 from verenigingen.tests.support.non_resumable_ast import (
     catches_bare_exception,
     reraises_non_resumable,
@@ -31,28 +35,10 @@ from verenigingen.tests.support.non_resumable_ast import (
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
 
-TEMPLATE_SELECT = "from `tabemail template`"  # first query of send_templated_email
-QUEUE_INSERT = "into `tabemail queue`"  # send_simple_email
 EMAIL_SEND_NAMES = {"send_templated_email", "send_simple_email", "send_notification"}
 
 
-@contextmanager
-def _driver_error_on_3002(fragment, code):
-    cursor = frappe.db._cursor
-    real_execute = cursor.execute
-    state = {"hits": 0}
-
-    def execute(query, *args, **kwargs):
-        if fragment in (str(query) + " " + str(args)).lower():
-            state["hits"] += 1
-            raise frappe.db.OperationalError(code, f"injected {code}")
-        return real_execute(query, *args, **kwargs)
-
-    with mock.patch.object(cursor, "execute", execute):
-        yield state
-
-
-class TestEmailCallerLockErrors3002(VereningingenTestCase):
+class TestEmailCallerLockErrors3002(EmailCallerLockErrorAssertions, VereningingenTestCase):
     def setUp(self):
         super().setUp()
         from verenigingen.services.communication.email_service import EmailService
@@ -64,29 +50,6 @@ class TestEmailCallerLockErrors3002(VereningingenTestCase):
         self._commit = mock.patch.object(frappe.db, "commit")
         self.commit_mock = self._commit.start()
         self.addCleanup(self._commit.stop)
-
-    def _assert_deadlock_propagates(self, call, fragment):
-        with _driver_error_on_3002(fragment, 1213) as state:
-            with self.assertRaises(frappe.QueryDeadlockError):
-                call()
-        self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
-        self.commit_mock.assert_not_called()
-
-    def _assert_lock_timeout_propagates(self, call, method):
-        """EmailService deliberately returns a failure for 1205 (#2996), so a 1205 can only reach the
-        caller's handler from the caller's own work inside its ``try``. Modelled by raising the
-        mapped QueryTimeoutError at the EmailService boundary (stub, stated)."""
-        from verenigingen.services.communication.email_service import EmailService
-
-        with mock.patch.object(EmailService, method, side_effect=frappe.QueryTimeoutError("1205")):
-            with self.assertRaises(frappe.QueryTimeoutError):
-                call()
-        self.commit_mock.assert_not_called()
-
-    def _assert_ordinary_swallowed(self, call, fragment):
-        with _driver_error_on_3002(fragment, 1064) as state:
-            call()  # must not raise
-        self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
 
     # --- dues schedule summary email (single outer handler) -----------------------------
 
