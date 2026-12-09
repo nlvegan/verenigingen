@@ -489,6 +489,19 @@ repos:
         always_run: true
         stages: [pre-push]
 
+      - id: teardown-delete-loop-validator
+        name: 🧹 Teardown Delete Loop Guard (ratchet)
+        description: >-
+          Ratchet (#1276) for delete_doc/delete loops in a harness test class's tearDown
+          (before super().tearDown(), undone by EnhancedTestCase's rollback: a no-op) and
+          tearDownClass (no commit: the class-level rollback can restore durable fixtures,
+          #1717). Baselined; a NEW occurrence fails, fixing one shrinks the baseline.
+        entry: python scripts/validation/teardown_delete_loop_validator.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
       - id: harness-factory-shadow-validator
         name: 🧬 Harness Factory Shadow Guard (ratchet)
         description: >-
