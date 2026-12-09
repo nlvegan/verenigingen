@@ -394,6 +394,25 @@ repos:
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/)'
 
+      - id: whole-tree-ratchets
+        name: 🧱 Whole-tree ratchets (6, run concurrently)
+        description: >-
+          Runs the six always_run whole-tree validators above (duplicate-helper,
+          harness-method-shadow, reimported-testcase, harness-super-skip,
+          harness-factory-shadow, submittability-drift) concurrently, as one hook.
+          pre-commit runs hooks one after another, so separately they cost their SUM:
+          590 s of a measured 1134 s push (2026-12-09). Fails if any check fails;
+          prints each check's output under its id; SKIP=<old hook id> still skips
+          one. Each check stays runnable alone with
+          `pre-commit run --hook-stage manual <id>`. Contract pinned by
+          scripts/validation/tests/test_run_whole_tree_ratchets.py.
+        entry: python scripts/validation/run_whole_tree_ratchets.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]
+
       - id: duplicate-helper-validator
         name: 👯 Duplicate Helper Guard (ratchet)
         description: >-
@@ -419,7 +438,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        stages: [manual]  # pre-push runs it via whole-tree-ratchets
 
       - id: harness-method-shadow-validator
         name: 🥷 Harness Method Shadow Guard
@@ -449,7 +468,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        stages: [manual]  # pre-push runs it via whole-tree-ratchets
 
       - id: reimported-testcase-validator
         name: 🔁 No module-level TestCase re-import in test modules (#1939)
@@ -464,7 +483,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        stages: [manual]  # pre-push runs it via whole-tree-ratchets
 
       - id: harness-super-skip-validator
         name: 🧬 Harness super() Skip Guard (ratchet)
@@ -487,7 +506,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        stages: [manual]  # pre-push runs it via whole-tree-ratchets
 
       - id: harness-factory-shadow-validator
         name: 🧬 Harness Factory Shadow Guard (ratchet)
@@ -514,7 +533,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        stages: [manual]  # pre-push runs it via whole-tree-ratchets
 
       - id: weakened-test-validator
         name: 🪶 Weakened Test Check (advisory)
@@ -561,7 +580,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        stages: [manual]  # pre-push runs it via whole-tree-ratchets
 
       - id: failed-write-validator
         name: 💾 Failed-Write Guard (ratchet) [advisory]
