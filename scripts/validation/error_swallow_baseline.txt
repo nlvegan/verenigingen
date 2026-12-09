@@ -256,7 +256,6 @@ verenigingen/utils/member_utils.py::get_volunteer_name_for_user::1
 verenigingen/utils/member_utils.py::has_active_dues_schedule::1
 verenigingen/utils/member_utils.py::has_any_dues_schedule::1
 verenigingen/utils/migration/migration_error_recovery.py::MigrationErrorRecovery._save_error_details_to_file::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.get_or_create_migration_item::1
 verenigingen/utils/optimized_queries.py::optimize_volunteer_assignment_loading::1
 verenigingen/utils/performance_cache.py::PerformanceCache.get::1
 verenigingen/utils/performance_cache.py::PerformanceCache.get_or_set::1

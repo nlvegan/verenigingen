@@ -86,7 +86,7 @@ from verenigingen.utils.member_utils import (
 # initialization was interrupted.
 #
 # PROPER ALTERNATIVES:
-# - Session cleanup: Use utils/session_cleanup.py background jobs
+# - Session cleanup: Use utils/session_cleanup_enhanced.py background jobs
 # - Role checking: Use frappe.get_roles() directly, after validating the user
 # - Portal redirect: member_portal_redirect.js + get_member_home_page()
 

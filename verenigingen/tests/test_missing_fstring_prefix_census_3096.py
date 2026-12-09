@@ -12,8 +12,8 @@ are legitimately plain: ``.format()`` receivers (directly, through ``_()``, or
 through a variable that is ``.format()``-ed later), bare docstrings,
 dict/set-looking braces, and anything whose names are not in scope.
 
-``stock_migration.py`` is excluded here only because PR #3105 (issue 2693) owns
-its four sites; drop the exclusion once that PR is merged.
+No file is excluded any more: ``stock_migration.py``, the only exclusion, was deleted
+(#3912) as a dead module, so ``_OWNED_ELSEWHERE_3096`` is empty.
 """
 
 import ast
@@ -26,7 +26,7 @@ import frappe
 import verenigingen
 
 _PLACEHOLDER_3096 = re.compile(r"(?<!\{)\{([^{}\n]+?)\}(?!\})")
-_OWNED_ELSEWHERE_3096 = ("utils/migration/stock_migration.py",)  # PR #3105
+_OWNED_ELSEWHERE_3096 = ()
 _FORMAT_NAMES_3096 = ("_", "__", "_lt")
 
 
