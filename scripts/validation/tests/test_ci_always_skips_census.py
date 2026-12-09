@@ -24,6 +24,7 @@ _spec.loader.exec_module(cas)
 PINNED = {
     "verenigingen/tests/e2e/test_workflow_validation.py",  # class @unittest.skip'd, not credentials
     "verenigingen/tests/payment/test_payment_gateways_live.py",
+    "verenigingen/tests/scalability/test_payment_history_scalability.py",  # setUp skips unless RUN_SCALABILITY_TESTS=1
     "verenigingen/tests/workflows/test_sepa_processing_pipeline.py",  # class @unittest.skip'd, not credentials
     "verenigingen/verenigingen_payments/ing_checkout/tests/test_client_live.py",
     "verenigingen/verenigingen_payments/mollie/tests/integration/test_real_api.py",
