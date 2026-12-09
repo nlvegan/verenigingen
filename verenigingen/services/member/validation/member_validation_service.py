@@ -20,6 +20,7 @@ This service handles:
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import frappe
+from frappe.exceptions import QueryDeadlockError
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
@@ -196,6 +197,10 @@ class MemberValidationService(StatelessService):
             try:
                 member_doc.calculate_cumulative_membership_duration()
                 return {"success": True, "updated": True}
+            except QueryDeadlockError:
+                # 1213 rolled the transaction back; carrying on would save the Member on top of
+                # it (#3353, same rule as #3203).
+                raise
             except Exception as e:
                 self._log_validation_error(
                     error_code="VALIDATION_DUR",

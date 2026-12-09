@@ -64,6 +64,7 @@ class SimplifiedEmailManager(CommunicationManager):
                 .where(
                     (ChapterMember.parent == chapter_name)
                     & (ChapterMember.enabled == 1)
+                    & (ChapterMember.status != "Pending")
                     & (Member.status == "Active")
                     & (Member.email.isnotnull())
                     & (
@@ -106,6 +107,8 @@ class SimplifiedEmailManager(CommunicationManager):
                 .distinct()
                 .where(
                     (ChapterMember.parent == chapter_name)
+                    & (ChapterMember.enabled == 1)
+                    & (ChapterMember.status != "Pending")
                     & (Volunteer.status == "Active")
                     & (Member.email.isnotnull())
                 )
@@ -250,6 +253,7 @@ class SimplifiedEmailManager(CommunicationManager):
                     INNER JOIN `tabChapter Member` cm ON m.name = cm.member
                     WHERE cm.parent = %s
                         AND cm.enabled = 1
+                        AND cm.status != 'Pending'
                         AND m.status = 'Active'
                         AND m.email IS NOT NULL
                         AND m.accepts_optional_communications = 1
@@ -282,6 +286,8 @@ class SimplifiedEmailManager(CommunicationManager):
                     INNER JOIN `tabMember` m ON v.member = m.name
                     INNER JOIN `tabChapter Member` cm ON m.name = cm.member
                     WHERE cm.parent = %s
+                        AND cm.enabled = 1
+                        AND cm.status != 'Pending'
                         AND v.status = 'Active'
                         AND m.email IS NOT NULL
                         AND m.accepts_optional_communications = 1

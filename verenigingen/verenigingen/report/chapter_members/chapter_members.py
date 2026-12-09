@@ -1,3 +1,5 @@
+from typing import Optional
+
 import frappe
 
 from verenigingen.utils.constants import Roles
@@ -124,6 +126,58 @@ def execute(filters=None):
     )
 
     return columns, data
+
+
+@frappe.whitelist(methods=["POST"])
+def get_filterable_chapters(
+    doctype: str, txt, searchfield, start, page_len, filters: Optional[dict | list] = None, **kwargs
+):
+    """Link query for the report's Chapter filter: only chapters `execute` would let the user open.
+
+    Same gate as `execute`: Administrator / System Manager / Verenigingen Administrator
+    see every chapter; anyone else sees the chapters where their volunteer holds an
+    active board seat, and nothing if they have no member or volunteer record (#3789;
+    the filter used to name `verenigingen.api.member_portal.get_user_chapters`, which
+    does not exist). Whitelisted because `frappe.desk.search` refuses any other method.
+    """
+    chapter_filters = [["name", "like", f"%{txt}%"]]
+    if not _can_see_every_chapter():
+        seated_chapters = _chapters_with_active_seat(frappe.session.user)
+        if not seated_chapters:
+            return []
+        chapter_filters.append(["name", "in", seated_chapters])
+
+    return frappe.get_all(
+        "Chapter",
+        filters=chapter_filters,
+        fields=["name"],
+        order_by="name",
+        limit_start=start,
+        limit_page_length=page_len,
+        as_list=True,
+    )
+
+
+def _can_see_every_chapter():
+    roles = frappe.get_roles()
+    return (
+        frappe.session.user == "Administrator"
+        or Roles.SYSTEM_MANAGER in roles
+        or Roles.VERENIGINGEN_ADMIN in roles
+    )
+
+
+def _chapters_with_active_seat(user):
+    member = frappe.db.get_value("Member", {"user": user}, "name")
+    volunteer = member and frappe.db.get_value("Volunteer", {"member": member}, "name")
+    if not volunteer:
+        return []
+    return frappe.get_all(
+        "Chapter Board Member",
+        filters={"parenttype": "Chapter", "volunteer": volunteer, "is_active": 1},
+        pluck="parent",
+        parent_doctype="Chapter",
+    )
 
 
 def _has_active_board_seat(chapter, volunteer):

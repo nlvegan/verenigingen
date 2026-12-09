@@ -46,6 +46,38 @@ from verenigingen.verenigingen_payments.utils.payment_services.logging_utils imp
 from verenigingen.verenigingen_payments.utils.webhook_ack import message_log_length, webhook_ack
 
 
+def _paid_amount_from_payload(order_object: dict):
+    """The amount (EUR) the Pay.nl exchange reports, or None when absent, not a number or not EUR.
+
+    A figure in another currency, or with no currency stated, is not comparable with the EUR
+    installment, so it is reported as None, which the finalizer refuses (#3607, as Mollie's #3355).
+    """
+    amount = order_object.get("amount") or {}
+    if amount.get("currency") != "EUR":
+        return None
+    value = amount.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return float(Decimal(str(value)) / Decimal(100))
+    except ArithmeticError:
+        return None
+
+
+def _amount_problem_from_payload(order_object: dict):
+    """Why the exchange's amount is unusable when it states one in another currency, else None."""
+    amount = order_object.get("amount") or {}
+    if amount.get("value") is None or amount.get("currency") == "EUR":
+        return None
+    currency = amount.get("currency")
+    if not currency:
+        return "an amount with currency missing"
+    # The code is gateway-supplied text headed for a log row and a mail: echo only a plain code.
+    if not (isinstance(currency, str) and currency.isascii() and currency.isalpha() and len(currency) <= 8):
+        return "an amount with an unrecognised currency, not EUR"
+    return f"an amount with currency {currency}, not EUR"
+
+
 @restores_session_user
 def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
     """If this Pay.nl order references a Payment Plan Payment, finalize the
@@ -85,8 +117,16 @@ def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
         finalize_payment_plan_installment,
     )
 
+    # What Pay.nl says it collected, in EUR; None when the exchange carries no usable amount.
+    # Passed on a paid webhook only, so the finalizer can refuse to book row.amount for a
+    # different sum (#3076). Exchange shape: object.amount.value in cents, as read by
+    # _process_payment_webhook; not measured against a live Pay.nl merchant.
     result = finalize_payment_plan_installment(
-        reference_name, payment_reference=order_id, status=gateway_status
+        reference_name,
+        payment_reference=order_id,
+        status=gateway_status,
+        paid_amount=_paid_amount_from_payload(order_object),
+        amount_problem=_amount_problem_from_payload(order_object),
     )
 
     # Keep the ING Checkout Transaction status in sync for ops clarity (no PE).
@@ -543,6 +583,7 @@ def _process_payment_webhook(order_id: str, payload: dict) -> Dict[str, Any]:
     order_object = payload.get("object", {})
     reference = order_object.get("reference", "")
     amount_data = order_object.get("amount", {})
+    _refuse_unusable_amount_for_new_order(order_id, order_object)
     # Convert cents to EUR using Decimal for precision
     amount = float(Decimal(amount_data.get("value", 0)) / Decimal(100))
 
@@ -568,6 +609,19 @@ def _process_payment_webhook(order_id: str, payload: dict) -> Dict[str, Any]:
         "reference_name": reference_name,
         "payment_entry": transaction.payment_entry,
     }
+
+
+def _refuse_unusable_amount_for_new_order(order_id: str, order_object: dict) -> None:
+    """Refuse, before a row is stored, a figure in another currency (or none stated) as EUR (#3619).
+
+    get_or_create_transaction uses the payload amount only when no row exists for the order; an
+    existing row (made by create_ideal_payment, amount reference-checked, #3023) is authoritative.
+    """
+    problem = _amount_problem_from_payload(order_object)
+    if problem and not frappe.db.exists("ING Checkout Transaction", {"transaction_id": order_id}):
+        raise INGCheckoutWebhookError(
+            f"Refusing exchange {order_id}: it reports {problem}", {"order_id": order_id}
+        )
 
 
 def _parse_reference(reference: str) -> tuple:

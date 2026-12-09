@@ -83,26 +83,8 @@ describe('Member JavaScript Controller Tests', () => {
 			// Test personal information validation
 			cy.execute_business_workflow(
 				() => {
-					cy.window().then((win) => {
-						const frm = win.frappe.ui.form.get_form('Member');
-
-						// Test Dutch-specific validations
-						if (frm.fields_dict.postal_code_validation) {
-							expect(frm.fields_dict.postal_code_validation).to.exist;
-							cy.log('Dutch postal code validation available');
-						}
-
-						if (frm.fields_dict.phone_validation) {
-							expect(frm.fields_dict.phone_validation).to.exist;
-							cy.log('Dutch phone number validation available');
-						}
-
-						// Test name construction logic
-						if (frm.fields_dict.full_name_calculation) {
-							expect(frm.fields_dict.full_name_calculation).to.exist;
-							cy.log('Dutch full name construction available');
-						}
-					});
+					// TODO(#3292): the fields_dict checks that stood here named fields that are not on
+					// Member and sat behind an `if`, so they never ran. Assert a real Member field or handler.
 					return true;
 				},
 				null,
@@ -125,33 +107,8 @@ describe('Member JavaScript Controller Tests', () => {
 
 			// Test age-based validations
 			cy.execute_form_operation(() => {
-				cy.window().then((win) => {
-					const frm = win.frappe.ui.form.get_form('Member');
-
-					// Test age calculation
-					if (frm.fields_dict.calculated_age) {
-						expect(frm.fields_dict.calculated_age).to.exist;
-						cy.log('Age calculation available');
-					}
-
-					// Test volunteer eligibility (must be 16+)
-					if (frm.doc.birth_date) {
-						const birthYear = new Date(frm.doc.birth_date).getFullYear();
-						const currentYear = new Date().getFullYear();
-						const age = currentYear - birthYear;
-
-						if (age < 16 && frm.fields_dict.volunteer_restriction) {
-							expect(frm.fields_dict.volunteer_restriction).to.exist;
-							cy.log('Volunteer age restriction enforced');
-						}
-					}
-
-					// Test minor membership requirements
-					if (frm.fields_dict.guardian_consent) {
-						expect(frm.fields_dict.guardian_consent).to.exist;
-						cy.log('Guardian consent handling available');
-					}
-				});
+				// TODO(#3292): the age < 16 volunteer-restriction and guardian_consent checks
+				// asserted fields that are not on Member behind an `if`, so they never ran.
 				return true;
 			}, 'Age Validation');
 
@@ -184,15 +141,6 @@ describe('Member JavaScript Controller Tests', () => {
 							const frm = win.frappe.ui.form.get_form('Member');
 							expect(frm.doc.status).to.equal(status);
 							cy.log(`Member status changed to: ${status}`);
-							if (status === 'Active' && frm.fields_dict.activation_date) {
-								expect(frm.fields_dict.activation_date).to.exist;
-							}
-							if (status === 'Suspended' && frm.fields_dict.suspension_reason) {
-								expect(frm.fields_dict.suspension_reason).to.exist;
-							}
-							if (status === 'Quit' && frm.fields_dict.termination_date) {
-								expect(frm.fields_dict.termination_date).to.exist;
-							}
 						});
 						return true;
 					},
@@ -215,26 +163,8 @@ describe('Member JavaScript Controller Tests', () => {
 			// Test renewal logic
 			cy.execute_business_workflow(
 				() => {
-					cy.window().then((win) => {
-						const frm = win.frappe.ui.form.get_form('Member');
-
-						// Test renewal fields
-						if (frm.fields_dict.renewal_reminder) {
-							expect(frm.fields_dict.renewal_reminder).to.exist;
-							cy.log('Renewal reminder system available');
-						}
-
-						if (frm.fields_dict.expiry_notification) {
-							expect(frm.fields_dict.expiry_notification).to.exist;
-							cy.log('Expiry notification system available');
-						}
-
-						// Test auto-renewal logic
-						if (frm.fields_dict.auto_renewal_processing) {
-							expect(frm.fields_dict.auto_renewal_processing).to.exist;
-							cy.log('Auto-renewal processing available');
-						}
-					});
+					// TODO(#3292): the fields_dict checks that stood here named fields that are not on
+					// Member and sat behind an `if`, so they never ran. Assert a real Member field or handler.
 					return true;
 				},
 				null,
@@ -258,27 +188,8 @@ describe('Member JavaScript Controller Tests', () => {
 
 			// Test payment integration
 			cy.execute_form_operation(() => {
-				cy.window().then((win) => {
-					const frm = win.frappe.ui.form.get_form('Member');
-
-					// Test customer creation
-					if (frm.fields_dict.customer_creation) {
-						expect(frm.fields_dict.customer_creation).to.exist;
-						cy.log('Customer creation integration available');
-					}
-
-					// Test payment method setup
-					if (frm.fields_dict.payment_setup) {
-						expect(frm.fields_dict.payment_setup).to.exist;
-						cy.log('Payment method setup available');
-					}
-
-					// Test dues scheduling
-					if (frm.fields_dict.dues_schedule_creation) {
-						expect(frm.fields_dict.dues_schedule_creation).to.exist;
-						cy.log('Dues schedule creation available');
-					}
-				});
+				// TODO(#3292): the fields_dict checks that stood here named fields that are not on
+				// Member and sat behind an `if`, so they never ran. Assert a real Member field or handler.
 				return true;
 			}, 'Payment Integration');
 
@@ -303,18 +214,6 @@ describe('Member JavaScript Controller Tests', () => {
 					if (frm.fields_dict.sepa_mandates) {
 						expect(frm.fields_dict.sepa_mandates).to.exist;
 						cy.log('SEPA mandate management available');
-					}
-
-					// Test IBAN validation
-					if (frm.fields_dict.iban_validation) {
-						expect(frm.fields_dict.iban_validation).to.exist;
-						cy.log('IBAN validation available');
-					}
-
-					// Test direct debit setup
-					if (frm.fields_dict.direct_debit_setup) {
-						expect(frm.fields_dict.direct_debit_setup).to.exist;
-						cy.log('Direct debit setup available');
 					}
 				});
 				return true;
@@ -349,12 +248,6 @@ describe('Member JavaScript Controller Tests', () => {
 						// Test chapter assignment buttons
 						cy.contains('button', 'Assign Chapter').should('exist');
 						cy.contains('button', 'View').should('exist');
-
-						// Test chapter membership tracking
-						if (frm.fields_dict.chapter_memberships) {
-							expect(frm.fields_dict.chapter_memberships).to.exist;
-							cy.log('Chapter membership tracking available');
-						}
 					});
 					return true;
 				},
@@ -379,27 +272,8 @@ describe('Member JavaScript Controller Tests', () => {
 
 			// Test volunteer integration
 			cy.execute_form_operation(() => {
-				cy.window().then((win) => {
-					const frm = win.frappe.ui.form.get_form('Member');
-
-					// Test volunteer eligibility (16+ years)
-					if (frm.doc.interested_in_volunteering && frm.fields_dict.volunteer_eligibility) {
-						expect(frm.fields_dict.volunteer_eligibility).to.exist;
-						cy.log('Volunteer eligibility validation available');
-					}
-
-					// Test volunteer profile creation
-					if (frm.fields_dict.volunteer_profile) {
-						expect(frm.fields_dict.volunteer_profile).to.exist;
-						cy.log('Volunteer profile integration available');
-					}
-
-					// Test volunteer activity tracking
-					if (frm.fields_dict.volunteer_activities) {
-						expect(frm.fields_dict.volunteer_activities).to.exist;
-						cy.log('Volunteer activity tracking available');
-					}
-				});
+				// TODO(#3292): the fields_dict checks that stood here named fields that are not on
+				// Member and sat behind an `if`, so they never ran. Assert a real Member field or handler.
 				return true;
 			}, 'Volunteer Integration');
 
@@ -422,27 +296,8 @@ describe('Member JavaScript Controller Tests', () => {
 			// Test privacy and communication
 			cy.execute_business_workflow(
 				() => {
-					cy.window().then((win) => {
-						const frm = win.frappe.ui.form.get_form('Member');
-
-						// Test consent management
-						if (frm.fields_dict.consent_tracking) {
-							expect(frm.fields_dict.consent_tracking).to.exist;
-							cy.log('Consent management tracking available');
-						}
-
-						// Test GDPR compliance
-						if (frm.fields_dict.gdpr_compliance) {
-							expect(frm.fields_dict.gdpr_compliance).to.exist;
-							cy.log('GDPR compliance features available');
-						}
-
-						// Test communication preferences
-						if (frm.fields_dict.communication_log) {
-							expect(frm.fields_dict.communication_log).to.exist;
-							cy.log('Communication logging available');
-						}
-					});
+					// TODO(#3292): the fields_dict checks that stood here named fields that are not on
+					// Member and sat behind an `if`, so they never ran. Assert a real Member field or handler.
 					return true;
 				},
 				null,
@@ -469,27 +324,8 @@ describe('Member JavaScript Controller Tests', () => {
 			// Membership Termination Request doctype.
 
 			cy.execute_form_operation(() => {
-				cy.window().then((win) => {
-					const frm = win.frappe.ui.form.get_form('Member');
-
-					// Test termination processing
-					if (frm.fields_dict.termination_workflow) {
-						expect(frm.fields_dict.termination_workflow).to.exist;
-						cy.log('Termination workflow available');
-					}
-
-					// Test data retention
-					if (frm.fields_dict.data_retention_policy) {
-						expect(frm.fields_dict.data_retention_policy).to.exist;
-						cy.log('Data retention policy enforcement available');
-					}
-
-					// Test cleanup procedures
-					if (frm.fields_dict.cleanup_procedures) {
-						expect(frm.fields_dict.cleanup_procedures).to.exist;
-						cy.log('Data cleanup procedures available');
-					}
-				});
+				// TODO(#3292): the fields_dict checks that stood here named fields that are not on
+				// Member and sat behind an `if`, so they never ran. Assert a real Member field or handler.
 				return true;
 			}, 'Termination Workflow');
 
@@ -521,18 +357,6 @@ describe('Member JavaScript Controller Tests', () => {
 						expect(frm.doc.first_name).to.equal('Analytics');
 						expect(frm.doc.email).to.equal('analytics.member@example.com');
 						expect(frm.doc.status).to.equal('Active');
-
-						// Test demographic analysis
-						if (frm.fields_dict.demographic_category) {
-							expect(frm.fields_dict.demographic_category).to.exist;
-							cy.log('Demographic categorization available');
-						}
-
-						// Test engagement metrics
-						if (frm.fields_dict.engagement_score) {
-							expect(frm.fields_dict.engagement_score).to.exist;
-							cy.log('Member engagement scoring available');
-						}
 
 						cy.log('Member properly structured for comprehensive reporting');
 					});

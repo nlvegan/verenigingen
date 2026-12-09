@@ -13,6 +13,7 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
+from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.constant_time import safe_compare_digest
 
 from ..exceptions import MollieSecurityError
@@ -109,12 +110,12 @@ class WebhookSecurityManager:
         """
         return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    def validate_webhook_origin(self, headers: Dict[str, str]) -> bool:
+    def validate_webhook_origin(self) -> bool:
         """
-        Validate webhook origin based on IP allowlist.
+        Validate the current request's origin against the IP allowlist.
 
-        Args:
-            headers: HTTP headers from request
+        The address is the trusted-proxy aware ``get_client_ip_or_none()``; a client
+        chooses its own X-Forwarded-For, so no header is read here (#3903).
 
         Returns:
             True if origin is valid, False otherwise
@@ -124,8 +125,7 @@ class WebhookSecurityManager:
             # No IP restriction configured
             return True
 
-        # Get client IP from headers
-        client_ip = self._get_client_ip(headers)
+        client_ip = get_client_ip_or_none()
         if not client_ip:
             frappe.log_error("Could not determine client IP for webhook validation", "Mollie Security")
             return False
@@ -136,26 +136,6 @@ class WebhookSecurityManager:
             for allowed_ip in allowed_ips
             if allowed_ip.strip()
         )
-
-    def _get_client_ip(self, headers: Dict[str, str]) -> Optional[str]:
-        """Extract client IP from request headers."""
-        # Check common headers for client IP
-        ip_headers = [
-            "X-Forwarded-For",
-            "X-Real-IP",
-            "X-Client-IP",
-            "CF-Connecting-IP",  # Cloudflare
-            "X-Cluster-Client-IP",
-        ]
-
-        for header in ip_headers:
-            ip = headers.get(header) or headers.get(header.lower())
-            if ip:
-                # Take first IP if comma-separated list
-                return ip.split(",")[0].strip()
-
-        # Fallback to REMOTE_ADDR if available
-        return headers.get("REMOTE_ADDR") or headers.get("remote_addr")
 
     def _ip_matches(self, client_ip: str, allowed_ip: str) -> bool:
         """
@@ -304,7 +284,7 @@ def validate_mollie_webhook_request(request_data: Dict[str, Any], headers: Dict[
         raise MollieSecurityError("Invalid webhook signature")
 
     # Validate origin
-    if not security_manager.validate_webhook_origin(headers):
+    if not security_manager.validate_webhook_origin():
         raise MollieSecurityError("Webhook origin not allowed")
 
     # Log successful validation

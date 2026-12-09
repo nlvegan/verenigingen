@@ -11,6 +11,7 @@ from frappe import _
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import get_member_name_for_board_access, validate_member_ownership
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # get_mandate_issues() runs six queries across the whole tabMember / tabSEPA
 # Mandate tables -- app-wide by default, including IBAN and bank_account_name.
@@ -344,6 +345,10 @@ def fix_member_mandate_issues(member_id: str, issue_types=None):
 
         return {"success": True, "member": member_id, "member_name": member.full_name, "details": result}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213 rolled the whole transaction back, 1205 left it half-applied: a failure
+        # result would let the caller carry on against that (#2969, rule from #2700).
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to fix mandate issues for {member_id}: {str(e)}", "SEPA Mandate Fix Error")
         return {"success": False, "member": member_id, "error": str(e)}

@@ -254,3 +254,101 @@ class TestRejoinerRowReactivatedBeforeInvoice2953(ApprovalCase):
             "Chapter Membership History", {"parent": member.name, "chapter_name": self.chapter.name}, ["name", "status"]
         )
         self.assertEqual(sorted(h.name for h in history_after), sorted(h.name for h in history_before))
+
+    # --- #3272 (maintainer ruling 2026-11-25: reactivate): the ended row in the chapter the applicant APPLIED to is
+    # reactivated too when the reviewer assigns another chapter. Same real flow and probe shortcuts as above. ---
+
+    def test_an_ended_row_in_the_applied_chapter_is_reactivated_when_the_reviewer_assigns_another(self):
+        from verenigingen.verenigingen.doctype.chapter.managers.communication_manager import (
+            CommunicationManager,
+        )
+
+        member, applied, assigned, application = self._applied_x_reviewer_y_3272()
+        calls = []
+        real = CommunicationManager.notify_member_added
+
+        # Mock justified: pass-through spy; the mail still goes through the real manager.
+        with patch.object(
+            CommunicationManager,
+            "notify_member_added",
+            autospec=True,
+            side_effect=lambda manager, member_id: (calls.append((manager.chapter_name, member_id)) or real(manager, member_id)),
+        ):
+            result = self._approve_2953(application, assigned)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(self._rows_2953(member.name, applied), [("Active", 1)])
+        self.assertEqual(self._rows_2953(member.name, assigned), [("Active", 1)])
+        self.assertFalse(
+            frappe.db.get_value("Chapter Member", {"parent": applied, "member": member.name}, "leave_reason"),
+            "the leave reason of the ended stay is cleared",
+        )
+        history = frappe.get_all(
+            "Chapter Membership History",
+            {"parent": member.name, "parenttype": "Member", "chapter_name": applied},
+            ["status"],
+        )
+        self.assertEqual(sorted(h.status for h in history).count("Active"), 1, history)
+        self.assertEqual(self._comments_in_3272(member.name, applied, "Re-enabled member"), 1)
+        self.assertEqual([c for c in calls if c[0] == applied], [], "no welcome mail for a re-enabled row")
+
+    def test_an_ended_row_in_a_third_chapter_the_approval_does_not_name_stays_ended(self):
+        """Control: Z holds a real ended row; the application names X and the reviewer Y."""
+        third = self.create_test_chapter(published=1)
+        member, applied, assigned, application = self._applied_x_reviewer_y_3272(extra=third.name)
+
+        result = self._approve_2953(application, assigned)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(self._rows_2953(member.name, third.name), [("Inactive", 0)])
+        self.assertEqual(self._rows_2953(member.name, applied), [("Active", 1)])
+        self.assertEqual(self._comments_in_3272(member.name, third.name, "Re-enabled member"), 0)
+
+    def test_the_applied_chapter_row_is_active_when_the_core_runs(self):
+        """Pins the ORDER (before the first invoice), so the primary-chapter rule sees both rows Active."""
+        from verenigingen.services.member.approval.membership_creation_service import (
+            MembershipCreationService,
+        )
+
+        member, applied, assigned, application = self._applied_x_reviewer_y_3272()
+        seen = []
+        real = MembershipCreationService.create_membership_on_approval
+
+        def wrapper(service, member_doc, *args, **kwargs):
+            seen.append(self._rows_2953(member_doc.name, applied))
+            return real(service, member_doc, *args, **kwargs)
+
+        # Mock justified: pass-through spy on the core's entry; the real function still runs.
+        with patch.object(
+            MembershipCreationService, "create_membership_on_approval", autospec=True, side_effect=wrapper
+        ):
+            result = self._approve_2953(application, assigned)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(seen, [[("Active", 1)]])
+        self.assertEqual(len(self._rows_2953(member.name, applied)), 1, "one row, #2210")
+
+    def _applied_x_reviewer_y_3272(self, extra=None):
+        """Ended rows in X (applied) and, when ``extra`` is given, in that chapter too."""
+        applied = self.create_test_chapter(published=1)
+        member = self.create_test_member(email=self.email)
+        chapters = [applied.name] + ([extra] if extra else [])
+        for chapter in chapters:
+            added = self._manager_2953(chapter).add_member(member.name, notify=False)
+            self.assertTrue(added["success"], added)
+        execute_real_termination(self, member.name, frappe.utils.today())
+        for chapter in chapters:
+            self.assertEqual(self._rows_2953(member.name, chapter), [("Inactive", 0)], "premise: ended row")
+        application = self._stage_and_confirm(selected_chapter=applied.name)
+        self.assertEqual(
+            frappe.db.get_value("Membership Application Submission", application, "chapter"), applied.name
+        )
+        self.assertNotEqual(applied.name, self.chapter.name)
+        return member, applied.name, self.chapter.name, application
+
+    def _comments_in_3272(self, member, chapter, text):
+        full_name = frappe.db.get_value("Member", member, "full_name")
+        return frappe.db.count(
+            "Comment",
+            {"reference_doctype": "Chapter", "reference_name": chapter, "content": f"{text} {full_name}"},
+        )

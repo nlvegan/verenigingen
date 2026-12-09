@@ -204,3 +204,20 @@ class TestApplicationFormSelectorContract(EnhancedTestCase):
             f"{BASELINE.name} names payload fields the collectors no longer have: "
             + ", ".join(unknown),
         )
+
+    def test_removed_dead_application_fields_stay_removed(self):
+        """#918: the form must not render or collect two fields nothing consumes.
+
+        `selected_billing_frequency` duplicated what the chosen dues template
+        (`selected_dues_schedule`) already carries; `volunteer_availability_time`
+        was never collected and Volunteer has no field for it.
+        """
+        for removed in ("selected_billing_frequency", "volunteer_availability_time"):
+            with self.subTest(field=removed):
+                self.assertNotIn(removed, self.rendered_ids)
+                self.assertNotIn(removed, self.fields)
+                self.assertNotIn(f"#{removed}", COLLECTOR_JS.read_text(encoding="utf-8"))
+        # Control: the carrier of the frequency, and the sibling textarea, remain.
+        self.assertIn("selected_dues_schedule", self.rendered_ids)
+        self.assertIn("selected_dues_schedule", self.fields)
+        self.assertIn("volunteer_comments", self.rendered_ids)
