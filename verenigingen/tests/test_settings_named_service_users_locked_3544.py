@@ -187,3 +187,16 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         w.harden_webhook_user()
         rows = frappe.db.sql("select 1 from __Auth where doctype='User' and name=%s", admin)
         self.assertTrue(rows, "harden leaves the admin's password alone")
+
+    def test_install_default_creation_user_is_never_a_system_manager_session_user(self):
+        """create_default_verenigingen_settings seeds creation_user from the session user; the #3544
+        validation refuses a System Manager there, so a human-admin session must fall back to
+        Administrator or the install silently fails to create Settings (CI: test_setup_install_path)."""
+        from verenigingen.setup import _install_creation_user
+
+        manager = self._make_user_3544(NAMED_WEBHOOK_3544, roles=("System Manager",))
+        plain = self._make_user_3544(NORMAL_3544)
+        frappe.set_user(manager)
+        self.assertEqual(_install_creation_user(), "Administrator")
+        frappe.set_user(plain)
+        self.assertEqual(_install_creation_user(), plain, "control: a non-admin session user is kept")

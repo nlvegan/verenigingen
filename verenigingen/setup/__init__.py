@@ -489,7 +489,7 @@ def create_default_verenigingen_settings():
                     "organization_email_domain": "",
                     "member_contact_email": "",
                     "support_email": "",
-                    "creation_user": frappe.session.user or "Administrator",
+                    "creation_user": _install_creation_user(),
                     # Campaign/Donation settings (REQUIRED for campaign donations)
                     "auto_create_donors": 1,
                     "minimum_donation_amount": 1.00,
@@ -528,6 +528,17 @@ def create_default_verenigingen_settings():
         return None
 
 
+def _install_creation_user():
+    """The session user, unless it holds System Manager: Verenigingen Settings refuses a human admin as
+    creation_user (#3544), so the install default falls back to Administrator, which is exempt."""
+    from verenigingen.setup.webhook_user_setup import holds_system_manager
+
+    user = frappe.session.user
+    if not user or holds_system_manager(user):
+        return "Administrator"
+    return user
+
+
 def _complete_partial_settings(company):
     """Fill only the mandatory `company` (and `creation_user` when empty) on a Settings Single
     that already has rows, keeping every value it holds."""
@@ -536,7 +547,7 @@ def _complete_partial_settings(company):
     if not settings.company_name:
         settings.company_name = company
     if not settings.creation_user:
-        settings.creation_user = frappe.session.user or "Administrator"
+        settings.creation_user = _install_creation_user()
     _seed_default_document_categories(settings)
     settings.save(ignore_permissions=True)
     frappe.db.commit()
