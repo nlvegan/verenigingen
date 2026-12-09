@@ -395,9 +395,6 @@ class TestNoNaiveProcessClockCalendarReads(FrappeTestCase):
     #: endpoint and builds "since midnight" bounds for site-clock DB columns, so the
     #: class was live there. Paths are relative to ``scripts/``.
     SCRIPTS_EXEMPT = {
-        # A manual Mollie API probe: the range goes to the Mollie API, the same carve-out
-        # as balance_transaction_processor above (#637 leaves that clock question open).
-        "test_balance_transaction_processing.py",
         # A finished one-off "Phase 1" report: it hardcodes /home/frappe paths, never
         # imports frappe (so has no site clock to read), and the date is only a banner.
         "deployment/deploy_phase_1_final.py",
