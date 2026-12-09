@@ -235,3 +235,52 @@ if __name__ == "__main__":
     import unittest
 
     unittest.main()
+
+
+class TestPostalCodeValidatorFullCode(VereningingenTestCase):
+    """#3918: callers pass the full NL code ("1099AB"); patterns are 4 digits."""
+
+    def setUp(self):
+        super().setUp()
+        self.v = PostalCodeValidator()
+
+    def _match(self, code, pattern):
+        return self.v.test_postal_code_match(code, [pattern])
+
+    def test_full_code_on_range_upper_bound(self):
+        self.assertTrue(self._match("1099AB", "1000-1099"))
+        self.assertTrue(self._match("1000AA", "1000-1099"))
+
+    def test_full_code_outside_range(self):
+        self.assertFalse(self._match("1100AB", "1000-1099"))
+        self.assertFalse(self._match("0999AB", "1000-1099"))
+
+    def test_full_code_wildcard(self):
+        self.assertTrue(self._match("1050AB", "10*"))
+        self.assertFalse(self._match("1150AB", "10*"))
+
+    def test_full_code_with_space_and_lowercase(self):
+        self.assertTrue(self._match("3500 AB", "3*"))
+        self.assertTrue(self._match("3500 ab", "3500-3500"))
+        self.assertFalse(self._match("4500 AB", "3*"))
+
+    def test_full_code_wildcard_range(self):
+        self.assertTrue(self._match("9999ZZ", "1*-9*"))
+        self.assertTrue(self._match("1000AA", "1*-9*"))
+        self.assertFalse(self._match("1000AA", "2*-9*"))
+
+    def test_full_code_plain_patterns(self):
+        self.assertTrue(self._match("1234AB", "1234"))
+        self.assertFalse(self._match("1235AB", "1234"))
+        # an exact full-code pattern still matches, with or without the space
+        self.assertTrue(self._match("1234 AB", "1234AB"))
+        self.assertFalse(self._match("1234 AC", "1234AB"))
+
+    def test_four_digit_input_unchanged(self):
+        self.assertTrue(self._match("1099", "1000-1099"))
+        self.assertFalse(self._match("1100", "1000-1099"))
+
+    def test_malformed_and_non_nl_codes_do_not_match_and_do_not_raise(self):
+        for code in ("10", "ABCDEF", "1099A", "109AB", "0999AB", "1099 A B", "SW1A 1AA"):
+            self.assertFalse(self._match(code, "1000-1099"), code)
+        self.assertTrue(self._match("SW1A 1AA", "SW1A 1AA"))

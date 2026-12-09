@@ -3,6 +3,7 @@
 The client mirrors these rules for UX only; this module is the authority.
 """
 
+import hmac
 import math
 
 import frappe
@@ -14,6 +15,7 @@ from verenigingen.utils.validation.iban_validator import validate_iban
 
 CONSENT_TEXT_VERSION = "2026-10-30"
 
+MIN_ACCESS_CODE_LENGTH = 8
 MAX_JOIN_REASONS = 5
 MAX_BIRTH_AGE = 120
 DELIVERY_CHOICES = ("Digitaal", "Papier", "Beide", "Geen")
@@ -54,12 +56,14 @@ QUESTION_FIELDS = {
 
 def validate_short_application(door, data: dict) -> dict:
     """Return the cleaned payload for ``data`` or raise ``frappe.ValidationError``."""
+    access_row = require_access_code(door, data.get("access_code"))  # before anything else is validated
     hidden = door.hidden()
     cleaned = _clean_identity(data)
+    _record_access_code(cleaned, access_row)
     # Snapshot: confirm creates the Member with the type the applicant saw, even if the door changes.
     cleaned["membership_type"] = door.membership_type
     _check_email_field(cleaned)
-    cleaned.update(_clean_optional_questions(data, hidden, cleaned))
+    cleaned.update(_clean_optional_questions(data, hidden, cleaned, door))
     _apply_preset_referral_source(door, cleaned)
     postal = _clean_delivery(door, data, hidden, cleaned)
     if door.form_shape == "Housemate":
@@ -67,6 +71,39 @@ def validate_short_application(door, data: dict) -> dict:
     else:
         _clean_regular(door, data, cleaned, postal)
     return cleaned
+
+
+def require_access_code(door, submitted):
+    """The matching enabled code row of a door that asks for a code, None for a door without codes.
+
+    Raises ONE refusal for a wrong, disabled, missing or malformed code, so the answer says nothing about
+    which codes exist. A door with any code row asks for a code, so disabling its last code closes the door
+    instead of opening it. Callers run this before every other check: the refusal must not depend on what
+    else is wrong with the form.
+    """
+    rows = door.access_codes or []
+    if not rows:
+        return None
+    match = None
+    wanted = _normalise_code(submitted)
+    for row in rows:  # no early exit: the time taken does not say which row matched
+        if cint(row.enabled) and hmac.compare_digest(_normalise_code(row.code), wanted) and match is None:
+            match = row
+    if match is None or not wanted:
+        frappe.throw(_("This access code is not valid."))
+    return match
+
+
+def _normalise_code(value) -> bytes:
+    text = value.strip().casefold() if isinstance(value, str) else ""
+    return text.encode("utf-8")
+
+
+def _record_access_code(cleaned, row):
+    """The payload keeps the row's name (never the code: payloads stay for 30 days) and its label."""
+    if row:
+        cleaned["access_code_row"] = row.name
+        cleaned["application_access_code_label"] = row.label or ""
 
 
 def _text(data, key) -> str:
@@ -90,7 +127,7 @@ def _check_email_field(cleaned):
         frappe.throw(_("Enter a valid email address."))
 
 
-def _clean_optional_questions(data, hidden, cleaned) -> dict:
+def _clean_optional_questions(data, hidden, cleaned, door) -> dict:
     """Optional block. Hidden questions are dropped, not validated."""
     result = {}
     for question, keys in QUESTION_FIELDS.items():
@@ -105,7 +142,9 @@ def _clean_optional_questions(data, hidden, cleaned) -> dict:
         result["join_reasons"] = _clean_join_reasons(data.get("join_reasons"))
     if "referral_source" not in hidden:
         source = _text(data, "referral_source")
-        if source and not frappe.db.get_value("Membership Referral Source", {"name": source, "enabled": 1}):
+        if door.preset_referral_source:
+            source = ""  # the preset overwrites it; a stale or forged value is dropped, not refused (#3465)
+        elif source and not frappe.db.get_value("Membership Referral Source", {"name": source, "enabled": 1}):
             frappe.throw(_("Unknown referral source."))
         result["referral_source"] = source
     return result
@@ -164,11 +203,27 @@ def _clean_delivery(door, data, hidden, cleaned) -> bool:
         if choice not in DELIVERY_CHOICES:
             frappe.throw(_("Choose a valid delivery option."))
         if choice in POSTAL_CHOICES:
-            if cleaned["country"] != "Netherlands":
-                frappe.throw(_("Paper delivery is only available for addresses in the Netherlands."))
+            _require_home_country_for_paper(cleaned["country"])
             postal = True
         cleaned[question] = choice
     return postal
+
+
+def get_home_country() -> str:
+    """The association's own country (Verenigingen Settings); empty when none is configured (#3438)."""
+    return frappe.db.get_single_value("Verenigingen Settings", "home_country") or ""
+
+
+def _require_home_country_for_paper(country):
+    """Paper delivery is only offered to addresses in the home country; with none configured it is refused
+    for everyone (fail closed), never defaulted to a country."""
+    home_country = get_home_country()
+    if not home_country:
+        frappe.throw(
+            _("Paper delivery is not available: no home country is configured. Choose digital delivery.")
+        )
+    if country != home_country:
+        frappe.throw(_("Paper delivery is only available for addresses in {0}.").format(_(home_country)))
 
 
 def _clean_housemate(data, cleaned):

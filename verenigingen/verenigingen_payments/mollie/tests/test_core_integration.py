@@ -32,6 +32,7 @@ from decimal import Decimal
 import frappe
 import requests
 from frappe.utils import add_days, add_months, flt, today
+from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
@@ -76,23 +77,29 @@ class TestMollieCoreIntegration(EnhancedTestCase):
         try:
             settings = frappe.get_doc("Mollie Settings", "Default")
             active_key = settings.get_active_api_key()
-
-            if not active_key:
-                self.skipTest("No Mollie API key configured - skipping integration tests")
-
-            if active_key.startswith("live_"):
-                self.fail(
-                    "CRITICAL SAFETY ERROR: Test suite attempted to use LIVE Mollie API key. "
-                    "Tests must only use test API keys (test_xxxx). Check Mollie Settings configuration."
-                )
-
-            if not active_key.startswith("test_"):
-                self.fail(
-                    f"Invalid API key format: {active_key[:10]}... "
-                    "Expected format: test_xxxx. Check Mollie Settings configuration."
-                )
-        except Exception as e:
+        except frappe.DoesNotExistError as e:
             self.skipTest(f"Cannot validate Mollie environment: {e}")
+
+        # The safety assertions sit OUTSIDE the try: a self.fail() raised inside a
+        # broad `except Exception: skipTest` handler was swallowed into a skip, so a
+        # live API key reached the suite silently (#3071).
+        self._assert_key_is_test_key(active_key)
+
+    def _assert_key_is_test_key(self, active_key):
+        if not active_key:
+            self.skipTest("No Mollie API key configured - skipping integration tests")
+
+        if active_key.startswith("live_"):
+            self.fail(
+                "CRITICAL SAFETY ERROR: Test suite attempted to use LIVE Mollie API key. "
+                "Tests must only use test API keys (test_xxxx). Check Mollie Settings configuration."
+            )
+
+        if not active_key.startswith("test_"):
+            self.fail(
+                f"Invalid API key format: {active_key[:10]}... "
+                "Expected format: test_xxxx. Check Mollie Settings configuration."
+            )
 
     def _check_mollie_api_available(self):
         """Check if Mollie API is reachable and configured properly"""
@@ -394,6 +401,72 @@ class TestMollieCoreIntegration(EnhancedTestCase):
         self.assertIn("percentage", data["reconciliation_status"])
 
         print("✅ Mollie financial dashboard integration test passed")
+
+
+class TestMollieEnvironmentGuardRefusesNonTestKeys(unittest.TestCase):
+    """#3071: the live-key safety check must FAIL, not be swallowed into a skip.
+
+    Two layers: the helper on its own, and the real
+    _validate_mollie_test_environment() reading a LIVE key seeded into Mollie
+    Settings (the wiring that originally turned the self.fail() into a skip).
+    """
+
+    def _case(self):
+        return TestMollieCoreIntegration("test_performance_baselines_validation")
+
+    def _assert_refused(self, call, expected_text):
+        # A SkipTest is not an AssertionError, so assertRaises alone would let a
+        # skip through as "skipped"; fail explicitly on it.
+        try:
+            call()
+        except unittest.SkipTest:
+            self.fail("guard SKIPPED instead of failing on a non-test Mollie key")
+        except AssertionError as e:
+            self.assertIn(expected_text, str(e))
+        else:
+            self.fail("guard accepted a non-test Mollie key")
+
+    def test_live_key_fails_instead_of_skipping(self):
+        self._assert_refused(
+            lambda: self._case()._assert_key_is_test_key("live_abcdefghijklmnop"), "LIVE Mollie API key"
+        )
+
+    def test_unknown_key_format_fails_instead_of_skipping(self):
+        self._assert_refused(
+            lambda: self._case()._assert_key_is_test_key("xyz_abcdefghijklmnop"), "Invalid API key format"
+        )
+
+    def test_test_key_is_accepted(self):
+        self._case()._assert_key_is_test_key("test_abcdefghijklmnop")
+
+    def test_real_validation_fails_on_a_seeded_live_key(self):
+        """Drives the real method: Mollie Settings (test_mode=0) holds a live key."""
+        dt = "Mollie Settings"
+        old_mode = frappe.db.get_single_value(dt, "test_mode")
+        old_key = get_decrypted_password(
+            dt, dt, "live_secret_key", raise_exception=False
+        )
+        self.addCleanup(self._restore_settings, dt, old_mode, old_key)
+        frappe.db.set_single_value(dt, "test_mode", 0)
+        # set_value on a Password field is a silent no-op; the value lives in __Auth.
+        set_encrypted_password(dt, dt, "live_abcdefghijklmnop", "live_secret_key")
+        self.assertEqual(
+            frappe.get_doc(dt).get_active_api_key(),
+            "live_abcdefghijklmnop",
+            "control: the live key must actually be seeded, or this test proves nothing",
+        )
+        self._assert_refused(self._case()._validate_mollie_test_environment, "LIVE Mollie API key")
+
+    @staticmethod
+    def _restore_settings(dt, old_mode, old_key):
+        frappe.db.set_single_value(dt, "test_mode", old_mode)
+        if old_key:
+            set_encrypted_password(dt, dt, old_key, "live_secret_key")
+        else:
+            frappe.db.sql(
+                "delete from `__Auth` where doctype=%s and name=%s and fieldname=%s",
+                (dt, dt, "live_secret_key"),
+            )
 
 
 class TestMollieClientContractValidation(unittest.TestCase):

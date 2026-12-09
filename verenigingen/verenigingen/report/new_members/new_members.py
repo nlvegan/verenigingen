@@ -152,7 +152,8 @@ def get_data(filters):
             SELECT cm.member, cm.parent as chapter_name
             FROM `tabChapter Member` cm
             WHERE cm.member IN %(member_names)s
-            AND cm.status = 'Active'
+            AND cm.enabled = 1
+            AND cm.status != 'Pending'
             ORDER BY cm.member, cm.creation DESC
         """,
             {"member_names": member_names},
