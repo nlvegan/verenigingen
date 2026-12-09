@@ -30,7 +30,6 @@ _build_child_table_mapping::5
 _build_excluded_patterns::2
 _build_valid_patterns::2
 _by_name::2
-_call_name::4  # clone family, 6 near-identical pair(s)
 _commit::3  # clone family, 3 near-identical pair(s)
 _convert_doctypes_for_compatibility::6
 _counts::4  # clone family, 3 near-identical pair(s)

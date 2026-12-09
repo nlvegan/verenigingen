@@ -519,12 +519,21 @@ class BulkInvoiceGenerationService(StatefulService):
         missing_configs = []
         company_doc = frappe.get_cached_doc("Company", company)
 
-        if not company_doc.round_off_account:
-            missing_configs.append(f"{company}: Missing Round Off Account")
-        if not company_doc.default_receivable_account:
-            missing_configs.append(f"{company}: Missing Default Receivable Account")
-        if not company_doc.default_income_account:
-            missing_configs.append(f"{company}: Missing Default Income Account")
+        configured_accounts = (
+            ("round_off_account", "Round Off Account"),
+            ("default_receivable_account", "Default Receivable Account"),
+            ("default_income_account", "Default Income Account"),
+        )
+        for fieldname, label in configured_accounts:
+            account = company_doc.get(fieldname)
+            if not account:
+                missing_configs.append(f"{company}: Missing {label}")
+            elif not frappe.db.exists("Account", account):
+                # Fail closed (#462 ruling): a dangling pointer must not pass the pre-flight and
+                # fail later, or book nothing, once invoices are being generated.
+                missing_configs.append(
+                    frappe._("{0}: {1} '{2}' does not exist").format(company, label, account)
+                )
 
         if missing_configs:
             error_msg = (

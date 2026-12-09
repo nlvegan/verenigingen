@@ -226,22 +226,6 @@ def _resolve_donor_for_session_user():
 
 @frappe.whitelist()
 @utility_api
-def calculate_payment_amount(annual_amount, payment_frequency: str):
-    """Calculate payment amount based on annual amount and frequency"""
-    annual = flt(annual_amount)
-
-    if payment_frequency == "Monthly":
-        return annual / 12
-    elif payment_frequency == "Quarterly":
-        return annual / 4
-    elif payment_frequency == "Annually":
-        return annual
-
-    return 0
-
-
-@frappe.whitelist()
-@utility_api
 def validate_bsn(bsn: str):
     """Validate BSN format and checksum"""
     from verenigingen.api.anbi_operations import validate_bsn as validate_bsn_api

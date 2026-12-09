@@ -31,12 +31,10 @@ import frappe
 from frappe.model.document import Document
 from frappe.utils import today
 
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.csv.secure_csv_parser import SecureCSVParser
 from verenigingen.utils.csv_import_processor import coerce_test_mode
 from verenigingen.utils.error_handling import sanitize_error_for_audit
-
-ADMIN_ROLES: List[str] = ["System Manager", "Verenigingen Administrator"]
-
 
 # ---- module-level helpers ----------------------------------------------
 
@@ -64,7 +62,7 @@ def run_csv_validation(doctype: str, import_doc_name: str) -> dict:
     @frappe.whitelist() this function itself because Frappe's whitelist
     is keyed on object identity per module path.
     """
-    frappe.only_for(ADMIN_ROLES, message=True)
+    frappe.only_for(Roles.ADMIN_ROLES, message=True)
     doc = frappe.get_doc(doctype, import_doc_name)
     try:
         doc._validate_and_preview_csv()
@@ -86,7 +84,7 @@ def prepare_background_import(doctype: str, import_doc_name: str, test_mode) -> 
     Performs the four things every importer's background job needs to do
     before its specific work:
 
-    1. `frappe.only_for(ADMIN_ROLES)` — gates the call. MUST run BEFORE
+    1. `frappe.only_for(Roles.ADMIN_ROLES)` — gates the call. MUST run BEFORE
        any flag side-effects (round-2 review finding); an unauthorised
        caller must not be able to flip `frappe.flags.in_background_job`
        for their own session before the exception fires.
@@ -108,7 +106,7 @@ def prepare_background_import(doctype: str, import_doc_name: str, test_mode) -> 
     the caller's previous values come back on every exit, including a
     raise from `frappe.get_doc` on a stale `import_doc_name` (#2577).
     """
-    frappe.only_for(ADMIN_ROLES, message=True)
+    frappe.only_for(Roles.ADMIN_ROLES, message=True)
     test_mode = coerce_test_mode(test_mode)
 
     frappe.flags.in_background_job = True

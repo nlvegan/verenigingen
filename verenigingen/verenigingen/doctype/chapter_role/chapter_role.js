@@ -93,13 +93,20 @@ frappe.ui.form.on('Chapter Role', {
 		frm.add_custom_button(
 			__('View Chapters Using This Role'),
 			() => {
-				// Chapter Board Member is a child table, so we query it and show results in a dialog
+				// Query the PARENT (Chapter) with dotted child fields: frappe v16 refuses any
+				// plain-field filter on the child doctype itself (#3842), and querying via
+				// Chapter lets Chapter's own read permissions decide which chapters are shown.
 				frappe.call({
 					method: 'frappe.client.get_list',
 					args: {
-						doctype: 'Chapter Board Member',
-						filters: { chapter_role: frm.doc.name },
-						fields: ['parent', 'member', 'member_name', 'is_active'],
+						doctype: 'Chapter',
+						filters: { 'board_members.chapter_role': frm.doc.name },
+						fields: [
+							'name',
+							'board_members.volunteer',
+							'board_members.volunteer_name',
+							'board_members.is_active'
+						],
 						limit_page_length: 0
 					},
 					callback(r) {
@@ -107,22 +114,23 @@ frappe.ui.form.on('Chapter Role', {
 							// Group by chapter
 							const chapters = {};
 							r.message.forEach((row) => {
-								if (!chapters[row.parent]) {
-									chapters[row.parent] = [];
+								if (!chapters[row.name]) {
+									chapters[row.name] = [];
 								}
-								chapters[row.parent].push(row);
+								chapters[row.name].push(row);
 							});
 
 							// Build HTML table
 							let html = `<p><strong>${Object.keys(chapters).length}</strong> chapter(s) use this role:</p>`;
 							html += '<table class="table table-bordered table-sm">';
-							html += '<thead><tr><th>Chapter</th><th>Member</th><th>Status</th></tr></thead><tbody>';
+							html +=
+								'<thead><tr><th>Chapter</th><th>Seat holder</th><th>Status</th></tr></thead><tbody>';
 
 							Object.entries(chapters).forEach(([chapter, members]) => {
 								members.forEach((m, idx) => {
 									html += `<tr>
-										<td>${idx === 0 ? `<a href="/app/chapter/${encodeURIComponent(chapter)}">${chapter}</a>` : ''}</td>
-										<td><a href="/app/member/${encodeURIComponent(m.member)}">${m.member_name || m.member}</a></td>
+										<td>${idx === 0 ? `<a href="/app/chapter/${encodeURIComponent(chapter)}">${frappe.utils.escape_html(chapter)}</a>` : ''}</td>
+										<td><a href="/app/volunteer/${encodeURIComponent(m.volunteer)}">${frappe.utils.escape_html(m.volunteer_name || m.volunteer)}</a></td>
 										<td>${m.is_active ? '<span class="indicator-pill green">Active</span>' : '<span class="indicator-pill gray">Inactive</span>'}</td>
 									</tr>`;
 								});
