@@ -119,7 +119,9 @@ class LinkedWorktreeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             main = Path(d) / "main"
             main.mkdir()
-            self._git(main, "init", "-q", "-b", "main")
+            # `git init -b` needs git >= 2.28; the self-hosted runners have 2.25 (#4118).
+            self._git(main, "init", "-q")
+            self._git(main, "symbolic-ref", "HEAD", "refs/heads/main")
             (main / "f").write_text("x")
             self._git(main, "add", "f")
             self._git(main, "commit", "-qm", "init")
@@ -135,7 +137,9 @@ class LinkedWorktreeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             main = Path(d) / "main"
             main.mkdir()
-            self._git(main, "init", "-q", "-b", "main")
+            # `git init -b` needs git >= 2.28; the self-hosted runners have 2.25 (#4118).
+            self._git(main, "init", "-q")
+            self._git(main, "symbolic-ref", "HEAD", "refs/heads/main")
             (main / "f").write_text("x")
             self._git(main, "add", "f")
             self._git(main, "commit", "-qm", "init")
