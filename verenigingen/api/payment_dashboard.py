@@ -57,7 +57,11 @@ def _authorize_member_access(explicit_member_id: str | None, resolved_member: st
     """
     if not explicit_member_id:
         return
-    if resolved_member == get_member_from_user():
+    # `own_member is not None`: a caller with NO Member record resolves to None, and an
+    # unknown explicit id also resolves to None -- None == None would pass the unknown id
+    # straight through to "Member not found" while a real foreign id is refused (#966).
+    own_member = get_member_from_user()
+    if own_member is not None and resolved_member == own_member:
         return
     if set(frappe.get_roles()) & Roles.ADMIN_ROLES:
         return

@@ -40,6 +40,12 @@ class TestAmendmentMollieSyncPrecheck3210(VereningingenTestCase):
         self.membership_type = self.create_test_membership_type(
             membership_type_name=f"Precheck3210Type{frappe.generate_hash(length=6)}"
         )
+        # Membership Type.after_insert auto-makes a template Dues Schedule that nothing else
+        # tracks; membership.submit() commits, so the per-test rollback cannot reach it (#3530).
+        self.track_doc(
+            "Membership Dues Schedule",
+            frappe.db.get_value("Membership Type", self.membership_type.name, "dues_schedule_template"),
+        )
         self.membership = self.create_test_membership(
             member=self.member.name, membership_type=self.membership_type.name
         )

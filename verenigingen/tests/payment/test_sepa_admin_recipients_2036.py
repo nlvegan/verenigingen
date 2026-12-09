@@ -142,3 +142,29 @@ class TestValidationAlertKey(_Base):
             "SEPA validation alert failed"
         ):
             SEPAXMLAdapter()._send_validation_alert("DDB-2036", BatchValidationSummary(total_invoices=1))
+
+
+class TestValidationAlertKeyGate3761(_Base):
+    """A disabled sepa_batch_warning key mails nobody, even when the settings list is filled (#3761)."""
+
+    LIST_FIELD = "stuck_schedule_notification_emails"
+
+    def _fill_settings_list(self):
+        frappe.db.set_single_value("Verenigingen Settings", self.LIST_FIELD, "stuck-3761@example.org")
+        self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", self.LIST_FIELD, "")
+
+    def _alert(self):
+        # Mock justified: frappe.sendmail is the outgoing-mail boundary.
+        with patch.object(frappe, "sendmail") as sendmail:
+            SEPAXMLAdapter()._send_validation_alert("DDB-3761", BatchValidationSummary(total_invoices=1))
+        return sendmail
+
+    def test_disabled_key_sends_nothing_despite_settings_list(self):
+        _put_key_row("sepa_batch_warning", "Fixed", fixed_recipients="warn-3761@example.org", enabled=0)
+        self._fill_settings_list()
+        self.assertFalse(self._alert().called)
+
+    def test_enabled_key_still_mails_settings_list(self):
+        _put_key_row("sepa_batch_warning", "Fixed", fixed_recipients="warn-3761@example.org")
+        self._fill_settings_list()
+        self.assertEqual(self._alert().call_args.kwargs["recipients"], ["stuck-3761@example.org"])

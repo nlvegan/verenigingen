@@ -176,9 +176,11 @@ frappe.query_reports['ANBI Periodic Agreements'] = {
 									frappe.msgprint({
 										title: __('Error'),
 										indicator: 'red',
-										message: verenigingen.utils.getErrorMessage(
-											r.message,
-											__('Could not send the renewal reminder emails')
+										message: verenigingen.utils.escapeHtml(
+											verenigingen.utils.getErrorMessage(
+												r.message,
+												__('Could not send the renewal reminder emails')
+											)
 										)
 									});
 									return;
@@ -217,9 +219,24 @@ frappe.query_reports['ANBI Periodic Agreements'] = {
 						},
 						callback(r) {
 							if (r.message) {
-								// @critical_api serializes OperationResult into a nested
-								// envelope ({data: {...}}); fall back to flat for safety.
-								const data = r.message.data || r.message;
+								// @critical_api serializes OperationResult into a nested envelope:
+								// success {data: {...}}, failure {success: false, error: {message}}.
+								// A failure has no `data`, so falling back to r.message read
+								// generated_count off the envelope: "undefined tax receipts generated" (#3381).
+								const data = unwrapOperationResult(r.message);
+								if (!data) {
+									frappe.msgprint({
+										title: __('Error'),
+										indicator: 'red',
+										message: verenigingen.utils.escapeHtml(
+											verenigingen.utils.getErrorMessage(
+												r.message,
+												__('Could not generate the tax receipts')
+											)
+										)
+									});
+									return;
+								}
 								frappe.msgprint(__('{0} tax receipts generated', [data.generated_count]));
 							}
 						}
@@ -235,8 +252,19 @@ frappe.query_reports['ANBI Periodic Agreements'] = {
 					filters: report.get_filter_values()
 				},
 				callback(r) {
-					if (r.message && r.message.file_url) {
-						window.open(r.message.file_url);
+					// export_agreements returns the nested OperationResult envelope: file_url is
+					// under `data`, and a failure is {success: false, error: {...}} (#3381)
+					const data = unwrapOperationResult(r.message);
+					if (data && data.file_url) {
+						window.open(data.file_url);
+					} else {
+						frappe.msgprint({
+							title: __('Error'),
+							indicator: 'red',
+							message: verenigingen.utils.escapeHtml(
+								verenigingen.utils.getErrorMessage(r.message, __('Could not export the agreements'))
+							)
+						});
 					}
 				}
 			});
