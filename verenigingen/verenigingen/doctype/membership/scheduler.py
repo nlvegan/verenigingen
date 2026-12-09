@@ -6,6 +6,7 @@ from frappe.utils.background_jobs import enqueue
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 
@@ -89,6 +90,9 @@ def notify_about_orphaned_records():
             f"Could not import orphaned dues schedules report: {str(e)}", "Scheduler Import Error"
         )
         return
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error in notify_about_orphaned_records: {str(e)}", "Scheduler Error")
         return
@@ -239,6 +243,9 @@ def _send_renewal_reminders_impl():
             )
             count += 1
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.logger().error(f"Error sending renewal reminder for {membership.name}: {str(e)}")
 

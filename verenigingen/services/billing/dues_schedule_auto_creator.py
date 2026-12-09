@@ -18,6 +18,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
@@ -539,6 +540,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         try:
             _send_summary_email(result)
             result["email_sent"] = True
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             result["errors"].append(f"Error sending email: {str(e)}")
 
@@ -647,6 +651,9 @@ def _send_summary_email(result):
             reference_name=None,
             notification_key="dues_schedule_manual_creation",
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Error sending manual dues schedule creation email: {str(e)}")
 
@@ -898,6 +905,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
         try:
             _send_summary_email(result)
             result["email_sent"] = True
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             result["errors"].append(f"Error sending email: {str(e)}")
 
