@@ -474,6 +474,8 @@ class TestStaffAlertEvent(FrappeTestCase):
                 "mollie_ambiguous_party",
                 # "mollie_invoice_payment_unbookable" (#2244): literal key, staff_alert=True.
                 "mollie_invoice_payment_unbookable",
+                # "department_approver_sync_skipped" (#2663): literal key, staff_alert=True.
+                "department_approver_sync_skipped",
             },
             "control: every literal-key call site was found",
         )
