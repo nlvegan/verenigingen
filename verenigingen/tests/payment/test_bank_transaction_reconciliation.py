@@ -587,6 +587,8 @@ class TestRealGeneratorMsgIdMatches4004(BTRBase):
         self.assertEqual(msg_ids[0], frappe.db.get_value("Direct Debit Batch", batch.name, "sepa_message_id"))
         frappe.db.set_value("Direct Debit Batch", batch.name, "sepa_file_generated", 1)
         bt = self._make_bank_transaction(deposit=batch.total_amount, description=f"Incasso {msg_ids[0]}")
+        # Pin the EXACT path: the name fallback would also match this id (it embeds the name).
+        self.assertEqual(self.mgr._batch_by_emitted_message_id(f"Incasso {msg_ids[0]}"), batch.name)
         match = self.mgr.match_by_batch_reference(self._txn_dict(bt))
         self.assertIsNotNone(match)
         self.assertEqual(match["reference"], batch.name)
@@ -652,6 +654,55 @@ class TestDescriptionKeywordNoise4004(BTRBase):
         self.assertFalse(self.mgr._hold_partly_paid_invoice(self._noise_txn_4004("Invoices {}", part["invoice"].name)))
 
 
+class TestSeveralNamedInvoices4004(BTRBase):
+    """#4004 review: a description naming SEVERAL invoices must not pick one by position.
+    Resolved by the shared `unambiguous_invoice` rule (deposit == outstanding), else refused."""
+
+    def _two(self, a=25.0, b=26.0):
+        first = self._make_member_with_invoice(first_name="SevA", grand_total=a)["invoice"].name
+        second = self._make_member_with_invoice(first_name="SevB", grand_total=b)["invoice"].name
+        return first, second
+
+    def _txn_for(self, description, deposit):
+        return self._txn_dict(self._make_bank_transaction(deposit=deposit, description=description))
+
+    def test_two_submitted_invoices_and_no_amount_match_is_no_match(self):
+        first, second = self._two()
+        txn = self._txn_for(f"factuur {first} betaald voor {second}", 10.0)
+        self.assertIsNone(self.mgr.match_by_description(txn))
+        self.assertFalse(self.mgr.match_transaction(txn))
+        comments = frappe.get_all(
+            "Comment",
+            filters={"reference_doctype": "Bank Transaction", "reference_name": txn["name"]},
+            pluck="content",
+        )
+        self.assertTrue(any("names several Sales Invoices" in (c or "") for c in comments))
+
+    def test_deposit_equal_to_one_outstanding_picks_that_one(self):
+        """Control through the shared rule: the amount picks the SECOND-named invoice."""
+        first, second = self._two()
+        match = self.mgr.match_by_description(self._txn_for(f"factuur {first} betaald voor {second}", 26.0))
+        self.assertEqual(match["reference"], second)
+
+    def test_one_real_invoice_plus_noise_still_matches(self):
+        first, _ = self._two()
+        match = self.mgr.match_by_description(self._txn_for(f"factuur 2026 NOSUCH-1 {first} betaald", 25.0))
+        self.assertEqual(match["reference"], first)
+
+    def test_a_draft_named_after_a_submitted_invoice_is_refused(self):
+        submitted, _ = self._two()
+        draft = self._make_member_with_invoice(first_name="SevDraft1", grand_total=27.0, submit=False)
+        txn = self._txn_for(f"factuur {submitted} en {draft['invoice'].name}", 25.0)
+        self.assertTrue(self.mgr._refuse_non_submitted_invoice(txn))
+        self.assertFalse(self.mgr.match_transaction(txn))
+
+    def test_a_draft_named_before_a_submitted_invoice_is_refused(self):
+        submitted, _ = self._two()
+        draft = self._make_member_with_invoice(first_name="SevDraft2", grand_total=27.0, submit=False)
+        txn = self._txn_for(f"factuur {draft['invoice'].name} en {submitted}", 25.0)
+        self.assertTrue(self.mgr._refuse_non_submitted_invoice(txn))
+
+
 class TestPendingBatchRowsAreHeld4004(BTRBase):
     """#4004 item 3, maintainer ruling 2026-12-09: a batch match on a Submitted batch whose rows
     are still Pending is a hold for staff: line stays Pending and retryable, a Comment says why,
@@ -706,6 +757,16 @@ class TestPendingBatchRowsAreHeld4004(BTRBase):
         batch = self._make_batch([it], row_status="Successful")
         bt = self._make_bank_transaction(deposit=batch.total_amount, date=today())
         self.assertTrue(self.mgr.create_reconciliation(self._txn_dict(bt), self._hold_match_4004(batch)))
+        self.assertEqual(self._hold_comments(bt), [])
+
+    def test_rows_in_any_other_status_are_not_held(self):
+        """Control (M11): the hold keys on Pending only. Processed and Failed rows, both real,
+        are not 'not collected yet'."""
+        done = self._make_member_with_invoice(first_name="HoldProc", grand_total=30.0)
+        failed = self._make_member_with_invoice(first_name="HoldFail", grand_total=20.0)
+        batch = self._make_batch([done, failed], row_status=["Processed", "Failed"])
+        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today())
+        self.assertFalse(self.mgr._hold_batch_with_pending_rows(self._txn_dict(bt), batch.name))
         self.assertEqual(self._hold_comments(bt), [])
 
     def test_rolled_back_batch_with_pending_rows_is_still_refused(self):

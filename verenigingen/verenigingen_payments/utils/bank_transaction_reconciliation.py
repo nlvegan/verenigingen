@@ -129,6 +129,9 @@ class PaymentReconciliationManager:
     DESCRIPTION_INVOICE_MAX_CANDIDATES = 8
     # #4004: the Comment left when the matched batch still has rows the bank has not collected.
     BATCH_PENDING_HOLD_COMMENT_MARKER = "batch rows are not collected yet"
+    # #4004: the Comment left when a description names several submitted invoices and the amount
+    # does not pick one.
+    AMBIGUOUS_INVOICE_COMMENT_MARKER = "names several Sales Invoices"
     # #2086: the Comment left when a description names a partly paid invoice (held for staff).
     PARTLY_PAID_HOLD_COMMENT_MARKER = "names a partly paid Sales Invoice"
 
@@ -314,22 +317,49 @@ class PaymentReconciliationManager:
 
         return False
 
-    def _named_invoice(self, description, docstatus=None):
-        """(name, docstatus) of the first Sales Invoice the description names after an
-        invoice keyword, else None. ``docstatus`` restricts to that docstatus.
+    def _named_invoices(self, description):
+        """[(name, docstatus)] of the DISTINCT Sales Invoices the description names after an
+        invoice keyword, in order of appearance.
 
-        Every token after the keyword is tried in order, not just the first: a word such as
-        "INVOICE" or "2026" there must not hide the real name (#4004 review).
+        Every token after the keyword is tried, not just the first: a word such as "INVOICE"
+        or "2026" there must not hide the real name (#4004 review).
         """
         text = (description or "").upper()
         keyword = re.search(self.DESCRIPTION_INVOICE_KEYWORD, text)
         if not keyword:
-            return None
+            return []
         tokens = re.findall(r"[A-Z0-9-]+", text[keyword.end() :])
+        named = {}
         for token in tokens[: self.DESCRIPTION_INVOICE_MAX_CANDIDATES]:
             found = frappe.db.get_value("Sales Invoice", token, "docstatus")
-            if found is not None and docstatus in (None, found):
-                return token, found
+            if found is not None:
+                named.setdefault(token, found)
+        return list(named.items())
+
+    def _named_invoice(self, transaction):
+        """The ONE submitted Sales Invoice the description names, else None.
+
+        Two or more distinct submitted invoices named ("factuur <old> betaald voor <new>")
+        are a CHOICE, not a match: resolved by the shared `unambiguous_invoice` rule (#544,
+        #559: exactly one whose outstanding equals the deposit), otherwise refused so the line
+        stays Pending for staff, with a Comment.
+        """
+        names = [n for n, docstatus in self._named_invoices(transaction.get("description")) if docstatus == 1]
+        if len(names) < 2:
+            return names[0] if names else None
+        choice = unambiguous_invoice(
+            filters={"name": ["in", names], "docstatus": 1},
+            amount=transaction.get("deposit"),
+            fields=["name", "outstanding_amount"],
+        )
+        if choice.invoice:
+            return choice.invoice["name"]
+        if transaction.get("name"):
+            self._comment_hold_once(
+                transaction["name"],
+                f"Not auto-reconciled: the description {self.AMBIGUOUS_INVOICE_COMMENT_MARKER}: "
+                f"{', '.join(names)}. Reconcile this transaction manually.",
+            )
         return None
 
     def _refuse_non_submitted_invoice(self, transaction):
@@ -344,12 +374,11 @@ class PaymentReconciliationManager:
         staff. The line stays Pending (retryable), unlike a failed Payment Entry build,
         which marked it terminally 'Reconciliation Failed'.
         """
-        named = self._named_invoice(transaction.get("description"))
-        if not named:
+        # ANY named invoice that is not submitted refuses the line, not only the first one.
+        refused = [(n, d) for n, d in self._named_invoices(transaction.get("description")) if d != 1]
+        if not refused:
             return False
-        invoice, docstatus = named
-        if docstatus == 1:
-            return False
+        invoice, docstatus = refused[0]
         self._comment_non_submitted_invoice(transaction, invoice, docstatus)
         return True
 
@@ -365,10 +394,9 @@ class PaymentReconciliationManager:
         invoice still auto-books. Mollie payment lines are exempt (see `_is_flagged_mollie_line`). Compared at the field's own precision, and against
         grand_total (not paid_amount, which a credit note or write-off would not move).
         """
-        named = self._named_invoice(transaction.get("description"), docstatus=1)
-        if not named:
+        invoice = self._named_invoice(transaction)
+        if not invoice:
             return False
-        invoice = named[0]
         row = frappe.db.get_value(
             "Sales Invoice",
             {"name": invoice, "docstatus": 1},
@@ -687,11 +715,11 @@ class PaymentReconciliationManager:
 
         # docstatus 1 only (#2520, class of #856/#209/#939): a draft or cancelled invoice is
         # not payable.
-        named = self._named_invoice(description, docstatus=1)
-        if named:
+        invoice = self._named_invoice(transaction)
+        if invoice:
             return {
                 "type": "invoice",
-                "reference": named[0],
+                "reference": invoice,
                 "confidence": 0.9,
                 "match_reason": "Invoice number found in description",
             }
