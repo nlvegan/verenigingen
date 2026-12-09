@@ -343,6 +343,7 @@ class SharedFixturesAreNotCapturedTest(unittest.TestCase):
             "_ensure_company_chart_of_accounts",
             "_ensure_company_cost_center",
             "_ensure_company_defaults",
+            "_ensure_board_approver_role",
         ):
             method = getattr(EnhancedTestCase, name)
             self.assertTrue(
@@ -3027,6 +3028,138 @@ class EnsureChapterRoleTrackingTest(EnhancedTestCase):
             "happened to create it first and deletes it out from under every "
             "later caller sharing the same role_name",
         )
+
+
+class BoardApproverRoleSurvivesTheDrainTest(unittest.TestCase):
+    """#1297: `create_test_board_member()` default role ("Test Board Approver Admin")
+    is a literal, so it is shared across tests and runs -- but it was tracked at
+    priority=3, so the tracked drain deleted it at the end of whichever test built
+    it, and the captured-insert drain claimed it too.
+
+    Two instances of a real EnhancedTestCase, as in ItemGroupSurvivesTheTrackedDrainTest:
+    the first builds the seat and tears down, the second (a later class in the
+    shard) must still find the role.
+    """
+
+    ROLE = "Test Board Approver Admin"
+
+    def _seat_default_role_1297(self, case, **kwargs):
+        # Unique chapter: a committed seat leaves a board row linking the role, and a
+        # shared chapter would then fail link validation once the role is cleaned up.
+        chapter = case.ensure_test_chapter(f"TEST 1297 Board {frappe.generate_hash(length=6)}")
+        return case.create_test_board_member(chapter.name, **kwargs)
+
+    def _create_committed_seat(self, case):
+        """A test whose body commits, as the real callers' paths do. An
+        uncommitted role is undone by the drain's own rollback whether or not the
+        tracked drain deletes it, so only a committed one can show the defect."""
+        seat = self._seat_default_role_1297(case)
+        frappe.db.commit()
+        return seat
+
+    def _cleanup_default_role_1297(self):
+        frappe.db.delete("Chapter Board Member", {"chapter_role": self.ROLE})
+        if frappe.db.exists("Chapter Role", self.ROLE):
+            frappe.db.delete("Chapter Role", {"name": self.ROLE})
+        frappe.db.commit()
+
+    def test_the_default_role_survives_the_first_tests_teardown(self):
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        # Start from a state where THIS call builds the role, the only path that
+        # tracks it.
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+
+        first = _Case()
+        first.setUp()
+        try:
+            seat = self._create_committed_seat(first)
+            self.assertEqual(self.ROLE, seat.chapter_role)
+            self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE), "nothing to prove")
+        finally:
+            first.tearDown()
+
+        self.assertTrue(
+            frappe.db.exists("Chapter Role", self.ROLE),
+            "the shared default board-approver role was deleted by the first "
+            "test's drain; a later class's setUpClass/seat now finds it gone (#1297)",
+        )
+
+        second = _Case()
+        second.setUp()
+        try:
+            self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE))
+            self.assertEqual(self.ROLE, self._create_committed_seat(second).chapter_role)
+        finally:
+            second.tearDown()
+
+    def test_a_caller_chosen_role_is_still_drained_while_the_default_survives(self):
+        """Only the DEFAULT name is shared; a custom name is that test's own row."""
+
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        custom = f"Sweep Board Role {frappe.generate_hash(length=8)}"
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat_default_role_1297(case, role_name=custom)
+            self._create_committed_seat(case)
+            self.assertTrue(frappe.db.exists("Chapter Role", custom), "nothing to prove")
+        finally:
+            case.tearDown()
+        self.addCleanup(
+            lambda: frappe.db.exists("Chapter Role", custom)
+            and frappe.delete_doc("Chapter Role", custom, force=True, ignore_permissions=True)
+        )
+
+        self.assertFalse(
+            frappe.db.exists("Chapter Role", custom),
+            "a caller-chosen role was not drained at teardown (#1297 round 2)",
+        )
+        self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE), "the default role must survive")
+
+    def test_a_stale_default_role_is_repaired_not_reused(self):
+        """A leftover default row that is inactive / Basic would grant the seat nothing."""
+
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+        frappe.get_doc(
+            {"doctype": "Chapter Role", "role_name": self.ROLE, "permissions_level": "Basic", "is_active": 0}
+        ).insert()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat_default_role_1297(case)
+            level, active = frappe.db.get_value("Chapter Role", self.ROLE, ["permissions_level", "is_active"])
+            self.assertEqual(("Admin", 1), (level, active))
+        finally:
+            case.tearDown()
+
+    def test_the_role_is_not_claimed_by_the_captured_insert_drain(self):
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat_default_role_1297(case)
+            self.assertNotIn(self.ROLE, [n for _d, n in case._captured_inserts])
+        finally:
+            case.tearDown()
 
 
 class ClassFixturesSurviveTheDrainRollbackTest(unittest.TestCase):

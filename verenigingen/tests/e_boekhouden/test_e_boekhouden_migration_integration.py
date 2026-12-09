@@ -32,6 +32,7 @@ import frappe
 from frappe.utils import flt, getdate, nowdate, add_days, now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.e_boekhouden.utils.security_helper import (
     migration_context, validate_and_insert, validate_and_save, has_migration_permission,
     batch_insert, cleanup_context, log_migration_activity
@@ -445,29 +446,9 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
             company.save()
 
         # Ensure Fiscal Year exists for the company
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
 
         return company_name
-
-    def _ensure_fiscal_year(self, company_name: str):
-        """Ensure a Fiscal Year exists for the current year"""
-        current_year = getdate().year
-        fy_name = f"FY-{current_year}"
-
-        if not frappe.db.exists("Fiscal Year", fy_name):
-            fy = frappe.new_doc("Fiscal Year")
-            fy.year = fy_name
-            fy.year_start_date = f"{current_year}-01-01"
-            fy.year_end_date = f"{current_year}-12-31"
-            fy.append("companies", {"company": company_name})
-            fy.insert()
-        else:
-            # Check if company is in the fiscal year
-            fy = frappe.get_doc("Fiscal Year", fy_name)
-            has_company = any(c.company == company_name for c in fy.companies)
-            if not has_company:
-                fy.append("companies", {"company": company_name})
-                fy.save()
 
     def _create_test_account(self, account_name: str, account_type: str, company: str = None,
                               root_type: str = None) -> str:
@@ -1057,29 +1038,9 @@ class TestMigrationPipelineIntegration(EnhancedTestCase):
             company.insert()
 
         # Ensure Fiscal Year exists for the company
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
 
         return company_name
-
-    def _ensure_fiscal_year(self, company_name: str):
-        """Ensure a Fiscal Year exists for the current year"""
-        current_year = getdate().year
-        fy_name = f"FY-{current_year}"
-
-        if not frappe.db.exists("Fiscal Year", fy_name):
-            fy = frappe.new_doc("Fiscal Year")
-            fy.year = fy_name
-            fy.year_start_date = f"{current_year}-01-01"
-            fy.year_end_date = f"{current_year}-12-31"
-            fy.append("companies", {"company": company_name})
-            fy.insert()
-        else:
-            # Check if company is in the fiscal year
-            fy = frappe.get_doc("Fiscal Year", fy_name)
-            has_company = any(c.company == company_name for c in fy.companies)
-            if not has_company:
-                fy.append("companies", {"company": company_name})
-                fy.save()
 
     def _setup_migration_prerequisites(self):
         """Setup prerequisites for migration testing"""

@@ -5,7 +5,7 @@ from typing import Optional
 import frappe
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_members_with_executed_termination(
     doctype: str, txt, searchfield, start, page_len, filters: Optional[dict | list] = None, **kwargs
 ):

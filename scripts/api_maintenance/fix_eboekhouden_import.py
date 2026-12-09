@@ -2,7 +2,7 @@ import frappe
 from frappe import _
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def analyze_import_issues():
     """Analyze eBoekhouden import issues"""
 
