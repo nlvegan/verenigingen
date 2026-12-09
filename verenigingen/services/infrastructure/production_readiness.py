@@ -232,8 +232,13 @@ class ProductionReadinessValidator:
             # Test service health checks
             all_services_health = health_monitor.check_all_services_health()
 
+            # The monitor only knows services that already recorded an operation and
+            # nothing does so at startup, so "no_services" is a quiet system, not a
+            # fault (#4100). Reported-and-unhealthy services still fail the step.
+            quiet = system_health.get("overall_status") == "no_services"
+
             return {
-                "success": system_health.get("success", False),
+                "success": quiet or system_health.get("success", False),
                 "message": "Health monitoring operational",
                 "data": {"system_health": system_health, "monitored_services": len(all_services_health)},
             }
