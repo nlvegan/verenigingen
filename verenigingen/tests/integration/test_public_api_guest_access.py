@@ -1200,13 +1200,22 @@ class TestGuestEndpointsGetPerVisitorRateLimitBuckets(EnhancedTestCase):
         # (it is @standard_api, so a Guest was always refused).
         # 68 since #638 deleted the unused guest endpoints `handle_unified_webhook`,
         # `handle_chargeback_webhook` and `handle_refund_webhook` (maintainer ruling 2026-11-27).
+        # 64 since #3733 deleted the dead guest draft-application endpoints `save_draft_application`,
+        # `load_draft_application` and their `_endpoint` twins (4 names).
         # Lower this only for an endpoint deliberately removed, never to absorb a scan regression.
-        self.assertGreaterEqual(len(names), 68)
+        self.assertGreaterEqual(len(names), 64)
         self.assertNotIn("suggest_chapters_for_member", names, "control: #3046 made this authenticated-only")
         self.assertNotIn("process_donation_form", names, "control: #813 deleted this guest endpoint")
         self.assertNotIn("payment_page", names, "control: #2494 deleted this guest endpoint")
         for gone in ("handle_unified_webhook", "handle_chargeback_webhook", "handle_refund_webhook"):
             self.assertNotIn(gone, names, "control: #638 deleted this guest endpoint")
+        for gone in (
+            "save_draft_application",
+            "load_draft_application",
+            "save_draft_application_endpoint",
+            "load_draft_application_endpoint",
+        ):
+            self.assertNotIn(gone, names, "control: #3733 deleted this guest endpoint")
         for webhook in ("mollie_payment_webhook", "handle_ponto_webhook", "handle_payment"):
             self.assertIn(webhook, names)
 
