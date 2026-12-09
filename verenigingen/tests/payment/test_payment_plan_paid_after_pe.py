@@ -482,7 +482,7 @@ class TestMemberWithoutCustomerRefusesPayment(EnhancedTestCase):
         plan = _create_pp1288_plan(self, member.name)
         amount = plan.installments[0].amount
 
-        with singleton_backup("Verenigingen Settings"):
+        with committing_singleton_backup("Verenigingen Settings"):
             settings = frappe.get_single("Verenigingen Settings")
             settings.company = self.company
             settings.save()
