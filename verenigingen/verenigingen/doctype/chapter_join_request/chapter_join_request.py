@@ -159,9 +159,16 @@ class ChapterJoinRequest(Document):
     def validate_not_already_member(self):
         """Validate that member is not already a member of this chapter"""
         if self.is_new():
+            # enabled rows only (#2431): a member who left keeps a disabled row and may rejoin;
+            # approval re-enables that row through add_member.
             existing_membership = frappe.db.exists(
                 "Chapter Member",
-                {"parent": self.chapter, "member": self.member, "status": ["in", ["Active", "Pending"]]},
+                {
+                    "parent": self.chapter,
+                    "member": self.member,
+                    "enabled": 1,
+                    "status": ["in", ["Active", "Pending"]],
+                },
             )
 
             if existing_membership:

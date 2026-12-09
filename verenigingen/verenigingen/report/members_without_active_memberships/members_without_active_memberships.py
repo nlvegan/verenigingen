@@ -5,6 +5,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import estimate_overdue_dues
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 
 
@@ -294,6 +295,8 @@ def enhance_with_dues_schedule_info(data):
             "next_invoice_date",
             "last_invoice_date",
             "billing_frequency",
+            "custom_frequency_number",
+            "custom_frequency_unit",
             "dues_rate",
             "auto_generate",
             "modified",
@@ -354,6 +357,8 @@ def enhance_with_dues_schedule_info(data):
                         "next_invoice_date": schedule.next_invoice_date,
                         "days_overdue": days_overdue,
                         "billing_frequency": schedule.billing_frequency,
+                        "custom_frequency_number": schedule.custom_frequency_number,
+                        "custom_frequency_unit": schedule.custom_frequency_unit,
                         "dues_rate": schedule.dues_rate,
                         "coverage_status": coverage_status_html,
                     }
@@ -411,17 +416,14 @@ def get_dues_schedule_summary(data):
             if days_overdue > 7:
                 critical_schedules += 1
 
-            # Estimate overdue amount (rough calculation)
             if days_overdue > 0 and row.get("dues_rate"):
-                rate = float(row.get("dues_rate", 0))
-                billing_freq = row.get("billing_frequency", "Daily")
-
-                if billing_freq == "Daily":
-                    total_overdue_amount += rate * days_overdue
-                elif billing_freq == "Weekly":
-                    total_overdue_amount += rate * (days_overdue / 7)
-                elif billing_freq == "Monthly":
-                    total_overdue_amount += rate * (days_overdue / 30)
+                total_overdue_amount += estimate_overdue_dues(
+                    row.get("next_invoice_date"),
+                    row.get("billing_frequency"),
+                    row.get("dues_rate"),
+                    row.get("custom_frequency_number"),
+                    row.get("custom_frequency_unit"),
+                )
 
     coverage_percentage = (members_with_schedules / total_members * 100) if total_members > 0 else 0
 

@@ -55,6 +55,7 @@ OTHER_IBAN = "NL02ABNA0123456789"
 class ApprovalCase(ApplicationDoorMixin, EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        self.set_home_country()
         run = frappe.generate_hash(length=6)
         self.chapter = self.factory.ensure_test_chapter(
             f"Test Chapter {run}", {"short_name": "TST", "country": "Netherlands"}

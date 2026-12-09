@@ -226,22 +226,6 @@ def _resolve_donor_for_session_user():
 
 @frappe.whitelist()
 @utility_api
-def calculate_payment_amount(annual_amount, payment_frequency: str):
-    """Calculate payment amount based on annual amount and frequency"""
-    annual = flt(annual_amount)
-
-    if payment_frequency == "Monthly":
-        return annual / 12
-    elif payment_frequency == "Quarterly":
-        return annual / 4
-    elif payment_frequency == "Annually":
-        return annual
-
-    return 0
-
-
-@frappe.whitelist()
-@utility_api
 def validate_bsn(bsn: str):
     """Validate BSN format and checksum"""
     from verenigingen.api.anbi_operations import validate_bsn as validate_bsn_api
@@ -332,6 +316,9 @@ def process_agreement_form(data):
             "message": _("Your periodic donation agreement has been submitted successfully!"),
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Agreement form error: {str(e)}", "Agreement Form Error")
         return {"success": False, "message": str(e)}
@@ -484,6 +471,9 @@ def send_agreement_submission_confirmation(agreement):
                 reference_name=agreement.name,
                 notification_key="periodic_donation_confirmation",
             )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to send submission confirmation: {str(e)}", "Agreement Email Error")
 

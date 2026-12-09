@@ -31,8 +31,11 @@ def get_payment_processing_status(payment_id: str) -> Dict[str, any]:
             "has_sales_invoice": bool,
             "sales_invoice": str or None,
             "member": str or None,
-            "status": "complete" | "partial" | "unprocessed",
-            "missing_documents": list
+            "status": "complete" | "partial" | "unprocessed" | "unknown",
+            "missing_documents": list,
+            "config_error": str (only present when the Mollie bank account cannot be
+                resolved; then status is "unknown", has_bank_transaction is None and
+                "Bank Transaction" is never listed as missing, #3589)
         }
     """
     status = {
@@ -55,9 +58,17 @@ def get_payment_processing_status(payment_id: str) -> Dict[str, any]:
         get_bank_transaction_creator,
     )
 
-    bt = get_bank_transaction_creator().find_mollie_bank_transaction(payment_id)
+    creator = get_bank_transaction_creator()
+    config = creator.get_mollie_bank_account_config()
+    config_error = config.get("error")
+    # #3589: the lookup returns None when the account cannot be resolved, which is not
+    # "no Bank Transaction"; report-only, so say "unknown" rather than "missing".
+    bt = None if config_error else creator.find_mollie_bank_transaction(payment_id, config=config)
 
-    if bt:
+    if config_error:
+        status["has_bank_transaction"] = None
+        status["config_error"] = config_error
+    elif bt:
         status["has_bank_transaction"] = True
         status["bank_transaction"] = bt.name
 
@@ -193,6 +204,15 @@ def get_payment_processing_status(payment_id: str) -> Dict[str, any]:
     else:
         status["status"] = "unprocessed"
         status["missing_documents"] = ["Bank Transaction", "Payment Entry", "Sales Invoice"]
+
+    # A DRAFT Bank Transaction is not a booking (#3379, as #822); see get_processing_status.
+    if bt and bt.docstatus == 0:
+        status["status"] = "partial"
+        status["missing_documents"].append("Bank Transaction (still a draft)")
+
+    if config_error:
+        status["status"] = "unknown"
+        status["missing_documents"] = [d for d in status["missing_documents"] if "Bank Transaction" not in d]
 
     return status
 

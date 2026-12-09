@@ -416,7 +416,7 @@ def import_opening_balances_with_stock_handling(
                 get_default_cost_center,
             )
 
-            cost_center = get_default_cost_center(company)
+            cost_center = get_default_cost_center(company, use_eboekhouden_setting=True)
 
             if not cost_center:
                 return {"success": False, "error": "No cost center found for company"}

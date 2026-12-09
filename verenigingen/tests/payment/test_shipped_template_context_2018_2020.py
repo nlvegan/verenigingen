@@ -134,3 +134,31 @@ class TestShippedTemplateContext(EnhancedTestCase):
             with self.as_user("Guest"):
                 _, renderer = PathResolver(dead).resolve()
             self.assertEqual(type(renderer).__name__, "NotFoundPage", dead)
+
+    # ---- #2115: the button promises only what /payment_dashboard offers --
+
+    BUTTON = re.compile(r"""<a [^>]*class="email-btn-primary"[^>]*>([^<]*)</a>""")
+
+    def test_status_mail_button_does_not_promise_a_reactivation(self):
+        """Real sender; /payment_dashboard has Payment Methods, History and Settings, no resume."""
+        for new_status in ("suspended", "canceled"):
+            with self.subTest(new_status=new_status):
+                self.captured_emails.clear()
+                _notify_subscription_status_change(
+                    self.member, "active", new_status, {"id": "sub_ctx", "next_payment_date": None}
+                )
+                message = self._one_mail()
+                self.assertEqual([b.strip() for b in self.BUTTON.findall(message)], ["Manage your payments"])
+                self.assertIn(f"{frappe.utils.get_url()}/payment_dashboard", message)
+
+    def test_button_label_is_dutch_for_a_dutch_recipient(self):
+        for name in ("subscription_suspended", "subscription_cancelled"):
+            with self.subTest(template=name):
+                html = frappe.db.get_value("Email Template", name, "response_html")
+                previous = frappe.local.lang
+                try:
+                    frappe.local.lang = "nl"
+                    rendered = frappe.render_template(html, {"member": self.member, "base_url": "x"})
+                finally:
+                    frappe.local.lang = previous
+                self.assertEqual([b.strip() for b in self.BUTTON.findall(rendered)], ["Beheer je betalingen"])
