@@ -5,18 +5,28 @@ Provides comprehensive rate limiting specifically designed for payment webhook e
 to prevent volumetric attacks and resource exhaustion.
 """
 
+import hashlib
 import threading
 import time
-from collections import defaultdict
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
 from frappe.utils import cint
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
-from verenigingen.verenigingen_payments.utils.shared.sliding_window import SlidingWindowCounter
+from verenigingen.utils.security.atomic_counter import incr_with_ttl
 from verenigingen.verenigingen_payments.utils.webhook_ack import log_error_once, short_id
+
+KEY_PREFIX = "webhook_rate_limit"
+
+# Defaults sit near the limits that were EFFECTIVE before the counters moved to Redis: the old
+# per-process counters (20/min per IP, 200/min global) were multiplied by the 9 gunicorn
+# workers, so a shared 20/200 would have throttled a legitimate Mollie burst (#3492 ruling).
+DEFAULT_IP_LIMIT_PER_MINUTE = 180
+DEFAULT_WEBHOOK_ID_LIMIT_PER_MINUTE = 5
+DEFAULT_GLOBAL_LIMIT_PER_MINUTE = 1800
+PENALTY_TTL_SECONDS = 600
 
 
 class WebhookRateLimitExceeded(frappe.ValidationError):
@@ -34,41 +44,34 @@ class WebhookRateLimiter:
     - Webhook ID-based rate limiting (prevents duplicate webhook spam)
     - Global rate limiting (prevents total system overload)
     - Progressive penalties for repeat offenders
+
+    Counters live in Redis under site-prefixed keys (``frappe.cache.make_key``), so every
+    gunicorn worker of a site shares one count and sites on one bench do not share any (#3492).
+    Windows are FIXED one-minute buckets (the key carries the window number), so a burst
+    straddling a minute boundary can see up to twice the limit. Each key is created with its
+    TTL in one MULTI (INCRBY + EXPIRE NX, ``incr_with_ttl``), so no key can outlive its window without an expiry.
+    A rejected request is not recorded (its increments are undone), as before.
     """
 
     def __init__(self):
-        self._lock = threading.RLock()
-
-        # IP-based rate limiting (sliding window) — one SlidingWindowCounter per IP
-        self.ip_requests: Dict[str, SlidingWindowCounter] = {}
-        self.ip_penalties = defaultdict(int)  # IP -> penalty multiplier
-
-        # Webhook ID-based rate limiting — one SlidingWindowCounter per webhook_id
-        self.webhook_requests: Dict[str, SlidingWindowCounter] = {}
-
-        # Global rate limiting (counter created after time_window is known below)
-
         # Configuration (can be overridden in site_config.json)
         webhook_config = frappe.conf.get("webhook_rate_limiting", {})
 
         # Limits per minute
-        self.ip_limit = cint(webhook_config.get("ip_limit_per_minute", 20))
-        self.webhook_id_limit = cint(webhook_config.get("webhook_id_limit_per_minute", 5))
-        self.global_limit = cint(webhook_config.get("global_limit_per_minute", 200))
+        self.ip_limit = cint(webhook_config.get("ip_limit_per_minute", DEFAULT_IP_LIMIT_PER_MINUTE))
+        self.webhook_id_limit = cint(
+            webhook_config.get("webhook_id_limit_per_minute", DEFAULT_WEBHOOK_ID_LIMIT_PER_MINUTE)
+        )
+        self.global_limit = cint(
+            webhook_config.get("global_limit_per_minute", DEFAULT_GLOBAL_LIMIT_PER_MINUTE)
+        )
 
         # Time windows
         self.time_window = 60  # 1 minute in seconds
 
-        # Global counter (created after time_window is known)
-        self.global_requests = SlidingWindowCounter(self.time_window)
-
         # Progressive penalty settings
         self.penalty_threshold = 3  # Number of violations before penalties start
         self.max_penalty_multiplier = 10
-
-        # Cleanup interval (remove old entries every 5 minutes)
-        self.last_cleanup = time.time()
-        self.cleanup_interval = 300
 
     def check_rate_limit(self, ip_address: str, webhook_id: Optional[str] = None) -> Tuple[bool, str]:
         """
@@ -81,57 +84,45 @@ class WebhookRateLimiter:
         Returns:
             Tuple[bool, str]: (is_allowed, reason_if_blocked)
         """
-        with self._lock:
-            current_time = time.time()
+        window = self._window_number()
+        recorded: List[bytes] = []
 
-            # Cleanup old entries periodically
-            self._cleanup_old_entries(current_time)
+        # Global first (most critical), then IP with penalties, then webhook id.
+        global_count = self._hit(self._key("global", "", window), recorded)
+        if global_count > self.global_limit:
+            self._undo(recorded)
+            # Once an hour per kind, not per rejected request (#2179).
+            log_error_once(
+                "Webhook DDoS Protection",
+                f"Global webhook rate limit exceeded: {global_count - 1} requests in last minute",
+            )
+            return False, f"System overloaded. Global rate limit exceeded ({self.global_limit}/min)"
 
-            # Check global rate limit first (most critical)
-            if not self._check_global_limit(current_time):
-                # Once an hour per kind, not per rejected request (#2179).
-                log_error_once(
-                    "Webhook DDoS Protection",
-                    f"Global webhook rate limit exceeded: {self.global_requests.count(current_time)} requests in last minute",
-                )
-                return False, f"System overloaded. Global rate limit exceeded ({self.global_limit}/min)"
+        ip_allowed, ip_reason, ip_count = self._check_ip_limit(ip_address, window, recorded)
+        if not ip_allowed:
+            self._undo(recorded)
+            return False, ip_reason
 
-            # Check IP-based rate limit with penalties
-            ip_allowed, ip_reason = self._check_ip_limit(ip_address, current_time)
-            if not ip_allowed:
-                return False, ip_reason
+        if webhook_id:
+            webhook_allowed, webhook_reason = self._check_webhook_id_limit(
+                webhook_id, window, ip_address, recorded
+            )
+            if not webhook_allowed:
+                self._undo(recorded)
+                return False, webhook_reason
 
-            # Check webhook ID rate limit (if provided)
-            if webhook_id:
-                webhook_allowed, webhook_reason = self._check_webhook_id_limit(
-                    webhook_id, current_time, ip_address
-                )
-                if not webhook_allowed:
-                    return False, webhook_reason
+        self._relax_penalty_if_well_behaved(ip_address, ip_count)
+        return True, "Request allowed"
 
-            # All checks passed - record the request
-            self._record_request(ip_address, webhook_id, current_time)
-
-            return True, "Request allowed"
-
-    def _check_global_limit(self, current_time: float) -> bool:
-        """Check global rate limit across all webhooks."""
-        return self.global_requests.count(current_time) < self.global_limit
-
-    def _check_ip_limit(self, ip_address: str, current_time: float) -> Tuple[bool, str]:
+    def _check_ip_limit(self, ip_address: str, window: int, recorded: List[bytes]) -> Tuple[bool, str, int]:
         """Check IP-based rate limit with progressive penalties."""
-        if ip_address not in self.ip_requests:
-            self.ip_requests[ip_address] = SlidingWindowCounter(self.time_window)
-        counter = self.ip_requests[ip_address]
-
-        # Apply progressive penalties for repeat offenders
-        penalty_multiplier = min(self.ip_penalties[ip_address], self.max_penalty_multiplier)
+        penalty_multiplier = min(self._penalty(ip_address), self.max_penalty_multiplier)
         effective_limit = max(1, self.ip_limit // (1 + penalty_multiplier))
 
-        current_count = counter.count(current_time)
-        if current_count >= effective_limit:
-            # Increase penalty for this IP
-            self.ip_penalties[ip_address] += 1
+        count = self._hit(self._key("ip", ip_address, window), recorded)
+        if count > effective_limit:
+            current_count = count - 1
+            self._raise_penalty(ip_address)
 
             # Keyed on the IP: one row per offending address per hour, not per request (#2179).
             log_error_once(
@@ -145,20 +136,20 @@ class WebhookRateLimiter:
             return (
                 False,
                 f"IP rate limit exceeded: {current_count}/{effective_limit} per minute{penalty_note}",
+                count,
             )
 
-        return True, "IP rate limit check passed"
+        return True, "IP rate limit check passed", count
 
     def _check_webhook_id_limit(
-        self, webhook_id: str, current_time: float, ip_address: str
+        self, webhook_id: str, window: int, ip_address: str, recorded: List[bytes]
     ) -> Tuple[bool, str]:
         """Check webhook ID-based rate limit (prevents duplicate webhook spam)."""
-        if webhook_id not in self.webhook_requests:
-            self.webhook_requests[webhook_id] = SlidingWindowCounter(self.time_window)
-        counter = self.webhook_requests[webhook_id]
-
-        current_count = counter.count(current_time)
-        if current_count >= self.webhook_id_limit:
+        # The id is caller-chosen: hashed so a long id cannot make an oversized key.
+        digest = hashlib.sha256(str(webhook_id).encode()).hexdigest()[:32]
+        count = self._hit(self._key("id", digest, window), recorded)
+        if count > self.webhook_id_limit:
+            current_count = count - 1
             # The id is caller-chosen, so it is cut in the message and NOT in the dedupe key; the
             # key is the requesting IP, which a caller cannot multiply (#2179).
             log_error_once(
@@ -174,90 +165,79 @@ class WebhookRateLimiter:
 
         return True, "Webhook ID rate limit check passed"
 
-    def _record_request(self, ip_address: str, webhook_id: Optional[str], current_time: float):
-        """Record successful request for rate limiting tracking."""
-        # Record for global limit
-        self.global_requests.add(current_time)
+    # ---- shared state -------------------------------------------------
 
-        # Record for IP limit
-        if ip_address not in self.ip_requests:
-            self.ip_requests[ip_address] = SlidingWindowCounter(self.time_window)
-        self.ip_requests[ip_address].add(current_time)
+    def _window_number(self) -> int:
+        return int(time.time() // self.time_window)
 
-        # Record for webhook ID limit
-        if webhook_id:
-            if webhook_id not in self.webhook_requests:
-                self.webhook_requests[webhook_id] = SlidingWindowCounter(self.time_window)
-            self.webhook_requests[webhook_id].add(current_time)
+    def _key(self, kind: str, ident: str, window: int) -> bytes:
+        return frappe.cache.make_key(f"{KEY_PREFIX}:{kind}:{ident}:{window}")
 
-        # Reset penalty if IP is behaving well
-        if self.ip_requests[ip_address].count(current_time) < self.ip_limit // 2:
-            if self.ip_penalties[ip_address] > 0:
-                self.ip_penalties[ip_address] = max(0, self.ip_penalties[ip_address] - 1)
+    def _penalty_key(self, ip_address: str) -> bytes:
+        return frappe.cache.make_key(f"{KEY_PREFIX}:penalty:{ip_address}")
 
-    def _cleanup_old_entries(self, current_time: float):
-        """Clean up old entries to prevent memory leaks."""
-        if current_time - self.last_cleanup < self.cleanup_interval:
-            return
+    def _hit(self, key: bytes, recorded: List[bytes]) -> int:
+        """Atomically count one request; the key always carries a TTL."""
+        count = incr_with_ttl(key, 2 * self.time_window)
+        recorded.append(key)
+        return count
 
-        # Prune each IP counter; remove IPs whose window is empty after pruning
-        for ip in list(self.ip_requests):
-            counter = self.ip_requests[ip]
-            counter.prune(current_time)
-            if counter.count(current_time) == 0:
-                del self.ip_requests[ip]
-                # Also clean up penalties for IPs with no recent requests
-                if ip in self.ip_penalties:
-                    del self.ip_penalties[ip]
+    def _undo(self, recorded: List[bytes]):
+        """A rejected request is not recorded (matches the old in-memory behaviour)."""
+        for key in recorded:
+            frappe.cache.decrby(key, 1)
 
-        # Prune each webhook-id counter; remove IDs whose window is empty
-        for webhook_id in list(self.webhook_requests):
-            counter = self.webhook_requests[webhook_id]
-            counter.prune(current_time)
-            if counter.count(current_time) == 0:
-                del self.webhook_requests[webhook_id]
+    def _penalty(self, ip_address: str) -> int:
+        return cint(frappe.cache.get(self._penalty_key(ip_address)))
 
-        # Prune global counter
-        self.global_requests.prune(current_time)
+    def _raise_penalty(self, ip_address: str):
+        key = self._penalty_key(ip_address)
+        pipe = frappe.cache.pipeline(transaction=True)
+        pipe.incrby(key, 1)
+        pipe.expire(key, PENALTY_TTL_SECONDS)
+        pipe.execute()
 
-        self.last_cleanup = current_time
+    def _relax_penalty_if_well_behaved(self, ip_address: str, ip_count: int):
+        """Reset penalty if IP is behaving well."""
+        if ip_count < self.ip_limit // 2 and self._penalty(ip_address) > 0:
+            if frappe.cache.decrby(self._penalty_key(ip_address), 1) <= 0:
+                frappe.cache.delete(self._penalty_key(ip_address))
 
-        # Log cleanup stats
-        frappe.logger().info(
-            f"Webhook rate limiter cleanup: {len(self.ip_requests)} IPs tracked, "
-            f"{len(self.webhook_requests)} webhook IDs tracked, "
-            f"{self.global_requests.count(current_time)} global requests in window"
-        )
+    def _keys_of_kind(self, kind: str) -> List[str]:
+        prefix = frappe.cache.make_key(f"{KEY_PREFIX}:{kind}:").decode()
+        return [k.decode()[len(prefix) :] for k in frappe.cache.get_keys(f"{KEY_PREFIX}:{kind}:")]
+
+    def tracked_ips(self) -> set:
+        """IPs holding a live counter (any window not yet expired)."""
+        return {rest.rsplit(":", 1)[0] for rest in self._keys_of_kind("ip")}
+
+    def clear_state(self):
+        """Delete every counter and penalty of this site."""
+        frappe.cache.delete_keys(f"{KEY_PREFIX}:")
 
     def get_stats(self) -> Dict:
         """Get current rate limiting statistics for monitoring"""
-        with self._lock:
-            current_time = time.time()
+        window = self._window_number()
+        recent_global = cint(frappe.cache.get(self._key("global", "", window)))
+        current = f":{window}"
+        recent_ips = len([r for r in self._keys_of_kind("ip") if r.endswith(current)])
 
-            # Count recent requests
-            recent_global = self.global_requests.count(current_time)
-            recent_ips = len(
-                [ip for ip, counter in self.ip_requests.items() if counter.count(current_time) > 0]
-            )
-
-            return {
-                "global_requests_per_minute": recent_global,
-                "global_limit": self.global_limit,
-                "active_ips": recent_ips,
-                "total_tracked_ips": len(self.ip_requests),
-                "penalized_ips": len(self.ip_penalties),
-                "tracked_webhook_ids": len(self.webhook_requests),
-                "utilization_percent": (
-                    (recent_global / self.global_limit) * 100 if self.global_limit > 0 else 0
-                ),
-            }
+        return {
+            "global_requests_per_minute": recent_global,
+            "global_limit": self.global_limit,
+            "active_ips": recent_ips,
+            "total_tracked_ips": len(self.tracked_ips()),
+            "penalized_ips": len(self._keys_of_kind("penalty")),
+            "tracked_webhook_ids": len({r.rsplit(":", 1)[0] for r in self._keys_of_kind("id")}),
+            "utilization_percent": (
+                (recent_global / self.global_limit) * 100 if self.global_limit > 0 else 0
+            ),
+        }
 
     def reset_ip_penalty(self, ip_address: str):
         """Reset penalty for a specific IP (for admin use)"""
-        with self._lock:
-            if ip_address in self.ip_penalties:
-                del self.ip_penalties[ip_address]
-                frappe.logger().info(f"Reset rate limit penalty for IP: {ip_address}")
+        frappe.cache.delete(self._penalty_key(ip_address))
+        frappe.logger().info(f"Reset rate limit penalty for IP: {ip_address}")
 
 
 # Global rate limiter instance
@@ -282,6 +262,8 @@ def reset_rate_limiter():
     global _webhook_rate_limiter
     with _limiter_lock:
         _webhook_rate_limiter = None
+    # The counters are shared state now, so dropping the singleton no longer clears them.
+    frappe.cache.delete_keys(f"{KEY_PREFIX}:")
 
 
 @frappe.whitelist()

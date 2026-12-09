@@ -66,8 +66,9 @@ def _run_floods() -> dict:
             ]
 
         def flood(ids, **limits):
-            limiter.ip_requests.clear(); limiter.ip_penalties.clear(); limiter.webhook_requests.clear()
-            limiter.global_requests = type(limiter.global_requests)(limiter.time_window)
+            frappe.init(site=SITE); frappe.connect()
+            limiter.clear_state()
+            frappe.destroy()
             limiter.ip_limit = limits.get("ip_limit", 1000)
             limiter.webhook_id_limit = limits.get("webhook_id_limit", 1000)
             limiter.global_limit = limits.get("global_limit", 1000)

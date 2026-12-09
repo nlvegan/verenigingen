@@ -83,7 +83,7 @@ class _WebhookRequestCase(VereningingenTestCase):
             return None
 
     def _buckets(self):
-        return set(get_webhook_rate_limiter().ip_requests)
+        return get_webhook_rate_limiter().tracked_ips()
 
 
 class TestWebhookLimiterClientIp(_WebhookRequestCase):
