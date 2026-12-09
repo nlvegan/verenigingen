@@ -59,7 +59,6 @@ from verenigingen.api.member.member_id_api import (
 )
 from verenigingen.api.member.sepa_api import (
     create_and_link_mandate_enhanced,
-    deactivate_old_sepa_mandates,
     derive_bic_from_iban,
     get_active_sepa_mandate,
     refresh_sepa_mandates,
@@ -72,7 +71,6 @@ __all__ = [
     "get_active_sepa_mandate",
     "create_and_link_mandate_enhanced",
     "derive_bic_from_iban",
-    "deactivate_old_sepa_mandates",
     "validate_mandate_creation",
     # Member ID
     "assign_missing_member_ids",

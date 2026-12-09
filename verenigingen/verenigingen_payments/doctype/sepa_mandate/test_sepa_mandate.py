@@ -66,8 +66,8 @@ class TestSEPAMandate(EnhancedTestCase):
             ``member.save()`` counted 0 invocations. Had it run it would have
             raised, because it does ``self.parent.sepa_mandates`` and ``self.parent``
             is the parent's name, a string;
-          - ``deactivate_mandates_for_iban_change``, the purpose-built superseder,
-            has no production caller.
+          - ``deactivate_mandates_for_iban_change``, a purpose-built superseder, had no
+            production caller and was deleted (#1213).
 
         With no discriminator, ``get_invoice_mandate_info``'s
         ``ORDER BY sm.creation DESC LIMIT 1`` decides which IBAN is debited (#584).

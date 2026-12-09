@@ -19,8 +19,8 @@ import frappe
 
 from verenigingen.services.supplier_group_resolver import resolve_non_group_supplier_group
 from verenigingen.utils.bank_utils import get_or_create_unknown_bank
-from verenigingen.utils.sepa_parser import extract_salutation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.utils.sepa_parser import extract_salutation
 
 
 class BankTransactionParser:
@@ -253,7 +253,7 @@ class BankTransactionParser:
         }
 
     def find_or_create_party(
-        self, party_name: str, party_type: str, iban: Optional[str] = None
+        self, party_name: str, party_type: str, iban: Optional[str] = None, exact_only: bool = False
     ) -> Tuple[str, bool]:
         """
         Find existing party or create a new one.
@@ -269,6 +269,9 @@ class BankTransactionParser:
             party_name: Name extracted from transaction
             party_type: "Customer" or "Supplier"
             iban: Optional IBAN for matching
+            exact_only: e-Boekhouden importer rule (#3487): match by name only exactly, then
+                case-insensitive/trimmed; no fuzzy matching; several matches in the deciding
+                tier raise ``AmbiguousPartyMatch`` (logged, nothing created).
 
         Returns:
             Tuple of (party_name, created_new)
@@ -299,6 +302,12 @@ class BankTransactionParser:
                 )
                 return matched_party, False
 
+        if exact_only:
+            matched = self._match_party_by_name_exactly(party_name, party_type)
+            if matched:
+                return matched, False
+            return self._create_party(party_name, party_type, iban)
+
         # PRIORITY 2: Exact name match (case-sensitive)
         field_name = "customer_name" if party_type == "Customer" else "supplier_name"
         existing = frappe.db.get_value(party_type, {field_name: party_name}, "name")
@@ -328,6 +337,35 @@ class BankTransactionParser:
 
         # PRIORITY 5: No match found, create new party
         return self._create_party(party_name, party_type, iban)
+
+    def _match_party_by_name_exactly(self, party_name: str, party_type: str) -> Optional[str]:
+        """Exact name wins over the case-insensitive/trimmed match; several in a tier is refused (#3487).
+
+        Same tiering as the #3189 relation-name adoption in ``party_resolver``.
+        """
+        from verenigingen.e_boekhouden.utils.party_resolver import AmbiguousPartyMatch
+
+        field_name = "customer_name" if party_type == "Customer" else "supplier_name"
+        wanted = party_name.strip()
+        candidates = frappe.db.sql(
+            f"SELECT name, `{field_name}` AS party_name FROM `tab{party_type}` "
+            f"WHERE LOWER(TRIM(`{field_name}`)) = LOWER(%s)",
+            wanted,
+            as_dict=True,
+        )
+        exact = [c for c in candidates if c.party_name == wanted]
+        matches = exact or [c for c in candidates if c.party_name.strip().lower() == wanted.lower()]
+        if len(matches) > 1:
+            names = ", ".join(sorted(c.name for c in matches))
+            frappe.log_error(
+                title=f"E-Boekhouden description name '{wanted}': ambiguous {party_type} match",
+                message=(
+                    f"The name '{wanted}' read from a bank description matches several {party_type}s: "
+                    f"{names}. Nothing was linked or created; link the transaction by hand."
+                ),
+            )
+            raise AmbiguousPartyMatch(f"{party_type} name '{wanted}' is ambiguous")
+        return matches[0].name if matches else None
 
     def _fuzzy_name_match(self, party_name: str, party_type: str) -> Optional[str]:
         """

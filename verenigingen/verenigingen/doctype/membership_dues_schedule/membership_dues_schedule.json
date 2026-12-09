@@ -52,6 +52,8 @@
   "allow_custom_amount",
   "progressive_reference_income",
   "progressive_lower_threshold",
+  "progressive_min_percentage",
+  "progressive_max_percentage",
   "progressive_formula_description",
   "column_break_contrib",
   "minimum_amount",
@@ -401,6 +403,26 @@
    "mandatory_depends_on": "eval:doc.contribution_mode == 'Income-Based' && doc.income_calculation_type == 'Progressive' && doc.is_template"
   },
   {
+   "default": "0.5",
+   "depends_on": "eval:doc.contribution_mode == 'Income-Based' && doc.income_calculation_type == 'Progressive'",
+   "description": "Percentage of monthly income suggested at or below the Lower Income Threshold",
+   "fieldname": "progressive_min_percentage",
+   "fieldtype": "Float",
+   "label": "Minimum Percentage of Income",
+   "non_negative": 1,
+   "precision": "2"
+  },
+  {
+   "default": "1.0",
+   "depends_on": "eval:doc.contribution_mode == 'Income-Based' && doc.income_calculation_type == 'Progressive'",
+   "description": "Percentage of monthly income suggested at or above the Reference Income",
+   "fieldname": "progressive_max_percentage",
+   "fieldtype": "Float",
+   "label": "Maximum Percentage of Income",
+   "non_negative": 1,
+   "precision": "2"
+  },
+  {
    "depends_on": "eval:doc.contribution_mode == 'Income-Based'",
    "description": "Explanation shown to applicants about how their contribution is calculated",
    "fieldname": "progressive_formula_description",
@@ -532,7 +554,7 @@
   }
  ],
  "links": [],
- "modified": "2026-10-30 21:05:00.000000",
+ "modified": "2026-12-03 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Membership Dues Schedule",
