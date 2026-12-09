@@ -414,7 +414,9 @@ class DuplicateMerger:
         )
 
         for field in link_fields:
-            if frappe.db.table_exists(f"tab{field.parent}"):
+            # table_exists adds the "tab" prefix itself; passing "tab<Doctype>" looked for
+            # "tabtab<Doctype>" so the UPDATE below never ran (#3603).
+            if frappe.db.table_exists(field.parent):
                 frappe.db.sql(
                     f"""
                     UPDATE `tab{field.parent}`

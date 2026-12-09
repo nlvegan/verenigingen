@@ -107,7 +107,8 @@ class ChapterQueryService(StatelessService):
                 FROM `tabChapter Board Member` cbm
                 JOIN `tabVolunteer` v ON cbm.volunteer = v.name
                 JOIN `tabMember` m ON v.member = m.name
-                WHERE m.user = %s AND cbm.parent = %s AND cbm.is_active = 1
+                JOIN `tabChapter Role` cr ON cr.name = cbm.chapter_role
+                WHERE m.user = %s AND cbm.parent = %s AND cbm.is_active = 1 AND cr.is_active = 1
                 LIMIT 1
             """
 

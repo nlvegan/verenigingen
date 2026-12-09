@@ -711,6 +711,9 @@ class BoardManager(BaseManager):
         if not old_doc:
             return
 
+        # Runs once per save, before the three passes below take any Volunteer lock (#841).
+        self.prelock_volunteers_for_save(old_doc)
+
         # Create lookup for old board members
         old_board_members = {bm.name: bm for bm in old_doc.board_members if bm.name}
 
@@ -802,6 +805,59 @@ class BoardManager(BaseManager):
         # Handle deleted board members (existed in old doc but not in new)
         self.handle_board_member_deletions(old_doc)
 
+    def prelock_volunteers_for_save(self, old_doc):
+        """FOR UPDATE every Volunteer row this save's board handlers will rewrite, in one
+        name-sorted pass, before the first of them runs (#841, sibling of #469).
+
+        AssignmentHistoryManager locks the Volunteer row on every call, and a volunteer's
+        `idx` in one chapter's `board_members` is unrelated to its `idx` in another's, so
+        two saves touching the same two volunteers lock them in opposite order and
+        deadlock. Sorting inside each handler is not enough: changes, deletions and
+        additions are separate passes, so a save that deactivates P and seats Q locks
+        them in PASS order. One sorted pre-lock gives the whole save one order; the
+        handlers' own re-locks are then no-ops.
+
+        Called from the top of `handle_board_member_changes`, which runs exactly once per
+        save and before `handle_board_member_additions`; after the member handlers, so
+        Member rows are still locked before Volunteer rows (#459).
+        """
+        for volunteer in sorted(self._volunteers_needing_history_update(old_doc)):
+            frappe.db.get_value("Volunteer", volunteer, "name", for_update=True)
+
+    def _volunteers_needing_history_update(self, old_doc):
+        """Volunteer names the board handlers will call AssignmentHistoryManager for.
+
+        Not "every board member": a save that edits only the chapter description must not
+        lock the whole board. MIRRORS the predicates of handle_board_member_changes
+        (handover, role change, deactivation), handle_board_member_deletions and
+        handle_board_member_additions (via _newly_seated_board_members). When one of them
+        changes what it touches, this must change with it, or #841 reopens for the
+        missed case.
+        """
+        touched = set()
+        old_by_name = {bm.name: bm for bm in old_doc.board_members or [] if bm.name}
+
+        for board_member in self.chapter_doc.board_members or []:
+            old = old_by_name.get(board_member.name) if board_member.name else None
+            if old is None or not old.is_active or not old.volunteer:
+                continue
+            if old.volunteer != board_member.volunteer:
+                touched.add(old.volunteer)  # handover: the previous holder is ended
+            elif board_member.is_active != 1 and old.is_active == 1:
+                touched.add(board_member.volunteer)  # deactivation
+            elif board_member.is_active == 1 and old.chapter_role != board_member.chapter_role:
+                touched.add(board_member.volunteer)  # role change
+
+        current_names = {bm.name for bm in self.chapter_doc.board_members or [] if bm.volunteer and bm.name}
+        for old in old_doc.board_members or []:
+            if old.name and old.name not in current_names and old.is_active and old.volunteer:
+                touched.add(old.volunteer)  # deleted row
+
+        touched.update(bm.volunteer for bm in self._newly_seated_board_members(old_doc))
+        touched.discard(None)
+        touched.discard("")
+        return touched
+
     def _end_replaced_holder(self, old_board_member, board_member):
         """End the previous holder's seat when a save hands the same row to another volunteer (#2553)."""
         end_date = board_member.to_date if not board_member.is_active and board_member.to_date else today()
@@ -880,6 +936,7 @@ class BoardManager(BaseManager):
         Args:
             old_doc: Previous version of the chapter document
         """
+        # Relies on prelock_volunteers_for_save, run once by handle_board_member_changes (#841).
         if not old_doc:
             # For new chapters, add all active board members to history + assign roles
             for board_member in self.chapter_doc.board_members or []:

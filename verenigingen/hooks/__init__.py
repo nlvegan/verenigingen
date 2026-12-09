@@ -70,7 +70,7 @@ home_page = "verenigingen"
 # =============================================================================
 jinja = {
     "methods": ["verenigingen.utils.jinja_methods"],
-    "filters": ["verenigingen.utils.jinja_filters", "verenigingen.utils.jinja_safe_url"],
+    "filters": ["verenigingen.utils.jinja_safe_url"],
 }
 
 # =============================================================================
@@ -85,6 +85,12 @@ override_doctype_class = {"Payment Entry": "verenigingen.overrides.payment_entry
 # writes (role grant, Employee/Department save) clear the whole site cache, which would
 # otherwise delete the claim between two seat changes and re-alert every time.
 persistent_cache_keys = ["department_approver_sync_skipped:*"]
+
+# =============================================================================
+# OUTGOING MAIL
+# =============================================================================
+# Decode the escaped entities in a plain-text Subject header (#2350); see the module.
+make_email_body_message = ["verenigingen.utils.email_subject.decode_subject_header"]
 
 # =============================================================================
 # CLI COMMANDS
