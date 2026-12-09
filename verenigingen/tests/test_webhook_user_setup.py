@@ -506,7 +506,7 @@ class TestWebhookUserSetup(VereningingenTestCase):
     # ---- whitelisted / security-decorated manual endpoints ----------------
 
     def test_manual_endpoints_return_dicts(self):
-        """The @high_security_api endpoints must return plain dicts (as Admin)."""
+        """The security-decorated manual endpoints must return plain dicts (as Admin)."""
         setup_result = w.setup_webhook_user_manual()
         configured = frappe.db.get_single_value(SETTINGS_DOCTYPE, "webhook_user")
         self._track_if_exists(configured)

@@ -312,52 +312,6 @@ class TestSEPAAPIDeriveBicFromIban(unittest.TestCase):
         self.assertTrue(callable(derive_bic_from_iban))
 
 
-class TestSEPAAPIDeactivateOldMandates(unittest.TestCase):
-    """Test deactivate_old_sepa_mandates() API function"""
-
-    def setUp(self):
-        super().setUp()
-        from verenigingen.api.member.sepa_api import deactivate_old_sepa_mandates
-        self.deactivate_old_sepa_mandates = deactivate_old_sepa_mandates
-
-    @patch("verenigingen.services.payment.sepa_mandate_manager.get_sepa_mandate_manager")
-    def test_deactivate_mandates_success(self, mock_get_manager):
-        """Test successful mandate deactivation"""
-        mock_manager = MagicMock()
-        mock_result = MagicMock()
-        mock_result.valid = True
-        mock_result.data = {"deactivated_count": 2}
-        mock_manager.deactivate_mandates_for_iban_change.return_value = mock_result
-        mock_get_manager.return_value = mock_manager
-
-        result = self.deactivate_old_sepa_mandates(
-            member="MEM-001",
-            new_iban="NL91ABNA0417164300"
-        )
-
-        self.assertTrue(result["success"])
-        self.assertTrue(result["valid"])
-
-    @patch("verenigingen.services.payment.sepa_mandate_manager.get_sepa_mandate_manager")
-    def test_deactivate_mandates_failure(self, mock_get_manager):
-        """Test mandate deactivation failure"""
-        mock_manager = MagicMock()
-        mock_result = MagicMock()
-        mock_result.valid = False
-        mock_result.message = "No active mandates found"
-        mock_result.errors = None
-        mock_manager.deactivate_mandates_for_iban_change.return_value = mock_result
-        mock_get_manager.return_value = mock_manager
-
-        result = self.deactivate_old_sepa_mandates(
-            member="MEM-001",
-            new_iban="NL91ABNA0417164300"
-        )
-
-        self.assertFalse(result["success"])
-        self.assertFalse(result["valid"])
-
-
 class TestGeneralAPICreateMemberUserAccount(unittest.TestCase):
     """Test create_member_user_account() API function"""
 

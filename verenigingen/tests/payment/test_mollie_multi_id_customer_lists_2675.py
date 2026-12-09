@@ -530,7 +530,7 @@ class TestWebhookServiceListingAsksEachId(MultiIdBase):
         sub_id = f"sub_{frappe.generate_hash(length=10)}"
         self._list_on(self.members[0], self.id_a, self.id_b)
         self._set("Member", self.members[0].name, "mollie_subscription_id", sub_id)
-        self._set("Member", self.members[0].name, "subscription_status", "Active")
+        self._set("Member", self.members[0].name, "subscription_status", "active")
         asked = []
 
         class _Debug:

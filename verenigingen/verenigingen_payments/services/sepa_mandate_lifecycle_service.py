@@ -369,8 +369,9 @@ class SEPAMandateLifecycleService:
         cancellation_result = {"success": True, "warnings": [], "errors": [], "notifications_sent": []}
 
         try:
-            # Validate cancellation is allowed
-            if mandate_doc.status in ["Cancelled", "Expired"]:
+            # Validate cancellation is allowed. Expired -> Cancelled is the one allowed exit
+            # from Expired (maintainer ruling 2026-11-25, #3266), so only Cancelled is a no-op.
+            if mandate_doc.status == "Cancelled":
                 cancellation_result["warnings"].append(
                     _("Mandate is already {0}").format(mandate_doc.status.lower())
                 )
