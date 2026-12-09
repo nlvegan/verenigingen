@@ -26,6 +26,17 @@ RATE_LIMIT_SUBMISSIONS_PER_HOUR = 5
 RATE_LIMIT_CACHE_PREFIX = "agreement_form_rate_limit"
 
 
+def _rate_limit_key(user):
+    """Redis key for a user's counter, carrying the site.
+
+    Raw redis calls (get/incrby/expire) bypass RedisWrapper's site prefixing, which only
+    set_value/get_value apply, so the key is built through make_key() the way
+    frappe.rate_limiter does (#3492). Without it the same user on two sites of one bench
+    shared one counter.
+    """
+    return frappe.cache.make_key(f"{RATE_LIMIT_CACHE_PREFIX}:{user}")
+
+
 def check_rate_limit():
     """Check if user has exceeded rate limit for agreement submissions.
 
@@ -35,10 +46,8 @@ def check_rate_limit():
     if frappe.session.user == "Guest":
         return True  # Guest check happens elsewhere
 
-    cache_key = f"{RATE_LIMIT_CACHE_PREFIX}:{frappe.session.user}"
-    # frappe.cache().get() returns bytes on a cache hit (raw redis, not
-    # frappe's pickling get_value()); coerce before comparing to an int.
-    current_count = cint(frappe.cache().get(cache_key))
+    # frappe.cache.get() returns bytes on a cache hit; cint coerces it.
+    current_count = cint(frappe.cache.get(_rate_limit_key(frappe.session.user)))
 
     if current_count >= RATE_LIMIT_SUBMISSIONS_PER_HOUR:
         frappe.log_error(
@@ -54,19 +63,17 @@ def check_rate_limit():
 
 
 def increment_rate_limit():
-    """Increment rate limit counter after successful submission."""
+    """Increment rate limit counter after successful submission.
+
+    INCRBY is atomic, so two concurrent submissions both count. The old get-then-set
+    wrote N+1 twice. The hour window starts at the first counted submission.
+    """
     if frappe.session.user == "Guest":
         return
 
-    cache_key = f"{RATE_LIMIT_CACHE_PREFIX}:{frappe.session.user}"
-    # frappe.cache().get() returns bytes on a cache hit; coerce before
-    # arithmetic, otherwise `current_count + 1` raises TypeError.
-    current_count = cint(frappe.cache().get(cache_key))
-
-    # Set count with 1 hour expiry. This uses the raw redis .set() (matching
-    # the raw .get() above), whose expiry kwarg is `ex`, not set_value()'s
-    # `expires_in_sec` -- the latter raised TypeError on every call.
-    frappe.cache().set(cache_key, current_count + 1, ex=3600)
+    cache_key = _rate_limit_key(frappe.session.user)
+    if frappe.cache.incrby(cache_key, 1) == 1:
+        frappe.cache.expire(cache_key, 3600)
 
 
 def get_context(context):
