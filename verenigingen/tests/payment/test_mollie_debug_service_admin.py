@@ -22,6 +22,7 @@ service's behaviour - not its internals - can be asserted.
 from unittest.mock import patch
 
 import frappe
+from mollie.api.objects.payment import Payment
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.core.compliance.audit_trail import AuditEventType
@@ -44,6 +45,11 @@ class _Obj:
     def __init__(self, **kwargs):
         for k, v in kwargs.items():
             setattr(self, k, v)
+
+
+def _sdk_payment_4010(status, is_cancelable):
+    """A REAL mollie SDK Payment (a dict): the camelCase API key is NOT an attribute (#4010)."""
+    return Payment({"id": "tr_1", "status": status, "isCancelable": is_cancelable}, None)
 
 
 class _FakeSubscriptions:
@@ -173,8 +179,9 @@ class FakeMollieClient:
     def get_webhook_url(self):
         return "https://example.com/mollie_payment_webhook"
 
-    def create_subscription(self, customer_id, subscription_data):
+    def create_subscription(self, customer_id, subscription_data, idempotency_key=None):
         self.recorder["wrapper_subscriptions_created"].append((customer_id, subscription_data))
+        self.recorder.setdefault("wrapper_subscription_keys", []).append(idempotency_key)
         if isinstance(self._create_sub, Exception):
             raise self._create_sub
         return self._create_sub
@@ -783,7 +790,7 @@ class TestMollieDebugServiceDeleteCustomer(EnhancedTestCase):
 
 class TestMollieDebugServiceCancelPayment(EnhancedTestCase):
     def test_cancel_payment_success_logs_audit(self):
-        payment = _Obj(id="tr_1", status="open", isCancelable=True)
+        payment = _sdk_payment_4010(status="open", is_cancelable=True)
 
         class _Resp:
             status_code = 204
@@ -800,7 +807,7 @@ class TestMollieDebugServiceCancelPayment(EnhancedTestCase):
             self.assertEqual(ev["entity_id"], "tr_1")
 
     def test_cancel_payment_wrong_status_returns_warning(self):
-        payment = _Obj(id="tr_1", status="paid", isCancelable=False)
+        payment = _sdk_payment_4010(status="paid", is_cancelable=False)
         with _MollieDebugServiceHarness(payment=payment) as h:
             result = h.service.admin_cancel_payment("tr_1", reason="x")
             self.assertEqual(result["status"], "warning")
@@ -808,7 +815,7 @@ class TestMollieDebugServiceCancelPayment(EnhancedTestCase):
             self.assertEqual(h.audit.events, [])
 
     def test_cancel_payment_not_cancelable_returns_warning(self):
-        payment = _Obj(id="tr_1", status="open", isCancelable=False)
+        payment = _sdk_payment_4010(status="open", is_cancelable=False)
         with _MollieDebugServiceHarness(payment=payment) as h:
             result = h.service.admin_cancel_payment("tr_1", reason="x")
             self.assertEqual(result["status"], "warning")
@@ -816,7 +823,7 @@ class TestMollieDebugServiceCancelPayment(EnhancedTestCase):
             self.assertEqual(h.audit.events, [])
 
     def test_cancel_payment_422_returns_warning(self):
-        payment = _Obj(id="tr_1", status="open", isCancelable=True)
+        payment = _sdk_payment_4010(status="open", is_cancelable=True)
 
         class _Resp:
             status_code = 422
@@ -865,6 +872,15 @@ class TestMollieDebugServiceCreateSubscription(EnhancedTestCase):
             ev = h.audit.events[-1]
             self.assertEqual(ev["event_type"], AuditEventType.PAYMENT_CREATED)
             self.assertEqual(ev["entity_id"], "sub_NEW")
+
+    def test_create_subscription_forwards_idempotency_key_to_the_wrapper(self):
+        created = _Obj(id="sub_NEW", status="active", amount={"value": "15.00", "currency": "EUR"})
+        with _MollieDebugServiceHarness(create_sub=created) as h:
+            with self.set_user("Administrator"):
+                h.service.create_subscription(
+                    "cst_1", 15.0, "1 month", "Monthly dues", idempotency_key="key-xyz"
+                )
+            self.assertEqual(h.recorder["wrapper_subscription_keys"], ["key-xyz"])
 
     def test_create_subscription_failure_returns_sanitized_error(self):
         with _MollieDebugServiceHarness(create_sub=RuntimeError("boom token sk_test_secret")) as h:

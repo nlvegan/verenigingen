@@ -105,11 +105,15 @@ class TestContactRequestAutomation(VereningingenTestCase):
 
         ensure_outgoing_email_account(self)
         own_notification_keys(self, "contact_request_assigned")
+        # Not Administrator: frappe version-16 installs admin@example.com globally unsubscribed
+        # (c56f0fb847), so a reminder to it is skipped and the date correctly stays put (#3823).
+        assignee = f"follow-up-3823-{frappe.generate_hash(length=6)}@example.org"
+        self.create_test_user(assignee, roles=["System Manager"])
         request = self._make_contact_request(
             subject="Needs follow-up",
             status="Open",
             follow_up_date=today(),
-            assigned_to="Administrator",
+            assigned_to=assignee,
         )
 
         send_follow_up_reminders()

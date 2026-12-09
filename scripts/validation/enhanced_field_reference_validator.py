@@ -383,6 +383,22 @@ class ContextAwareFieldValidator:
                        if k == 'assign' and not isinstance(p, ast.Constant)}
             if len(parents) == 1 and None not in parents:
                 return self.child_table_mapping.get(f"{parents.pop()}.{iterable.attr}")
+            # #3004: a local the function binds to anything but a get_doc (a parameter, an AST
+            # node, an SQL row) is not evidence of a doctype just because a Table field shares
+            # the attribute's name (`node.targets` is not Sales Person.targets). An annotation
+            # naming a doctype decides; otherwise only a Table field of THIS app's own doctypes
+            # may be resolved by name (`team.team_roster`), never another app's.
+            # `self` and `doc` are the documents' own handle and keep the name-based resolution.
+            name = iterable.value.id
+            if name in binds and name not in ('self', 'doc'):
+                for kind, ann in binds[name]:
+                    ann = ann.value if isinstance(ann, ast.Constant) else getattr(ann, 'id', None)
+                    if kind == 'param' and isinstance(ann, str) and f"{ann}.{iterable.attr}" in self.child_table_mapping:
+                        return self.child_table_mapping[f"{ann}.{iterable.attr}"]
+                own = self._own_doctype_set()
+                children = {child for key, child in self.child_table_mapping.items()
+                            if key.split('.', 1)[1] == iterable.attr and key.split('.', 1)[0] in own}
+                return children.pop() if len(children) == 1 else None
         # Parent not known from a get_doc: only a Table field of that name that always
         # leads to the same child doctype is evidence enough.
         children = {child for key, child in self.child_table_mapping.items()
@@ -623,8 +639,15 @@ class ContextAwareFieldValidator:
         
         # Enhanced exclusions with source context
         if source_lines and code_context:
+            # #3004: a name its function binds is judged by that binding (_scoped_doctype),
+            # not by a loop or query that merely sits within N lines of the read. The SQL and
+            # child-table checks below are text proximity and name guesses; for a bound name
+            # they could only hide a real read (an unresolvable one yields no doctype anyway).
+            bound_in_function, _ = self._scoped_doctype(obj_name, line_num, code_context)
+
             # SQL result access
-            if self.is_sql_result_access(obj_name, field_name, context, source_lines, line_num, code_context):
+            if not bound_in_function and self.is_sql_result_access(
+                    obj_name, field_name, context, source_lines, line_num, code_context):
                 return True
             
             # Property method access
@@ -632,7 +655,8 @@ class ContextAwareFieldValidator:
                 return True
             
             # Child table iteration
-            if self.is_child_table_iteration(obj_name, field_name, context, source_lines, line_num, code_context):
+            if not bound_in_function and self.is_child_table_iteration(
+                    obj_name, field_name, context, source_lines, line_num, code_context):
                 return True
             
             # Comment-based hints
@@ -917,6 +941,11 @@ class ContextAwareFieldValidator:
                 names.add(data["name"])
         return names
 
+    def _own_doctype_set(self) -> Set[str]:
+        if not hasattr(self, "_own_doctypes"):
+            self._own_doctypes = self.own_doctype_names()
+        return self._own_doctypes
+
     def is_own_app_finding(self, issue: ValidationIssue) -> bool:
         """True when the finding is on a doctype defined by the app under validation.
 
@@ -925,9 +954,7 @@ class ContextAwareFieldValidator:
         fail locally or fail the CI shrink gate. Scoped by where the JSON lives, not by the
         loader's `app` label, which on a bench can name a stray checkout under apps/.
         """
-        if not hasattr(self, "_own_doctypes"):
-            self._own_doctypes = self.own_doctype_names()
-        return issue.doctype in self._own_doctypes
+        return issue.doctype in self._own_doctype_set()
 
     def validate_file(self, file_path: Path) -> List[ValidationIssue]:
         """Validate a single file with enhanced analysis"""
@@ -1033,7 +1060,9 @@ BASELINE_HEADER = """# Known field-reference findings (#2323) -- the ratchet bas
 # The validator was blind (see #2323); once it could see it reported 170 findings, every one
 # a false positive from guessing a variable's doctype by its NAME (#2925: child-table rows,
 # SQL rows, Mollie API objects, row parameters). A name bound in its function is no longer
-# guessed, so this baseline is EMPTY: any entry below is a new finding to fix, not to record.
+# guessed, so this baseline was EMPTY: any entry below is a finding to fix, not to record.
+# #3004 (the text-window exclusions removed) surfaced exactly one: a hasattr-guarded read of
+# a field Membership Type does not have (dead branch, always the 0.5 fallback; #661 class).
 #
 # A run fails only if it introduces a NEW key here, or raises an existing key's count. This
 # file should only ever SHRINK: fix a site (or teach the validator it is a false positive)

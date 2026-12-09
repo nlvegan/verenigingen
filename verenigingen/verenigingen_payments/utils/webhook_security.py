@@ -154,40 +154,6 @@ def verify_mollie_webhook_signature(payload: str, signature_header: Optional[str
         raise WebhookAuthenticationError(f"Signature verification failed: {str(e)}")
 
 
-def authenticate_mollie_webhook() -> str:
-    """
-    Authenticate current webhook request and return validated payload
-
-    Returns:
-        str: Validated raw payload
-
-    Raises:
-        WebhookAuthenticationError: If authentication fails
-    """
-    try:
-        # Get raw payload from request
-        payload = frappe.request.get_data(as_text=True)
-
-        if not payload:
-            raise WebhookAuthenticationError("Empty webhook payload")
-
-        # Get signature header
-        signature_header = frappe.request.headers.get("X-Mollie-Signature")
-
-        # Verify signature
-        verify_mollie_webhook_signature(payload, signature_header)
-
-        # Return validated payload
-        return payload
-
-    except WebhookAuthenticationError:
-        # Re-raise authentication errors
-        raise
-    except Exception as e:
-        frappe.logger().error(f"🔒 Webhook authentication error: {str(e)}")
-        raise WebhookAuthenticationError(f"Webhook authentication failed: {str(e)}")
-
-
 def log_webhook_security_event(event_type: str, details: dict):
     """
     Log webhook security events for monitoring and debugging

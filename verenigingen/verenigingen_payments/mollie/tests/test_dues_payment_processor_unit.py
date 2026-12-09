@@ -383,14 +383,69 @@ class TestProcessDuesPaymentBankTransaction(DuesProcessorTestBase):
                 "bank_account": self._ensure_plain_bank_account(),
             }
         )
-        bt.insert()  # left in draft
-        self.processor._create_bank_transaction_for_dues = lambda *a, **k: bt.name
+        bt.insert()  # left in draft; the real creator resubmits it (#3584: no stub keeps it a draft)
 
         payment = FakeMolliePayment(id=ref, description="contributie", customer_id=customer_id)
         result = self.processor.process_dues_payment(ref, payment=payment, creation_mode="Bank Transaction")
 
         self.assertEqual(result["status"], "success", msg=result)
         self.assertIsNone(result["payment_entry"])
+
+    def _draft_bt_for_dues(self, ref):
+        bt = frappe.get_doc(
+            {
+                "doctype": "Bank Transaction",
+                "date": today(),
+                "reference_number": ref,
+                "deposit": 25.0,
+                "withdrawal": 0.0,
+                "currency": "EUR",
+                "bank_account": self._ensure_plain_bank_account(),
+            }
+        )
+        bt.insert()  # left in draft
+        return bt
+
+    def test_a_refused_submit_of_a_draft_bank_transaction_is_an_error_3584(self):
+        # Same state the orchestrator answers "error" for (#822): the draft is not a booking.
+        # The real creator runs; only the submit is refused (stands in for a caller without
+        # submit permission, the #383 outcome, which cannot be built per-test here).
+        from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
+            BankTransactionCreator,
+        )
+
+        customer_id = "cst_dues_refused"
+        self._matched_member(customer_id)
+        ref = f"tr_bt_refused_{frappe.generate_hash(length=8)}"
+        bt = self._draft_bt_for_dues(ref)
+        payment = FakeMolliePayment(id=ref, description="contributie", customer_id=customer_id)
+        with patch.object(BankTransactionCreator, "_try_submit_existing_draft"), patch.object(
+            # Pass-through spy: shows the success-only side effect did not run.
+            self.processor,
+            "_signal_coverage_less_open_invoices",
+            wraps=self.processor._signal_coverage_less_open_invoices,
+        ) as signal:
+            result = self.processor.process_dues_payment(
+                ref, payment=payment, creation_mode="Bank Transaction"
+            )
+        self.assertEqual(result["status"], "error", msg=result)
+        self.assertIn("still a draft", result["error"])
+        self.assertEqual(result["bank_transaction"], bt.name)
+        self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "docstatus"), 0)
+        self.assertFalse(frappe.db.exists("Payment Entry", {"reference_no": ref}))
+        signal.assert_not_called()
+
+    def test_a_submit_that_succeeds_on_a_draft_bank_transaction_is_success_3584(self):
+        # Control: same draft, real submit.
+        customer_id = "cst_dues_submitted"
+        self._matched_member(customer_id)
+        ref = f"tr_bt_submitted_{frappe.generate_hash(length=8)}"
+        bt = self._draft_bt_for_dues(ref)
+        payment = FakeMolliePayment(id=ref, description="contributie", customer_id=customer_id)
+        result = self.processor.process_dues_payment(ref, payment=payment, creation_mode="Bank Transaction")
+        self.assertEqual(result["status"], "success", msg=result)
+        self.assertEqual(result["bank_transaction"], bt.name)
+        self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "docstatus"), 1)
 
     def test_already_processed_when_both_records_exist(self):
         # When the idempotency check reports both a Payment Entry and a Bank
