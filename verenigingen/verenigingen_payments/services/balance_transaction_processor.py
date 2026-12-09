@@ -49,10 +49,11 @@ _REVERSAL_BALANCE_TYPES = {
 #: and gets its own Bank Transaction (#4009, maintainer ruling 2).
 _PAYMENT_KEYED_TYPES = frozenset({"payment", "capture", "split-payment", "post-payment-split-payment"})
 
-#: Fee/commission types are NOT booked as their own rows (maintainer ruling 2026-12-09, #4009): the
-#: settlement's fee entry (#4008 flow) is the single place fees are booked. They keep the behaviour
-#: they had before this slice: keyed by the payment id, so once the payment is booked they are
-#: swallowed as ``already_processed``. A named set, so an unknown new type still gets its own row.
+#: Fee/commission types are NOT booked at all (maintainer ruling 2026-12-09, #4009): the settlement's
+#: fee entry (#4008 flow) is the single place fees are booked. Every ``*-fee`` / ``*-commission`` type in
+#: Mollie's documented list, with or without a paymentId. They return ``skipped_fee`` with no row and no
+#: key (keying one by the payment id swallowed the payment's real deposit when the fee came first).
+#: A named set, so an unknown new type still gets its own row.
 _FEE_TYPES = frozenset(
     {
         "payment-fee",
@@ -61,6 +62,12 @@ _FEE_TYPES = frozenset(
         "capture-commission",
         "reimbursement-fee",
         "application-fee",
+        "managed-fee",
+        "returned-managed-fee",
+        "balance-charge-fee",
+        "bank-charged-failure-fee",
+        "fee-prepayment",
+        "platform-connected-organizations-fee",
     }
 )
 
@@ -104,6 +111,7 @@ class BalanceTransactionProcessor:
                 "total_transactions": int,
                 "processed": int,
                 "already_processed": int,
+                "skipped": int (fee types and zero-amount rows, nothing booked),
                 "errors": int,
                 "results": List[Dict] with individual transaction results
             }
@@ -112,6 +120,7 @@ class BalanceTransactionProcessor:
             "total_transactions": 0,
             "processed": 0,
             "already_processed": 0,
+            "skipped": 0,
             "errors": 0,
             "results": [],
         }
@@ -142,6 +151,8 @@ class BalanceTransactionProcessor:
                         result["processed"] += 1
                     elif tx_result["status"] == "already_processed":
                         result["already_processed"] += 1
+                    elif tx_result["status"] in ("skipped_fee", "skipped_zero_amount"):
+                        result["skipped"] += 1
                     elif tx_result["status"] == "error":
                         result["errors"] += 1
 
@@ -164,6 +175,7 @@ class BalanceTransactionProcessor:
                 f"✅ Balance transaction processing complete: "
                 f"{result['processed']} processed, "
                 f"{result['already_processed']} already processed, "
+                f"{result['skipped']} skipped, "
                 f"{result['errors']} errors"
             )
 
@@ -207,6 +219,11 @@ class BalanceTransactionProcessor:
             payment_id = context.get("paymentId") or context.get("payment_id")
             settlement_id = context.get("settlementId") or context.get("settlement_id")
             payment_description = context.get("paymentDescription") or context.get("payment_description")
+
+            if transaction_type in _FEE_TYPES:
+                result["status"] = "skipped_fee"
+                result["message"] = f"{transaction_type} is booked by the settlement fee entry, not here"
+                return result
 
             # A refund/chargeback/failed-payment/... shares its payment's paymentId but is a different money
             # movement; keyed by the payment it would be swallowed as that payment (#4009).
@@ -311,6 +328,12 @@ class BalanceTransactionProcessor:
                 if transaction.initial_amount and hasattr(transaction.initial_amount, "decimal_value")
                 else 0.0
             )
+
+            # A zero-amount transaction moves no money; booking it made an empty 0.00 Bank Transaction.
+            if (result_amount if is_settlement else initial_amount) == 0:
+                result["status"] = "skipped_zero_amount"
+                result["message"] = f"Balance transaction {transaction_id} has amount 0; nothing to book"
+                return result
 
             # Extract deductions (fees)
             total_deductions = float(transaction.get_total_deductions())
@@ -463,7 +486,7 @@ class BalanceTransactionProcessor:
         Falls back to the balance transaction id when Mollie's context names no reversal id,
         so such a reversal is still keyed by something that is its own and stable.
         """
-        if not (payment_id and transaction_type) or transaction_type in _PAYMENT_KEYED_TYPES | _FEE_TYPES:
+        if not (payment_id and transaction_type) or transaction_type in _PAYMENT_KEYED_TYPES:
             return None
         # The type itself is the key's reversal_type for types outside the table, so a
         # returned-refund never collides with the refund it returns (same refundId).
@@ -622,6 +645,7 @@ class BalanceTransactionProcessor:
             "total_processed": 0,
             "total_errors": 0,
             "total_already_processed": 0,
+            "total_skipped": 0,
             "batches": [],
         }
 
@@ -668,6 +692,7 @@ class BalanceTransactionProcessor:
                 overall_result["total_processed"] += batch_result["processed"]
                 overall_result["total_errors"] += batch_result["errors"]
                 overall_result["total_already_processed"] += batch_result["already_processed"]
+                overall_result["total_skipped"] += batch_result["skipped"]
 
                 current_date = batch_end
                 batch_num += 1

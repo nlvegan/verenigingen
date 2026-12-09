@@ -693,7 +693,7 @@ class TestOtherPaymentIdBalanceTypesKeyedByOwnIdentity4009b(TestReversalBalanceT
         context = {"paymentId": self.payment_id}
         own_id = balance_id
         if id_field:
-            own_id = f"{id_field[:3]}_{frappe.generate_hash(length=10)}"
+            own_id = f"{'re' if id_field == 'refundId' else 'chb'}_{frappe.generate_hash(length=10)}"
             context[id_field] = own_id
         tx = _make_balance_transaction(
             tx_id=balance_id, tx_type=tx_type, initial_value=amount, result_value=amount, context=context
@@ -766,16 +766,76 @@ class TestOtherPaymentIdBalanceTypesKeyedByOwnIdentity4009b(TestReversalBalanceT
                 self.assertEqual(self._bt(first).reference_number, self.payment_id)
                 self.assertEqual(again["status"], "already_processed")
 
-    def test_fee_and_commission_types_are_not_booked_as_their_own_row(self):
+    PAYMENT_ID_LESS_FEE_TYPES = [
+        "managed-fee", "returned-managed-fee", "balance-charge-fee", "bank-charged-failure-fee",
+        "fee-prepayment", "platform-connected-organizations-fee",
+    ]
+
+    def _fee_rows(self):
+        return frappe.get_all(
+            "Bank Transaction",
+            filters={"bank_account": self._mollie["bank_account"], "docstatus": ["!=", 2],
+                     "reference_number": ["like", f"%{self.payment_id}%"]},
+            pluck="name",
+        )
+
+    def test_fee_and_commission_types_book_nothing_even_after_the_payment(self):
         payment = self._book_payment_baltr_4009()
         self.assertEqual(payment["status"], "success", payment.get("error"))
         for tx_type in self.FEE_TYPES:
             with self.subTest(tx_type=tx_type):
                 result, _own_id = self._book_typed(tx_type, "-0.30", None)
-                # Same as before the slice: keyed by the payment, so swallowed as that payment.
-                self.assertEqual(result["status"], "already_processed")
-                self.assertEqual(result["bank_transaction"], payment["bank_transaction"])
-        self.assertEqual(len(self._live_rows(self.payment_id)), 1)
+                self.assertEqual(result["status"], "skipped_fee")
+                self.assertFalse(result["bank_transaction"])
+        self.assertEqual(self._fee_rows(), [payment["bank_transaction"]])
         # Control: a non-fee type of the same payment is still booked.
         failed, _own_id = self._book_typed("failed-payment", "-12.00", None)
         self.assertEqual(failed["status"], "success", failed.get("message") or failed.get("error"))
+
+    def test_fee_on_an_unbooked_payment_books_nothing_and_the_payment_still_books(self):
+        # Mollie lists newest-first and a fee shares its payment's timestamp, so the fee can arrive first.
+        fee, _ = self._book_typed("payment-fee", "-0.30", None)
+        second_fee, _ = self._book_typed("failed-payment-fee", "-0.30", None)
+        self.assertEqual(fee["status"], "skipped_fee")
+        self.assertEqual(second_fee["status"], "skipped_fee")
+        self.assertEqual(self._fee_rows(), [])
+
+        payment = self._book_payment_baltr_4009()
+
+        self.assertEqual(payment["status"], "success", payment.get("message") or payment.get("error"))
+        self.assertEqual(float(self._bt(payment).deposit), 12.00)
+
+    def test_payment_id_less_fee_types_book_nothing(self):
+        for tx_type in self.PAYMENT_ID_LESS_FEE_TYPES:
+            with self.subTest(tx_type=tx_type):
+                tx = _make_balance_transaction(
+                    tx_id=self._balance_id(), tx_type=tx_type, initial_value="-2.00", result_value="-2.00",
+                    context={},
+                )
+                result = self.processor._process_single_transaction(tx)
+                self.assertEqual(result["status"], "skipped_fee")
+                self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": tx.id}))
+
+    def test_zero_amount_books_nothing(self):
+        for tx_type, context in (("payment", {"paymentId": self.payment_id}), ("balance-correction", {})):
+            with self.subTest(tx_type=tx_type):
+                tx = _make_balance_transaction(
+                    tx_id=self._balance_id(), tx_type=tx_type, initial_value="0.00", result_value="0.00",
+                    context=context,
+                )
+                result = self.processor._process_single_transaction(tx)
+                self.assertEqual(result["status"], "skipped_zero_amount")
+                self.assertFalse(result["bank_transaction"])
+        self.assertEqual(self._fee_rows(), [])
+
+    def test_skipped_rows_are_counted_in_the_aggregation(self):
+        txs = [
+            _make_balance_transaction(tx_id=self._balance_id(), tx_type="payment-fee",
+                                      initial_value="-0.30", result_value="-0.30",
+                                      context={"paymentId": self.payment_id}),
+            _make_balance_transaction(tx_id=self._balance_id(), tx_type="balance-correction",
+                                      initial_value="0.00", result_value="0.00"),
+        ]
+        self.processor.balances_client = _FakeBalancesClient(transactions=txs)
+        out = self.processor.process_balance_transactions(balance_id="bal_x")
+        self.assertEqual((out["skipped"], out["processed"], out["errors"]), (2, 0, 0))
