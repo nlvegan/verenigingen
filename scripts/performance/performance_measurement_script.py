@@ -327,7 +327,7 @@ import frappe
 from frappe.utils import nowdate
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def measure_payment_history_performance(member_count: int = 10) -> Dict:
     """
     Measure actual payment history loading performance
@@ -434,7 +434,7 @@ def measure_payment_history_performance(member_count: int = 10) -> Dict:
         return {"error": str(e)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def count_payment_mixin_complexity() -> Dict:
     """
     Analyze PaymentMixin code complexity
@@ -526,7 +526,7 @@ def count_payment_mixin_complexity() -> Dict:
         return {"error": str(e)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def measure_test_suite_performance() -> Dict:
     """
     Measure test suite execution time
@@ -612,7 +612,7 @@ def measure_test_suite_performance() -> Dict:
         return {"error": str(e)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def measure_database_query_patterns() -> Dict:
     """
     Analyze database query patterns for common member operations
@@ -716,7 +716,7 @@ def test_sepa_mandate_queries():
     return {"found": False}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def run_comprehensive_performance_analysis() -> Dict:
     """
     Run all performance measurements and provide comprehensive analysis

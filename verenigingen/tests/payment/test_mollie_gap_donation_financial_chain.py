@@ -43,6 +43,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -248,7 +249,7 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
         frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
         # settlement bank validation is skipped for payment processing
         frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )
@@ -696,3 +697,200 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
             },
         )
         self.assertEqual(sum(by_status.values()), float(original[0].amount))
+
+    # ---- #3419: a reversal that takes the reversed total above the payment BOOKS and is FLAGGED ----
+    # Maintainer ruling (2026-11-28): Mollie documents that ``amountRefunded`` may exceed the payment,
+    # so the reversal is booked as reported and an Error Log "Mollie Reversal Over Payment" flags it.
+    # Fault injection: an over-payment reversal is INJECTED through the fake SDK; downstream is real.
+
+    OVER_TITLE_3419 = "Mollie Reversal Over Payment"
+
+    def _announce_refunds_3419(self, *amounts):
+        ids = [f"re_{frappe.generate_hash(length=10)}" for _ in amounts]
+        self.fake_payment.refunds = SimpleNamespace(
+            list=lambda: {
+                "_embedded": {
+                    "refunds": [
+                        {
+                            "id": refund_id,
+                            "status": "refunded",
+                            "amount": {"value": f"{amount:.2f}", "currency": "EUR"},
+                            "createdAt": "2025-04-22T09:00:00+00:00",
+                        }
+                        for refund_id, amount in zip(ids, amounts)
+                    ]
+                }
+            }
+        )
+        return ids
+
+    def _refund_jes_3419(self, refund_id):
+        return frappe.get_all(
+            "Journal Entry",
+            filters={"cheque_no": f"{self.payment_id}_refund_{refund_id}", "docstatus": ["!=", 2]},
+            pluck="name",
+        )
+
+    def _over_logs_3419(self):
+        """Error Log rows flagging THIS payment (Error Log is MyISAM, so count rows, not a delta)."""
+        return frappe.get_all(
+            "Error Log",
+            filters={"method": self.OVER_TITLE_3419, "error": ["like", f"%{self.payment_id}%"]},
+            pluck="error",
+        )
+
+    def test_a_chargeback_over_the_payment_books_and_is_flagged_via_process_reversal_webhook(self):
+        """S1: the CHARGEBACK route (``process_reversal_webhook``) has its own check; a refund first
+        (booked by the sweep route), then a chargeback that crosses the cap."""
+        self._forward_booked()
+        (refund_id,) = self._announce_refunds_3419(self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self.assertEqual(self._over_logs_3419(), [], "control: 20 of 25 is not over")
+        chargeback_id = self._announce_chargeback(amount=10.00)  # 20 + 10 > 25
+        self.expectErrorLog(self.OVER_TITLE_3419)
+
+        result = self._run_webhook()
+
+        self.assertEqual(result["status"], "success", f"an over-reversal must book, not error: {result}")
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1, "the chargeback was not booked")
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        logs = self._over_logs_3419()
+        self.assertEqual(len(logs), 1, logs)
+        # payment, forward amount, already reversed, this amount
+        for expected in (self.payment_id, "25.0", "20.0", "10.0"):
+            self.assertIn(expected, logs[0])
+        self.assertEqual(
+            frappe.get_all(
+                "Error Log",
+                filters={"method": self.OVER_TITLE_3419, "error": ["like", f"%{self.payment_id}%"]},
+                fields=["reference_doctype", "reference_name"],
+            ),
+            [{"reference_doctype": "Donation", "reference_name": self.donation_name}],
+        )
+
+    def test_a_refund_over_the_payment_books_and_is_flagged_via_the_sweep_route(self):
+        self._forward_booked()
+        self._announce_chargeback(amount=self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        (refund_id,) = self._announce_refunds_3419(10.00)  # 20 + 10 > 25
+        self.expectErrorLog(self.OVER_TITLE_3419)
+
+        result = self._run_webhook()
+
+        self.assertEqual(result["status"], "success", f"an over-reversal must book, not error: {result}")
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1, "the refund was not booked")
+        self.assertEqual(len(self._over_logs_3419()), 1)
+        self.assertEqual(len(self._donation_rows_with_status("Refunded")), 1)
+
+    def test_a_redelivered_over_reversal_books_nothing_and_flags_nothing_more(self):
+        """Redelivery is answered ('already processed') before the check, so no second Error Log."""
+        self._forward_booked()
+        self._announce_chargeback(amount=self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        (refund_id,) = self._announce_refunds_3419(10.00)
+        self.expectErrorLog(self.OVER_TITLE_3419)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self.assertEqual(len(self._over_logs_3419()), 1, "control: the first delivery flagged once")
+
+        again = self._run_webhook()
+
+        self.assertEqual(again["status"], "success", again)
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        self.assertEqual(len(self._over_logs_3419()), 1, "the redelivery flagged a second time")
+
+    def test_reversals_summing_exactly_to_the_payment_book_without_a_flag(self):
+        """Control, real rows: a chargeback plus two refunds summing EXACTLY to the 25 payment (the
+        boundary is inclusive), across both routes. Nothing is flagged."""
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback(amount=10.00)
+        refund_a, refund_b = self._announce_refunds_3419(10.00, 5.00)
+
+        result = self._run_webhook()
+
+        self.assertEqual(result["status"], "success", f"unexpected: {result}")
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1)
+        self.assertEqual(len(self._refund_jes_3419(refund_a)), 1)
+        self.assertEqual(len(self._refund_jes_3419(refund_b)), 1)
+        from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import total_reversed
+
+        self.assertEqual(total_reversed(self.payment_id), self.amount, "control: the fixture really sums to the cap")
+        self.assertEqual(self._over_logs_3419(), [])
+
+    def test_a_counter_entry_whose_chargeback_was_cancelled_does_not_lower_the_total(self):
+        """Defends a state ERPNext itself refuses: cancelling the original chargeback entry while its
+        counter is live raises LinkExistsError. It is only reachable through ``ignore_links`` (used
+        here) or a raw write, so this is hardening of the total, not a reachable operator flow.
+
+        Without it the orphaned counter subtracts and the total goes negative (-10), letting a later
+        reversal exceed the payment unnoticed."""
+        from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import total_reversed
+
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback(amount=10.00)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self._announce_chargeback(chargeback_id=chargeback_id, amount=10.00, reversed_at=self.REVERSED_AT)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self.assertEqual(total_reversed(self.payment_id), 0.0, "control: a live pair nets to zero")
+        original = frappe.get_doc("Journal Entry", self._reversal_jes(chargeback_id)[0])
+        original.flags.ignore_links = True
+        with self.set_user("Administrator"):
+            original.cancel()
+
+        self.assertEqual(total_reversed(self.payment_id), 0.0, "the orphaned counter went negative")
+
+        (refund_id,) = self._announce_refunds_3419(30.00)  # above the 25 payment; unflagged only if total is -10
+        self.expectErrorLog(self.OVER_TITLE_3419)
+        result = self._run_webhook()
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(len(self._refund_jes_3419(refund_id)), 1)
+        self.assertEqual(len(self._over_logs_3419()), 1, "30 on a 25 payment was not flagged")
+
+    def test_a_failed_booking_flags_nothing_over_the_payment(self):
+        """The flag is written ONLY after a booking succeeded. Fault: the books are frozen AFTER the
+        forward booking and a refund of 20 (booked), so the over-cap chargeback of 10 is refused by
+        ERPNext. No retry step (a retry fails for a pre-existing reason, #2626)."""
+        self._forward_booked()
+        self._announce_refunds_3419(self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        chargeback_id = self._announce_chargeback(amount=10.00)  # 20 + 10 > 25
+        self.expectErrorLog(
+            "Mollie Reversal Booking Failed", "Secure Operation Failed", "Mollie Journal Entry", "financial_entry_error"
+        )
+        frappe.db.set_value("Company", COMPANY, "accounts_frozen_till_date", frappe.utils.today())
+        try:
+            result = self._run_webhook()
+        finally:
+            frappe.db.set_value("Company", COMPANY, "accounts_frozen_till_date", None)
+
+        self.assertEqual(result["status"], "error", result)
+        self.assertEqual(self._reversal_jes(chargeback_id), [])
+        self.assertEqual(self._over_logs_3419(), [], "an over-payment flag was written for a booking that failed")
+
+    def test_a_failing_over_reversal_flag_does_not_strand_the_donation_history_row(self):
+        """Fault injected: ``frappe.log_error`` raises for the over-payment title ONLY. The booked
+        chargeback's Donation history row must exist regardless: redelivery is answered 'already
+        processed' and would never repair a missing row."""
+        self._forward_booked()
+        self._announce_refunds_3419(self.amount - 5)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        chargeback_id = self._announce_chargeback(amount=10.00)  # 20 + 10 > 25
+        real_log_error = frappe.log_error
+
+        def log_error_raising_for_over_title(*args, **kwargs):
+            if kwargs.get("title", args[0] if args else None) == self.OVER_TITLE_3419:
+                raise RuntimeError("log_error is down")
+            return real_log_error(*args, **kwargs)
+
+        with patch.object(frappe, "log_error", side_effect=log_error_raising_for_over_title):
+            try:
+                self._run_webhook()
+            except RuntimeError:
+                pass
+
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1, "control: the chargeback was booked")
+        rows = [
+            p
+            for p in frappe.get_doc("Donation", self.donation_name).payments
+            if p.payment_status == "Chargeback" and p.mollie_payment_id == chargeback_id
+        ]
+        self.assertEqual(len(rows), 1, "the booked chargeback has no Donation history row")

@@ -26,6 +26,8 @@ from frappe.utils import flt, get_datetime, getdate, now_datetime
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    MAX_CREDITOR_NAME_LENGTH,
+    MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
     ROW_NOT_IN_FILE_CODE,
     row_left_out_of_file,
@@ -41,6 +43,18 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPASequenceType,
     SEPATransaction,
 )
+
+
+def _sanitize_sepa_name(text: str, field_name: str, max_length: int = MAX_CREDITOR_NAME_LENGTH) -> str:
+    """Sanitise a party name, then cut it to the EPC limit (#3535).
+
+    The cut comes AFTER sanitising: sanitising drops, collapses and rewrites
+    characters, so only the sanitised length is what the generator checks. An
+    over-long name is truncated rather than refused, because the generator
+    raises for the WHOLE batch and a bank accepts a shortened name. A name that
+    sanitises to nothing stays empty, so the caller's per-row skip still applies.
+    """
+    return (sanitize_sepa_text(text, field_name) or "")[:max_length].rstrip()
 
 
 @dataclass
@@ -201,7 +215,7 @@ class SEPAXMLAdapter:
             message_id=message_id,
             creation_datetime=creation_datetime,
             payment_infos=payment_infos,
-            initiating_party_name=sanitize_sepa_text(settings["organization_name"], "initiatingParty"),
+            initiating_party_name=_sanitize_sepa_name(settings["organization_name"], "initiatingParty"),
         )
 
         # Log summary
@@ -350,12 +364,19 @@ class SEPAXMLAdapter:
     def _send_validation_alert(self, batch_name: str, summary: BatchValidationSummary) -> None:
         """Send alert email to financial admins about validation issues."""
         try:
+            from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
+                _is_enabled,
+                get_financial_admin_emails,
+            )
+
+            # A disabled key means nobody is mailed (ruling 2026-12-03, #3717/#3761): check it before any
+            # recipient list, including the settings list, is read.
+            if not _is_enabled("sepa_batch_warning"):
+                return
+
             recipients = self._get_financial_admin_emails()
             if not recipients:
                 # The shared staff resolver (key first, then the admin roles, never Administrator, #2036)
-                from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
-                    get_financial_admin_emails,
-                )
 
                 recipients = get_financial_admin_emails("sepa_batch_warning")
 
@@ -413,7 +434,7 @@ class SEPAXMLAdapter:
     def _build_creditor_from_settings(self, settings: dict) -> SEPACreditor:
         """Build SEPACreditor from SEPA configuration settings."""
         return SEPACreditor(
-            name=sanitize_sepa_text(settings["organization_name"], "creditorName"),
+            name=_sanitize_sepa_name(settings["organization_name"], "creditorName"),
             iban=settings["iban"],
             bic=settings.get("bic", ""),
             creditor_id=settings["creditor_id"],
@@ -427,13 +448,16 @@ class SEPAXMLAdapter:
         """
         Build SEPATransaction list from batch invoice items.
 
-        Uses mandate_sign_date from invoice item with DB fallback.
+        Takes sign date and BIC from each row's Active mandate (#3486).
         Caches mandate lookups to prevent N+1 queries.
         Tracks skipped transactions in validation summary.
         """
         transactions = []
 
-        # Pre-fetch all mandate data for the batch to avoid N+1 queries
+        # Pre-fetch all mandate data for the batch to avoid N+1 queries. Start from an
+        # empty cache: this adapter is a process singleton, and a mandate corrected
+        # since the last batch must not be sent with its old sign date or BIC (#3486).
+        self.clear_cache()
         self._prefetch_mandate_data(batch_doc.invoices)
 
         for invoice_item in batch_doc.invoices:
@@ -567,7 +591,9 @@ class SEPAXMLAdapter:
         # Zoe, "&" -> "+"). The generator refuses the WHOLE message on one name
         # outside that set (#3485). A name with nothing left raises here, so only
         # its row is left out, like an invalid IBAN above.
-        debtor_name = sanitize_sepa_text(invoice_item.member_name or "UNKNOWN", "debtorName")
+        debtor_name = _sanitize_sepa_name(
+            invoice_item.member_name or "UNKNOWN", "debtorName", MAX_DEBTOR_NAME_LENGTH
+        )
         if not debtor_name:
             raise ValueError(f"Debtor name {invoice_item.member_name!r} has no SEPA-allowed characters")
 
@@ -575,7 +601,7 @@ class SEPAXMLAdapter:
         debtor = SEPADebtor(
             name=debtor_name,
             iban=invoice_item.iban or "",
-            bic=getattr(invoice_item, "bic", None),
+            bic=self._get_mandate_bic(invoice_item),
             country="NL",
         )
 
@@ -609,24 +635,21 @@ class SEPAXMLAdapter:
 
     def _get_mandate_sign_date(self, invoice_item) -> tuple[date, bool]:
         """
-        Get mandate sign date from invoice item or DB lookup.
+        Get the mandate sign date from the row's Active mandate (#3486).
+
+        The row's own ``mandate_sign_date`` is deliberately ignored: ruling #3048 says
+        a row's bank data comes from its Active mandate, and a caller-set or stale row
+        copy would otherwise reach the bank as ``DtOfSgntr``.
 
         Priority:
-        1. invoice_item.mandate_sign_date (if populated)
-        2. Cached mandate data
-        3. DB lookup with caching
-        4. Fallback to today's date
+        1. Cached mandate data (filled per batch by ``_prefetch_mandate_data``)
+        2. DB lookup with caching
+        3. Fallback to today's date, flagged so strict mode can refuse
 
         Returns:
             Tuple of (mandate sign date, used_fallback: bool)
             used_fallback is True if we fell back to today's date
         """
-        # First check if sign date is already on the invoice item
-        if hasattr(invoice_item, "mandate_sign_date") and invoice_item.mandate_sign_date:
-            sign_date = getdate(invoice_item.mandate_sign_date)
-            if isinstance(sign_date, date):
-                return sign_date, False
-
         # Check cache
         mandate_ref = invoice_item.mandate_reference
         if mandate_ref and mandate_ref in self._mandate_cache:
@@ -640,6 +663,17 @@ class SEPAXMLAdapter:
             mandate_reference=mandate_ref,
             member=getattr(invoice_item, "member", None),
         )
+
+    def _get_mandate_bic(self, invoice_item) -> Optional[str]:
+        """BIC of the row's Active mandate, never the row's own copy (#3486, #3048).
+
+        A mandate with no BIC gives None, so the generator derives one from the IBAN
+        exactly as it does for a blank row BIC today.
+        """
+        mandate_ref = invoice_item.mandate_reference
+        if mandate_ref and mandate_ref not in self._mandate_cache:
+            self._prefetch_mandate_data([invoice_item])
+        return (self._mandate_cache.get(mandate_ref) or {}).get("bic") or None
 
     def _lookup_mandate_sign_date(
         self,
@@ -667,14 +701,14 @@ class SEPAXMLAdapter:
             mandate_data = frappe.db.get_value(
                 "SEPA Mandate",
                 {"mandate_id": mandate_reference, "status": "Active"},
-                ["sign_date", "name"],
+                ["sign_date", "bic", "name"],
                 as_dict=True,
             )
 
             if mandate_data and mandate_data.sign_date:
                 sign_date = getdate(mandate_data.sign_date)
                 # Cache for future lookups
-                self._mandate_cache[mandate_reference] = {"sign_date": sign_date}
+                self._mandate_cache[mandate_reference] = {"sign_date": sign_date, "bic": mandate_data.bic}
                 return sign_date, False
 
             # There is deliberately NO fallback to "another Active mandate of this
@@ -714,9 +748,6 @@ class SEPAXMLAdapter:
         # Get unique mandate references that need lookup
         mandate_refs_to_lookup = set()
         for invoice in invoices:
-            # Skip if already have sign date on invoice or in cache
-            if hasattr(invoice, "mandate_sign_date") and invoice.mandate_sign_date:
-                continue
             mandate_ref = invoice.mandate_reference
             if mandate_ref and mandate_ref not in self._mandate_cache:
                 mandate_refs_to_lookup.add(mandate_ref)
@@ -732,12 +763,16 @@ class SEPAXMLAdapter:
                     "mandate_id": ["in", list(mandate_refs_to_lookup)],
                     "status": "Active",
                 },
-                fields=["mandate_id", "sign_date"],
+                fields=["mandate_id", "sign_date", "bic"],
             )
 
             for mandate in mandates:
-                if mandate.sign_date:
-                    self._mandate_cache[mandate.mandate_id] = {"sign_date": getdate(mandate.sign_date)}
+                # Cached even without a sign date, so the BIC is still the mandate's;
+                # _get_mandate_sign_date treats a missing date as "missing" (strict mode).
+                self._mandate_cache[mandate.mandate_id] = {
+                    "sign_date": getdate(mandate.sign_date) if mandate.sign_date else None,
+                    "bic": mandate.bic,
+                }
 
             frappe.logger().info(f"Pre-fetched {len(mandates)} mandates for SEPA XML generation")
 

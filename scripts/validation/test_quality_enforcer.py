@@ -748,7 +748,8 @@ class TestQualityEnforcer:
 
         Tier 1 (Unit): tests/unit/, tests/**/unit/, *_unit.py, *_unit_test.py
         Tier 2 (Integration): tests/integration/, tests/, *_integration.py (default)
-        Tier 3 (Security): tests/security/, tests/**/security/, *_security.py, *_permission*.py
+        Tier 3 (Security): tests/security/, tests/**/security/, *_security.py,
+            *_security_{core,comprehensive,enhanced}*.py, *_permission*.py
         """
         path_lower = file_path.lower()
         name = Path(file_path).name.lower()
@@ -762,6 +763,7 @@ class TestQualityEnforcer:
             "/tests/backend/security/" in path_lower,
             name.endswith("_security.py"),
             name.endswith("_security_test.py"),
+            re.search(r"_security_(core|comprehensive|enhanced)", name) is not None,
             "permission" in name and "test" in name,
         ]):
             return TestTier.SECURITY

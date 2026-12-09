@@ -32,7 +32,7 @@ Usage:
 import frappe
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def debug_dashboard_access():
     """
     Perform comprehensive dashboard access diagnostics and troubleshooting.

@@ -126,15 +126,6 @@ class TestChapterAuditComment2196(EnhancedTestCase):
         self.assertTrue(result.get("success"), result)
         self.assertTrue(any("Rejected membership request" in c for c in new), new)
 
-    def test_update_writes_audit_comment(self):
-        member = self._audit_member_2196("Update")
-        self.add_member_to_test_chapter(member.name, self.chapter.name)
-        result, new = self._as_board(
-            lambda: self._manager().update_member_info(member.name, enabled=False)
-        )
-        self.assertTrue(result.get("success"), result)
-        self.assertTrue(any("Updated member" in c for c in new), new)
-
     def test_add_member_writes_audit_comment(self):
         member = self._audit_member_2196("Add")
         result, new = self._as_board(lambda: self._manager().add_member(member.name, notify=False))

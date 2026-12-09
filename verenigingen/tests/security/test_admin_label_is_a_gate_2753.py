@@ -26,6 +26,7 @@ from werkzeug.wrappers import Request
 import verenigingen
 from verenigingen.tests.utils.base import VereningingenTestCase
 
+_NO_DEV_MODE_3628 = object()
 REFUSAL = "Access denied. You do not have permission for this operation."
 
 MODULE_UTILS = "verenigingen.verenigingen.doctype.member.member_utils"
@@ -111,6 +112,11 @@ class TestAdminLabelIsAGate2753(VereningingenTestCase):
         """Real dispatch. Returns (outcome, message_log_delta, error_log_delta, http_status)."""
         env = EnvironBuilder(path=f"/api/method/{cmd}", data=args, method="POST").get_environ()
         original, in_test = frappe.session.user, frappe.flags.in_test
+        # api_security_framework words its refusal differently when developer_mode=1 ("Access denied.
+        # Required: critical. Your profiles: ..."), and REFUSAL is the production text, so pin the mode
+        # to production for the dispatch (#3628); sites 6-13 run developer_mode=1, CI runs 0.
+        dev_mode = frappe.conf.get("developer_mode", _NO_DEV_MODE_3628)
+        frappe.conf["developer_mode"] = 0
         frappe.set_user(user)
         frappe.flags.in_test = False  # Mock justified: Infrastructure - lets the real dispatch run outside test mode
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd;
@@ -137,6 +143,10 @@ class TestAdminLabelIsAGate2753(VereningingenTestCase):
             # Mock justified: Infrastructure - restore the test-mode flag turned off for dispatch
             frappe.flags.in_test = in_test
             frappe.set_user(original)
+            if dev_mode is _NO_DEV_MODE_3628:
+                frappe.conf.pop("developer_mode", None)
+            else:
+                frappe.conf["developer_mode"] = dev_mode
 
     def _doc_call_2753(self, method):
         return "run_doc_method", {"dt": "Member", "dn": self.member.name, "method": method}

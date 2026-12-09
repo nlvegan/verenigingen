@@ -35,6 +35,7 @@ returns none), so removing the patch introduces no new mail risk.
 """
 
 import frappe
+from frappe.utils import flt
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
 
@@ -209,8 +210,8 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
         self._make_paid_donation(campaign.name, donor, 60, cancelled=True)
         result = campaign.get_recent_donations()
         self.assertEqual(
-            [row.name for row in result],
-            [donation.name],
+            [(row.display_name, row.amount) for row in result],
+            [(donor.donor_name, donation.amount)],
             "expected exactly the live donation: the cancelled one must be excluded",
         )
         self.assertEqual(result[0].amount, 100)
@@ -381,21 +382,104 @@ class TestDonationCampaignCoverage(EnhancedTestCase):
         self.assertEqual(campaign.monetary_progress, 50.0)  # 250/500
         self.assertEqual(campaign.donor_progress, 100.0)  # 2/2
 
-    def test_module_update_campaign_progress_excludes_anonymous_from_donor_count(self):
-        """Anonymous paid donations count toward totals/raised but NOT unique donors."""
-        from verenigingen.verenigingen.doctype.donation_campaign.donation_campaign import (
-            update_campaign_progress,
-        )
+    def test_anonymous_donor_counts_the_same_on_save_and_on_donation_update(self):
+        """#3910 (maintainer ruling 2026-12-06): anonymity hides the name, not the gift, so
+        total_donors COUNTS anonymous donors, and the campaign save (update_progress) and the
+        Donation on_update hook must agree. Real flow: save the campaign, then fire the hook.
+        Amounts differ (100/50/50) so the average is compared, and donor B gives twice so a
+        row count (3) is told apart from the distinct-donor count (2)."""
+        from verenigingen.verenigingen.doctype.donation.donation import update_campaign_progress
 
         campaign = self._make_campaign()
-        d1 = self._make_donor()
-        d2 = self._make_donor()
-        self._make_paid_donation(campaign.name, d1, 100, anonymous=0)
-        self._make_paid_donation(campaign.name, d2, 100, anonymous=1)
+        anonymous_donor = self._make_donor()
+        named_donor = self._make_donor()
+        anonymous_donation = self._make_paid_donation(campaign.name, anonymous_donor, 100, anonymous=1)
+        self._make_paid_donation(campaign.name, named_donor, 50, anonymous=0)
+        self._make_paid_donation(campaign.name, named_donor, 50, anonymous=0)
+        expected = (3, 200, 2, flt(200 / 3, 2))
 
-        update_campaign_progress(campaign.name)
-        campaign.reload()
-        self.assertEqual(campaign.total_donations, 2)
-        self.assertEqual(campaign.total_raised, 200)
-        # Anonymous donor excluded from DISTINCT donor count -> only 1.
-        self.assertEqual(campaign.total_donors, 1)
+        def totals():
+            campaign.reload()
+            return (
+                campaign.total_donations,
+                flt(campaign.total_raised),
+                campaign.total_donors,
+                flt(campaign.average_donation_amount),
+            )
+
+        campaign.save()
+        self.assertEqual(totals(), expected, "campaign save")
+        update_campaign_progress(anonymous_donation, "on_update")
+        self.assertEqual(totals(), expected, "Donation on_update hook")
+        campaign.save()
+        self.assertEqual(totals(), expected, "campaign save after hook")
+
+    def test_cancelled_donation_is_excluded_from_every_total(self):
+        """#3910 (maintainer ruling 2026-12-07): a cancelled (docstatus 2) paid donation does not
+        count. Donation is not submittable, so a real cancel cannot happen; docstatus 2 is written
+        directly with frappe.db.set_value (a direct field write standing in for the flow, README
+        rule 13). The cancelled row is from a third donor, so donors, count, raised, average and
+        both progress percentages would all move if it leaked in. Both paths are checked."""
+        from verenigingen.verenigingen.doctype.donation.donation import update_campaign_progress
+
+        campaign = self._make_campaign(monetary_goal=1000, donor_goal=4)
+        live = self._make_paid_donation(campaign.name, self._make_donor(), 100)
+        self._make_paid_donation(campaign.name, self._make_donor(), 50)
+        cancelled = self._make_paid_donation(campaign.name, self._make_donor(), 900)
+        frappe.db.set_value("Donation", cancelled.name, "docstatus", 2, update_modified=False)
+
+        def totals():
+            campaign.reload()
+            return (
+                campaign.total_donations,
+                flt(campaign.total_raised),
+                campaign.total_donors,
+                flt(campaign.average_donation_amount),
+                flt(campaign.monetary_progress),
+                flt(campaign.donor_progress),
+            )
+
+        expected = (2, 150, 2, 75, 15.0, 50.0)
+        campaign.save()
+        self.assertEqual(totals(), expected, "campaign save")
+        update_campaign_progress(live, "on_update")
+        self.assertEqual(totals(), expected, "Donation on_update hook")
+
+    def test_donor_less_anonymous_gifts_each_count_as_one_donor(self):
+        """#3910 (maintainer ruling 2026-12-07): an anonymous paid donation with NO Donor record
+        counts as one donor each (we cannot tell whether two came from the same person); donations
+        linked to a Donor count by DISTINCT donor. Controls: named donor B gives twice (counts once),
+        and a CANCELLED donor-less gift must not count. docstatus 2 is a direct
+        frappe.db.set_value write (Donation is not submittable, so a real cancel is impossible).
+        Donor-less rows are also made by a direct write (see the helper). donor_progress follows from total_donors.
+        """
+        from verenigingen.verenigingen.doctype.donation.donation import update_campaign_progress
+
+        campaign = self._make_campaign(donor_goal=10)
+        named_donor = self._make_donor()
+        named = self._make_paid_donation(campaign.name, named_donor, 10)
+        self._make_paid_donation(campaign.name, named_donor, 10)
+        for _ in range(2):
+            self._make_donorless_anonymous_paid_donation(campaign.name, 10)
+        cancelled = self._make_donorless_anonymous_paid_donation(campaign.name, 10)
+        frappe.db.set_value("Donation", cancelled.name, "docstatus", 2, update_modified=False)
+        self.assertFalse(frappe.db.get_value("Donation", cancelled.name, "donor"))
+
+        def totals():
+            campaign.reload()
+            return (campaign.total_donations, campaign.total_donors, flt(campaign.donor_progress))
+
+        expected = (4, 3, 30.0)  # 4 live gifts; donors = 1 named + 2 donor-less
+        campaign.save()
+        self.assertEqual(totals(), expected, "campaign save")
+        update_campaign_progress(named, "on_update")
+        self.assertEqual(totals(), expected, "Donation on_update hook")
+
+    def _make_donorless_anonymous_paid_donation(self, campaign_name, amount):
+        """Donation.validate() refuses a donation with no Donor (even an anonymous one) for every
+        non-website user, so a donor-less row cannot be inserted. The row is therefore made by
+        inserting with a donor and clearing the link with a direct frappe.db.set_value write, which
+        stands in for however such a legacy/imported row arises (README rule 13)."""
+        donation = self._make_paid_donation(campaign_name, self._make_donor(), amount, anonymous=1)
+        frappe.db.set_value("Donation", donation.name, "donor", None, update_modified=False)
+        return donation

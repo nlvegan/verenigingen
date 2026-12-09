@@ -784,68 +784,6 @@ def _create_customer_for_donor(donor_doc):
         return None
 
 
-def process_successful_member_payment(member, payment):
-    """
-    Process successful member subscription payment
-    """
-    try:
-        frappe.logger().info(f"🔄 Processing successful payment for member {member.name}")
-
-        # Extract payment data
-        mollie_data = extract_mollie_payment_data(payment)
-
-        # Update member payment history
-        member.append(
-            "payment_history",
-            {
-                "payment_date": frappe.utils.getdate(),
-                "amount": _validate_payment_amount(payment),
-                "payment_method": "Mollie",
-                "payment_reference": payment.id,
-                "payment_status": "Paid",
-                "mollie_payment_id": payment.id,
-                "mollie_subscription_id": getattr(payment, "subscription_id", None),
-                "remarks": f"Subscription payment via {mollie_data.get('method', 'Unknown')}",
-            },
-        )
-
-        # Update next payment date if this is a subscription
-        if hasattr(payment, "subscription_id") and payment.subscription_id:
-            # Get subscription details to calculate next payment date
-            from verenigingen.verenigingen_payments.mollie.services.subscription_service import (
-                SubscriptionService,
-            )
-
-            subscription_service = SubscriptionService()
-
-            try:
-                sub_status = subscription_service.get_subscription_status(
-                    member.mollie_customer_id, payment.subscription_id
-                )
-                if sub_status.get("next_payment_date"):
-                    member.next_payment_date = sub_status["next_payment_date"]
-
-            except Exception as e:
-                frappe.logger().warning(f"⚠️ Could not update next payment date: {e}")
-
-        member.save()  # Webhook user has proper permissions via role assignment
-
-        frappe.logger().info(f"✅ Successfully processed member payment for {member.name}")
-
-        return {
-            "member_id": member.name,
-            "payment_id": payment.id,
-            "amount": mollie_data.get("amount"),
-            "method": mollie_data.get("method"),
-            "status": "processed",
-        }
-
-    except Exception as e:
-        frappe.logger().error(f"❌ Error processing member payment: {e}")
-        frappe.log_error(f"Member payment processing failed: {e}", "Member Payment Processing")
-        raise
-
-
 def _validate_payment_amount(payment):
     """
     Safely extract and validate payment amount with comprehensive error handling

@@ -609,29 +609,35 @@ function generate_anbi_report(frm) {
 }
 
 function show_anbi_report(report_data) {
+	const esc = frappe.utils.escape_html;
 	// Create a detailed report dialog
 	const report_html = `
-		<h4>ANBI Report - ${frappe.datetime.str_to_user(report_data.report_date)}</h4>
-		<p><strong>Period:</strong> ${frappe.datetime.str_to_user(report_data.period.from)} to ${frappe.datetime.str_to_user(report_data.period.to)}</p>
-		<p><strong>Total Donations:</strong> ${report_data.summary.total_donations}</p>
-		<p><strong>Total Amount:</strong> €${report_data.summary.total_amount.toFixed(2)}</p>
+		<h4>ANBI Report - ${esc(frappe.datetime.str_to_user(report_data.report_date))}</h4>
+		<p><strong>Period:</strong> ${esc(frappe.datetime.str_to_user(report_data.period.from))} to ${esc(frappe.datetime.str_to_user(report_data.period.to))}</p>
+		<p><strong>Total Donations:</strong> ${esc(report_data.summary.total_donations)}</p>
+		<p><strong>Total Amount:</strong> €${esc(report_data.summary.total_amount.toFixed(2))}</p>
 		<p><strong>Includes Tax IDs:</strong> ${report_data.summary.includes_tax_ids ? 'Yes' : 'No'}</p>
 		<hr>
-		<button class="btn btn-primary btn-sm" onclick="download_anbi_report('${encodeURIComponent(JSON.stringify(report_data))}')">
+		<button class="btn btn-primary btn-sm anbi-report-download">
 			<i class="fa fa-download"></i> Download as Excel
 		</button>
 	`;
 
-	frappe.msgprint({
+	const dialog = frappe.msgprint({
 		title: __('ANBI Report Generated'),
 		message: report_html,
 		wide: true
 	});
+
+	// The report (donor names included) is handed to the handler through this closure. It used to
+	// be JSON in an inline onclick="...('${encodeURIComponent(...)}')": encodeURIComponent leaves
+	// ' unescaped, so a donor name containing ' broke out of the string and ran as script (#2586).
+	dialog.$wrapper.find('.anbi-report-download').on('click', () => {
+		window.download_anbi_report(report_data);
+	});
 }
 
-window.download_anbi_report = function (report_data_encoded) {
-	const report_data = JSON.parse(decodeURIComponent(report_data_encoded));
-
+window.download_anbi_report = function (report_data) {
 	// Convert to CSV format for Excel
 	let csv = 'Donation ID,Date,Amount,Donor Name,Donor Type,ANBI Agreement Number,ANBI Agreement Date,Purpose';
 	if (report_data.summary.includes_tax_ids) {
