@@ -37,7 +37,7 @@ _PAGE_LIMIT = 250
 # The account-level lists are newest-first with no auto-pagination (same SDK
 # behaviour recurring_donation_charge_sweep documents), so every page is followed
 # via get_next(). Bounded so an account with a very long history cannot stall the
-# job; 20 pages is 5000 of the most recent reversals, far past the 26 hour window
+# job (hitting it is reported in the summary and logged once per run); 20 pages is 5000 of the most recent reversals, far past the 26 hour window
 # this sweep exists to cover.
 _MAX_PAGES = 20
 
@@ -48,6 +48,12 @@ _MAX_PAGES = 20
 # restore an invoice's outstanding amount a second time. Deliberately a constant, not
 # a setting. The list is newest-first, so paging stops at the first older item.
 _LOOKBACK_DAYS = 7
+
+# Chargebacks are scanned over this much longer creation window (#3468): a dispute is
+# reversed weeks or months after it was created, and the counter-entry is owed when it is
+# REVERSED. Within it the 7-day lookback applies to ``reversedAt`` for a reversed chargeback
+# and to ``createdAt`` for any other. Cost: extra pages per run, bounded by _MAX_PAGES.
+_CHARGEBACK_SCAN_DAYS = 180
 
 # Candidate payments handled per run; the rest drain on later runs. Keeps the job
 # inside the default queue's 300 s timeout.
@@ -64,6 +70,7 @@ def sweep_missed_reversals() -> Dict[str, Any]:
         "payments_checked": 0,
         "reversals_booked": 0,
         "payments_not_ours": 0,
+        "page_cap_hit": [],
         "errors": [],
     }
 
@@ -73,6 +80,17 @@ def sweep_missed_reversals() -> Dict[str, Any]:
         reraise_if_job_timeout(e)
         summary["errors"].append({"error": f"could not list reversals at Mollie: {e}"})
         wanted = {}
+
+    if summary["page_cap_hit"]:
+        # One row per run, not per page: the walk stopped at _MAX_PAGES with more pages left,
+        # so the oldest reversals of the window were not seen (#3468).
+        frappe.log_error(
+            title="Mollie reversal rediscovery sweep: page cap hit",
+            message=(
+                f"Stopped after {_MAX_PAGES} pages of {_PAGE_LIMIT} for {summary['page_cap_hit']}; "
+                "the oldest reversals in the scan window were not checked this run."
+            ),
+        )
 
     wrapper = UnifiedWebhookWrapperService()
     manager = UnifiedIdempotencyManager()
@@ -134,10 +152,18 @@ def _payments_with_unbooked_reversals(client: MollieClient, summary: Dict[str, A
     """
     wanted: Dict[str, set] = {}
     seen = set()
-    cutoff = datetime.now(timezone.utc) - timedelta(days=_LOOKBACK_DAYS)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=_LOOKBACK_DAYS)
 
-    for reversal_type, resource in (("refund", "refunds"), ("chargeback", "chargebacks")):
-        for reversal in _iter_recent(client, resource, cutoff):
+    for reversal_type, resource, scan_days in (
+        ("refund", "refunds", _LOOKBACK_DAYS),
+        ("chargeback", "chargebacks", _CHARGEBACK_SCAN_DAYS),
+    ):
+        for reversal in _iter_recent(
+            client, resource, now - timedelta(days=scan_days), summary["page_cap_hit"]
+        ):
+            if not _within_lookback(reversal_type, reversal, cutoff):
+                continue
             # #1806: only a refund Mollie reports as paid out is bookable; the delivery
             # sent when a queued/pending/processing one changes status finds it later.
             if reversal_type == "refund" and read_payment_field(reversal, "status") != "refunded":
@@ -188,8 +214,20 @@ def _booked_chargeback_awaits_counter(
     return not find_booked_reversal(counter_key, amount)
 
 
+def _within_lookback(reversal_type: str, reversal: Any, cutoff: datetime) -> bool:
+    """Is this reversal's EVENT inside the lookback: ``reversedAt`` for a reversed chargeback, else ``createdAt`` (#3468)."""
+    if reversal_type == "chargeback" and read_payment_field(reversal, "reversed_at", "reversedAt"):
+        event = _parse_time(read_payment_field(reversal, "reversed_at", "reversedAt"))
+    else:
+        event = _created_at(reversal)
+    return event is not None and event >= cutoff
+
+
 def _created_at(reversal: Any) -> Optional[datetime]:
-    raw = read_payment_field(reversal, "created_at", "createdAt")
+    return _parse_time(read_payment_field(reversal, "created_at", "createdAt"))
+
+
+def _parse_time(raw: Any) -> Optional[datetime]:
     try:
         created = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except ValueError:
@@ -197,13 +235,15 @@ def _created_at(reversal: Any) -> Optional[datetime]:
     return created if created.tzinfo else created.replace(tzinfo=timezone.utc)
 
 
-def _iter_recent(client: MollieClient, resource: str, cutoff: datetime) -> Iterator[Any]:
+def _iter_recent(
+    client: MollieClient, resource: str, cutoff: datetime, capped: Optional[List[str]] = None
+) -> Iterator[Any]:
     """Yield reversals created at or after ``cutoff``, stopping at the first older one.
 
     The lists are newest-first. An item with no readable createdAt cannot be shown to
     be recent, so it is skipped (not booked) rather than ending the scan.
     """
-    for reversal in _iter_pages(client, resource):
+    for reversal in _iter_pages(client, resource, capped):
         created = _created_at(reversal)
         if created is None:
             continue
@@ -212,7 +252,7 @@ def _iter_recent(client: MollieClient, resource: str, cutoff: datetime) -> Itera
         yield reversal
 
 
-def _iter_pages(client: MollieClient, resource: str) -> Iterator[Any]:
+def _iter_pages(client: MollieClient, resource: str, capped: Optional[List[str]] = None) -> Iterator[Any]:
     # Both page requests go through MollieClient's retry (#2755). A page that still fails
     # raises MolliePaymentError out of this generator; sweep_missed_reversals records it as
     # one "could not list reversals" error and books nothing this run (the next run retries).
@@ -220,7 +260,12 @@ def _iter_pages(client: MollieClient, resource: str) -> Iterator[Any]:
     pages_read = 1
     while True:
         yield from page
-        if not page.has_next() or pages_read >= _MAX_PAGES:
+        if not page.has_next():
+            break
+        if pages_read >= _MAX_PAGES:
+            # Visible, not silent: the caller records it in the summary (#3468).
+            if capped is not None:
+                capped.append(resource)
             break
         page = client.get_next_payments_page(page)
         pages_read += 1

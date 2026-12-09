@@ -21,12 +21,14 @@ from verenigingen.utils.security.authorization import (
     require_sepa_permission,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import (
     DEFAULT_CONFIG,
     _describe_what_was_lost,
     create_optimal_batches,
 )
 from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_financial_admin_emails
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_is_submitted
 
 
 def daily_batch_optimization():
@@ -491,8 +493,8 @@ def send_batch_creation_notification(result):
                 cooldown_scope=",".join(sorted(b["name"] for b in batch_details)) or None,
             )
 
-    except frappe.QueryDeadlockError:
-        # #2996: 1213 rolled the transaction back; do not report success / carry on.
+    except NON_RESUMABLE_DB_ERRORS:
+        # #2996/#3002: 1213/1205 are not resumable; do not report success / carry on.
         raise
     except Exception as e:
         frappe.log_error(f"Error sending batch notification: {str(e)}", "Batch Notification Error")
@@ -662,8 +664,8 @@ def run_batch_creation_now():
         else:
             return {"success": False, "message": result.get("error", "Unknown error"), "result": result}
 
-    except frappe.QueryDeadlockError:
-        # #2996: 1213 rolled the transaction back; do not report success / carry on.
+    except NON_RESUMABLE_DB_ERRORS:
+        # #2996/#3002: 1213/1205 are not resumable; do not report success / carry on.
         raise
     except Exception as e:
         frappe.log_error(f"Error in manual batch creation: {str(e)}", "Manual Batch Creation Error")
@@ -747,7 +749,7 @@ def get_batch_optimization_stats():
                 "creation": [">=", add_days(getdate(), -30)],
                 "batch_description": ["like", "%Auto-optimized%"],
             },
-            fields=["name", "total_amount", "entry_count", "creation", "status"],
+            fields=["name", "total_amount", "entry_count", "creation", "status", "submitted_on"],
         )
 
         if not recent_batches:
@@ -764,7 +766,7 @@ def get_batch_optimization_stats():
 
         total_amount = sum(batch.total_amount for batch in recent_batches)
         total_invoices = sum(batch.entry_count for batch in recent_batches)
-        processed_batches = len([b for b in recent_batches if b.status in ["Submitted", "Processed"]])
+        processed_batches = len([b for b in recent_batches if batch_is_submitted(b)])
 
         stats = {
             "total_batches": len(recent_batches),
