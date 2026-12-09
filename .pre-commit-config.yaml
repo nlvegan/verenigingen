@@ -621,6 +621,23 @@ repos:
         stages: [pre-commit]
         verbose: true
 
+      - id: get-open-writer-validator
+        name: 🚫 Whitelisted endpoints are POST-only unless a declared GET opt-in
+        description: >-
+          @frappe.whitelist() accepts GET unless methods= says otherwise, and CSRF is not checked
+          for GET, so a GET-open endpoint can be run by a cross-site navigation. Endpoints with one
+          of this app's security decorators are POST-only by default
+          (frappe_whitelist_adapter.PostOnlyByDefaultRegistry); @frappe.whitelist(methods=[..."GET"...])
+          is the opt-in. The scan is purely syntactic: it flags ANY whitelisted function that can
+          answer GET and is not in GET_OPT_IN, in verenigingen/ and the dispatchable repo-root
+          scripts/. No effect analysis, empty baseline (no file to go stale). ~30s, stdlib only.
+        entry: python scripts/validation/get_open_writer_validator.py
+        language: system
+        pass_filenames: false
+        files: '^(verenigingen|scripts)/.*\.py$'
+        exclude: '^verenigingen/tests/'
+        stages: [pre-commit]
+
       - id: log-error-arg-order-validator
         name: 🔄 log_error(message, title) Argument Order (ratchet)
         description: >-
@@ -672,7 +689,7 @@ repos:
         description: >-
           `error_log_guard.py`'s module docstring records a decision:
           VERENIGINGEN_FAIL_ON_ERROR_LOG is deliberately unset anywhere in
-          .github/ or scripts/, so a green CI run is NOT evidence a test
+          .github/, scripts/ or verenigingen/tests/utils/, so a green CI run is NOT evidence a test
           declared its Error Log writes (#1118). #1123, #1125 and
           vacuous_error_log_test_validator.py's own docstring all now cite
           that fact. Nothing pinned it (#1132) -- if it is ever wired into a
@@ -687,7 +704,7 @@ repos:
         entry: python scripts/validation/error_log_flag_ci_setter_validator.py
         language: system
         pass_filenames: true
-        files: '^(\.github/|scripts/)'
+        files: '^(\.github/|scripts/|verenigingen/tests/utils/)'
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/)'
 
@@ -806,15 +823,6 @@ repos:
         files: '^verenigingen/.*\.py$'
         stages: [pre-commit]
         exclude: '^verenigingen/tests/'
-
-      - id: deprecated-function-checker
-        name: 🚨 Deprecated Function Usage Check
-        description: Check for usage of deprecated functions using Codanna
-        entry: python scripts/validation/archived/codanna_deprecated_checker.py --directory verenigingen
-        language: system
-        pass_filenames: false
-        stages: [pre-commit]
-        exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/testing/|scripts/debug/)'
 
       - id: workspace-validator
         name: Workspace integrity validation
