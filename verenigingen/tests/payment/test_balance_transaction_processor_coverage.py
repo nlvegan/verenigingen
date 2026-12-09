@@ -655,3 +655,110 @@ class TestProcessBalanceTransactionsAggregation(EnhancedTestCase):
         self.assertEqual(result["processed"], 0)
         self.assertIn("error", result)
         self.assertIn("mollie unreachable", result["error"])
+
+
+class TestOtherPaymentIdBalanceTypesKeyedByOwnIdentity4009b(TestReversalBalanceTransactionKeyedByOwnIdentity4009):
+    """Every other balance type that carries a paymentId is its OWN Bank Transaction (#4009, ruling 2).
+
+    Only a payment (and the capture/split types that are the payment's own inflow) is keyed by
+    ``paymentId``. A failed-payment, unauthorized-direct-debit, returned-refund, fee, ... shares
+    the payment's id but is a separate money movement, so it used to be swallowed as
+    ``already_processed`` once the payment was booked. Inherits the helpers (not the tests).
+    """
+
+    # (type, signed amount, own-id context field or None -> falls back to the balance tx id)
+    MONEY_MOVING = [
+        ("failed-payment", "-12.00", None),
+        ("unauthorized-direct-debit", "-12.00", None),
+        ("returned-refund", "8.00", "refundId"),
+        ("refund-compensation", "0.25", "refundId"),
+        ("returned-refund-compensation", "-0.25", "refundId"),
+        ("chargeback-compensation", "-15.00", "chargebackId"),
+        ("reversed-chargeback-compensation", "15.00", "chargebackId"),
+        ("payment-fee", "-0.30", None),
+        ("failed-payment-fee", "-0.30", None),
+        ("payment-commission", "-0.10", None),
+    ]
+
+    # Inherited tests are re-collected on this subclass; the base class owns them.
+    for _name in [n for n in dir(TestReversalBalanceTransactionKeyedByOwnIdentity4009) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def _book_typed(self, tx_type, amount, id_field):
+        balance_id = self._balance_id()
+        context = {"paymentId": self.payment_id}
+        own_id = balance_id
+        if id_field:
+            own_id = f"{id_field[:3]}_{frappe.generate_hash(length=10)}"
+            context[id_field] = own_id
+        tx = _make_balance_transaction(
+            tx_id=balance_id, tx_type=tx_type, initial_value=amount, result_value=amount, context=context
+        )
+        result = self.processor._process_single_transaction(tx)
+        if result.get("bank_transaction"):
+            self._track_test_document("Bank Transaction", result["bank_transaction"])
+        return result, own_id
+
+    def test_each_money_moving_type_books_its_own_row_with_the_right_sign(self):
+        payment = self._book_payment_baltr_4009()
+        self.assertEqual(payment["status"], "success", payment.get("error"))
+        for tx_type, amount, id_field in self.MONEY_MOVING:
+            with self.subTest(tx_type=tx_type):
+                result, own_id = self._book_typed(tx_type, amount, id_field)
+                self.assertEqual(result["status"], "success", result.get("message") or result.get("error"))
+                self.assertNotEqual(result["bank_transaction"], payment["bank_transaction"])
+                row = self._bt(result)
+                self.assertEqual(float(row.deposit), max(float(amount), 0.0))
+                self.assertEqual(float(row.withdrawal), max(-float(amount), 0.0))
+                self.assertEqual(
+                    row.reference_number, build_reversal_key(self.payment_id, tx_type, own_id)
+                )
+        # The payment's own row is untouched by all of them.
+        self.assertEqual(self._bt(payment).reference_number, self.payment_id)
+
+    def test_the_same_failed_payment_imported_twice_books_once(self):
+        self._book_payment_baltr_4009()
+        tx = _make_balance_transaction(
+            tx_id=self._balance_id(), tx_type="failed-payment", initial_value="-12.00",
+            result_value="-12.00", context={"paymentId": self.payment_id},
+        )
+        first = self.processor._process_single_transaction(tx)
+        self._track_test_document("Bank Transaction", first["bank_transaction"])
+        again = self.processor._process_single_transaction(tx)
+
+        self.assertEqual(first["status"], "success", first.get("message") or first.get("error"))
+        self.assertEqual(again["status"], "already_processed")
+        self.assertEqual(again["bank_transaction"], first["bank_transaction"])
+
+    def test_returned_refund_does_not_collide_with_the_refund_it_returns(self):
+        # Same paymentId AND same refundId, different type: two distinct movements.
+        self._book_payment_baltr_4009()
+        refund = self._book_baltr_4009("refund", "-8.00", {"paymentId": self.payment_id, "refundId": self.refund_id})
+        returned = self._book_baltr_4009(
+            "returned-refund", "8.00", {"paymentId": self.payment_id, "refundId": self.refund_id}
+        )
+
+        self.assertEqual(refund["status"], "success", refund.get("message") or refund.get("error"))
+        self.assertEqual(returned["status"], "success", returned.get("message") or returned.get("error"))
+        self.assertNotEqual(refund["bank_transaction"], returned["bank_transaction"])
+        self.assertEqual(float(self._bt(returned).deposit), 8.00)
+
+    def test_control_refund_still_uses_the_refund_key(self):
+        self._book_payment_baltr_4009()
+        refund = self._book_baltr_4009("refund", "-8.00", {"paymentId": self.payment_id, "refundId": self.refund_id})
+        self.assertEqual(
+            self._bt(refund).reference_number, build_reversal_key(self.payment_id, "refund", self.refund_id)
+        )
+
+    def test_control_payment_keyed_types_stay_keyed_by_the_payment(self):
+        # capture / split-payment are the payment's own inflow, not a separate reversal: a repeat
+        # of one for the same paymentId is still swallowed (unchanged behaviour, see PR body).
+        for tx_type in ("capture", "split-payment"):
+            with self.subTest(tx_type=tx_type):
+                self.payment_id = f"tr_{frappe.generate_hash(length=10)}"
+                first = self._book_baltr_4009(tx_type, "12.00", {"paymentId": self.payment_id})
+                again = self._book_baltr_4009(tx_type, "12.00", {"paymentId": self.payment_id})
+                self.assertEqual(first["status"], "success", first.get("message") or first.get("error"))
+                self.assertEqual(self._bt(first).reference_number, self.payment_id)
+                self.assertEqual(again["status"], "already_processed")

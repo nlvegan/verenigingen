@@ -43,6 +43,12 @@ _REVERSAL_BALANCE_TYPES = {
     "chargeback-reversal": ("chargeback", "chargebackId", "_reversed"),
 }
 
+#: Types that carrying a paymentId IS the payment's own inflow: they stay keyed by the payment id,
+#: the cross-API contract with DuesPaymentProcessor. Every OTHER type with a paymentId (failed-payment,
+#: unauthorized-direct-debit, returned-refund, fees, compensations, ...) is a separate money movement
+#: and gets its own Bank Transaction (#4009, maintainer ruling 2).
+_PAYMENT_KEYED_TYPES = frozenset({"payment", "capture", "split-payment", "post-payment-split-payment"})
+
 
 class BalanceTransactionProcessor:
     """
@@ -187,9 +193,9 @@ class BalanceTransactionProcessor:
             settlement_id = context.get("settlementId") or context.get("settlement_id")
             payment_description = context.get("paymentDescription") or context.get("payment_description")
 
-            # A refund/chargeback shares its payment's paymentId but is a different money
+            # A refund/chargeback/failed-payment/... shares its payment's paymentId but is a different money
             # movement; keyed by the payment it would be swallowed as that payment (#4009).
-            # `None` for every other type, which keeps the payment id as its key.
+            # `None` for payment-keyed types, which keeps the payment id as its key.
             reversal_key = self._reversal_reference(transaction_type, payment_id, context, transaction_id)
             payment_key = reversal_key or payment_id
 
@@ -430,22 +436,33 @@ class BalanceTransactionProcessor:
 
         return result
 
-    @staticmethod
+    @classmethod
     def _reversal_reference(
-        transaction_type: Optional[str], payment_id: Optional[str], context: Dict, transaction_id: str
+        cls, transaction_type: Optional[str], payment_id: Optional[str], context: Dict, transaction_id: str
     ) -> Optional[str]:
-        """The webhook reversal key for a refund/chargeback balance transaction, else None.
+        """The key of a balance transaction that is its OWN movement, not the payment itself, else None.
+
+        Refund/chargeback use the webhook reversal key; every other type carrying a paymentId
+        (see ``_PAYMENT_KEYED_TYPES`` for the exceptions) is keyed ``{payment}_{type}_{own id}``.
 
         Falls back to the balance transaction id when Mollie's context names no reversal id,
         so such a reversal is still keyed by something that is its own and stable.
         """
-        spec = _REVERSAL_BALANCE_TYPES.get(transaction_type or "")
-        if not (spec and payment_id):
+        if not (payment_id and transaction_type) or transaction_type in _PAYMENT_KEYED_TYPES:
             return None
-        reversal_type, id_field, suffix = spec
-        snake_field = "".join(f"_{c.lower()}" if c.isupper() else c for c in id_field)
-        reversal_id = context.get(id_field) or context.get(snake_field) or transaction_id
-        return build_reversal_key(payment_id, reversal_type, f"{reversal_id}{suffix}")
+        # The type itself is the key's reversal_type for types outside the table, so a
+        # returned-refund never collides with the refund it returns (same refundId).
+        reversal_type, id_field, suffix = _REVERSAL_BALANCE_TYPES.get(
+            transaction_type, (transaction_type, None, "")
+        )
+        id_fields = (id_field,) if id_field else ("refundId", "chargebackId")
+        reversal_id = next(filter(None, (cls._context_value(context, f) for f in id_fields)), None)
+        return build_reversal_key(payment_id, reversal_type, f"{reversal_id or transaction_id}{suffix}")
+
+    @staticmethod
+    def _context_value(context: Dict, camel_field: str) -> Optional[str]:
+        snake_field = "".join(f"_{c.lower()}" if c.isupper() else c for c in camel_field)
+        return context.get(camel_field) or context.get(snake_field)
 
     def _build_transaction_description(
         self,
