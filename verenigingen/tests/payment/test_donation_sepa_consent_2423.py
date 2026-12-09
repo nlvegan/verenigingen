@@ -260,7 +260,9 @@ class TestDonationSepaConsent2423(PortalSelfServiceTestMixin, EnhancedTestCase):
     def test_submit_donation_accepts_post_only(self):
         from verenigingen.templates.pages.donate import submit_donation
 
-        self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[submit_donation], ["POST"])
+        # list(): Frappe normalises `methods` to a tuple; compare the contents, like
+        # test_double_decorated_endpoints_2280.
+        self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[submit_donation]), ["POST"])
 
     # ---- the real browser payload (#2423): keys come from donation_form.js itself ----
 
