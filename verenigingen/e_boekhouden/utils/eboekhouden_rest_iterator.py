@@ -17,6 +17,14 @@ from verenigingen.utils.security.api_security_framework import OperationType, hi
 from .http_client_mixin import EBoekhoudenHTTPClientMixin
 
 
+class IncompleteMutationFetchError(Exception):
+    """A page request failed part-way, so the mutations fetched so far are NOT the full set.
+
+    Returning the partial list would let an import book only part of the period and
+    report success (#3896); callers must treat this as a failed/incomplete fetch.
+    """
+
+
 class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
     """
     REST API iterator for fetching e-Boekhouden mutations by ID or type.
@@ -122,6 +130,10 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
 
         Returns:
             List of all mutations of the specified type
+
+        Raises:
+            IncompleteMutationFetchError: a page request failed (after the transport's own
+                retries), so the list would be partial
         """
         all_mutations = []
         offset = 0
@@ -184,25 +196,24 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
                         offset += len(batch_mutations)
 
                     else:
-                        frappe.log_error(
-                            title="REST Iterator",
-                            message=f"Unexpected response format for type {mutation_type}",
-                        )
-                        break
+                        message = f"Unexpected response format for type {mutation_type} at offset {offset}"
+                        frappe.log_error(title="REST Iterator", message=message)
+                        raise IncompleteMutationFetchError(message)
 
                 else:
-                    frappe.log_error(
-                        title="REST Iterator",
-                        message=f"Failed to fetch mutations of type {mutation_type}: {response.status_code}",
+                    message = (
+                        f"Failed to fetch mutations of type {mutation_type} at offset {offset}: "
+                        f"{response.status_code}"
                     )
-                    break
+                    frappe.log_error(title="REST Iterator", message=message)
+                    raise IncompleteMutationFetchError(message)
 
+            except IncompleteMutationFetchError:
+                raise
             except Exception as e:
-                frappe.log_error(
-                    title="REST Iterator",
-                    message=f"Error fetching mutations of type {mutation_type}: {str(e)}",
-                )
-                break
+                message = f"Error fetching mutations of type {mutation_type} at offset {offset}: {str(e)}"
+                frappe.log_error(title="REST Iterator", message=message)
+                raise IncompleteMutationFetchError(message) from e
 
         return all_mutations
 

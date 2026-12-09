@@ -132,11 +132,8 @@ class TestProcessSingleRefund(EnhancedTestCase):
         pe.reference_no = refund_id
         pe.reference_date = frappe.utils.getdate()
         pe.posting_date = frappe.utils.getdate()
-        try:
-            pe.insert(ignore_permissions=True)
-            pe.submit()
-        except Exception as e:
-            self.skipTest(f"Could not build refund Payment Entry fixture: {e}")
+        pe.insert(ignore_permissions=True)
+        pe.submit()
         return pe.name
 
 

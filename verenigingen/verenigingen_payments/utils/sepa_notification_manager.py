@@ -50,11 +50,8 @@ class NotificationType(Enum):
 # identity for isinstance checks and ``NotificationPriority(value)`` round-trips.
 NotificationPriority = PriorityLevel
 
-SUBJECT_TYPED_KEYS = (
-    "batch_name",
-    "alert_type",
-    "expiring_count",
-)  # the context values the subject templates interpolate
+# Context keys that are looked up, never rendered into a subject or body, so they are not escaped.
+UNRENDERED_CONTEXT_KEYS = ("reference_doctype", "reference_name", "notification_key")
 
 
 class NotificationChannel(Enum):
@@ -768,15 +765,19 @@ def send_sepa_notification(notification_type: str, context: str, priority: str =
 
 
 def _escape_subject_values(context):
-    """The API caller types batch_name / alert_type / expiring_count; they land in a Notification Log subject, which the
-    bell and the mail body render unescaped (#2350). Escaped here, at the typed-value site, not in
-    create_system_notification (membership_adjustment escapes its own subject). The API takes JSON, so the
-    value may be a list or dict: it is stringified and escaped (not refused, so a caller that sent a number
-    or a list keeps working) rather than skipped when it is not a str."""
+    """Escape every caller-supplied value that a subject or body template can interpolate (#2350 subjects,
+    #3588 bodies). The bell and the mail body render them unescaped. Escaped here, at the whitelisted entry,
+    not in create_system_notification (membership_adjustment escapes its own subject); send_notification and
+    the notify_* wrappers do not escape and have no non-test caller. The API takes JSON, so a value may be a
+    list, dict or None: it is stringified and escaped. Real numbers (and bools) stay numeric so the
+    ``{total_amount:,.2f}`` format spec still works. Not a key list: an allowlist missed
+    transaction_count, failed_count, affected_invoices_count and initiated_at."""
     if not isinstance(context, dict):
         return context
     return {
-        key: escape_html(str(value)) if key in SUBJECT_TYPED_KEYS and value is not None else value
+        key: value
+        if key in UNRENDERED_CONTEXT_KEYS or isinstance(value, (bool, int, float))
+        else escape_html(str(value))
         for key, value in context.items()
     }
 

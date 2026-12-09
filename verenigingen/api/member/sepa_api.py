@@ -12,7 +12,6 @@ Functions:
     - get_active_sepa_mandate: Get active mandate for a member (deprecated)
     - create_and_link_mandate_enhanced: Create and link a new mandate (deprecated)
     - derive_bic_from_iban: Derive BIC from IBAN (deprecated)
-    - deactivate_old_sepa_mandates: Deactivate old mandates on IBAN change (deprecated)
     - validate_mandate_creation: Validate mandate creation parameters (deprecated)
 """
 
@@ -236,40 +235,6 @@ def derive_bic_from_iban(iban: str):
     # Delegate to canonical implementation
     bic = _derive_bic(iban)
     return {"bic": bic} if bic else {"bic": None}
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def deactivate_old_sepa_mandates(member: str, new_iban):
-    """
-    Deactivate old SEPA mandates when IBAN changes.
-
-    .. deprecated:: 2025-10-14
-        Use :func:`verenigingen.services.payment.sepa_mandate_manager.SEPAMandateManager.deactivate_mandates_for_iban_change` instead.
-        This function will be removed in a future version.
-    """
-    import warnings
-
-    from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
-
-    warnings.warn(
-        "deactivate_old_sepa_mandates() is deprecated. Use SEPAMandateManager.deactivate_mandates_for_iban_change() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    # Delegate to service
-    manager = get_sepa_mandate_manager()
-    result = manager.deactivate_mandates_for_iban_change(member, new_iban)
-
-    # Convert ValidationResult to legacy dict format (standardized response)
-    if result.valid:
-        return {"success": True, "valid": True, **(result.data or {})}
-    else:
-        response = {"success": False, "valid": False, "error": result.message}
-        if result.errors:
-            response["errors"] = result.errors
-        return response
 
 
 @frappe.whitelist()

@@ -254,9 +254,8 @@ class DonationDocstatusFilterTestCase(VereningingenTestCase):
         donation.paid = kwargs.pop("paid", 1)
         for key, value in kwargs.items():
             setattr(donation, key, value)
-        # Inserting a Donation enqueues a confirmation email; keep the test off SMTP.
-        with patch("frappe.sendmail"):
-            donation.insert()
+        # Inserting a Donation only enqueues its confirmation email job (#1003).
+        donation.insert()
         self.track_doc("Donation", donation.name)
         self.assertEqual(
             donation.docstatus, 0, "Donation is not submittable — the fixture must not submit it"

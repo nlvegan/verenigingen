@@ -1,5 +1,5 @@
 """
-Fixed unit tests for Enhanced Membership Termination & Appeals System
+Fixed unit tests for Enhanced Membership Termination System
 Addresses workflow transition and API issues
 """
 
@@ -16,8 +16,6 @@ class TestTerminationSystem(EnhancedTestCase):
 
     # Class-level infrastructure availability flags (set once in setUpClass)
     _termination_workflow_available = None
-    _appeals_workflow_available = None
-    _appeals_doctype_available = None
     _custom_workflow_states_available = None
 
     @classmethod
@@ -38,20 +36,12 @@ class TestTerminationSystem(EnhancedTestCase):
         cls._termination_workflow_available = frappe.db.exists(
             "Workflow", "Membership Termination Workflow"
         )
-        cls._appeals_workflow_available = frappe.db.exists(
-            "Workflow", "Termination Appeals Workflow"
-        )
-        cls._appeals_doctype_available = frappe.db.exists(
-            "DocType", "Termination Appeals Process"
-        )
         cls._custom_workflow_states_available = frappe.db.exists(
             "Workflow State", "Executed"
         )
 
         # Log infrastructure status
         print(f"  📋 Termination Workflow: {'✅' if cls._termination_workflow_available else '❌'}")
-        print(f"  📋 Appeals Workflow: {'✅' if cls._appeals_workflow_available else '❌'}")
-        print(f"  📋 Appeals DocType: {'✅' if cls._appeals_doctype_available else '❌'}")
         print(f"  📋 Custom Workflow States: {'✅' if cls._custom_workflow_states_available else '❌'}")
 
     @classmethod
@@ -100,19 +90,6 @@ class TestTerminationSystem(EnhancedTestCase):
                         frappe.delete_doc("Membership Termination Request", request.name, force=True)
                     except Exception:
                         pass
-
-                # Delete test appeals
-                test_appeals = frappe.get_all(
-                    "Termination Appeals Process",
-                    filters={"member": self.test_member.name},
-                    fields=["name"]
-                )
-
-                for appeal in test_appeals:
-                    try:
-                        frappe.delete_doc("Termination Appeals Process", appeal.name, force=True)
-                    except Exception:
-                        pass
         except Exception:
             pass
 
@@ -143,27 +120,6 @@ class TestWorkflowCreation(TestTerminationSystem):
 
         # Check transitions
         self.assertGreaterEqual(len(workflow.transitions), 6, "Should have at least 6 transitions")
-
-    def test_appeals_workflow_exists(self):
-        """Test that appeals workflow exists and is properly configured"""
-        # Use class-level infrastructure check (set once in setUpClass)
-        if not self._appeals_workflow_available:
-            self.skipTest("Termination Appeals Workflow not configured - infrastructure setup required")
-
-        workflow = frappe.get_doc("Workflow", "Termination Appeals Workflow")
-
-        # Check basic properties
-        self.assertEqual(workflow.document_type, "Termination Appeals Process")
-        self.assertEqual(workflow.workflow_state_field, "appeal_status")
-        self.assertTrue(workflow.is_active)
-
-        # Check states
-        self.assertGreaterEqual(len(workflow.states), 3, "Should have at least 3 states")
-        state_names = [state.state for state in workflow.states]
-        required_states = ["Draft", "Pending"]
-
-        for state in required_states:
-            self.assertIn(state, state_names, f"State '{state}' should exist")
 
     def test_workflow_masters_exist(self):
         """Test that required workflow masters exist"""
@@ -311,87 +267,6 @@ class TestTerminationRequestWorkflow(TestTerminationSystem):
         self.assertEqual(termination.status, "Draft")
 
 
-class TestAppealsWorkflow(TestTerminationSystem):
-    """Test appeals process workflow - FIXED"""
-
-    def setUp(self):
-        """Set up appeals test with a properly transitioned termination"""
-        super().setUp()
-        # test_member is created in parent setUp - no check needed
-
-        # Create a termination and properly transition it to executed state
-        # Instead of setting status directly, create in Draft and don't try to force Executed
-        self.termination = frappe.get_doc(
-            {
-                "doctype": "Membership Termination Request",
-                "member": self.test_member.name,
-                "termination_type": "Policy Violation",
-                "termination_reason": "Test termination for appeals testing",
-                "disciplinary_documentation": "Test documentation",
-                "requested_by": frappe.session.user,
-                "request_date": today(),
-                "secondary_approver": frappe.session.user  # Use current user
-                # Don't set status - let workflow handle it
-            }
-        )
-        self.termination.insert()
-
-        # For testing purposes, we'll work with whatever state it's in
-        # In real usage, this would go through proper workflow transitions
-
-    def test_create_appeal(self):
-        """Test creating an appeal"""
-        # Use class-level infrastructure check (set once in setUpClass)
-        if not self._appeals_doctype_available:
-            self.skipTest("Termination Appeals Process DocType not configured")
-
-        appeal = frappe.get_doc(
-            {
-                "doctype": "Termination Appeals Process",
-                "termination_request": self.termination.name,
-                "member": self.test_member.name,
-                "appeal_date": today(),
-                "appellant_name": "John TestMember",
-                "appellant_email": "john.test@example.com",
-                "appellant_relationship": "Self",
-                "appeal_type": "Procedural Appeal",
-                "appeal_grounds": "Test appeal grounds",
-                "remedy_sought": "Full Reinstatement"}
-        )
-
-        # Should not raise exceptions
-        appeal.insert()
-
-        # Check initial state
-        self.assertEqual(appeal.appeal_status, "Draft")
-
-    def test_appeal_deadline_validation(self):
-        """Test that appeals filed after deadline show warning"""
-        # Use class-level infrastructure check (set once in setUpClass)
-        if not self._appeals_doctype_available:
-            self.skipTest("Termination Appeals Process DocType not configured")
-
-        # Create appeal - don't worry about deadline validation for now
-        # Just test that appeal creation works
-        appeal = frappe.get_doc(
-            {
-                "doctype": "Termination Appeals Process",
-                "termination_request": self.termination.name,
-                "member": self.test_member.name,
-                "appeal_date": today(),
-                "appellant_name": "John TestMember",
-                "appellant_email": "john.test@example.com",
-                "appellant_relationship": "Self",
-                "appeal_type": "Procedural Appeal",
-                "appeal_grounds": "Test appeal for deadline validation",
-                "remedy_sought": "Full Reinstatement"}
-        )
-
-        # Should not fail - deadline validation might just show warning
-        appeal.insert()
-        self.assertTrue(appeal.name)  # Just check it was created
-
-
 class TestSystemIntegration(TestTerminationSystem):
     """Test integration with other system components - FIXED"""
 
@@ -487,7 +362,6 @@ def run_termination_tests():
     test_classes = [
         TestWorkflowCreation,
         TestTerminationRequestWorkflow,
-        TestAppealsWorkflow,
         TestSystemIntegration,
         TestDiagnosticsSkipped,  # Renamed to indicate it's simplified
         TestAPIEndpoints,

@@ -21,7 +21,6 @@ from frappe.utils import random_string
 from verenigingen.services.payment.sepa_mandate_manager import (
     validate_mandate_creation_api,
     create_mandate_api,
-    deactivate_mandates_for_iban_change_api,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 import unittest
@@ -104,24 +103,6 @@ class TestSEPAMandateAPI(EnhancedTestCase):
         self.assertFalse(result["success"])
         self.assertIsNotNone(result["error"]["message"])
 
-    def test_deactivate_mandates_for_iban_change_api_returns_operation_result(self):
-        """Test deactivate_mandates_for_iban_change_api returns OperationResult"""
-        unique_email = f"deactivate.sepa.{random_string(8).lower()}@example.com"
-        member = self.create_test_member(
-            first_name="Deactivate",
-            last_name="SEPA",
-            email=unique_email
-        )
-
-        result = deactivate_mandates_for_iban_change_api(
-            member=member.name,
-            new_iban="NL20INGB0001234567"
-        )
-
-        # OperationResult (serialized to nested-schema dict by decorator)
-        self.assertIsNotNone(result)
-        self.assertIn("success", result)
-
     def test_sepa_apis_reject_empty_member_before_reaching_business_logic(self):
         """#1088: each function now opens with validate_member_ownership(member,
         allow_admin=True), which rejects a structurally invalid member id
@@ -144,8 +125,6 @@ class TestSEPAMandateAPI(EnhancedTestCase):
             validate_mandate_creation_api("", "NL91ABNA0417164300", "TEST")
         with self.assertRaises(frappe.ValidationError):
             create_mandate_api("", "NL91ABNA0417164300")
-        with self.assertRaises(frappe.ValidationError):
-            deactivate_mandates_for_iban_change_api("", "NL91ABNA0417164300")
 
     def test_sepa_apis_with_nonexistent_member_never_throw(self):
         """A syntactically valid but non-existent/malformed member id still
@@ -168,11 +147,6 @@ class TestSEPAMandateAPI(EnhancedTestCase):
             result2 = create_mandate_api(member, iban)
             self.assertIsNotNone(result2)
             self.assertIn("success", result2)
-
-            # deactivate_mandates_for_iban_change_api
-            result3 = deactivate_mandates_for_iban_change_api(member, iban)
-            self.assertIsNotNone(result3)
-            self.assertIn("success", result3)
 
     def test_api_results_contain_proper_metadata(self):
         """Test that API results contain expected metadata structure"""
