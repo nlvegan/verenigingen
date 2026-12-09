@@ -25,6 +25,7 @@ from verenigingen.verenigingen_payments.mollie.services.complete_payment_service
 from verenigingen.verenigingen_payments.mollie.services.subscription_description import (
     get_member_subscription_description,
 )
+from verenigingen.verenigingen_payments.mollie.utils.amount_helpers import paid_amount_in_eur
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     convert_frequency_to_mollie_interval,
     create_error_response,
@@ -2328,6 +2329,12 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
         extractor = get_payment_data_extractor()
         payment_amount = extractor.extract_amount(payment, allow_zero=False)
 
+        # Only a EUR payment is booked: the Payment Entry below states its amount in the invoice
+        # currency and assumes rate 1.0, so a USD or blank-currency payment would be booked as the
+        # same number of euros (#4051). Same reader and same refusal as the plan finalizer (#3355).
+        if paid_amount_in_eur(payment) is None:
+            return _refuse_non_eur_subscription_payment(payment, payment_id, member_name)
+
         # Which of the member's open invoices this payment is for.
         #
         # This used to take `order_by="posting_date desc", limit=1` -- so a member
@@ -2729,6 +2736,29 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
             message=f"Error processing subscription payment {payment_id} for member {member_name}: {str(e)}",
         )
         raise e
+
+
+def _refuse_non_eur_subscription_payment(payment, payment_id, member_name):
+    """Do not book a subscription payment that is not in EUR; tell staff via the Error Log (#4051).
+
+    Deterministic, so the webhook is acknowledged (a retry cannot change the currency) and the money
+    stays unallocated at Mollie until staff place it.
+    """
+    amount = getattr(payment, "amount", None)
+    reported = amount.get("currency") if isinstance(amount, dict) else None
+    frappe.log_error(
+        title="Mollie Subscription Payment Not EUR",
+        message=(
+            f"Mollie payment {payment_id} for member {member_name} reported currency "
+            f"{reported or '(none)'}, not EUR. NOT BOOKED -> MANUAL REVIEW NEEDED."
+        ),
+    )
+    return {
+        "status": "refused",
+        "payment_entry": None,
+        "payment_id": payment_id,
+        "reason": f"Payment currency is {reported or '(none)'}, not EUR; not booked",
+    }
 
 
 @frappe.whitelist()
