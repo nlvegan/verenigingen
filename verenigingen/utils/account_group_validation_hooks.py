@@ -6,7 +6,12 @@ Integrates the account group project framework with ERPNext transactions.
 import frappe
 from frappe import _
 
+from verenigingen.permissions import view_only_seat_message
 from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+from verenigingen.services.volunteer.expense_approval_limits import (
+    has_national_financial_seat,
+    is_view_only_seat,
+)
 from verenigingen.utils.account_group_project_framework import account_group_framework
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
@@ -37,10 +42,23 @@ def validate_expense_claim_chapter_access(doc):
     if accessible_chapters is None:
         return
 
+    # A Financial seat on the national board acts on every chapter's claims (#1715)
+    if has_national_financial_seat(user):
+        return
+
     # Filing needs no seat (#2528): an active member of the chapter may file and edit their own
     # undecided claim. Deciding one still needs a seat, so this never applies to a decided claim.
     if _is_active_member_filing(doc, user, chapter):
         return
+
+    # A Basic seat is view-only (#1716): say so rather than "for any chapter"
+    if chapter not in (accessible_chapters or []) and is_view_only_seat(user, chapter):
+        frappe.msgprint(
+            msg=view_only_seat_message(chapter),
+            title=_("View-only board seat"),
+            indicator="red",
+            raise_exception=True,
+        )
 
     # Empty list means no chapter access
     if not accessible_chapters:
@@ -259,8 +277,50 @@ def validate_expense_claim_employee_change(doc):
     doc.raise_no_permission_to("write")
 
 
+def flag_view_only_expense_claim(doc, method=None):
+    """Tell the form its user's seat is view-only (#1716), so it offers no Save or other action."""
+    user = frappe.session.user
+    chapter = doc.get("custom_chapter")
+    if not (chapter and is_view_only_seat(user, chapter)):
+        return
+    # The write check explains a refusal with a message; this probe is not a save, so drop it
+    shown = len(frappe.local.message_log)
+    can_write = frappe.has_permission("Expense Claim", "write", doc=doc, user=user)
+    del frappe.local.message_log[shown:]
+    doc.set_onload("view_only_seat", not can_write)
+
+
+def route_claimant_off_own_approval(doc):
+    """Re-route a draft claim whose approver is the claimant to the national Financial seat (#3491).
+
+    Maintainer ruling (2026-12-02, option B, consistent with #1650): saving quietly swaps the
+    approver. With no national seat to route to the save is refused, since the claim would sit
+    with someone who cannot decide it. The Treasurer role keeps the #1606 self-approval exemption.
+    """
+    approver = doc.get("expense_approver")
+    if not approver or doc.docstatus != 0 or doc.approval_status != "Draft":  # ast-skip: HRMS field
+        return
+    from verenigingen.api.expense_claim_queries import (
+        _claimant_without_self_approval,
+        national_financial_approver,
+    )
+
+    if approver != _claimant_without_self_approval(doc.employee):  # ast-skip: HRMS Expense Claim field
+        return
+    national = national_financial_approver(doc.employee)  # ast-skip: HRMS Expense Claim field
+    if not national:
+        frappe.throw(
+            _(
+                "{0} cannot approve their own expense claim, and no national board Financial "
+                "approver is available to route it to."
+            ).format(approver)
+        )
+    doc.expense_approver = national
+
+
 def validate_expense_claim(doc, method):
     """Validate expense claim against account group mappings and chapter access"""
+    route_claimant_off_own_approval(doc)
     validate_expense_claim_employee_change(doc)
     validate_expense_claim_approval(doc)
     validate_expense_claim_approval_limit(doc)

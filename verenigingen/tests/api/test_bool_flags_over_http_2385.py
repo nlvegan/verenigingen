@@ -9,15 +9,15 @@ arrives exactly as ``frappe.call`` would deliver it.
 * ``scripts/`` is a top-level package, not an installed app, so dispatch refuses
   ``scripts.*`` paths ("App scripts is not installed", measured). The member_import_cleanup
   endpoints are HTTP-reachable through the ``verenigingen.utils.member_import_cleanup`` shim
-  (same function objects); ``install_eboekhouden_workspace`` and ``cleanup_invalid_schedules``
-  have no such path (nor do ``cleanup_orphaned_chapter_members`` / ``..._addresses_and_contacts``, which the
+  (same function objects); ``cleanup_invalid_schedules``
+  has no such path (nor do ``cleanup_orphaned_chapter_members`` / ``..._addresses_and_contacts``, which the
   shim does not export) and are tested with the strings called in-process.
 * guard flags (widening direction): ``"0"`` / ``"false"`` / an unrecognised string must NOT pass.
 * ``dry_run`` (destructive direction): an unrecognised string must stay a dry run, and ``"false"``
   must be able to ask for the real run (``is_dry_run``, shared with #2377).
 
 The destructive endpoints are only ever driven with a dry run or a flag that must be refused;
-``execute_clean_import`` and the workspace install are exercised with the callee stubbed in the
+``execute_clean_import`` is exercised with the callee stubbed in the
 child (``patches``), so the red run cannot delete financial data.
 
 Usage:
@@ -226,19 +226,6 @@ class TestStringFlagsCalledDirectly(VereningingenTestCase):
             for flag in FALSE_FLAGS:
                 with self.assertRaises(frappe.ValidationError, msg=(func.__name__, flag)):
                     func(confirm_nuclear_truncate=flag, dry_run=True)
-
-    def test_install_workspace_stays_disabled_for_false_flags(self):
-        from scripts.api_maintenance.fix_workspace import install_eboekhouden_workspace
-
-        # A flag that wrongly passes reaches the file lookup; point it at nothing so the red run
-        # cannot delete and recreate the Workspace.
-        with patch("frappe.get_app_path", return_value="/nonexistent/e_boekhouden.json"):
-            for flag in FALSE_FLAGS:
-                result = install_eboekhouden_workspace(force_enable=flag)
-                self.assertFalse(result["success"], flag)
-                self.assertIn("DISABLED FOR SAFETY", result["message"], flag)
-            result = install_eboekhouden_workspace(force_enable="true")  # control: the guard is passed
-            self.assertIn("Workspace file not found", result["message"])
 
     def test_cleanup_invalid_schedules_dry_run_fails_closed(self):
         from scripts.cleanup import cleanup_invalid_member_schedules as module

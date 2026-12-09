@@ -13,6 +13,7 @@ from frappe.utils import now_datetime
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     names_listing_customer_id,
 )
@@ -257,6 +258,9 @@ def sync_member_subscriptions(member_id: str) -> Dict[str, Any]:
                     {"subscription_id": subscription["id"], "status": status, "local_updates": local_updates}
                 )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.log_error(
                     f"Error syncing subscription {subscription['id']}: {e}", "Member Subscription Sync"
@@ -271,6 +275,9 @@ def sync_member_subscriptions(member_id: str) -> Dict[str, Any]:
             "synced_at": now_datetime(),
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; keep the type, not MollieIntegrationError
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error syncing member subscriptions for {member_id}: {e}", "Member Subscription Sync"
@@ -441,6 +448,9 @@ def _update_member_subscription_status(member, subscription_status: Dict[str, An
             "next_payment_date": subscription_status.get("next_payment_date"),
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         return {"updated": False, "error": str(e)}
 
@@ -468,6 +478,9 @@ def _handle_subscription_status_change(member, old_status, new_status, subscript
         elif new_status == "active" and old_status in ["canceled", "suspended"]:
             frappe.logger().info(f"✅ Subscription reactivated for member {member.name}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"❌ Error handling subscription status change: {e}")
         # Don't raise - status update is more important than notification
@@ -476,7 +489,10 @@ def _handle_subscription_status_change(member, old_status, new_status, subscript
 def _notify_subscription_status_change(member, old_status, new_status, subscription_status):
     """Send notification email for subscription status changes."""
     try:
-        from verenigingen.services.communication.email_service import get_email_service
+        from verenigingen.services.communication.email_service import (
+            get_email_service,
+            get_member_mail_language,
+        )
 
         # Determine appropriate template
         template_name = None
@@ -519,6 +535,7 @@ def _notify_subscription_status_change(member, old_status, new_status, subscript
             reference_doctype="Member",
             reference_name=member.name,
             notification_key=notification_key,
+            language=get_member_mail_language(member),
         )
 
         # send_templated_email returns an OperationResult dataclass (which has no
@@ -534,5 +551,8 @@ def _notify_subscription_status_change(member, old_status, new_status, subscript
         else:
             frappe.logger().warning(f"⚠️ Failed to send status notification: {result.error_message}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"❌ Error sending subscription status notification: {e}")

@@ -331,7 +331,6 @@
                         <!-- Hidden fields for form submission -->
                         <input type="hidden" id="membership_type" name="membership_type" required>
                         <input type="hidden" id="selected_dues_schedule" name="selected_dues_schedule">
-                        <input type="hidden" id="selected_billing_frequency" name="billing_frequency">
                         <input type="hidden" id="selected_amount" name="contribution_amount">
 
                         <!-- Custom Contribution Amount (shown only for custom payment plans) -->
@@ -468,12 +467,6 @@
                                     <option value="5 - Expert">{{ _("5 - Expert (Highly experienced, can mentor others)") }}</option>
                                 </select>
                             </div>
-                        </div>
-
-                        <div class="input-group">
-                            <label for="volunteer_availability_time" class="input-label">{{ _("Availability") }}</label>
-                            <textarea class="form-input" id="volunteer_availability_time" name="volunteer_availability_time" rows="2"
-                                      placeholder="{{ _('When are you typically available? (e.g., weekends, evenings, specific days)') }}"></textarea>
                         </div>
 
                         <div class="input-group">
@@ -739,7 +732,6 @@ function initializeMembershipSelection() {
     const paymentPlansContainer = document.getElementById('payment-plans');
     const membershipTypeHidden = document.getElementById('membership_type');
     const duesScheduleHidden = document.getElementById('selected_dues_schedule');
-    const billingFrequencyHidden = document.getElementById('selected_billing_frequency');
     const selectedAmountHidden = document.getElementById('selected_amount');
     const customContribution = document.getElementById('custom-contribution');
 
@@ -849,13 +841,11 @@ function initializeMembershipSelection() {
         container.style.display = 'block';
         // Set hidden fields
         duesScheduleHidden.value = schedule.name;
-        billingFrequencyHidden.value = schedule.billing_frequency;
         selectedAmountHidden.value = baseAmount;
         // Set state
         if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
             window.membershipApp.state.set('selected_membership_type', membershipType);
             window.membershipApp.state.set('selected_dues_schedule', schedule.name);
-            window.membershipApp.state.set('selected_billing_frequency', schedule.billing_frequency);
             window.membershipApp.state.set('contribution_amount', baseAmount);
         }
         // Hide calculator and custom contribution
@@ -886,12 +876,10 @@ function initializeMembershipSelection() {
             settings: settings
         };
         duesScheduleHidden.value = schedule.name;
-        billingFrequencyHidden.value = schedule.billing_frequency;
         // Set state (amount will be set when user applies calculated amount)
         if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
             window.membershipApp.state.set('selected_membership_type', membershipType);
             window.membershipApp.state.set('selected_dues_schedule', schedule.name);
-            window.membershipApp.state.set('selected_billing_frequency', schedule.billing_frequency);
         }
         customContribution.style.display = 'none';
         // Show calculator
@@ -970,11 +958,9 @@ function initializeMembershipSelection() {
         // Hide calculator, set hidden fields
         document.getElementById('income-calculator').style.display = 'none';
         duesScheduleHidden.value = schedule.name;
-        billingFrequencyHidden.value = schedule.billing_frequency;
         if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
             window.membershipApp.state.set('selected_membership_type', membershipType);
             window.membershipApp.state.set('selected_dues_schedule', schedule.name);
-            window.membershipApp.state.set('selected_billing_frequency', schedule.billing_frequency);
         }
 
         // Bind flex option events and auto-select default
@@ -1259,12 +1245,10 @@ function applyCalculatedAmount() {
         // Get dues schedule from calculator settings or hidden field
         const calculatorSettings = window.currentCalculatorSettings || {};
         const duesSchedule = calculatorSettings.schedule || document.getElementById('selected_dues_schedule').value;
-        const billingFrequency = calculatorSettings.frequency || document.getElementById('selected_billing_frequency').value;
 
         // Set all required state for step 3 validation
         window.membershipApp.state.set('selected_membership_type', membershipType);
         window.membershipApp.state.set('selected_dues_schedule', duesSchedule);
-        window.membershipApp.state.set('selected_billing_frequency', billingFrequency);
         window.membershipApp.state.set('contribution_amount', parseFloat(calculatedAmount.toFixed(2)));
         window.membershipApp.state.set('uses_custom_amount', true);
         window.membershipApp.state.set('custom_contribution_fee', parseFloat(calculatedAmount.toFixed(2)));
