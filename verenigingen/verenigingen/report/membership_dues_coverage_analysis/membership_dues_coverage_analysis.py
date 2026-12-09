@@ -15,6 +15,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.utils.validation_utilities import DateRangeValidator, validate_document_exists
 
 
@@ -1516,30 +1517,37 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 try:
                     generator = InvoiceGenerator(schedule_doc)
 
-                    # Generate and save the invoice
-                    result = generator.generate_invoice(
-                        coverage_start=period_start,
-                        coverage_end=period_end,
-                        member_doc=member_doc,
+                    # One savepoint per item (#4089). generate_invoice never raises: it returns
+                    # a failed result that still holds the inserted draft, so the failure is
+                    # raised inside the block for the savepoint to roll that draft back.
+                    with atomic_status_transition("catchup_dues_invoice"):
+                        result = generator.generate_invoice(
+                            coverage_start=period_start,
+                            coverage_end=period_end,
+                            member_doc=member_doc,
+                        )
+                        if not result.success:
+                            frappe.throw(result.error_message)
+
+                    generated_invoices.append(
+                        {
+                            "member": member_name,
+                            "invoice": result.data.name,
+                            "amount": period["amount"],
+                            "period": f"{period['start']} to {period['end']}",
+                        }
                     )
 
-                    if result.success:
-                        generated_invoices.append(
-                            {
-                                "member": member_name,
-                                "invoice": result.data.name,
-                                "amount": period["amount"],
-                                "period": f"{period['start']} to {period['end']}",
-                            }
-                        )
-                    else:
-                        error_msg = f"Failed to generate invoice for {member_name}: {result.error_message}"
-                        errors.append(error_msg)
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise  # 1213/1205: stop the run, do not record and carry on (#4089)
 
                 except Exception as gen_error:
                     error_msg = f"Failed to generate invoice for {member_name}: {str(gen_error)}"
                     frappe.log_error(error_msg, f"Catchup: {member_name[:20]}")
                     errors.append(error_msg)
+
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # see the inner handler (#4089)
 
         except Exception as e:
             member_id = member_data.get("member", "Unknown")
