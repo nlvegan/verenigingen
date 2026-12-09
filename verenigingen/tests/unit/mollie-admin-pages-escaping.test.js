@@ -37,7 +37,7 @@ const ESCAPE_MAP = {
 
 function scriptOf(template) {
 	const html = fs.readFileSync(path.join(ROOT, template), 'utf8');
-	const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script\s*>/gi)].map((m) => m[1]);
 	expect(blocks).toHaveLength(1);
 	return blocks[0].replace(/\{\{[\s\S]*?\}\}/g, "''");
 }
