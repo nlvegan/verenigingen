@@ -30,6 +30,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
@@ -187,8 +188,11 @@ def bulk_generate_dues_invoices(
 
                     if not dry_run:
                         try:
-                            # Generate the invoice
-                            invoice = schedule.generate_invoice(force=False)
+                            # One savepoint per schedule (#4017): a failure after the draft
+                            # insert (e.g. in submit) must not leave that draft behind for
+                            # the final commit to persist.
+                            with atomic_status_transition("bulk_dues_invoice"):
+                                invoice = schedule.generate_invoice(force=False)
                             if invoice:
                                 schedule_result["success"] = True
                                 invoice_name = invoice.name if hasattr(invoice, "name") else str(invoice)
@@ -206,6 +210,10 @@ def bulk_generate_dues_invoices(
                             else:
                                 schedule_result["success"] = False
                                 schedule_result["error"] = "Invoice generation returned None"
+                        except NON_RESUMABLE_DB_ERRORS:
+                            # 1213/1205: the transaction is gone or half-applied; do not
+                            # carry on with the next schedule, let the outer handler roll back.
+                            raise
                         except Exception as e:
                             schedule_result["success"] = False
                             schedule_result["error"] = str(e)
@@ -216,6 +224,8 @@ def bulk_generate_dues_invoices(
                 results["processed_schedules"].append(schedule_result)
                 processed += 1
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
                 error_msg = f"Error processing schedule {schedule_data.name}: {str(e)}"
                 results["errors"].append(error_msg)

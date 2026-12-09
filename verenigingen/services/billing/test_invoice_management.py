@@ -784,6 +784,94 @@ class TestInvoiceManagement(EnhancedTestCase):
             self.assertIn(invoice_name, gen_names)
             self._committed_docs.append(("Sales Invoice", invoice_name))
 
+    def _bulk_run_with_first_submit_failing(self, failing_ds, ok_ds):
+        """Real bulk run over exactly two schedules; the FIRST Sales Invoice submit
+        raises (injected at ERPNext's SalesInvoice.submit seam, the point where a
+        draft already exists in the DB). Returns (result data, submit-call count)."""
+        from unittest.mock import patch
+
+        from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
+
+        real_submit = SalesInvoice.submit
+        calls = []
+
+        def submit_failing_once(doc, *args, **kwargs):
+            calls.append(doc.name)
+            if len(calls) == 1:
+                raise frappe.ValidationError("injected submit failure (#4017)")
+            return real_submit(doc, *args, **kwargs)
+
+        with patch.object(SalesInvoice, "submit", submit_failing_once):
+            data = im.bulk_generate_dues_invoices(
+                filter_criteria={"name": ["in", [failing_ds.name, ok_ds.name]]},
+                dry_run=False,
+                max_invoices=10,
+            )["data"]
+        return data, calls
+
+    def _invoices_of_member_4017(self, member):
+        return frappe.get_all(
+            "Sales Invoice",
+            filters={"customer": frappe.db.get_value("Member", member.name, "customer")},
+            fields=["name", "docstatus"],
+        )
+
+    def test_bulk_generate_failed_schedule_leaves_no_committed_draft_4017(self):
+        """#4017: a schedule whose submit fails must not leave its draft behind, and
+        the next schedule must still be invoiced and submitted."""
+        mt = self._make_membership_type()
+        bad_member, good_member = self._make_member(), self._make_member()
+        # Earlier date sorts first (order_by next_invoice_date), so `bad` runs first.
+        bad = self._make_dues_schedule(
+            bad_member, mt, auto_generate=1, next_invoice_date=add_days(today(), -2)
+        )
+        good = self._make_dues_schedule(good_member, mt, auto_generate=1, next_invoice_date=today())
+
+        data, calls = self._bulk_run_with_first_submit_failing(bad, good)
+
+        self.assertEqual(len(calls), 2, f"both schedules must reach submit; errors={data['errors']}")
+        self.assertEqual(len(data["errors"]), 1, data["errors"])
+        self.assertEqual(data["invoices_generated"], 1)
+        # Established AFTER the run's own commit: what survived is what was committed.
+        for inv in self._invoices_of_member_4017(bad_member):
+            self._committed_docs.append(("Sales Invoice", inv.name))  # teardown, if red
+        self.assertEqual(self._invoices_of_member_4017(bad_member), [])
+        good_invoices = self._invoices_of_member_4017(good_member)
+        self.assertEqual([i.docstatus for i in good_invoices], [1])
+        for inv in good_invoices:
+            self._committed_docs.append(("Sales Invoice", inv.name))
+
+    def test_bulk_generate_deadlock_stops_the_run_instead_of_carrying_on_4017(self):
+        """#4017: a 1213 out of one schedule must abort the run (fail result), not be
+        recorded as a per-schedule error while the loop continues on a dead transaction.
+        Fault injected at MembershipDuesSchedule.generate_invoice (raises the deadlock
+        type frappe's dispatch produces for MariaDB 1213)."""
+        from unittest.mock import patch
+
+        from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
+            MembershipDuesSchedule,
+        )
+
+        mt = self._make_membership_type()
+        first = self._make_dues_schedule(
+            self._make_member(), mt, auto_generate=1, next_invoice_date=add_days(today(), -2)
+        )
+        second = self._make_dues_schedule(self._make_member(), mt, auto_generate=1, next_invoice_date=today())
+        calls = []
+
+        def deadlock(doc, *args, **kwargs):
+            calls.append(doc.name)
+            raise frappe.QueryDeadlockError("injected 1213 (#4017)")
+
+        with patch.object(MembershipDuesSchedule, "generate_invoice", deadlock):
+            result = im.bulk_generate_dues_invoices(
+                filter_criteria={"name": ["in", [first.name, second.name]]},
+                dry_run=False,
+                max_invoices=10,
+            )
+        self.assertFalse(result["success"], result)
+        self.assertEqual(calls, [first.name], "the run must stop at the deadlocked schedule")
+
     def test_bulk_generate_custom_filter_and_days_ahead(self):
         """filter_criteria with a custom days_ahead is honored (covers the
         filter_criteria.update + days_ahead extraction branch)."""
