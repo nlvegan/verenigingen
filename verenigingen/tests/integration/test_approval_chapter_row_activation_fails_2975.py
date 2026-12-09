@@ -8,8 +8,7 @@ with a Default Board Role Profile that no longer exists (the stale profile of #7
 refuses the activation save. PROBE SHORTCUT, stated (CLAUDE.md rule 13): the fault is injected at the lowest
 boundary that tells the activation save apart from the Pending-row save. `secure_document_operation` is wrapped;
 for the activation of the chosen chapter it corrupts the chapter and then calls the REAL operation. (A chapter
-corrupted from the start fails the earlier Pending-row write instead, which swallows its own failure and is a
-separate path: #3204.) Nothing is mocked to return a canned answer,
+corrupted from the start fails the earlier Pending-row write instead, which fails the approval too since #3204.) Nothing is mocked to return a canned answer,
 except the two tests that pin the helper's falsy shape / a deadlock.
 """
 

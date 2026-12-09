@@ -114,7 +114,7 @@ class TestAuthorization(EnhancedTestCase):
     def test_user_permissions_by_role(self):
         """Test user permissions based on roles"""
         # Create users with different roles
-        admin_user = self.create_test_user("admin@example.com", ["System Manager"])
+        admin_user = self.create_test_user("sepa-admin@example.com", ["System Manager"])
         staff_user = self.create_test_user("staff@example.com", ["Verenigingen Staff"])
 
         # Test permissions for each role
@@ -131,7 +131,7 @@ class TestAuthorization(EnhancedTestCase):
     def test_operation_permissions(self):
         """Test operation-specific permissions"""
         # Create test users
-        admin_user = self.create_test_user("admin@example.com", ["System Manager"])
+        admin_user = self.create_test_user("sepa-admin@example.com", ["System Manager"])
         staff_user = self.create_test_user("staff@example.com", ["Verenigingen Staff"])
 
         # Admin should have all operation permissions

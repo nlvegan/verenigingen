@@ -132,10 +132,12 @@ class TestFinancialAdminResolver(EnhancedTestCase):
         self.assertNotIn(self.admin_email, recipients)
         self.assertEqual(len(recipients), len(set(recipients)))
 
-    def test_disabled_key_still_resolves_its_recipients(self):
-        """EmailService skips a disabled key itself; the resolver must not make that decision (#2002 R2)."""
+    def test_disabled_key_resolves_to_nobody(self):
+        """Was ``test_disabled_key_still_resolves_its_recipients`` (#2002 R2: the resolver must not decide).
+        Superseded by the maintainer ruling on #3717 (2026-12-03): a key-first audience whose row is
+        disabled gets no mail. The enabled control is test_key_first_disabled_audience_3717."""
         _put_key_row(SEPA_KEY, "Fixed", fixed_recipients="board-2002@example.org", enabled=0)
-        self.assertEqual(notif.get_financial_admin_emails(SEPA_KEY), ["board-2002@example.org"])
+        self.assertEqual(notif.get_financial_admin_emails(SEPA_KEY), [])
 
     def test_disabled_key_with_nobody_resolved_logs_nothing(self):
         _put_key_row(SEPA_KEY, "Fixed", fixed_recipients="board-2002@example.org", enabled=0)

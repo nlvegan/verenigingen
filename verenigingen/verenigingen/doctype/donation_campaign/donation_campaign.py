@@ -4,7 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -79,40 +79,7 @@ class DonationCampaign(Document):
     def update_progress(self):
         """Update campaign progress from linked donations"""
         if self.name and not self.is_new():
-            # Get all paid donations for this campaign
-            donations = frappe.get_all(
-                "Donation",
-                filters={"campaign": self.name, "paid": 1},
-                fields=["name", "amount", "donor"],
-            )
-
-            # Calculate totals
-            self.total_donations = len(donations)
-            self.total_raised = sum(d.amount for d in donations)
-
-            # Count unique donors
-            unique_donors = set()
-            for d in donations:
-                if d.donor:  # Only count if donor is specified
-                    unique_donors.add(d.donor)
-            self.total_donors = len(unique_donors)
-
-            # Calculate average
-            if self.total_donations > 0:
-                self.average_donation_amount = flt(self.total_raised / self.total_donations, 2)
-            else:
-                self.average_donation_amount = 0
-
-            # Calculate progress percentages
-            if self.monetary_goal and self.monetary_goal > 0:
-                self.monetary_progress = flt((self.total_raised / self.monetary_goal) * 100, 2)
-            else:
-                self.monetary_progress = 0
-
-            if self.donor_goal and self.donor_goal > 0:
-                self.donor_progress = flt((self.total_donors / self.donor_goal) * 100, 2)
-            else:
-                self.donor_progress = 0
+            apply_campaign_totals(self)
 
     def on_update(self):
         """Update progress after save - progress updates are handled by donation hooks"""
@@ -123,52 +90,89 @@ class DonationCampaign(Document):
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
     def get_recent_donations(self, limit=10):
-        """Get recent donations for this campaign"""
+        """Get recent donations for this campaign that the caller may read, for DISPLAY.
+
+        Returns only ``display_name``, ``donation_date`` and ``amount`` (#3546): the public campaign
+        page renders these rows, so neither the Donation id, the Donor id, the e-mail nor the donation
+        notes leave this method. ``display_name`` is the donor's name, or ``None`` for an anonymous
+        donation or a donor the caller may not read (the page shows "Anonymous"); an anonymous
+        donation stays in the list. Not ``get_all``: that skips the Donation permission query, so any
+        reader of the campaign (Donation Campaign grants read to ``All``) got every donation (#2563).
+        A caller with no Donation read right gets the same empty list as a campaign without donations.
+        """
+        if not frappe.has_permission("Donation", "read"):
+            return []
         # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no
         # is_submittable in its DocType JSON), so every row stays at docstatus 0
         # and ``= 1`` made every campaign look donation-free (#350). Cancelled
         # donations still must not appear in campaign totals.
-        donations = frappe.get_all(
+        donations = frappe.get_list(
             "Donation",
             filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2]},
-            fields=["name", "donor", "amount", "donation_date"],
+            fields=["donor", "amount", "donation_date", "anonymous"],
             order_by="donation_date desc",
             limit=limit,
         )
-
-        # Note: Anonymity is handled at the donor level
-        # Donations with anonymous donors will have donor = None or "Anonymous"
-        return donations
+        named = {d.donor for d in donations if d.donor and not d.anonymous}
+        donor_names = {}
+        if named and frappe.has_permission("Donor", "read"):
+            donor_names = {
+                d.name: d.donor_name
+                for d in frappe.get_list(
+                    "Donor", filters={"name": ["in", list(named)]}, fields=["name", "donor_name"], limit=0
+                )
+            }
+        return [
+            frappe._dict(
+                display_name=None if d.anonymous else donor_names.get(d.donor),
+                donation_date=d.donation_date,
+                amount=d.amount,
+            )
+            for d in donations
+        ]
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
     def get_top_donors(self, limit=10):
-        """Get top donors for this campaign"""
-        if not self.show_donor_list:
+        """Get top donors for this campaign, from donations and donors the caller may read.
+
+        A caller lacking Donation or Donor read gets ``[]`` (same as no donors). A non-positive
+        ``limit`` gives ``[]``, as the old ``LIMIT 0`` did; ties on the total sort by donor name.
+        """
+        if not self.show_donor_list or cint(limit) < 1:
+            return []
+        if not (frappe.has_permission("Donation", "read") and frappe.has_permission("Donor", "read")):
             return []
 
-        top_donors = frappe.db.sql(
-            """
-            SELECT
-                d.donor,
-                dn.donor_name,
-                SUM(d.amount) as total_amount,
-                COUNT(d.name) as donation_count
-            FROM `tabDonation` d
-            INNER JOIN `tabDonor` dn ON d.donor = dn.name
-            WHERE d.campaign = %s
-                AND d.paid = 1
-                AND d.docstatus < 2
-                AND d.anonymous = 0
-            GROUP BY d.donor
-            ORDER BY total_amount DESC
-            LIMIT %s
-        """,
-            (self.name, limit),
-            as_dict=True,
+        donations = frappe.get_list(
+            "Donation",
+            filters={"campaign": self.name, "paid": 1, "docstatus": ["<", 2], "anonymous": 0},
+            fields=["name", "donor", "amount"],
+            limit=0,  # the totals below sum every row
         )
-
-        return top_donors
+        donor_ids = {d.donor for d in donations if d.donor}
+        if not donor_ids:
+            return []
+        donor_names = {
+            d.name: d.donor_name
+            for d in frappe.get_list(
+                "Donor", filters={"name": ["in", list(donor_ids)]}, fields=["name", "donor_name"], limit=0
+            )
+        }
+        totals = {}
+        for d in donations:
+            if d.donor in donor_names:  # unreadable donors drop out, as the old inner join did
+                row = totals.setdefault(
+                    d.donor,
+                    frappe._dict(
+                        donor=d.donor, donor_name=donor_names[d.donor], total_amount=0, donation_count=0
+                    ),
+                )
+                row.total_amount += flt(d.amount)
+                row.donation_count += 1
+        return sorted(totals.values(), key=lambda r: (-r.total_amount, r.donor_name or "", r.donor))[
+            : cint(limit)
+        ]
 
     def get_campaign_url(self):
         """Get public URL for this campaign"""
@@ -239,6 +243,13 @@ class DonationCampaign(Document):
         if not self.project:
             return None
 
+        # get_list, not get_doc: an unreadable and a nonexistent project (self.project comes from the
+        # client's posted doc) both give None, so the summary is no existence oracle (#2563).
+        if not frappe.has_permission("Project", "read") or not frappe.get_list(
+            "Project", filters={"name": self.project}, limit=1
+        ):
+            return None
+
         project = frappe.get_doc("Project", self.project).as_dict()
         # WHY these are dropped: HRMS rolls EVERY submitted claim on the project into
         # total_expense_claim and derives gross_margin / per_gross_margin from it, so the row
@@ -246,12 +257,7 @@ class DonationCampaign(Document):
         for fieldname in PROJECT_CLAIM_ROLLUP_FIELDS:
             project.pop(fieldname, None)
 
-        # Get project tasks
-        tasks = frappe.get_all(
-            "Task",
-            filters={"project": self.project},
-            fields=["name", "subject", "status", "progress"],
-        )
+        tasks = self._get_readable_project_tasks()
 
         expenses = self._get_readable_project_expenses()
 
@@ -264,6 +270,17 @@ class DonationCampaign(Document):
                 (sum(1 for t in tasks if t.status == "Completed") / len(tasks) * 100) if tasks else 0
             ),
         }
+
+    def _get_readable_project_tasks(self):
+        """Tasks on the linked project that the caller may read (#2563); [] without Task read."""
+        if not frappe.has_permission("Task", "read"):
+            return []
+        return frappe.get_list(
+            "Task",
+            filters={"project": self.project},
+            fields=["name", "subject", "status", "progress"],
+            limit=0,  # task_completion below counts every row
+        )
 
     def _get_readable_project_expenses(self):
         """Submitted claims on the linked project that the caller may read.
@@ -392,51 +409,55 @@ class DonationCampaign(Document):
         return results
 
 
+def apply_campaign_totals(campaign):
+    """The ONE place a campaign's totals are computed (#3910).
+
+    Used by the campaign's own validate (``update_progress``) and by the Donation on_update hook
+    (``update_campaign_progress``); they used to count donors differently. ``total_donors`` counts
+    anonymous donors too (maintainer ruling 2026-12-06: anonymity hides the name, not the gift). A donation with no Donor
+    record counts as one donor each (ruling 2026-12-07: we cannot tell whether two are the same person).
+    """
+    # WHY ``docstatus < 2`` and not ``= 1``: Donation is not submittable (no is_submittable in its
+    # DocType JSON), so every row stays at docstatus 0 and ``= 1`` made every campaign look
+    # donation-free (#350). Cancelled donations must not count (maintainer ruling 2026-12-07).
+    data = frappe.db.sql(
+        """
+        SELECT
+            COUNT(*) as total_donations,
+            SUM(amount) as total_raised,
+            COUNT(DISTINCT donor)
+                + SUM(CASE WHEN donor IS NULL OR donor = '' THEN 1 ELSE 0 END) as total_donors,
+            AVG(amount) as average_donation_amount
+        FROM `tabDonation`
+        WHERE campaign = %s AND paid = 1 AND docstatus < 2
+    """,
+        campaign.name,
+        as_dict=True,
+    )[0]
+
+    campaign.total_donations = data.total_donations or 0
+    campaign.total_raised = data.total_raised or 0
+    campaign.total_donors = data.total_donors or 0
+    campaign.average_donation_amount = flt(data.average_donation_amount or 0, 2)
+
+    if campaign.monetary_goal and campaign.monetary_goal > 0:
+        campaign.monetary_progress = flt((campaign.total_raised / campaign.monetary_goal) * 100, 2)
+    else:
+        campaign.monetary_progress = 0
+
+    if campaign.donor_goal and campaign.donor_goal > 0:
+        campaign.donor_progress = flt((campaign.total_donors / campaign.donor_goal) * 100, 2)
+    else:
+        campaign.donor_progress = 0
+
+
 def update_campaign_progress(campaign_name):
     """Update campaign progress (called from donation hooks)"""
     try:
         campaign = frappe.get_doc("Donation Campaign", campaign_name)
-
-        # Use the optimized progress calculation to avoid loading all donations
-        if campaign.name:
-            summary = frappe.db.sql(
-                """
-                SELECT
-                    COUNT(*) as total_donations,
-                    SUM(amount) as total_raised,
-                    COUNT(DISTINCT CASE WHEN anonymous = 0 THEN donor END) as total_donors,
-                    AVG(amount) as average_donation_amount
-                FROM `tabDonation`
-                WHERE campaign = %s AND paid = 1
-            """,
-                campaign.name,
-                as_dict=True,
-            )
-
-            if summary and summary[0]:
-                data = summary[0]
-
-                # Update calculated fields
-                campaign.total_donations = data.total_donations or 0
-                campaign.total_raised = data.total_raised or 0
-                campaign.total_donors = data.total_donors or 0
-                campaign.average_donation_amount = flt(data.average_donation_amount or 0, 2)
-
-                # Calculate progress percentages
-                if campaign.monetary_goal and campaign.monetary_goal > 0:
-                    campaign.monetary_progress = flt(
-                        (campaign.total_raised / campaign.monetary_goal) * 100, 2
-                    )
-                else:
-                    campaign.monetary_progress = 0
-
-                if campaign.donor_goal and campaign.donor_goal > 0:
-                    campaign.donor_progress = flt((campaign.total_donors / campaign.donor_goal) * 100, 2)
-                else:
-                    campaign.donor_progress = 0
-
-                # Use db_update to avoid triggering validation hooks
-                campaign.db_update()
+        apply_campaign_totals(campaign)
+        # Use db_update to avoid triggering validation hooks
+        campaign.db_update()
 
     except Exception as e:
         frappe.log_error(

@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import add_days, add_months, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +340,7 @@ class TestChapterManagementService(EnhancedTestCase):
     def test_is_chapter_management_enabled(self):
         """Returns bool from settings."""
         svc = self._get_service()
-        result = svc.is_chapter_management_enabled()
+        result = is_chapter_management_enabled()
         self.assertIsInstance(result, bool)
 
     # --- get_board_memberships ---
@@ -358,7 +359,7 @@ class TestChapterManagementService(EnhancedTestCase):
     def test_get_board_memberships_nonexistent_member(self):
         """Throws or returns empty for non-existent member (depends on chapter mgmt setting)."""
         svc = self._get_service()
-        if svc.is_chapter_management_enabled():
+        if is_chapter_management_enabled():
             with self.assertRaises(frappe.ValidationError):
                 svc.get_board_memberships("NONEXISTENT-MEMBER-XYZ")
         else:
