@@ -385,7 +385,7 @@ class CompletePaymentService:
         email = customer_data["email"]
         if len(frappe.get_all("Donor", filters={"donor_email": email}, pluck="name")) == 1:
             return self._create_unowned_locked(customer_data, subscription_data)
-        lock_name = "mollie_unowned_subscription:" + hashlib.sha256(email.lower().encode()).hexdigest()[:32]
+        lock_name = self._unowned_lock_name(email)
         try:
             with advisory_lock_with_backend(lock_name, timeout=30):
                 return self._create_unowned_locked(customer_data, subscription_data)
@@ -395,6 +395,15 @@ class CompletePaymentService:
                 "Please try again later.",
                 original_error=e,
             )
+
+    @staticmethod
+    def _unowned_lock_name(email: str) -> str:
+        """MariaDB GET_LOCK names are server-wide, so the site is part of the hashed input (#4011).
+
+        Without it two sites on one server would serialise each other's donors. 26 + 1 + 32 <= 64.
+        """
+        digest = hashlib.sha256(f"{frappe.local.site}|{email.lower()}".encode()).hexdigest()[:32]
+        return "mollie_unowned_subscription:" + digest
 
     def _create_unowned_locked(
         self, customer_data: Dict[str, Any], subscription_data: Dict[str, Any]
@@ -638,7 +647,7 @@ class CompletePaymentService:
         from verenigingen.utils.notification_helpers import notify_administrators
 
         try:
-            notify_administrators(
+            result = notify_administrators(
                 subject=f"Mollie subscription for {owner_doctype} {owner_name} refused: an unlinked one exists",
                 message=f"<p>{frappe.utils.escape_html(details)}</p>",
                 notification_key="mollie_orphan_subscription",  # literal: key discovery greps for it (= _ORPHAN_ALERT_KEY)
@@ -652,6 +661,14 @@ class CompletePaymentService:
             frappe.log_error(
                 title="Mollie Subscription Create",
                 message=f"The orphan-subscription staff alert could not be sent ({alert_error}). {details}",
+            )
+            return
+        if not (result or {}).get("notifications_created"):
+            # Nobody was reached (no deliverable recipient, key or channel disabled): not recorded as
+            # sent, so the next retry tries again instead of being silenced for the cooldown.
+            frappe.log_error(
+                title="Mollie Subscription Create",
+                message=f"The orphan-subscription staff alert reached nobody ({result}). {details}",
             )
             return
         get_email_configuration_service().record_send(_ORPHAN_ALERT_KEY, owner_name)

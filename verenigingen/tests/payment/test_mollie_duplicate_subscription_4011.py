@@ -27,6 +27,7 @@ from verenigingen.tests.payment.test_mollie_customer_id_list_writers_3251 import
     Writers3251Base,
     _real_not_found_3251,
 )
+from verenigingen.notification_registry import DEFAULT_COOLDOWN_MINUTES, NOTIFICATION_KEYS
 from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
@@ -239,7 +240,7 @@ class TestOwnerStampsItsOwnReference4011(Duplicate4011Base):
 
 
 class TestOrphanAlertVolume4011(Duplicate4011Base):
-    """A refused retry must not re-notify every recipient (#4011 F3): one notification per owner per day."""
+    """A refused retry must not re-notify every recipient (#4011 F3): one notification per owner per cooldown (the registry default, 60 minutes)."""
 
     def setUp(self):
         super().setUp()
@@ -272,7 +273,8 @@ class TestOrphanAlertVolume4011(Duplicate4011Base):
                 "recipient_policy": "Fixed",
                 "fixed_recipients": self.recipient_4011.name,
                 "enabled": 1,
-                "cooldown_minutes": 1440,
+                # The row the seeder writes for this key: the registry default, no ruling for more.
+                "cooldown_minutes": DEFAULT_COOLDOWN_MINUTES,
             },
         )
         config.save()
@@ -315,6 +317,40 @@ class TestOrphanAlertVolume4011(Duplicate4011Base):
                 self._create_4011(owner)
         self.assertEqual(self._notifications_4011(first), 1)
         self.assertEqual(self._notifications_4011(second), 1)
+
+    def test_the_registry_gives_the_key_the_default_cooldown_and_the_seeder_writes_it(self):
+        """No ruling exists for a longer window (#1999 pins every unruled key at 60), and a key with no
+        row reads a cooldown of 0, so the migrate/install seeder must create the row."""
+        from verenigingen.setup.notification_registry_setup import ensure_notification_registry_rows
+
+        self.assertNotIn("cooldown_minutes", NOTIFICATION_KEYS[ORPHAN_KEY_4011])
+        config = frappe.get_single("Verenigingen Email Configuration")
+        config.notification_types = []
+        config.save()
+        ensure_notification_registry_rows()
+        rows = {
+            r.notification_key: r
+            for r in frappe.get_single("Verenigingen Email Configuration").notification_types
+        }
+        self.assertEqual(rows[ORPHAN_KEY_4011].cooldown_minutes, DEFAULT_COOLDOWN_MINUTES)
+        self.assertTrue(rows[ORPHAN_KEY_4011].enabled)
+
+    def test_an_alert_that_reached_nobody_does_not_start_the_cooldown(self):
+        """The only recipient is disabled, so notify_administrators returns without raising and
+        without reaching anyone. The retry must try again once the recipient is back."""
+        member = self._owner_4011([self.id_a])
+        self._clear_cooldown_4011(member)
+        self.addCleanup(self._clear_cooldown_4011, member)
+        sdk = self._sdk_3251({self.id_a: set()})
+        self._seed_4011(sdk, self.id_a, member)
+        self._set("User", self.recipient_4011.name, "enabled", 0)
+        with self.assertRaises(MolliePaymentError):
+            self._create_4011(member)
+        self.assertEqual(self._notifications_4011(member), 0)
+        self._set("User", self.recipient_4011.name, "enabled", 1)
+        with self.assertRaises(MolliePaymentError):
+            self._create_4011(member)
+        self.assertEqual(self._notifications_4011(member), 1)
 
 
 class TestIdempotencyKey4011(Duplicate4011Base):
@@ -448,6 +484,22 @@ class TestUnownedPath4011(Duplicate4011Base):
         with patch.object(service_module, "advisory_lock_with_backend", spying_lock):
             CompletePaymentService().create_customer_subscription({"email": email, "name": "L"}, subscription_data)
         self.assertEqual(events, ["acquired", "customer_create", "released"])
+
+    def test_the_lock_name_is_scoped_to_the_site_and_fits_mariadb(self):
+        """GET_LOCK names are server-wide: the same e-mail on two sites must not share a lock."""
+        email = "same4011@example.com"
+        original = frappe.local.site
+        try:
+            frappe.local.site = "site-one.example"
+            first = CompletePaymentService._unowned_lock_name(email)
+            frappe.local.site = "site-two.example"
+            second = CompletePaymentService._unowned_lock_name(email)
+            same_site_other_case = CompletePaymentService._unowned_lock_name(email.upper())
+        finally:
+            frappe.local.site = original
+        self.assertNotEqual(first, second)
+        self.assertEqual(second, same_site_other_case)
+        self.assertLessEqual(len(first), 64)
 
     def test_control_two_different_first_time_donors_get_their_own_customers(self):
         sdk = self._sdk_3251({})
