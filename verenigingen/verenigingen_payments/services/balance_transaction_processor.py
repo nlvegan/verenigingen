@@ -49,6 +49,21 @@ _REVERSAL_BALANCE_TYPES = {
 #: and gets its own Bank Transaction (#4009, maintainer ruling 2).
 _PAYMENT_KEYED_TYPES = frozenset({"payment", "capture", "split-payment", "post-payment-split-payment"})
 
+#: Fee/commission types are NOT booked as their own rows (maintainer ruling 2026-12-09, #4009): the
+#: settlement's fee entry (#4008 flow) is the single place fees are booked. They keep the behaviour
+#: they had before this slice: keyed by the payment id, so once the payment is booked they are
+#: swallowed as ``already_processed``. A named set, so an unknown new type still gets its own row.
+_FEE_TYPES = frozenset(
+    {
+        "payment-fee",
+        "failed-payment-fee",
+        "payment-commission",
+        "capture-commission",
+        "reimbursement-fee",
+        "application-fee",
+    }
+)
+
 
 class BalanceTransactionProcessor:
     """
@@ -448,7 +463,7 @@ class BalanceTransactionProcessor:
         Falls back to the balance transaction id when Mollie's context names no reversal id,
         so such a reversal is still keyed by something that is its own and stable.
         """
-        if not (payment_id and transaction_type) or transaction_type in _PAYMENT_KEYED_TYPES:
+        if not (payment_id and transaction_type) or transaction_type in _PAYMENT_KEYED_TYPES | _FEE_TYPES:
             return None
         # The type itself is the key's reversal_type for types outside the table, so a
         # returned-refund never collides with the refund it returns (same refundId).

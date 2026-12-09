@@ -675,9 +675,12 @@ class TestOtherPaymentIdBalanceTypesKeyedByOwnIdentity4009b(TestReversalBalanceT
         ("returned-refund-compensation", "-0.25", "refundId"),
         ("chargeback-compensation", "-15.00", "chargebackId"),
         ("reversed-chargeback-compensation", "15.00", "chargebackId"),
-        ("payment-fee", "-0.30", None),
-        ("failed-payment-fee", "-0.30", None),
-        ("payment-commission", "-0.10", None),
+    ]
+
+    # Maintainer ruling 2026-12-09: fees are booked only by the settlement's fee entry.
+    FEE_TYPES = [
+        "payment-fee", "failed-payment-fee", "payment-commission", "capture-commission",
+        "reimbursement-fee", "application-fee",
     ]
 
     # Inherited tests are re-collected on this subclass; the base class owns them.
@@ -762,3 +765,17 @@ class TestOtherPaymentIdBalanceTypesKeyedByOwnIdentity4009b(TestReversalBalanceT
                 self.assertEqual(first["status"], "success", first.get("message") or first.get("error"))
                 self.assertEqual(self._bt(first).reference_number, self.payment_id)
                 self.assertEqual(again["status"], "already_processed")
+
+    def test_fee_and_commission_types_are_not_booked_as_their_own_row(self):
+        payment = self._book_payment_baltr_4009()
+        self.assertEqual(payment["status"], "success", payment.get("error"))
+        for tx_type in self.FEE_TYPES:
+            with self.subTest(tx_type=tx_type):
+                result, _own_id = self._book_typed(tx_type, "-0.30", None)
+                # Same as before the slice: keyed by the payment, so swallowed as that payment.
+                self.assertEqual(result["status"], "already_processed")
+                self.assertEqual(result["bank_transaction"], payment["bank_transaction"])
+        self.assertEqual(len(self._live_rows(self.payment_id)), 1)
+        # Control: a non-fee type of the same payment is still booked.
+        failed, _own_id = self._book_typed("failed-payment", "-12.00", None)
+        self.assertEqual(failed["status"], "success", failed.get("message") or failed.get("error"))
