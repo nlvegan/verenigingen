@@ -156,6 +156,96 @@ class JustificationWindowAndVariablePassthroughTest(unittest.TestCase):
         self.assertEqual(1, len(self._scan_bypass("doc.save(ignore_permissions=True)\n")))
 
 
+class UnpackedDictBypassTest(unittest.TestCase):
+    """#3532: `f(**{"ignore_permissions": True})` and `kw = {...}; f(**kw)` have no
+    `ignore_permissions=` keyword, so neither the regex nor the keyword AST pass saw them.
+
+    Scope under test: a dict literal / `dict(...)` in the call, or a local name bound to
+    one (same or enclosing scope), or a name given the key by subscript assignment."""
+
+    def _scan_unpacked_3532(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "services" / "svc3532.py"
+            path.parent.mkdir()
+            path.write_text(source)
+            return pbv.find_permission_bypasses(str(path))
+
+    def test_inline_dict_literal_unpack_is_detected(self):
+        (finding,) = self._scan_unpacked_3532('doc.save(**{"ignore_permissions": True})\n')
+        self.assertEqual(1, finding.line_number)
+        self.assertFalse(finding.has_justification)
+
+    def test_local_name_bound_to_dict_literal_is_detected_at_the_call(self):
+        src = 'def f(doc):\n    kw = {"ignore_permissions": True}\n    doc.insert(**kw)\n'
+        (finding,) = self._scan_unpacked_3532(src)
+        self.assertEqual(3, finding.line_number)
+
+    def test_name_bound_to_dict_call_is_detected(self):
+        src = 'def f(doc):\n    kw = dict(ignore_permissions=True)\n    doc.insert(**kw)\n'
+        self.assertIn(3, [x.line_number for x in self._scan_unpacked_3532(src)])
+
+    def test_inline_dict_call_unpack_is_detected(self):
+        (finding,) = self._scan_unpacked_3532("doc.save(**dict(ignore_permissions=True))\n")
+        self.assertEqual(1, finding.line_number)
+
+    def test_subscript_assignment_is_detected(self):
+        src = 'def f(doc):\n    kw = {}\n    kw["ignore_permissions"] = True\n    doc.save(**kw)\n'
+        (finding,) = self._scan_unpacked_3532(src)
+        self.assertEqual(4, finding.line_number)
+
+    def test_module_level_name_used_inside_function_is_detected(self):
+        src = 'KW = {"ignore_permissions": True}\n\n\ndef f(doc):\n    doc.save(**KW)\n'
+        (finding,) = self._scan_unpacked_3532(src)
+        self.assertEqual(5, finding.line_number)
+
+    def test_non_constant_value_is_detected_like_the_keyword_form(self):
+        src = 'def f(doc, flag):\n    doc.save(**{"ignore_permissions": flag})\n'
+        (finding,) = self._scan_unpacked_3532(src)
+        self.assertEqual(2, finding.line_number)
+
+    def test_justification_comment_covers_an_unpacked_bypass(self):
+        src = '# Security: caller is authorised above\ndoc.save(**{"ignore_permissions": True})\n'
+        (finding,) = self._scan_unpacked_3532(src)
+        self.assertTrue(finding.has_justification)
+
+    def test_false_and_none_dict_values_are_not_findings(self):
+        src = (
+            "def f(doc):\n"
+            '    doc.save(**{"ignore_permissions": False})\n'
+            '    kw = {"ignore_permissions": None}\n'
+            "    doc.insert(**kw)\n"
+            '    doc.insert(**dict(ignore_permissions=False))\n'
+        )
+        self.assertEqual([], self._scan_unpacked_3532(src))
+
+    def test_control_unrelated_kwargs_dict_is_not_a_finding(self):
+        """The bypass dict exists in the file, so a detector that flags any `**name`
+        (or any name in the file) would fire on the innocent call."""
+        src = (
+            "def f(doc):\n"
+            '    bad = {"ignore_permissions": True}\n'
+            '    ok = {"ignore_version": True}\n'
+            "    doc.insert(**ok)\n"
+        )
+        findings = self._scan_unpacked_3532(src)
+        self.assertNotIn(4, [x.line_number for x in findings])
+
+    def test_name_bound_in_a_sibling_function_does_not_leak(self):
+        src = (
+            "def a(doc):\n"
+            '    kw = {"ignore_permissions": True}\n'
+            "    return kw\n"
+            "\n"
+            "def b(doc, kw):\n"
+            "    doc.save(**kw)\n"
+        )
+        self.assertNotIn(6, [x.line_number for x in self._scan_unpacked_3532(src)])
+
+    def test_unpacked_dict_reported_once(self):
+        findings = self._scan_unpacked_3532('doc.save(**{"ignore_permissions": True})\n')
+        self.assertEqual(1, len(findings))
+
+
 class StringLiteralBypassTest(unittest.TestCase):
     """A bypass named inside a string literal (docstring, code template) is not executed."""
 

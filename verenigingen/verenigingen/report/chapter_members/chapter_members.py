@@ -128,7 +128,7 @@ def execute(filters=None):
     return columns, data
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_filterable_chapters(
     doctype: str, txt, searchfield, start, page_len, filters: Optional[dict | list] = None, **kwargs
 ):

@@ -1129,7 +1129,7 @@ _zabbix_integration = SEPAZabbixIntegration()
 # API Functions
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 @public_api
 def get_sepa_zabbix_metrics() -> Dict[str, Any]:
     """
@@ -1153,7 +1153,7 @@ def get_sepa_zabbix_metrics() -> Dict[str, Any]:
         }
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 @public_api
 def get_sepa_zabbix_discovery() -> Dict[str, Any]:
     """
@@ -1214,7 +1214,7 @@ def test_sepa_zabbix_integration() -> Dict[str, Any]:
 
 
 # Compatibility wrapper for existing Zabbix integration
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 @public_api
 def get_enhanced_metrics_for_zabbix() -> Dict[str, Any]:
     """

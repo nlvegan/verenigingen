@@ -639,18 +639,29 @@ function show_anbi_report(report_data) {
 
 window.download_anbi_report = function (report_data) {
 	// Convert to CSV format for Excel
+	const cell = verenigingen.utils.csvCell;
+	const include_tax_ids = report_data.summary.includes_tax_ids;
 	let csv = 'Donation ID,Date,Amount,Donor Name,Donor Type,ANBI Agreement Number,ANBI Agreement Date,Purpose';
-	if (report_data.summary.includes_tax_ids) {
+	if (include_tax_ids) {
 		csv += ',BSN/RSIN';
 	}
 	csv += '\n';
 
 	report_data.donations.forEach((donation) => {
-		csv += `"${donation.donation_id}","${donation.date}",${donation.amount},"${donation.donor_name}","${donation.donor_type}","${donation.anbi_agreement_number || ''}","${donation.anbi_agreement_date || ''}","${donation.purpose}"`;
-		if (report_data.summary.includes_tax_ids) {
-			csv += `,"${donation.bsn || donation.rsin || ''}"`;
+		const cells = [
+			cell(donation.donation_id),
+			cell(donation.date),
+			donation.amount,
+			cell(donation.donor_name),
+			cell(donation.donor_type),
+			cell(donation.anbi_agreement_number),
+			cell(donation.anbi_agreement_date),
+			cell(donation.purpose)
+		];
+		if (include_tax_ids) {
+			cells.push(cell(donation.bsn || donation.rsin));
 		}
-		csv += '\n';
+		csv += `${cells.join(',')}\n`;
 	});
 
 	// Download CSV file

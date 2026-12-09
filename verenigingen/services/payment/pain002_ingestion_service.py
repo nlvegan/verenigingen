@@ -104,6 +104,13 @@ class Pain002IngestionService(StatelessService):
         self.archive_dir = archive_dir or self._get_config_value("sepa_pain002_archive", DEFAULT_ARCHIVE_DIR)
         self.error_dir = error_dir or self._get_config_value("sepa_pain002_error", DEFAULT_ERROR_DIR)
 
+    def _is_configured(self) -> bool:
+        """True when the inbox was set explicitly (site config / constructor) or already exists."""
+        explicit = self.inbox_dir != DEFAULT_INBOX_DIR or bool(
+            self._get_config_value("sepa_pain002_inbox", "")
+        )
+        return explicit or os.path.isdir(self.inbox_dir)
+
     def _get_config_value(self, key: str, default: str) -> str:
         """Get configuration value from site config with fallback to default."""
         try:
@@ -561,6 +568,12 @@ class Pain002IngestionService(StatelessService):
             - failed: Number that failed
             - errors: List of error messages for failed files
         """
+        if not self._is_configured():
+            # An unconfigured feature must skip, not raise PermissionError on /var/sepa
+            # every hour (#4025).
+            self.logger.info("pain.002 ingestion skipped: no sepa_pain002_* directory configured")
+            return {"total_files": 0, "processed": 0, "failed": 0, "errors": [], "skipped": True}
+
         self.logger.info("Starting pain.002 ingestion job")
 
         # Ensure directories exist

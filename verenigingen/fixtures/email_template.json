@@ -148,18 +148,6 @@
     "doctype": "Email Template",
     "enabled": 1,
     "modified": "2026-01-04 12:00:00",
-    "name": "expense_escalated",
-    "reference_doctype": "Expense Claim",
-    "response": null,
-    "response_html": "<div class=\"email-container\">\n    <div class=\"email-header-warning\">\n        <h2 class=\"email-title\">⬆️ Expense Escalated</h2>\n        <p class=\"email-subtitle\">{{ company|e }}</p>\n    </div>\n    \n    <div class=\"email-content\">\n        <p>An expense has been escalated and requires admin approval:</p>\n        \n        <div class=\"email-content-box\">\n            <table class=\"email-data-table\">\n                <tbody><tr>\n                    <td><strong>Expense ID:</strong></td>\n                    <td>{{ expense.name|e }}</td>\n                </tr>\n                <tr>\n                    <td><strong>Volunteer:</strong></td>\n                    <td>{{ volunteer_name|e }}</td>\n                </tr>\n                <tr>\n                    <td><strong>Amount:</strong></td>\n                    <td style=\"font-size: 18px; color: #e74c3c;\">{{ formatted_amount|e }}</td>\n                </tr>\n                <tr>\n                    <td><strong>Escalation Reason:</strong></td>\n                    <td>{{ escalation_reason|e }}</td>\n                </tr>\n            </tbody></table>\n        </div>\n        \n        <div style=\"text-align: center; margin: 25px 0;\">\n            <a href=\"{{ base_url }}/app/expense-claim/{{ expense.name|e }}\" class=\"email-btn-primary\">Review Escalated Expense</a>\n        </div>\n        \n        <hr style=\"margin: 20px 0; border: none; border-top: 1px solid #e9ecef;\">\n        <div class=\"email-footer\">\n            Automated escalation from {{ company|e }}\n        </div>\n    </div>\n</div>",
-    "subject": "Expense Escalated - {{ expense.name|e }}",
-    "use_html": 1
-  },
-  {
-    "docstatus": 0,
-    "doctype": "Email Template",
-    "enabled": 1,
-    "modified": "2026-01-04 12:00:00",
     "name": "expense_overdue_reminder",
     "reference_doctype": "Expense Claim",
     "response": null,
