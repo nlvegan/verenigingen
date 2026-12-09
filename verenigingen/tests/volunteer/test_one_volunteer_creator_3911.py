@@ -167,7 +167,83 @@ class TestOneVolunteerCreator3911(EnhancedTestCase):
         self.assertEqual(again.name, first.name)
         self.assertEqual(frappe.db.get_value("Volunteer", first.name, "vip_user_id"), "VIP-3911")
 
+    # -- bulk leaves no queued messages behind (#659/#673 class) --
+
+    def test_too_young_bulk_row_leaves_no_message_log_behind(self):
+        today = getdate()
+        young = today - relativedelta(years=self._minimum_age_3911() - 1)
+        member = self._member_3911(birth_date=young)
+        frappe.clear_messages()
+        result = self._bulk_3911(member.name)
+        self.assertEqual(result.outcome, VolunteerCreationOutcome.MEMBER_TOO_YOUNG)
+        self.assertEqual(list(frappe.local.message_log), [])
+
+    # -- per-caller options are pinned --
+
+    def test_the_creator_does_not_bypass_permissions_by_default(self):
+        from verenigingen.verenigingen.doctype.volunteer.volunteer import create_volunteer_for_member
+
+        member = frappe.get_doc("Member", self._member_3911().name)
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"noperm3911-{frappe.generate_hash(length=8)}@test.example",
+                "first_name": "NoPerm3911",
+                "send_welcome_email": 0,
+            }
+        ).insert()
+        original_user = frappe.session.user
+        frappe.set_user(user.name)
+        try:
+            with self.assertRaises(frappe.PermissionError):
+                create_volunteer_for_member(member)
+        finally:
+            frappe.set_user(original_user)
+        self.assertFalse(frappe.db.exists("Volunteer", {"member": member.name}))
+
+    @staticmethod
+    def _flags_seen_at_validate_3911(run):
+        """`Volunteer.flags` as Volunteer.validate saw them (a spy; the original still runs)."""
+        from verenigingen.verenigingen.doctype.volunteer.volunteer import Volunteer
+
+        seen = []
+        original = Volunteer.validate
+
+        def spy(self):
+            seen.append(dict(self.flags))
+            return original(self)
+
+        Volunteer.validate = spy
+        try:
+            run()
+        finally:
+            Volunteer.validate = original
+        return seen[-1]
+
+    def test_bulk_sets_ignore_workflow_and_the_canonical_path_does_not(self):
+        bulk_member = self._member_3911()
+        canonical_member = self._member_3911()
+        bulk_flags = self._flags_seen_at_validate_3911(lambda: self._bulk_3911(bulk_member.name))
+        canonical_flags = self._flags_seen_at_validate_3911(
+            lambda: create_volunteer_from_member(canonical_member.name, create_user_account=False)
+        )
+        self.assertTrue(bulk_flags.get("ignore_workflow"))
+        self.assertFalse(canonical_flags.get("ignore_workflow"))
+
+    def test_vip_skips_account_creation_and_flags_a_bulk_operation(self):
+        vip_member = self._member_3911()
+        canonical_member = self._member_3911()
+        vip_flags = self._flags_seen_at_validate_3911(lambda: self._vip_create_3911(vip_member.name))
+        canonical_flags = self._flags_seen_at_validate_3911(
+            lambda: create_volunteer_from_member(canonical_member.name, create_user_account=False)
+        )
+        self.assertTrue(vip_flags.get("skip_volunteer_account_creation"))
+        self.assertTrue(vip_flags.get("bulk_member_operations"))
+        self.assertFalse(canonical_flags.get("skip_volunteer_account_creation"))
+
     # -- every path links Member.volunteer_record --
+    # (Pinned here once. NOT discriminating for the explicit set_value in the creator:
+    # member_back_link_service (#868) also writes the link on every Volunteer insert.)
 
     def test_member_volunteer_record_is_set_on_every_path(self):
         for path in ("canonical", "bulk", "vip", "application"):

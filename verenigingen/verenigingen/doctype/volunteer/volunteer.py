@@ -234,10 +234,8 @@ class Volunteer(Document):
                 )
                 too_young.age = age
                 too_young.minimum_age = min_volunteer_age
-                # frappe.throw(msg, cls) is msgprint + raise cls(msg); spelled out so the
-                # instance can carry age/minimum_age for the bulk importer's outcome.
-                frappe.msgprint(str(too_young), indicator="red", title=_("Message"))
-                raise too_young
+                # An exception INSTANCE keeps its age/minimum_age for the bulk importer's outcome.
+                frappe.throw(str(too_young), too_young)
 
         except frappe.ValidationError:
             # The rejection above IS a frappe.ValidationError and the broad handler

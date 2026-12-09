@@ -347,6 +347,8 @@ class BulkVolunteerCreationService(StatelessService):
                 details={"status": e.status},
             )
         except VolunteerTooYoungError as e:
+            # frappe.throw queued the message before raising; clear it (#659/#673).
+            frappe.clear_messages()
             return VolunteerCreationResult(
                 member_name=member_name,
                 outcome=VolunteerCreationOutcome.MEMBER_TOO_YOUNG,
