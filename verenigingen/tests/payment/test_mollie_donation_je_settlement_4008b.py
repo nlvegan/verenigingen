@@ -82,6 +82,25 @@ class TestDonationJeAccountsForPaymentInSettlement4008b(BTRBase):
         self.assertTrue(je, "the real refund creator must book the reversal entry")
         return je
 
+    def _book_je_4008b(self, debit_account, cheque_no=None, submit=True):
+        """Probe shortcut: a hand-built Dr `debit_account` / Cr donation income entry, for the
+        shapes the donation creator never writes (a bank reconciliation voucher, a draft)."""
+        company = self.company
+        income = DonationJournalEntryCreator()._get_config(company)["income_account"]
+        je = frappe.new_doc("Journal Entry")
+        je.voucher_type = "Journal Entry"
+        je.company = company
+        je.posting_date = today()
+        je.cheque_no = cheque_no or self.payment_id
+        je.cheque_date = today()
+        je.append("accounts", {"account": debit_account, "debit_in_account_currency": AMOUNT})
+        je.append("accounts", {"account": income, "credit_in_account_currency": AMOUNT})
+        je.insert()
+        if submit:
+            je.submit()
+        self.track_test_record("Journal Entry", je.name)
+        return je.name
+
     def _settle_4008b(self, payment_id=None):
         """Settle one 30.00 payment that names no invoice: only the dedupe can account for it."""
         payment_id = payment_id or self.payment_id
@@ -158,3 +177,61 @@ class TestDonationJeAccountsForPaymentInSettlement4008b(BTRBase):
         self.assertEqual([d["status"] for d in result["details"]], ["no_invoice_match"], result)
         self.assertFalse(result["fully_reconciled"], result)
         self.assertFalse(payout)
+
+    def test_a_bank_debited_entry_with_the_payment_id_does_not_account_for_it(self):
+        """Control: ERPNext's bank reconciliation "Create Voucher -> Journal Entry" writes Dr bank
+        / Cr income with the Bank Transaction reference (the payment id) in `cheque_no`. Counting
+        it would close the settlement and book the payout on top: bank +57.50, not +27.50."""
+        self._book_je_4008b(self.accounts["bank_account"])
+
+        result, payout = self._settle_4008b()
+
+        self.assertEqual([d["status"] for d in result["details"]], ["no_invoice_match"], result)
+        self.assertFalse(result["fully_reconciled"], result)
+        self.assertFalse(payout)
+
+    def test_a_draft_donation_entry_does_not_account_for_the_payment(self):
+        """Control: a stranded DRAFT (Dr clearing, right id) is not booked money."""
+        self._book_je_4008b(self.accounts["clearing_account"], submit=False)
+
+        result, payout = self._settle_4008b()
+
+        self.assertEqual([d["status"] for d in result["details"]], ["no_invoice_match"], result)
+        self.assertFalse(result["fully_reconciled"], result)
+        self.assertFalse(payout)
+
+    def test_the_match_is_exact_not_collation_equal(self):
+        """Control: the column collation ignores case and trailing spaces, so SQL equality would
+        read `TR_X` or `tr_x ` as the payment `tr_x`. A real submitted entry exists for `tr_x`."""
+        self._book_donation_doc_4008b()
+        for variant in (self.payment_id.upper(), self.payment_id + " "):
+            with self.subTest(variant=repr(variant)):
+                result, payout = self._settle_4008b(payment_id=variant)
+                self.assertEqual([d["status"] for d in result["details"]], ["no_invoice_match"], result)
+                self.assertFalse(result["fully_reconciled"], result)
+                self.assertFalse(payout)
+
+    def test_with_clearing_and_bank_the_same_account_the_donation_entry_still_accounts(self):
+        """Clearing == bank: the payout leg is skipped (the entry already debited the bank), so
+        the bank is debited exactly once, by the donation entry."""
+        same = self.accounts["clearing_account"]
+        frappe.db.set_value("Mollie Settings", "Mollie Settings", "mollie_bank_account", same)
+        from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
+            MollieConfigurationService,
+        )
+
+        MollieConfigurationService.clear_cache()
+        je = self._book_donation_doc_4008b()
+
+        result, payout = self._settle_4008b()
+
+        self.assertEqual([d["status"] for d in result["details"]], ["duplicate"], result)
+        self.assertTrue(result["fully_reconciled"], result)
+        self.assertFalse(payout, "no payout leg when clearing is the bank")
+        debits = frappe.db.sql(
+            "SELECT SUM(debit_in_account_currency) FROM `tabJournal Entry Account` ja "
+            "JOIN `tabJournal Entry` j ON j.name = ja.parent "
+            "WHERE ja.account = %s AND j.docstatus = 1 AND j.cheque_no = %s",
+            (same, self.payment_id),
+        )[0][0]
+        self.assertEqual(float(debits), AMOUNT, je)
