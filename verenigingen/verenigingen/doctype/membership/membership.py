@@ -66,6 +66,10 @@ class Membership(Document):
                         f"coordinated by Member.create_membership_on_approval"
                     )
                     return
+            except QueryDeadlockError:
+                # 1213 rolled the transaction back; proceeding would update the Member on top of
+                # a half-empty submit (#3353, same rule as #3203).
+                raise
             except Exception as e:
                 # If coordination check fails, proceed with normal updates
                 frappe.logger().warning(

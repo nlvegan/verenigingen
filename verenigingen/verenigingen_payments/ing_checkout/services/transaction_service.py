@@ -50,7 +50,9 @@ class TransactionService:
     def alert_service(self):
         """Lazy-load shared payment alert service."""
         if self._alert_service is None:
-            from verenigingen.utils.payment_alert_service import get_payment_alert_service
+            from verenigingen.verenigingen_payments.utils.payment_alert_service import (
+                get_payment_alert_service,
+            )
 
             self._alert_service = get_payment_alert_service()
         return self._alert_service

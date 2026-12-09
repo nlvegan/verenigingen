@@ -30,6 +30,7 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     is_mollie_style_reference,
     refuse_staff_cancelled_forward_payment,
 )
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -120,6 +121,8 @@ class PaymentReconciliationManager:
     # #2520: the Comment left when a description names a draft/cancelled invoice.
     NON_SUBMITTED_INVOICE_COMMENT_MARKER = "names a Sales Invoice that is not submitted"
     DESCRIPTION_INVOICE_PATTERN = r"INVOICE\s+([A-Z0-9-]+)"
+    # #2086: the Comment left when a description names a partly paid invoice (held for staff).
+    PARTLY_PAID_HOLD_COMMENT_MARKER = "names a partly paid Sales Invoice"
 
     # Every DocType a Mollie settlement books. The settlement is refused unless the
     # acting user can SUBMIT all of them -- see `_require_submit_permission`.
@@ -266,6 +269,10 @@ class PaymentReconciliationManager:
         if self._refuse_non_submitted_invoice(transaction):
             return False
 
+        # #2086: a description naming an invoice that already has a payment is held for staff.
+        if self._hold_partly_paid_invoice(transaction):
+            return False
+
         # Try different matching strategies
         matches = []
 
@@ -320,6 +327,80 @@ class PaymentReconciliationManager:
             return False
         self._comment_non_submitted_invoice(transaction, invoice, docstatus)
         return True
+
+    def _hold_partly_paid_invoice(self, transaction):
+        """True (after leaving a Comment) when the description names a submitted Sales Invoice
+        that already has a PARTIAL payment (0 < outstanding < grand total), so the line is NOT
+        auto-reconciled (#2086, maintainer ruling 2026-12-02: hold for review).
+
+        From the data alone, a deposit against a partly paid invoice is indistinguishable
+        from money already booked elsewhere and never linked to this line (the #2083
+        mirror), so the pool must not guess. Like #2520 the whole line is held rather than
+        just the 0.9 description match, and it stays Pending (retryable). A fully unpaid
+        invoice still auto-books. Mollie payment lines are exempt (see `_is_flagged_mollie_line`). Compared at the field's own precision, and against
+        grand_total (not paid_amount, which a credit note or write-off would not move).
+        """
+        match = re.search(self.DESCRIPTION_INVOICE_PATTERN, (transaction.get("description") or "").upper())
+        if not match:
+            return False
+        invoice = match.group(1)
+        row = frappe.db.get_value(
+            "Sales Invoice",
+            {"name": invoice, "docstatus": 1},
+            ["grand_total", "outstanding_amount"],
+            as_dict=True,
+        )
+        if not row:
+            return False
+        if self._is_flagged_mollie_line(transaction):
+            return False
+        precision = frappe.get_precision("Sales Invoice", "outstanding_amount") or 2
+        outstanding = flt(row.outstanding_amount, precision)
+        # A fully paid invoice (outstanding 0) is left to the existing `deposit > outstanding`
+        # refusal in create_payment_entry_from_transaction, which marks the line terminally.
+        if outstanding <= 0 or outstanding >= flt(row.grand_total, precision):
+            return False
+        self._comment_partly_paid_invoice(transaction, invoice, row)
+        return True
+
+    def _is_flagged_mollie_line(self, transaction):
+        """The ruling (#2086) covers NON-Mollie deposits only. A Mollie payment draft is
+        exempt because its distinct payment id gives a distinct idempotency key, so a second
+        instalment books and a mirror is refused by the key. Uses `_is_mollie_payment_line`
+        (writer's system-issued flag AND Mollie id shape), never a bare `tr_` prefix: a payer
+        can type one (#1349)."""
+        name = transaction.get("name")
+        if not name:
+            return False
+        row = frappe.db.get_value(
+            "Bank Transaction",
+            name,
+            ["reference_number", bank_transaction_reference_key.SYSTEM_ISSUED_FIELDNAME],
+            as_dict=True,
+        )
+        return bool(row) and self._is_mollie_payment_line(row)
+
+    def _comment_partly_paid_invoice(self, transaction, invoice, row):
+        """Comment once per distinct content: the daily pool revisits every Pending line."""
+        name = transaction.get("name")
+        if not name:
+            return
+        content = (
+            f"Not auto-reconciled: the description {self.PARTLY_PAID_HOLD_COMMENT_MARKER}: "
+            f"{invoice} (outstanding {row.outstanding_amount} of {row.grand_total}). It may be a "
+            f"second instalment or money already booked elsewhere; reconcile this transaction manually."
+        )
+        try:
+            if self._near_miss_already_recorded(name, content):
+                return
+            bank_trans = frappe.get_doc("Bank Transaction", name)
+        except Exception as e:
+            _log_error_with_traceback(
+                "Bank Transaction Comment",
+                f"Could not read comment history for {name}: {str(e)}. Content was: {content}",
+            )
+            return
+        self._add_comment_without_failing(bank_trans, content)
 
     def _comment_non_submitted_invoice(self, transaction, invoice, docstatus):
         """Comment once per distinct content: the daily pool revisits every Pending line."""
@@ -459,7 +540,7 @@ class PaymentReconciliationManager:
         # confidence 0.95, so the same filter applies here.
         try:
             matching_invoices = frappe.db.sql(
-                """
+                f"""
                 SELECT
                     ddi.parent as batch,
                     ddi.invoice,
@@ -472,7 +553,7 @@ class PaymentReconciliationManager:
                 WHERE
                     ddi.amount = %(amount)s
                     AND (ddi.invoice = %(reference)s OR ddb.name LIKE %(batch_ref)s)
-                    AND ddb.status IN ('Submitted', 'Processed')
+                    AND {batch_submitted_sql_condition("ddb")}
                     AND ddb.sepa_file_generated = 1
                     AND ddb.batch_date BETWEEN DATE_SUB(%(date)s, INTERVAL 7 DAY) AND DATE_ADD(%(date)s, INTERVAL 7 DAY)
                 ORDER BY ddb.batch_date DESC
@@ -1090,6 +1171,14 @@ class PaymentReconciliationManager:
                     )
                     deposit_total = Decimal(str(bank_trans.deposit or 0))
 
+                    # #521: the booked entries are on the ledger whether or not the deposit
+                    # is fully covered, so link them now; the shortfall path below reloads
+                    # the document, hence the save before it. NOT when they total MORE than
+                    # the deposit: unallocated would go negative, and ERPNext reads anything
+                    # not > 0 as Reconciled once staff submit the draft.
+                    if allocated_total <= deposit_total:
+                        self._allocate_submitted_payment_entries(bank_trans, created_entries)
+
                     if created_entries and allocated_total == deposit_total:
                         bank_trans.add_comment(
                             "Comment",
@@ -1102,6 +1191,8 @@ class PaymentReconciliationManager:
                         )
                         return True
 
+                    if bank_trans.payment_entries:
+                        bank_trans.save()
                     self._mark_transaction_unreconciled(
                         transaction,
                         f"Batch reconciliation incomplete: booked {allocated_total} of "
@@ -1152,7 +1243,9 @@ class PaymentReconciliationManager:
                         )
                         return False
 
-                    # Update bank transaction
+                    # Update bank transaction. #521: ERPNext derives allocated_amount from
+                    # this child table in before_validate, so append before the save.
+                    self._allocate_submitted_payment_entries(bank_trans, [payment_entry])
                     bank_trans.add_comment(
                         "Comment",
                         f'Auto-reconciled: {match["match_reason"]} (Confidence: {match["confidence"]:.0%})',
@@ -2538,7 +2631,28 @@ class PaymentReconciliationManager:
 
         return journal_entry
 
-    def _ensure_deposit_allocated(self, bank_trans, journal_entry_name, amount):
+    def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
+        """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).
+
+        Additive: ``custom_bank_transaction`` on the Payment Entry stays as it was. The row
+        carries the bank-side amount the entry actually received (``received_amount``), not
+        the deposit, so a batch's rows add up to the deposit only when it was fully covered.
+        A draft entry (submit permission missing) is on no ledger and is skipped. ERPNext
+        removes the row itself when the entry is cancelled.
+        """
+        for payment_entry in payment_entries:
+            if payment_entry is None or payment_entry.docstatus != 1:
+                continue
+            self._ensure_deposit_allocated(
+                bank_trans,
+                payment_entry.name,
+                flt(payment_entry.received_amount),
+                payment_document="Payment Entry",
+            )
+
+    def _ensure_deposit_allocated(
+        self, bank_trans, journal_entry_name, amount, payment_document="Journal Entry"
+    ):
         """Allocate the deposit to its payout leg, idempotently.
 
         Without an allocation the deposit is marked Reconciled with
@@ -2556,7 +2670,7 @@ class PaymentReconciliationManager:
         already = [
             row
             for row in (bank_trans.payment_entries or [])
-            if row.payment_document == "Journal Entry" and row.payment_entry == journal_entry_name
+            if row.payment_document == payment_document and row.payment_entry == journal_entry_name
         ]
         if already:
             return
@@ -2564,7 +2678,7 @@ class PaymentReconciliationManager:
         bank_trans.append(
             "payment_entries",
             {
-                "payment_document": "Journal Entry",
+                "payment_document": payment_document,
                 "payment_entry": journal_entry_name,
                 "allocated_amount": amount,
             },
@@ -2841,10 +2955,8 @@ INVOICE_REFERENCE_PATTERNS = (
 def resolve_invoice_from_reference(reference):
     """Resolve a Sales Invoice name from a free-text bank reference string.
 
-    Shared invoice-matching helper used by both this module and
-    ``bank_integration.BankStatementImporter._find_matching_invoice`` so the
-    ``SINV-``/``ACC-SINV-``/``INV-`` reference-to-invoice logic lives in one
-    place.
+    Its only production caller was ``bank_integration.BankStatementImporter``,
+    deleted in #2881; only tests call it now (#3700).
 
     Resolution order:
     1. A direct match where the whole reference is itself a Sales Invoice name.
