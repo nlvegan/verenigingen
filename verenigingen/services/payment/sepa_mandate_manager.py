@@ -373,7 +373,7 @@ class SEPAMandateManager(StatelessService):
             return iban_result
 
         # Step 3: Check if mandate ID already exists
-        if frappe.db.exists("SEPA Mandate", {"mandate_id": mandate_id}):
+        if mandate_id and frappe.db.exists("SEPA Mandate", {"mandate_id": mandate_id}):
             return ValidationResult.failure(_("Mandate ID {0} already exists").format(mandate_id))
 
         # Step 4: Check for existing active mandates with same IBAN
@@ -471,11 +471,6 @@ class SEPAMandateManager(StatelessService):
             validated_bic = bank_validation.data.get("bic")
             validated_holder = bank_validation.data.get("account_holder_name", account_holder_name)
 
-            # Step 2: Allocate the mandate id if not provided. The one allocator (#4031):
-            # the admin-configured `sepa_mandate_naming_pattern`, counter taken under a lock.
-            if not mandate_id:
-                mandate_id = sepa_mandate_identity_service.generate_mandate_id()
-
             # Step 3: Validate mandate creation
             validation_result = self.validate_mandate_creation(
                 member,
@@ -509,6 +504,11 @@ class SEPAMandateManager(StatelessService):
             )
             if not validation_result.valid:
                 return validation_result
+
+            # Allocate only after validation passed, so a refused request takes no counter lock.
+            # The one allocator (#4031): the configured `sepa_mandate_naming_pattern`.
+            if not mandate_id:
+                mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
             # Step 4: Get member details for prefilling
             member_doc = frappe.get_doc("Member", member)

@@ -5,6 +5,7 @@ This service handles SEPA mandate identity generation and management.
 Extracted from SEPA Mandate controller for better separation of concerns.
 """
 
+import hashlib
 import re
 from typing import Optional
 
@@ -27,9 +28,9 @@ class SEPAMandateIdentityService:
         """
         THE allocator of `SEPA Mandate.mandate_id` (#4031): every writer that needs a
         new id calls this, none builds one itself. The id comes from the admin-configurable
-        `sepa_mandate_naming_pattern`, and the counter is allocated under a `FOR UPDATE` lock held
-        until the caller's transaction ends (see
-        `_highest_allocated_counter`), so two concurrent allocations cannot read the same counter.
+        `sepa_mandate_naming_pattern`, and the counter is allocated under a per-family `tabSeries`
+        row lock held until the caller's transaction ends (see
+        `_lock_mandate_counter`), so two concurrent allocations cannot read the same counter.
 
         Args:
             mandate_doc: Optional mandate document for context
@@ -167,6 +168,7 @@ class SEPAMandateIdentityService:
 
             prefix = result[: counter_pattern.start()]
             suffix = result[counter_pattern.end() :]
+            self._lock_mandate_counter(prefix, suffix)
             highest = self._highest_allocated_counter(prefix, suffix)
             next_counter = starting_counter if highest is None else highest + 1
 
@@ -178,14 +180,27 @@ class SEPAMandateIdentityService:
 
         return result
 
+    def _lock_mandate_counter(self, prefix: str, suffix: str) -> None:
+        """Serialise allocations of one id family until the caller's transaction ends.
+
+        A `FOR UPDATE` read of `tabSEPA Mandate` alone does NOT serialise an EMPTY range
+        (the first id of a month): gap and supremum locks do not conflict with each other,
+        so both sessions read "none", return the same id, and collide at INSERT (1213 at
+        REPEATABLE READ, 1062 at READ COMMITTED; measured, #4031 review). A row that always
+        exists can be locked: one `tabSeries` row per id family, created with INSERT IGNORE
+        and then locked FOR UPDATE. Frappe's own `getseries` is not used because its counter
+        is independent of the ids already issued (it would restart at 1) and its first-use
+        INSERT races; only the row-lock idea is borrowed, the counter stays the numeric max.
+        """
+        key = "sepa_mandate_id:" + hashlib.md5(f"{prefix}\0{suffix}".encode()).hexdigest()
+        frappe.db.sql("INSERT IGNORE INTO `tabSeries` (`name`, `current`) VALUES (%s, 0)", (key,))
+        frappe.db.sql("SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE", (key,))
+
     def _highest_allocated_counter(self, prefix: str, suffix: str) -> Optional[int]:
         """Numeric max of the counters already used in this id family, or None.
 
-        This is the lock (#624's technique): `FOR UPDATE` takes next-key locks on the matching
-        rows, or on the end of the index when there are none (the first id of a month), and holds
-        them until the caller's transaction ends. A second allocation therefore waits until the
-        first has inserted its mandate and committed, then reads the committed max rather than
-        its own snapshot. Numeric, not string, order (`9999` sorts above `10000` as a string);
+        Runs after `_lock_mandate_counter`; `FOR UPDATE` makes the read see the latest committed
+        row rather than this transaction's snapshot. Numeric, not string, order (`9999` sorts above `10000` as a string);
         LIKE wildcards in the admin's pattern are escaped (#1153).
         """
         fixed = len(prefix) + len(suffix)

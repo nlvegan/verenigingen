@@ -81,6 +81,41 @@ def _is_sepa_mandate_dict(node):
     return False
 
 
+RAW_SQL_WRITE = re.compile(
+    r"(INSERT\s+(IGNORE\s+)?INTO|UPDATE)\s+(`tabSEPA Mandate`|tabSEPA Mandate(?=\s+SET\b|\s*\())", re.I
+)
+
+
+def _dict_value(node, key):
+    for k, v in zip(node.keys, node.values):
+        if isinstance(k, ast.Constant) and k.value == key:
+            return v
+    return None
+
+
+def _call_writes(node):
+    """(lineno, value) writes of mandate_id made by one call, in every spelling a call can take:
+    `x.update({...})`, `x.set("mandate_id", v)`, `setattr(x, "mandate_id", v)`,
+    `set_value`/`db_set` with a literal field or a dict, and a keyword `mandate_id=` on a call
+    that also names `doctype="SEPA Mandate"` (`frappe.get_doc(dict(...))`)."""
+    writes = []
+    name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+    args = node.args
+    for i, arg in enumerate(args):
+        if isinstance(arg, ast.Constant) and arg.value == "mandate_id" and len(args) > i + 1:
+            if name in ("set_value", "db_set", "set", "setattr"):
+                writes.append((node.lineno, args[i + 1]))
+        if isinstance(arg, ast.Dict) and name in ("update", "set_value", "db_set", "set"):
+            value = _dict_value(arg, "mandate_id")
+            if value is not None:
+                writes.append((node.lineno, value))
+    keywords = {k.arg: k.value for k in node.keywords if k.arg}
+    doctype = keywords.get("doctype")
+    if "mandate_id" in keywords and isinstance(doctype, ast.Constant) and doctype.value == "SEPA Mandate":
+        writes.append((node.lineno, keywords["mandate_id"]))
+    return writes
+
+
 def _writes_of_mandate_id(tree):
     """(lineno, value_node, enclosing_function) for every write of a mandate_id.
 
@@ -101,12 +136,11 @@ def _writes_of_mandate_id(tree):
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and key.value == "mandate_id":
                     found.append((key.lineno, value, func))
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in ("set_value", "db_set"):
-                args = node.args
-                for i, arg in enumerate(args):
-                    if isinstance(arg, ast.Constant) and arg.value == "mandate_id" and len(args) > i + 1:
-                        found.append((node.lineno, args[i + 1], func))
+        elif isinstance(node, ast.Call):
+            found.extend((ln, v, func) for ln, v in _call_writes(node))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if RAW_SQL_WRITE.search(node.value) and "mandate_id" in node.value:
+                found.append((node.lineno, ast.Constant("<raw SQL>"), func))
         for child in ast.iter_child_nodes(node):
             visit(child, func)
 
@@ -180,6 +214,21 @@ class TestEveryWriterGoesThroughTheAllocator(unittest.TestCase):
             "dict_key": 'def f(m):\n    frappe.get_doc({"doctype": "SEPA Mandate", "mandate_id": "X-" + m})\n',
             "set_value": 'def f(n):\n    frappe.db.set_value("SEPA Mandate", n, "mandate_id", "Q-1")\n',
             "name_from_fstring": 'def f(m):\n    ref = f"M-{m}"\n    m.mandate_id = ref\n',
+            "update_dict": 'def f(d):\n    d.update({"mandate_id": "X-1"})\n',
+            "setattr": 'def f(d):\n    setattr(d, "mandate_id", "X-1")\n',
+            "doc_set": 'def f(d):\n    d.set("mandate_id", "X-1")\n',
+            "dict_kwargs": (
+                'def f():\n    frappe.get_doc(dict(doctype="SEPA Mandate", mandate_id="X-1"))\n'
+            ),
+            "set_value_dict": (
+                'def f(n):\n    frappe.db.set_value("SEPA Mandate", n, {"mandate_id": "X-1"})\n'
+            ),
+            "raw_insert": (
+                'def f():\n    frappe.db.sql("INSERT INTO `tabSEPA Mandate` (name, mandate_id) VALUES (1, 2)")\n'
+            ),
+            "raw_update": (
+                'def f():\n    frappe.db.sql("UPDATE `tabSEPA Mandate` SET mandate_id = 1 WHERE name = 2")\n'
+            ),
             "name_mixed": (
                 "def f(m, s):\n    ref = s.generate_mandate_id()\n    ref = ref + 'x'\n    m.mandate_id = ref\n"
             ),
@@ -191,6 +240,10 @@ class TestEveryWriterGoesThroughTheAllocator(unittest.TestCase):
     def test_the_guard_accepts_the_allocator_and_a_passthrough(self):
         ok = {
             "direct": "def f(m, s):\n    m.mandate_id = s.generate_mandate_id()\n",
+            "raw_sql_other_table": (
+                'def f():\n    frappe.db.sql("UPDATE `tabSEPA Mandate Usage` SET mandate_id = 1")\n'
+            ),
+            "raw_select": 'def f():\n    frappe.db.sql("SELECT mandate_id FROM `tabSEPA Mandate`")\n',
             "via_name": "def f(m, s):\n    ref = s.generate_mandate_id()\n    m.mandate_id = ref\n",
         }
         for label, source in ok.items():
@@ -212,59 +265,124 @@ class TestEveryWriterGoesThroughTheAllocator(unittest.TestCase):
         self.assertEqual(names, set())
 
 
-def _allocate_on_a_second_connection(site, out):
-    """Runs in its own thread: a separate frappe.local, hence a separate DB session, run at
-    READ COMMITTED (see below)."""
+PROBE_ROW = (
+    "INSERT INTO `tabSEPA Mandate` (name, mandate_id, creation, modified, owner, modified_by, docstatus, idx) "
+    "VALUES (%s, %s, NOW(), NOW(), 'Administrator', 'Administrator', 0, 0)"
+)
+
+
+def _session(site, body, out, key):
+    """Run `body()` on its own DB session (a thread has its own frappe.local) at REPEATABLE
+    READ, the production default. `COMMIT` is raw SQL on purpose: these sessions must make
+    their rows visible to each other, and `_remove_probe_rows` deletes them afterwards."""
     try:
         frappe.init(site=site)
         frappe.connect()
-        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
-        # READ COMMITTED: no gap locks, and a plain read sees the latest commit, so only a
-        # real locking read in the allocator can make this connection wait.
-        frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        frappe.db.rollback()
-        out["id"] = sepa_mandate_identity_service.generate_mandate_id()
+        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 10")
+        frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        frappe.db.sql("COMMIT")
+        out[key] = body()
     except Exception as exc:  # reported to the asserting thread
-        out["error"] = exc
+        out[key + "_error"] = repr(exc)
     finally:
-        frappe.db.rollback()
-        frappe.destroy()
+        try:
+            frappe.db.sql("ROLLBACK")
+        finally:
+            frappe.destroy()
+
+
+def _session_to_completion(site, body, key):
+    """`_session` on a worker thread, joined: frappe.init/destroy must never run on the test's
+    own thread, or the test's connection is torn down under it."""
+    out = {}
+    worker = threading.Thread(target=_session, args=(site, body, out, key))
+    worker.start()
+    worker.join(60)
+    return out
+
+
+def _remove_probe_rows(site, tag):
+
+    def body():
+        frappe.db.sql("DELETE FROM `tabSEPA Mandate` WHERE name LIKE %s", (f"PROBE4031-%{tag}%",))
+        frappe.db.sql("DELETE FROM `tabSeries` WHERE name LIKE 'sepa_mandate_id:%%' AND `current` = 0")
+        frappe.db.sql("COMMIT")
+
+    _session_to_completion(site, body, "cleanup")
 
 
 class TestAllocationIsSerialised(VereningingenTestCase):
+    """Two real sessions, both at REPEATABLE READ, both allocate AND insert; the first holds its
+    allocation (no insert yet) until the second has had time to read. The old plain/FOR UPDATE reads let both see an
+    empty range, return the same id, and die at INSERT (1213 deadlock, or 1062 at READ
+    COMMITTED)."""
+
     def setUp(self):
         super().setUp()
-        _use_default_pattern()
         self.site = frappe.local.site
+        self.tag = frappe.generate_hash(length=6).upper()
 
-    def _second_connection(self):
+    def tearDown(self):
+        _remove_probe_rows(self.site, self.tag)
+        super().tearDown()
+
+    def _race(self, pattern):
         out = {}
-        worker = threading.Thread(target=_allocate_on_a_second_connection, args=(self.site, out))
-        worker.start()
-        worker.join(30)
-        self.assertFalse(worker.is_alive(), "the second connection hung past its own lock timeout")
+        allocated, go = threading.Event(), threading.Event()
+        service = sepa_mandate_identity_service
+
+        def allocate_and_insert(key):
+            def body():
+                mandate_id = service._generate_mandate_id_with_counter(pattern, 1)
+                if key == "s1":
+                    # Allocated, not yet inserted: the window every real writer has between the
+                    # allocator and its INSERT, held open until S2 has had its chance to read.
+                    allocated.set()
+                    go.wait(20)
+                frappe.db.sql(PROBE_ROW, (f"PROBE4031-{self.tag}-{mandate_id}", mandate_id))
+                frappe.db.sql("COMMIT")
+                return mandate_id
+
+            return body
+
+        first = threading.Thread(target=_session, args=(self.site, allocate_and_insert("s1"), out, "s1"))
+        first.start()
+        self.assertTrue(allocated.wait(20), out)
+        second = threading.Thread(target=_session, args=(self.site, allocate_and_insert("s2"), out, "s2"))
+        second.start()
+        second.join(3)  # S1 holds its allocation: a serialised S2 is still waiting
+        out["s2_returned_while_s1_open"] = not second.is_alive()
+        go.set()
+        first.join(30)
+        second.join(30)
         return out
 
-    def test_control_a_second_connection_allocates_when_nobody_holds_the_counter(self):
-        out = self._second_connection()
-        self.assertNotIn("error", out, out.get("error"))
-        self.assertRegex(out["id"], ID_SHAPE)
+    def _assert_serialised(self, out):
+        self.assertNotIn("s1_error", out, out)
+        self.assertNotIn("s2_error", out, out)
+        self.assertNotEqual(out["s1"], out["s2"], out)
+        self.assertFalse(out["s2_returned_while_s1_open"], out)
 
-    def test_two_connections_never_read_the_same_counter(self):
-        """This transaction allocates and has not committed; a concurrent allocation must not
-        get the same id. Without the lock the second connection reads the same counter and
-        returns the identical id (measured on develop); with it, it waits on the first
-        transaction and, here, times out (the first never commits)."""
-        first = sepa_mandate_identity_service.generate_mandate_id()
-        out = self._second_connection()
-        if "error" in out:
-            self.assertIsInstance(
-                out["error"],
-                (frappe.QueryTimeoutError, frappe.ValidationError, Exception),
-            )
-            self.assertIn("lock wait timeout", str(out["error"]).lower())
-        else:
-            self.assertNotEqual(out["id"], first, "two concurrent allocations returned the same id")
+    def test_empty_range_first_id_of_a_family(self):
+        """The first id of a month: no row in the prefix at all."""
+        self._assert_serialised(self._race(f"ZQ{self.tag}-.YY.-.MM.-.####"))
+
+    def test_row_after_the_range(self):
+        """A committed row sorts AFTER the prefix (the other lock shape the review measured)."""
+        pattern = f"AAQ{self.tag}-.YY.-.MM.-.####"
+        out = _session_to_completion(
+            self.site,
+            lambda: (frappe.db.sql(PROBE_ROW, (f"PROBE4031-{self.tag}-after", f"ZZZ-after-{self.tag}-0001")),
+                     frappe.db.sql("COMMIT")),
+            "seed",
+        )
+        self.assertNotIn("seed_error", out, out)
+        self._assert_serialised(self._race(pattern))
+
+    def test_control_the_second_session_continues_the_first_ones_counter(self):
+        """Control: serialised means 0002 after 0001, not a skipped or reset counter."""
+        out = self._race(f"CT{self.tag}-.YY.-.MM.-.####")
+        self.assertEqual(int(out["s2"].rsplit("-", 1)[1]), int(out["s1"].rsplit("-", 1)[1]) + 1, out)
 
 
 def _use_default_pattern():
