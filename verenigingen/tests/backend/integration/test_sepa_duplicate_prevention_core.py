@@ -42,6 +42,7 @@ import frappe
 from frappe.utils import flt
 
 from verenigingen.api.sepa_duplicate_prevention import (
+    _memory_cache_key as sdp_memory_cache_key,
     _operation_cache,
     _processing_locks,
     acquire_processing_lock,
@@ -200,7 +201,7 @@ class TestExecuteIdempotentOperation(EnhancedTestCase):
         self.key = f"idem_{uuid.uuid4().hex}"
 
     def tearDown(self):
-        _operation_cache.pop(self.key, None)
+        _operation_cache.pop(sdp_memory_cache_key(self.key), None)
         super().tearDown()
 
     def test_operation_runs_once_then_serves_cache(self):
@@ -235,7 +236,7 @@ class TestExecuteIdempotentOperation(EnhancedTestCase):
             execute_idempotent_operation(other_key, op, ttl=60)
             self.assertEqual(counter["runs"], 2, "Different idempotency keys must each execute")
         finally:
-            _operation_cache.pop(other_key, None)
+            _operation_cache.pop(sdp_memory_cache_key(other_key), None)
 
     def test_failed_operation_is_not_cached_and_reraises(self):
         """A raising op is not cached; a retry runs it again (failures must be retryable)."""

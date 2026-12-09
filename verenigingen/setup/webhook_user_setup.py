@@ -5,7 +5,7 @@ import re
 
 import frappe
 
-from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
 WEBHOOK_PROFILE = "Verenigingen Webhook User"
 
@@ -522,7 +522,7 @@ def get_webhook_credentials_for_display():
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.ADMIN)
+@critical_api(operation_type=OperationType.ADMIN)
 def get_webhook_credentials_manual():
     """Manual API endpoint to get webhook credentials for display"""
     try:

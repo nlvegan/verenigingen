@@ -62,6 +62,8 @@ scheduler_events = {
         "verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor.create_monthly_dues_collection_batch",
         # Membership applications: expire unconfirmed ones, purge finished ones after 30 days
         "verenigingen.services.member.application.application_record.expire_and_purge_applications",
+        # Dormant volunteers' re-applications whose emailed link has expired (#3067)
+        "verenigingen.services.volunteer.volunteer_reapplication_service.purge_expired_requests",
         # Analytics
         "verenigingen.verenigingen.doctype.membership_analytics_snapshot.membership_analytics_snapshot.create_scheduled_snapshots",
         # Payment plans

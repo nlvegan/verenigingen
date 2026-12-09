@@ -416,8 +416,9 @@ class SupplierValidator(BaseValidator):
     def validate_iban(self, record):
         iban = record.get("iban")
         if iban:
-            # Basic IBAN validation (Dutch IBANs)
-            if not re.match(r"^NL\d{2}[A-Z]{4}\d{10}$", iban.replace(" ", "").upper()):
+            from verenigingen.utils.validation.iban_validator import validate_iban
+
+            if not validate_iban(iban)["valid"]:
                 return {
                     "type": "invalid_iban",
                     "field": "iban",

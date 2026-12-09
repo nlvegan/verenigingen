@@ -185,6 +185,7 @@ class UnifiedWebhookWrapperService:
 
         # Collect all payment history entries first (don't save in loop)
         payment_history_entries = []
+        over_notes = []
 
         for pending_refund in pending_refunds:
             try:
@@ -238,6 +239,12 @@ class UnifiedWebhookWrapperService:
                     )
                     continue
 
+                over_note = (
+                    self._donation_over_reversal_note(payment_id, refund_amount, booked[1], booked[2])
+                    if booked
+                    else None
+                )
+
                 # Book it the same way process_reversal_webhook does, so the
                 # reversal mirrors the artefact the FORWARD payment created.
                 #
@@ -271,6 +278,7 @@ class UnifiedWebhookWrapperService:
                     continue
 
                 reversal_doctype, reversal_name = booking
+                over_notes.append(over_note)
                 self.logger.info(f"✅ Booked refund as {reversal_doctype} {reversal_name}")
 
                 # Collect payment history entry (don't save yet). Donation Payment
@@ -372,6 +380,10 @@ class UnifiedWebhookWrapperService:
                         ),
                     }
                 )
+
+        # After the history write, so a failing log_error cannot strand a booked refund without its row (#3419).
+        for over_note in over_notes:
+            self._flag_donation_over_reversal(over_note, donation.name)
 
         return refund_results
 
@@ -1583,6 +1595,37 @@ class UnifiedWebhookWrapperService:
                 "duration_seconds": duration,
             }
 
+    def _donation_over_reversal_note(
+        self, payment_id: str, amount: float, forward_doctype: str, forward_name: str
+    ) -> Optional[str]:
+        """Describe this donation reversal if it takes the reversed total above the payment, else None.
+
+        Read BEFORE booking (the total then excludes this reversal); flagged after it booked. The
+        reversal is booked as Mollie reports it: Mollie documents that ``amountRefunded`` may exceed
+        the payment amount, and a refusal would leave a real bank outflow unbooked (#3419 ruling).
+        """
+        from ..utils.reversal_idempotency import forward_payment_amount, total_reversed
+
+        paid = forward_payment_amount(forward_doctype, forward_name)
+        already = total_reversed(payment_id)
+        if flt(already + flt(amount), 2) <= paid:
+            return None
+        return (
+            f"Reversal of {flt(amount, 2)} on payment {payment_id} takes the reversed total above the "
+            f"payment: forward {forward_doctype} {forward_name} amount {paid}, already reversed {already}, "
+            f"this reversal {flt(amount, 2)}"
+        )
+
+    def _flag_donation_over_reversal(self, note: Optional[str], donation_name: str) -> None:
+        if note:
+            self.logger.error(f"⚠️ {note}")
+            frappe.log_error(
+                title="Mollie Reversal Over Payment",
+                message=note,
+                reference_doctype="Donation",
+                reference_name=donation_name,
+            )
+
     def _book_donation_reversal(
         self,
         donation_doc,
@@ -2321,6 +2364,7 @@ class UnifiedWebhookWrapperService:
             reversal_ref_doctype = None
             reversal_ref_name = None
             booking_failure = None
+            over_note = None
 
             if booked_type == "donation":
                 donation_doc = get_donation_by_payment_id(payment_id)
@@ -2335,6 +2379,7 @@ class UnifiedWebhookWrapperService:
                     frappe.log_error(title="Mollie Reversal Orphaned Booking", message=message)
                     return standardized_webhook_response("ignored", message, payment_id=payment_id)
 
+                over_note = self._donation_over_reversal_note(payment_id, amount, booked_doctype, booked_name)
                 booking = self._book_donation_reversal(
                     donation_doc=donation_doc,
                     payment_id=payment_id,
@@ -2433,6 +2478,11 @@ class UnifiedWebhookWrapperService:
                         message=f"Payment history update failed for {donation_doc.name} {reversal_type}: {hist_err}",
                     )
 
+            # After the history write: a failing log_error must not strand a booked reversal without its
+            # Donation row, which redelivery (answered "already processed") would never repair (#3419).
+            if reversal_ref_name:
+                self._flag_donation_over_reversal(over_note, donation_doc.name if donation_doc else None)
+
             # Create standardized result
             if reversal_ref_name and not history_failure:
                 result = standardized_webhook_response(
@@ -2493,112 +2543,6 @@ class UnifiedWebhookWrapperService:
                 f"{reversal_type}_id": reversal_id,
                 "duration_seconds": duration,
             }
-
-    def process_refund_webhook(self, payment_id: str, refund_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process refund webhook - delegates to generic reversal processor.
-
-        Args:
-            payment_id: Mollie payment ID
-            refund_data: Refund data from webhook
-
-        Returns:
-            Dict with processing results
-        """
-        from ..utils.webhook_utilities import (
-            extract_webhook_ids,
-            safe_extract_amount,
-            safe_extract_date,
-        )
-
-        # Same extraction rule as process_chargeback_webhook, for the same reason:
-        # Mollie's top-level `id` is the PAYMENT id, and reading it as the refund id
-        # collapses every refund on a payment onto one reversal key. This method has
-        # no production caller today -- `handle_refund_webhook` calls
-        # `process_reversal_webhook` directly -- but routing the endpoint AROUND a
-        # defect leaves the defect here for the next caller, so it is fixed rather
-        # than left as the twin of a bug this branch removed 40 lines below.
-        refund_id = extract_webhook_ids(refund_data)["refund_id"]
-        if not refund_id:
-            candidate = refund_data.get("id") if isinstance(refund_data, dict) else None
-            refund_id = candidate if candidate and candidate != payment_id else None
-
-        refund_amount = safe_extract_amount(refund_data)
-        refund_date = safe_extract_date(refund_data)
-
-        return self.process_reversal_webhook(
-            payment_id=payment_id,
-            reversal_id=refund_id,
-            amount=refund_amount,
-            reversal_type="refund",
-            reversal_date=refund_date,
-        )
-
-    def process_chargeback_webhook(self, payment_id: str, chargeback_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process chargeback webhook - delegates to generic reversal processor.
-
-        Args:
-            payment_id: Mollie payment ID
-            chargeback_data: Chargeback data from webhook
-
-        Returns:
-            Dict with processing results
-        """
-        from ..utils.webhook_utilities import (
-            extract_webhook_ids,
-            safe_extract_amount,
-            safe_extract_date,
-            standardized_webhook_response,
-        )
-
-        # Do NOT re-derive the chargeback id from the payment id. Mollie's top-level
-        # `id` on this payload is the PAYMENT id, so reading it here collapsed two
-        # chargebacks on one payment onto a single reversal key
-        # ({payment_id}_chargeback_{payment_id}) -- the second is then refused as
-        # already-processed -- and `safe_extract_amount` finds no `amount` on such a
-        # payload, resolving to 0.00, which ERPNext rejects. This is the same defect
-        # `handle_refund_webhook` was routed around in its twin (#370);
-        # `extract_webhook_ids` is the shared extractor that only reads a top-level
-        # `id` as a reversal id when the payload types it that way.
-        chargeback_id = extract_webhook_ids(chargeback_data)["chargeback_id"]
-        if not chargeback_id:
-            # Backstop for payloads `extract_webhook_ids` cannot type (no `resource`,
-            # no nesting): a bare id is usable only if it is not the payment id.
-            candidate = chargeback_data.get("id")
-            chargeback_id = candidate if candidate and candidate != payment_id else None
-
-        if not chargeback_id:
-            # `not_implemented`, following this file's own precedent for the dues
-            # branch: name the missing capability rather than a symptom, because
-            # "payment not found" is what sent this whole bug class unnoticed.
-            #
-            # NOT "there is nothing to book from" -- that would be false. The id is
-            # recoverable with one call the codebase already makes
-            # (`payment.chargebacks.list()`, unified_idempotency_manager.py:381).
-            # It is simply not wired up here, and a 2xx is still right: redelivering
-            # ~10 times over 26h cannot wire it up.
-            message = (
-                f"Cannot process chargeback for payment {payment_id}: the payload carries no "
-                f"chargeback id distinct from the payment id, and resolving one from the "
-                f"Mollie chargebacks list is not implemented on this route"
-            )
-            self.logger.error(message)
-            frappe.log_error(title="Mollie Chargeback Id Missing", message=message)
-            return standardized_webhook_response("not_implemented", message, payment_id=payment_id)
-
-        chargeback_amount = safe_extract_amount(chargeback_data)
-        chargeback_date = safe_extract_date(chargeback_data)
-        reason = chargeback_data.get("reason") or chargeback_data.get("chargeback", {}).get("reason")
-
-        return self.process_reversal_webhook(
-            payment_id=payment_id,
-            reversal_id=chargeback_id,
-            amount=chargeback_amount,
-            reversal_type="chargeback",
-            reversal_date=chargeback_date,
-            reason=reason,
-        )
 
     def _fetch_payment_from_mollie(self, payment_id: str) -> Dict[str, Any]:
         """Fetch payment data from Mollie API."""
