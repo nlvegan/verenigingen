@@ -599,6 +599,7 @@ class TestBulkRetrieve(_PageTest):
     def test_global_mode_matches_member_and_classifies_orphan(self):
         from verenigingen.templates.pages import mollie_payment_processing as pp
 
+        pin_mollie_bank_account(self)  # #3577: an unresolvable account now fails closed
         # One member owns cst_MATCH0001; the other payment has an unknown
         # customer -> orphan. Both are 'paid' EUR -> processable.
         member = self.create_test_member(mollie_customer_id="cst_MATCH0001")
