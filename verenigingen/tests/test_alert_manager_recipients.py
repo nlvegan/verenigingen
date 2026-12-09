@@ -161,7 +161,7 @@ class TestAlertManagerRecipients(EnhancedTestCase):
     # --- routing ------------------------------------------------------------------------
 
     def test_alert_type_to_group_mapping_is_pinned(self):
-        for alert_type in ("HIGH_ERROR_RATE", "PERFORMANCE_DEGRADATION", "HIGH_JOB_QUEUE", "CRITICAL_ERRORS"):
+        for alert_type in ("HIGH_ERROR_RATE", "PERFORMANCE_DEGRADATION", "HIGH_JOB_QUEUE"):
             self.assertEqual(alert_group_for(alert_type), TECHNICAL_GROUP, alert_type)
         business = (
             "SEPA_COMPLIANCE",

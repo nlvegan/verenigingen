@@ -26215,21 +26215,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "check_critical_errors",
-  "operation_name": "check_critical_errors",
-  "operation_type": "reporting",
-  "description": "Execute check critical errors operation",
-  "enabled": 1,
-  "security_level": "low",
-  "business_context": "Data validation and integrity checking",
-  "required_roles": "System Manager\nVerenigingen Staff\nVerenigingen Member",
-  "rate_limit_calls": 180,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "minimal"
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "run_daily_checks",
   "operation_name": "run_daily_checks",
   "operation_type": "reporting",
