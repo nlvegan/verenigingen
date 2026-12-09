@@ -225,9 +225,12 @@ class TestAmendmentKeepsBillingFrequency(ScheduleFrequencyFixtureMixin, Verening
 
         Probe shortcut: the doctype refuses a second live schedule per member (a Paused one
         counts as live since #4015), so the pair is built by pausing the original (real service),
-        inserting a copy with flags.from_amendment (the validator bypass the amendment path
-        itself uses, which is how production can hold such a pair), then swapping the two
-        statuses with db.set_value."""
+        inserting a copy with flags.from_amendment (the validator bypass), then swapping the
+        two statuses with db.set_value. Neither real amendment path creates Active + Paused
+        (the in-place update saves the same row; the replacement path cancels the old row
+        first), so the pair only exists as a pre-#4015 legacy row or via that bypass. The
+        control that a plain insert is refused, with this message, is
+        test_live_schedule_predicate_4015.test_validator_refuses_second_active_next_to_paused."""
         from verenigingen.services.billing.dues_schedule_lifecycle_service import (
             DuesScheduleLifecycleService,
         )

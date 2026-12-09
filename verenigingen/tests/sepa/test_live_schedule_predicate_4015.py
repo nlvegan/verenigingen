@@ -175,8 +175,11 @@ class TestLiveSchedulePredicate4015(ReconBase):
         was accepted next to a Paused one."""
         schedule = frappe.get_doc("Membership Dues Schedule", self.schedule)
         DuesScheduleLifecycleService().pause_schedule(schedule, reason="4015")
-        with self.assertRaises(frappe.ValidationError):
+        with self.assertRaises(frappe.ValidationError) as ctx:
             self._new_active_schedule().insert()
+        # Cited by the #2507 test in test_amendment_keeps_billing_frequency: the pair it builds
+        # needs flags.from_amendment because this refusal is what a plain insert gets.
+        self.assertIn("already has a live dues schedule", str(ctx.exception))
 
     def test_validator_allows_a_cancelled_row_beside_a_live_row(self):
         other = self._new_active_schedule()
