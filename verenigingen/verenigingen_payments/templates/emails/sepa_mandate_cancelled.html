@@ -64,7 +64,11 @@
                 <a href="{{ website_url|e }}/payment_dashboard" class="button">Set Up New Payment Method</a>
             </center>
 
-            <p>If you have any questions, please don't hesitate to contact us at <a href="mailto:{{ support_email|default('support@example.com')|e }}">{{ support_email|default('support@example.com')|e }}</a>.</p>
+            {% if support_email %}
+            <p>If you have any questions, please don't hesitate to contact us at <a href="mailto:{{ support_email|e }}">{{ support_email|e }}</a>.</p>
+            {% else %}
+            <p>If you have any questions, please contact us through your member portal.</p>
+            {% endif %}
 
             <p>Best regards,<br>
             {{ company_name|e }} Membership Team</p>

@@ -627,7 +627,6 @@ class TestPaymentNotificationIntegration(EnhancedTestCase):
         }
         mock_settings = type('MockSettings', (), {
             'company_name': 'Test Company',
-            'support_email': 'support@test.invalid'
         })()
 
         # Test context preparation methods

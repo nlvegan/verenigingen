@@ -246,7 +246,6 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
 
         mock_settings = MagicMock()
         mock_settings.company_name = "Vereniging Test Nederland"
-        mock_settings.support_email = "support@testvereniging.nl"
 
         # Test created context with Dutch data
         context = self.notification_manager._prepare_created_context(mandate, member_data, mock_settings)
@@ -397,7 +396,6 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
         # Test with realistic Dutch settings
         mock_settings = MagicMock()
         mock_settings.company_name = "Nederlandse Vereniging voor Duurzaamheid"
-        mock_settings.support_email = "info@duurzaamheidsvereniging.nl"
 
         with patch.object(self.notification_manager, '_get_settings', return_value=mock_settings):
             with patch('verenigingen.services.communication.compatibility.send_sepa_email') as mock_send:
