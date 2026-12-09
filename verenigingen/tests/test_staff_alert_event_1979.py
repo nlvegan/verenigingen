@@ -16,6 +16,7 @@ drops Administrator, so the row can only be inserted directly) and
 """
 
 import ast
+import hashlib
 import pathlib
 from unittest.mock import patch
 
@@ -280,6 +281,19 @@ class TestStaffAlertEvent(FrappeTestCase):
         self.assertEqual(staff_alert_events.count_reached(event), 0)
 
     # ---- dedupe ---------------------------------------------------------------------------------
+    def test_the_dedupe_key_is_stable_distinct_and_not_sha1_338(self):
+        """The event name identifies the problem; it is built with sha256, not SHA-1 (CodeQL #338).
+
+        The reference name can be a user's email or account name, so CodeQL's
+        weak-sensitive-data-hashing rule flags SHA-1 here and fails every PR that adds a new
+        path into it (#3959). Identity, not secrecy, is what the key needs either way.
+        """
+        key = staff_alert_events._dedupe_key("k338", "Member", "M-338")
+        self.assertEqual(key, staff_alert_events._dedupe_key("k338", "Member", "M-338"))
+        self.assertNotEqual(key, staff_alert_events._dedupe_key("k338", "Member", "M-339"))
+        self.assertNotEqual(key, hashlib.sha1(b"k338|Member|M-338").hexdigest())
+        self.assertEqual(key, hashlib.sha256(b"k338|Member|M-338").hexdigest())
+
     def test_the_same_problem_twice_is_one_event_and_a_late_seed_turns_it_delivered(self):
         note = self._note()
         user = self._make_alert_recipient()

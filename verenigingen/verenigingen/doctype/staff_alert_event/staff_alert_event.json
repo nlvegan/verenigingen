@@ -176,7 +176,7 @@
    "label": "Internal"
   },
   {
-   "description": "The document name. sha1 of key|reference_doctype|reference_name, or a random hash when the alert has no reference: the primary key is what makes a duplicate event impossible.",
+   "description": "The document name. sha256 of key|reference_doctype|reference_name, or a random hash when the alert has no reference: the primary key is what makes a duplicate event impossible.",
    "fieldname": "dedupe_key",
    "fieldtype": "Data",
    "label": "Dedupe Key",

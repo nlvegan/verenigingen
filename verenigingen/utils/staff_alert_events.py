@@ -157,7 +157,7 @@ def _has_config_row(key):
 def _dedupe_key(key, reference_doctype, reference_name):
     """Same problem, same name. An alert with no reference identifies nothing, so each is its own event."""
     if reference_doctype and reference_name:
-        return hashlib.sha1(f"{key}|{reference_doctype}|{reference_name}".encode()).hexdigest()
+        return hashlib.sha256(f"{key}|{reference_doctype}|{reference_name}".encode()).hexdigest()
     return frappe.generate_hash(length=40)
 
 
