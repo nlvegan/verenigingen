@@ -18,6 +18,7 @@ Usage:
     transactions = client.get_paginated("/accounts/{id}/transactions")
 """
 
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
@@ -301,13 +302,12 @@ class PontoClient:
 
         return response.json()
 
-    @with_circuit_breaker("ponto_api", DEFAULT_CIRCUIT_CONFIG)
-    @with_retry(DEFAULT_RETRY_CONFIG, "ponto_request")
     def post(
         self,
         endpoint: str,
         data: Optional[Dict[str, Any]] = None,
         timeout: int = 30,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Make POST request to Ponto API.
@@ -316,6 +316,7 @@ class PontoClient:
             endpoint: API endpoint
             data: Request body (JSON:API format)
             timeout: Request timeout in seconds
+            idempotency_key: Optional caller key. Defaults to one UUID minted per call.
 
         Returns:
             Dict with JSON response data
@@ -323,14 +324,30 @@ class PontoClient:
         Raises:
             PontoAPIError: For API errors
         """
+        # One key per logical POST, shared by every retry attempt (#4080). Retrying a POST
+        # whose response was lost after the bank acted would otherwise create a second
+        # payment; Ponto dedupes a replay carrying the same Ibanity-Idempotency-Key.
+        return self._post_once(endpoint, data, timeout, idempotency_key or str(uuid.uuid4()))
+
+    @with_circuit_breaker("ponto_api", DEFAULT_CIRCUIT_CONFIG)
+    @with_retry(DEFAULT_RETRY_CONFIG, "ponto_request")
+    def _post_once(
+        self,
+        endpoint: str,
+        data: Optional[Dict[str, Any]],
+        timeout: int,
+        idempotency_key: str,
+    ) -> Dict[str, Any]:
         url = f"{self.BASE_URL}{endpoint}" if endpoint.startswith("/") else endpoint
 
         frappe.logger().debug(f"Ponto POST: {url} (mTLS: {self._use_mtls})")
 
         try:
             # Build request kwargs
+            headers = self._get_headers()
+            headers["Ibanity-Idempotency-Key"] = idempotency_key
             request_kwargs = {
-                "headers": self._get_headers(),
+                "headers": headers,
                 "json": data,
                 "timeout": timeout,
             }
