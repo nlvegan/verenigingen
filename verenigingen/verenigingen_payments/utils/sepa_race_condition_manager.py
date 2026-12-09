@@ -25,7 +25,10 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
-from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_status_sql_list
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    non_locking_batch_sql_condition,
+)
 from verenigingen.verenigingen_payments.utils.shared.backoff import calculate_backoff_delay
 
 
@@ -717,7 +720,7 @@ class SEPABatchRaceConditionManager:
                 JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
                 WHERE ddi.invoice IN %(invoices)s
                 AND ddb.docstatus != 2  -- Not cancelled
-                AND ddb.status NOT IN ({non_locking_batch_status_sql_list()})
+                AND NOT {non_locking_batch_sql_condition("ddb")}
                 FOR UPDATE
             """,
                 {"invoices": invoice_names},
@@ -736,7 +739,7 @@ class SEPABatchRaceConditionManager:
             if batch_date:
                 same_date_batches = frappe.db.sql(
                     """
-                    SELECT name, status, total_amount, entry_count
+                    SELECT name, status, submitted_on, total_amount, entry_count
                     FROM `tabDirect Debit Batch`
                     WHERE batch_date = %s
                     AND docstatus != 2
@@ -752,7 +755,11 @@ class SEPABatchRaceConditionManager:
                         # way 'Draft'/'Generated' are -- it must still warn
                         # about a same-date collision instead of silently
                         # dropping out of view.
-                        if existing_batch.status in ["Draft", "Generated", "Partially Collected"]:
+                        if existing_batch.status in [
+                            "Draft",
+                            "Generated",
+                            "Partially Collected",
+                        ] and not batch_is_submitted(existing_batch):
                             result["warnings"].append(
                                 f"Another batch exists for date {batch_date}: "
                                 f"{existing_batch.name} (status: {existing_batch.status})"

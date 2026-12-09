@@ -164,10 +164,15 @@ class TestResolveChapterCostCenterMollie(unittest.TestCase):
     def test_returns_chapter_cost_center(self, mock_frappe):
         """When member's chapter has a cost center, return it."""
         with patch(
-            "verenigingen.utils.chapter_utils.get_member_primary_chapter",
+            "verenigingen.services.chapter.chapter_utils.get_member_primary_chapter",
             return_value="Chapter-Utrecht",
         ):
-            mock_frappe.db.get_value.return_value = "Utrecht - NVV"
+            # Chapter and Company answer differently, so a broken chapter
+            # resolution (falling through to the company default) goes red.
+            mock_frappe.db.get_value.side_effect = lambda doctype, name, field=None, **kw: {
+                "Chapter": "Utrecht - NVV",
+                "Company": "Main - TC",
+            }.get(doctype)
             mock_frappe.db.exists.return_value = True
 
             from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import (
@@ -185,7 +190,7 @@ class TestResolveChapterCostCenterMollie(unittest.TestCase):
     def test_falls_back_to_company_default(self, mock_frappe):
         """When chapter has no cost center, fall back to company default."""
         with patch(
-            "verenigingen.utils.chapter_utils.get_member_primary_chapter",
+            "verenigingen.services.chapter.chapter_utils.get_member_primary_chapter",
             return_value="Chapter-NoCostCenter",
         ):
             # First call: chapter cost_center (None)
@@ -211,15 +216,23 @@ class TestResolveChapterCostCenterMollie(unittest.TestCase):
             result = processor._resolve_chapter_cost_center(member, "Test Company")
 
         self.assertEqual(result, "Main - TC")
+        # The patched chapter name must have reached the Chapter lookup; with
+        # an inert patch the real lookup runs and no Chapter row is queried.
+        mock_frappe.db.get_value.assert_any_call("Chapter", "Chapter-NoCostCenter", "cost_center")
 
     @patch("verenigingen.verenigingen_payments.mollie.services.dues_payment_processor.frappe")
     def test_returns_none_when_nothing_configured(self, mock_frappe):
         """When neither chapter nor company has a cost center, return None."""
         with patch(
-            "verenigingen.utils.chapter_utils.get_member_primary_chapter",
+            "verenigingen.services.chapter.chapter_utils.get_member_primary_chapter",
             return_value=None,
         ):
-            mock_frappe.db.get_value.return_value = None
+            # A Chapter cost center exists but must NOT be used: the member has
+            # no chapter. Company has none. Only a skipped Chapter lookup gives None.
+            mock_frappe.db.get_value.side_effect = lambda doctype, name, field=None, **kw: (
+                "Stray - NVV" if doctype == "Chapter" else None
+            )
+            mock_frappe.db.exists.return_value = True
 
             from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import (
                 DuesPaymentProcessor,

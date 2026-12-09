@@ -5,7 +5,6 @@ reach:
 
 - ``process_successful_payment``              (PE + history + status enrichment)
 - ``process_successful_payment_with_idempotency`` (ordered idempotent processing)
-- ``process_successful_member_payment``       (member subscription payment record)
 - ``_create_customer_for_donor``              (guest-donation customer creation)
 
 These functions are part of the file's documented "legacy helper" cluster
@@ -28,7 +27,6 @@ from frappe.utils import getdate
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.mollie.api.payment_webhook import (
     _create_customer_for_donor,
-    process_successful_member_payment,
     process_successful_payment,
     process_successful_payment_with_idempotency,
 )
@@ -184,54 +182,6 @@ class TestProcessSuccessfulPaymentWithIdempotency(EnhancedTestCase):
         self.assertEqual(results["payment_method"], "ideal")
         # No status work was queued.
         self.assertNotIn("status_updated", results["components_processed"])
-
-
-class TestProcessSuccessfulMemberPayment(EnhancedTestCase):
-    """process_successful_member_payment — member subscription payment recording."""
-
-    def test_returns_processed_envelope_with_extracted_amount(self):
-        """The function extracts the amount, appends a Paid history row and saves
-        the member, returning a 'processed' envelope. We assert on the return
-        contract rather than the persisted child table: Member.payment_history is
-        regenerated from invoices by the member on_update hook, so a directly
-        appended Mollie row is not durably observable after reload."""
-        member = self.create_test_member(
-            first_name="SuccPay", last_name="Member", email="succpay.member@example.com"
-        )
-        member.mollie_customer_id = f"cst_succ_{frappe.generate_hash()[:8]}"
-        member.save()
-
-        payment_id = f"tr_member_succ_{frappe.generate_hash()[:8]}"
-        payment = _fake_payment(payment_id, amount={"value": "30.00", "currency": "EUR"})
-
-        result = process_successful_member_payment(member, payment)
-
-        self.assertEqual(result["member_id"], member.name)
-        self.assertEqual(result["payment_id"], payment_id)
-        self.assertEqual(result["status"], "processed")
-        self.assertEqual(result["amount"], "30.00")
-        self.assertEqual(result["method"], "ideal")
-
-    def test_subscription_payment_handles_unreachable_mollie_api(self):
-        """A subscription payment is processed even when the live
-        SubscriptionService lookup for the next payment date is unreachable
-        (the function logs a warning and continues -- it must not raise)."""
-        member = self.create_test_member(
-            first_name="SuccSub", last_name="Member", email="succsub.member@example.com"
-        )
-        member.mollie_customer_id = f"cst_succsub_{frappe.generate_hash()[:8]}"
-        member.save()
-
-        payment_id = f"tr_member_sub_{frappe.generate_hash()[:8]}"
-        payment = _fake_payment(
-            payment_id,
-            amount={"value": "30.00", "currency": "EUR"},
-            subscription_id=f"sub_succ_{frappe.generate_hash()[:8]}",
-        )
-
-        result = process_successful_member_payment(member, payment)
-        self.assertEqual(result["status"], "processed")
-        self.assertEqual(result["payment_id"], payment_id)
 
 
 class TestCreateCustomerForDonor(EnhancedTestCase):

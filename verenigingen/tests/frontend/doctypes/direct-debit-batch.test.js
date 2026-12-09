@@ -163,7 +163,7 @@ describe('Direct Debit Batch DocType - Comprehensive Test Suite', () => {
 				iban: testFactory.generateDutchIBAN(),
 				amount: 250.0,
 				mandate_id: `MANDATE-${i + 1}`,
-				mandate_date: '2024-01-01'
+				mandate_sign_date: '2024-01-01'
 			}));
 
 			mockFrm.call.mockResolvedValue({ message: sepaEntries });

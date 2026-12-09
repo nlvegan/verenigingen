@@ -744,7 +744,7 @@ def create_sepa_batch_validated_secure(**params):
 
             if existing_batch_invoice:
                 batch_doc = frappe.get_doc("Direct Debit Batch", existing_batch_invoice.parent)
-                if batch_status_locks_invoices(batch_doc.status):
+                if batch_status_locks_invoices(batch_doc.status, batch_doc.docstatus):
                     invoice_validation_errors.append(
                         f"Invoice {invoice['invoice']} already in batch {existing_batch_invoice.parent}"
                     )
