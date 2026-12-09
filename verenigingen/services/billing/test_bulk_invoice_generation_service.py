@@ -812,6 +812,51 @@ class TestBulkInvoiceGenerationServiceGaps(EnhancedTestCase):
             settings_mod.get_default_company = real_get_default
         self.assertIn("Accounting configuration incomplete", str(ctx.exception))
 
+    def _make_company_with_defaults(self):
+        company = frappe.new_doc("Company")
+        company.company_name = f"BIG-Acct-{frappe.generate_hash(length=6)}"
+        company.abbr = f"BA{frappe.generate_hash(length=4)}"
+        company.default_currency = "EUR"
+        company.country = "Netherlands"
+        self._insert_doc(company)
+        self._committed_docs.append(("Company", company.name))
+        return company
+
+    def _validate_for_company(self, company_name):
+        import verenigingen.utils.settings_utils as settings_mod
+
+        real_get_default = settings_mod.get_default_company
+        settings_mod.get_default_company = lambda *a, **k: company_name
+        try:
+            self.svc._validate_accounting_configuration()
+        finally:
+            settings_mod.get_default_company = real_get_default
+
+    def test_validate_accounting_configuration_refuses_dangling_account(self):
+        """#3794: a configured default account naming a deleted Account must be refused
+        by the pre-flight, naming the field value, before any invoice is generated."""
+        for fieldname in ("default_income_account", "default_receivable_account", "round_off_account"):
+            company = self._make_company_with_defaults()
+            real_account = frappe.db.get_value("Company", company.name, fieldname)
+            self.assertTrue(real_account and frappe.db.exists("Account", real_account), fieldname)
+            dangling = f"Deleted Account {frappe.generate_hash(length=6)} - {company.abbr}"
+            frappe.db.set_value("Company", company.name, fieldname, dangling)
+            frappe.clear_document_cache("Company", company.name)
+            invoices_before = frappe.db.count("Sales Invoice")
+            with self.assertRaises(frappe.ValidationError) as ctx:
+                self._validate_for_company(company.name)
+            self.assertIn(dangling, str(ctx.exception))
+            self.assertIn("does not exist", str(ctx.exception))
+            self.assertEqual(frappe.db.count("Sales Invoice"), invoices_before)
+
+    def test_validate_accounting_configuration_accepts_existing_accounts(self):
+        """Control for the dangling-account refusal: real accounts proceed."""
+        company = self._make_company_with_defaults()
+        for fieldname in ("default_income_account", "default_receivable_account", "round_off_account"):
+            account = frappe.db.get_value("Company", company.name, fieldname)
+            self.assertTrue(account and frappe.db.exists("Account", account), fieldname)
+        self._validate_for_company(company.name)
+
     def test_validate_accounting_configuration_throws_when_no_company(self):
         """When get_default_company returns nothing, the validator raises a clear
         'No default company configured' error."""

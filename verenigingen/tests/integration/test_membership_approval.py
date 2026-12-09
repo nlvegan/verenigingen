@@ -31,6 +31,7 @@ import time
 
 from verenigingen.api.membership_application_review import _approve_membership_application_locked
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.harness_logger import get_harness_logger
 import unittest
 
 
@@ -472,7 +473,9 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         else:
                             frappe.logger().info(f"Approval failed as expected: {result.get('error', 'Unknown error')}")
                     except Exception as e:
-                        frappe.logger().info(f"Exception raised as expected: {str(e)}")
+                        # WARNING via get_harness_logger, NOT frappe.logger().info (#485): this
+                        # handler swallows ANY exception, so an unexpected one must be visible.
+                        get_harness_logger("membership-approval").warning(f"Exception raised as expected: {str(e)}")
                         # This is the expected behavior - validation worked
         
         # Check member status after validation test

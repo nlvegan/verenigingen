@@ -13,10 +13,9 @@ Public API Functions:
 - send_sepa_email: Returns OperationResult[Dict] (SEPA email results)
 - send_member_notification: Returns OperationResult[Dict] (member notification results)
 - send_chapter_email: Returns OperationResult[Dict] (chapter email results)
-- send_templated_email_legacy: Returns OperationResult[Dict] (legacy template results)
 
 Migration Status: ✅ COMPLETE (2025-11-24)
-- All 4 compatibility wrappers migrated from dict-based to OperationResult pattern
+- All compatibility wrappers migrated from dict-based to OperationResult pattern
 - EmailService integration preserved
 - Type-safe error handling with comprehensive metadata
 
@@ -227,94 +226,6 @@ def send_chapter_email(
     except Exception as e:
         logger.error(f"Chapter email compatibility failed: {str(e)}")
         return OperationResult.fail(f"Chapter email failed: {str(e)}", errors=[str(e)], chapter=chapter_name)
-
-
-# Legacy template email function (for newsletter templates)
-def send_templated_email_legacy(
-    template_id: str, variables: str, chapter_name: str = None, segment: str = "all", **kwargs
-) -> OperationResult[Dict[str, Any]]:
-    """
-    Backward compatibility for newsletter template system.
-
-    Returns:
-        OperationResult[Dict]: Email sending result
-
-    Note:
-        - Never throws exceptions (returns failed OperationResult)
-        - Compatibility wrapper for gradual migration
-    """
-    try:
-        import json
-
-        email_service = get_email_service()
-
-        # Parse variables JSON
-        context = json.loads(variables) if isinstance(variables, str) else variables
-
-        # Get recipients based on segment
-        recipients = get_segment_recipients(segment, chapter_name)
-
-        result = email_service.send_templated_email(
-            template_name=template_id,
-            recipients=recipients,
-            context=context,
-            reference_doctype="Chapter" if chapter_name else None,
-            reference_name=chapter_name,
-            **kwargs,
-        )
-
-        # Convert dict result to OperationResult
-        if isinstance(result, dict):
-            if result.get("success"):
-                return OperationResult.ok(
-                    result, message=result.get("message", "Template email sent successfully")
-                )
-            else:
-                return OperationResult.fail(
-                    result.get("message", "Template email sending failed"),
-                    errors=result.get("errors", []),
-                    template=template_id,
-                )
-        return result  # Already OperationResult
-
-    except Exception as e:
-        logger.error(f"Template email legacy compatibility failed: {str(e)}")
-        return OperationResult.fail(
-            f"Legacy template email failed: {str(e)}", errors=[str(e)], template=template_id
-        )
-
-
-def get_segment_recipients(segment: str, chapter_name: str = None) -> List[str]:
-    """Get email recipients based on segment and chapter."""
-    try:
-        filters = {"status": "Active"}
-        if chapter_name:
-            # Get members of specific chapter
-            chapter_members = frappe.get_all(
-                "Chapter Member", filters={"chapter": chapter_name, "status": "Active"}, fields=["member"]
-            )
-            member_names = [cm.member for cm in chapter_members]
-            filters["name"] = ["in", member_names]
-
-        if segment == "all":
-            members = frappe.get_all("Member", filters=filters, fields=["email"])
-        elif segment == "board":
-            # Get board members only
-            board_members = frappe.get_all(
-                "Chapter Board Member", filters={"status": "Active"}, fields=["member"]
-            )
-            board_member_names = [bm.member for bm in board_members]
-            filters["name"] = ["in", board_member_names]
-            members = frappe.get_all("Member", filters=filters, fields=["email"])
-        else:
-            # Default to all
-            members = frappe.get_all("Member", filters=filters, fields=["email"])
-
-        return [m.email for m in members if m.email]
-
-    except Exception as e:
-        logger.error(f"Segment recipient lookup failed: {str(e)}")
-        return []
 
 
 # Function aliases for gradual migration

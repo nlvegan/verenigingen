@@ -47,8 +47,8 @@ def handle_service_error(
         raise_error (bool): Whether to re-raise the error after logging
         log_level (str): Logging level (error, warning, info)
         propagate_non_resumable (bool): Re-raise a 1213/1205 as itself whatever ``raise_error``
-            says (#2817). Only a caller with a recorded reason to keep the envelope for a lock
-            error passes False (EmailService, #2996).
+            says (#2817). No production caller passes False since #3659 (EmailService now
+            propagates 1205 too); the opt-out remains only for a caller with a recorded reason.
 
     Returns:
         dict: Error result with success=False and error details

@@ -23,6 +23,7 @@ from frappe.utils import now_datetime, today
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
 if TYPE_CHECKING:
@@ -709,6 +710,9 @@ class ContributionAmendmentApprovalService(StatefulService):
                     f"Failed to send approval notification: {result.error_message}",
                     "Amendment Approval Email Error",
                 )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Error sending approval notification: {str(e)}")
 
@@ -752,6 +756,9 @@ class ContributionAmendmentApprovalService(StatefulService):
                     f"Failed to send rejection notification: {result.error_message}",
                     "Amendment Rejection Email Error",
                 )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Error sending rejection notification: {str(e)}")
 

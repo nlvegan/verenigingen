@@ -14,9 +14,10 @@ from verenigingen.utils.security.api_security_framework import (
     OperationType,
     standard_api,
 )
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 @standard_api(operation_type=OperationType.FINANCIAL)
 def get_sepa_health() -> dict:
     """
@@ -98,10 +99,14 @@ def _check_pending_batches() -> dict:
         # Note: Direct Debit Batch status options are:
         # Draft, Generated, Submitted, Processed, Failed
         # Map these to the conceptual pending states
-        pending_count = frappe.db.count(
-            "Direct Debit Batch",
-            filters={"status": ["in", ["Draft", "Generated", "Submitted"]]},
-        )
+        # #3797: a submitted shortfall batch is pending like a "Submitted" one (not Processed).
+        pending_count = frappe.db.sql(
+            f"""
+            SELECT COUNT(*) FROM `tabDirect Debit Batch`
+            WHERE status IN ('Draft', 'Generated')
+               OR (status != 'Processed' AND {batch_submitted_sql_condition("")})
+            """
+        )[0][0]
         return {
             "healthy": True,
             "count": pending_count,
