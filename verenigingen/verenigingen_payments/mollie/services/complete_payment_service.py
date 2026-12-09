@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Union
 import frappe
 from frappe.query_builder import DocType
 
+from verenigingen.utils.db_advisory_lock import AdvisoryLockError, advisory_lock_with_backend
 from verenigingen.utils.error_codes import log_operation_error
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     field_value_after_resolving,
@@ -44,6 +45,7 @@ from .webhook_wrapper_service_unified import UnifiedWebhookWrapperService
 # A subscription in one of these states never charges again; it is neither an orphan nor a usable result.
 _TERMINAL_SUBSCRIPTION_STATUSES_4011 = frozenset({"canceled", "completed"})
 _LOOKUP_UNAVAILABLE_TITLE = "Mollie Subscription Lookup Unavailable"
+_ORPHAN_ALERT_KEY = "mollie_orphan_subscription"
 
 
 class CompletePaymentService:
@@ -328,6 +330,7 @@ class CompletePaymentService:
                     f"provisioning a fresh subscription.",
                 )
 
+            subscription_data = self._with_owner_reference(subscription_data, owner_doctype, owner_name)
             customer_id = self._resolve_customer_id_locked(stored_customer_id, customer_data)
             known_subscription_ids = self._refuse_if_orphan_subscription(
                 owner_doctype, owner_name, customer_id, stored_subscription_id
@@ -374,7 +377,28 @@ class CompletePaymentService:
 
         The Mollie customer is resolved by Donor email; nothing is written
         back to a Frappe record here.
+
+        The create is serialised per e-mail (#4011): by the Donor row's FOR UPDATE lock when exactly one
+        Donor has the address (taken in ``_create_unowned_locked``), otherwise by a named advisory lock,
+        since a first-time donor has no row to lock. Held across customer resolution and the create.
         """
+        email = customer_data["email"]
+        if len(frappe.get_all("Donor", filters={"donor_email": email}, pluck="name")) == 1:
+            return self._create_unowned_locked(customer_data, subscription_data)
+        lock_name = "mollie_unowned_subscription:" + hashlib.sha256(email.lower().encode()).hexdigest()[:32]
+        try:
+            with advisory_lock_with_backend(lock_name, timeout=30):
+                return self._create_unowned_locked(customer_data, subscription_data)
+        except AdvisoryLockError as e:
+            raise MolliePaymentError(
+                "Another subscription request for this e-mail address is still being processed. "
+                "Please try again later.",
+                original_error=e,
+            )
+
+    def _create_unowned_locked(
+        self, customer_data: Dict[str, Any], subscription_data: Dict[str, Any]
+    ) -> Dict[str, Any]:
         customer_result = self._resolve_customer_by_email(customer_data, fail_closed=True)
         if not customer_result.get("customer_id"):
             raise MolliePaymentError(
@@ -384,8 +408,8 @@ class CompletePaymentService:
         # Same FOR UPDATE lock as the owner path (#4011), taken AFTER the customer resolution above
         # (which commits, so it cannot hold it) and held through the create. Not rolled back on failure:
         # this path writes nothing, and a rollback would discard the caller's own uncommitted writes;
-        # the lock then ends with the caller's transaction. With no single Donor for the email there is
-        # no shared customer to race on, so there is nothing to lock.
+        # the lock then ends with the caller's transaction. With no single Donor for the email the
+        # advisory lock in the caller is what serialises.
         self._lock_donor_for_email(customer_data["email"])
         mollie_subscription = self._provision_and_create_subscription(
             customer_id, customer_data, subscription_data
@@ -393,6 +417,23 @@ class CompletePaymentService:
         frappe.db.commit()  # release the Donor lock
         frappe.logger().info(f"✅ Subscription created: {mollie_subscription.id}")
         return self._subscription_result(customer_id, mollie_subscription)
+
+    @staticmethod
+    def _with_owner_reference(
+        subscription_data: Dict[str, Any], owner_doctype: str, owner_name: str
+    ) -> Dict[str, Any]:
+        """
+        The payload with this owner's reference stamped into its metadata (#4011).
+
+        The orphan check finds an earlier lost-answer subscription by this fingerprint, so the service
+        sets it itself rather than relying on every caller to remember it.
+        """
+        metadata = {
+            **(subscription_data.get("metadata") or {}),
+            "reference_doctype": owner_doctype,
+            "reference_docname": owner_name,
+        }
+        return {**subscription_data, "metadata": metadata}
 
     def _lock_donor_for_email(self, email: str) -> None:
         """FOR UPDATE the one Donor row holding this email, if there is exactly one."""
@@ -569,27 +610,51 @@ class CompletePaymentService:
             f"required: decide by hand whether to link or cancel it."
         )
         frappe.log_error(title="Mollie Subscription Create", message=details)
+        if self._orphan_alert_due(owner_name):
+            self._alert_orphan_subscription(owner_doctype, owner_name, details)
+        raise MolliePaymentError(
+            f"A Mollie subscription already exists for {owner_doctype} {owner_name} that is not linked "
+            f"here ({orphan_ids}). Staff have been alerted; no second subscription was created."
+        )
+
+    @staticmethod
+    def _orphan_alert_due(owner_name: str) -> bool:
+        """
+        False inside the key's cooldown (registry ``cooldown_minutes``) for this owner (#4011).
+
+        A refused retry used to notify every recipient again. ``notify_administrators`` has no cooldown
+        of its own, so this uses the Email Configuration service's, scoped by the owner's name.
+        """
+        from verenigingen.services.communication.email_configuration_service import (
+            get_email_configuration_service,
+        )
+
+        return get_email_configuration_service().check_cooldown(_ORPHAN_ALERT_KEY, owner_name)
+
+    def _alert_orphan_subscription(self, owner_doctype: str, owner_name: str, details: str) -> None:
+        from verenigingen.services.communication.email_configuration_service import (
+            get_email_configuration_service,
+        )
         from verenigingen.utils.notification_helpers import notify_administrators
 
         try:
             notify_administrators(
                 subject=f"Mollie subscription for {owner_doctype} {owner_name} refused: an unlinked one exists",
                 message=f"<p>{frappe.utils.escape_html(details)}</p>",
-                notification_key="mollie_orphan_subscription",  # literal: key discovery greps for it
+                notification_key="mollie_orphan_subscription",  # literal: key discovery greps for it (= _ORPHAN_ALERT_KEY)
                 document_type=owner_doctype,  # with document_name: one event per owner, not per attempt
                 document_name=owner_name,
                 exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
                 staff_alert=True,
             )
         except Exception as alert_error:
+            # Not recorded as sent: the next retry tries the alert again.
             frappe.log_error(
                 title="Mollie Subscription Create",
                 message=f"The orphan-subscription staff alert could not be sent ({alert_error}). {details}",
             )
-        raise MolliePaymentError(
-            f"A Mollie subscription already exists for {owner_doctype} {owner_name} that is not linked "
-            f"here ({orphan_ids}). Staff have been alerted; no second subscription was created."
-        )
+            return
+        get_email_configuration_service().record_send(_ORPHAN_ALERT_KEY, owner_name)
 
     def _refuse_lookup_unavailable(self, what: str, error: BaseException) -> None:
         """Refuse a create because ``what`` could not be checked at Mollie (non-404): retryable (#4011)."""
@@ -916,7 +981,7 @@ class CompletePaymentService:
             "Donor", filters={"donor_email": email}, fields=["name", "mollie_customer_id"]
         )
         if not existing_donors:
-            return self._create_mollie_customer_only(customer_data)
+            return self._create_mollie_customer_only(customer_data, idempotent=fail_closed)
 
         if len(existing_donors) > 1:
             # MAINTAINER DECISION (#1396): on ambiguity, create a fresh Mollie
@@ -938,7 +1003,7 @@ class CompletePaymentService:
                 f"donor_email {email}",
                 additional_info={"donor_email": email, "matching_donors": donor_names},
             )
-            return self._create_mollie_customer_only(customer_data)
+            return self._create_mollie_customer_only(customer_data, idempotent=fail_closed)
 
         donor_name = existing_donors[0]["name"]
 
@@ -964,7 +1029,7 @@ class CompletePaymentService:
 
             if not locked_row:
                 frappe.db.commit()
-                return self._create_mollie_customer_only(customer_data)
+                return self._create_mollie_customer_only(customer_data, idempotent=fail_closed)
 
             existing_customer_id = locked_row[0].get("mollie_customer_id")
             # The field may be a comma-separated list (#3251, #2675): first listed id that resolves.
@@ -1000,10 +1065,28 @@ class CompletePaymentService:
             frappe.log_error(title="Mollie Customer Error", message=error_msg)
             return create_error_response(error_msg)
 
-    def _create_mollie_customer_only(self, customer_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Create a Mollie customer without recording it on any Frappe document."""
+    def _create_mollie_customer_only(
+        self, customer_data: Dict[str, Any], idempotent: bool = False
+    ) -> Dict[str, Any]:
+        """
+        Create a Mollie customer without recording it on any Frappe document.
+
+        ``idempotent`` (the unowned subscription create, #4011): the create carries a key built from the
+        payload, so a repeat for the same e-mail within Mollie's hour gets the FIRST customer back and
+        its subscription create then carries the same key. Nothing local records such a customer.
+        """
         try:
-            customer = self.client.create_customer(self._mollie_customer_payload(customer_data))
+            payload = self._mollie_customer_payload(customer_data)
+            if idempotent:
+                key = (
+                    "verenigingen-cust-"
+                    + hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[
+                        :40
+                    ]
+                )
+                customer = self.client.create_customer(payload, idempotency_key=key)
+            else:
+                customer = self.client.create_customer(payload)
             frappe.logger().info(f"Created new Mollie customer {customer.id} (no owner record)")
             return {"status": "created", "customer_id": customer.id}
         except Exception as e:

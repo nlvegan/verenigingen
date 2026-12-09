@@ -73,7 +73,7 @@ class Duplicate4011Base(Writers3251Base):
         self._set("Member", member.name, "mollie_subscription_id", subscription)
         return member
 
-    def _create_4011(self, member, amount="10.00"):
+    def _create_4011(self, member, amount="10.00", with_reference_metadata=True):
         customer_data = {
             "email": f"d4011.{frappe.generate_hash(length=6)}@example.com",
             "name": "D4011",
@@ -86,6 +86,8 @@ class Duplicate4011Base(Writers3251Base):
             "description": "d4011",
             "metadata": {"reference_doctype": "Member", "reference_docname": member.name},
         }
+        if not with_reference_metadata:
+            del subscription_data["metadata"]
         return CompletePaymentService().create_customer_subscription(customer_data, subscription_data)
 
     def _seed_4011(self, sdk, customer_id, member, status="active", docname=None, subscription_id=None):
@@ -224,6 +226,97 @@ class TestOrphanRefused4011(Duplicate4011Base):
         self._assert_refused_and_untouched_4011(member, sdk, None)
 
 
+class TestOwnerStampsItsOwnReference4011(Duplicate4011Base):
+    """The orphan fingerprint must not depend on the caller remembering to send it (#4011 F4)."""
+
+    def test_the_create_carries_the_owner_reference_even_when_the_caller_sent_none(self):
+        member = self._owner_4011([self.id_a])
+        sdk = self._sdk_3251({self.id_a: set()})
+        self._create_4011(member, with_reference_metadata=False)
+        (sent, _key) = self._creates_4011(sdk)[0]
+        self.assertEqual(sent["metadata"]["reference_doctype"], "Member")
+        self.assertEqual(sent["metadata"]["reference_docname"], member.name)
+
+
+class TestOrphanAlertVolume4011(Duplicate4011Base):
+    """A refused retry must not re-notify every recipient (#4011 F3): one notification per owner per day."""
+
+    def setUp(self):
+        super().setUp()
+        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+
+        backup = singleton_backup("Verenigingen Email Configuration")
+        backup.__enter__()
+        # LIFO: the restore (which commits) runs after the deletions registered below.
+        self.addCleanup(backup.__exit__, None, None, None)
+        self.recipient_4011 = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"orph4011-{frappe.generate_hash(length=6)}@example.com",
+                "first_name": "Orph4011",
+                "enabled": 1,
+                "send_welcome_email": 0,
+                "roles": [{"role": "Verenigingen Administrator"}],
+            }
+        ).insert()
+        self.addCleanup(frappe.delete_doc, "User", self.recipient_4011.name, force=True)
+        self.addCleanup(frappe.db.delete, "Notification Log", {"for_user": self.recipient_4011.name})
+        config = frappe.get_single("Verenigingen Email Configuration")
+        config.notification_types = []
+        config.append(
+            "notification_types",
+            {
+                "notification_key": ORPHAN_KEY_4011,
+                "label": ORPHAN_KEY_4011,
+                "category": "Payment",
+                "recipient_policy": "Fixed",
+                "fixed_recipients": self.recipient_4011.name,
+                "enabled": 1,
+                "cooldown_minutes": 1440,
+            },
+        )
+        config.save()
+
+    def _notifications_4011(self, member):
+        return frappe.db.count(
+            "Notification Log",
+            {"for_user": self.recipient_4011.name, "document_type": "Member", "document_name": member.name},
+        )
+
+    def _clear_cooldown_4011(self, member):
+        from verenigingen.services.communication.email_configuration_service import (
+            get_email_configuration_service,
+        )
+
+        get_email_configuration_service().clear_cooldown(ORPHAN_KEY_4011, member.name)
+
+    def test_three_refused_retries_notify_the_recipient_once(self):
+        member = self._owner_4011([self.id_a])
+        self._clear_cooldown_4011(member)
+        self.addCleanup(self._clear_cooldown_4011, member)
+        sdk = self._sdk_3251({self.id_a: set()})
+        self._seed_4011(sdk, self.id_a, member)
+        for _ in range(3):
+            with self.assertRaises(MolliePaymentError):
+                self._create_4011(member)
+        self.assertEqual(self._notifications_4011(member), 1)
+
+    def test_control_a_different_owner_is_notified_separately(self):
+        first, second = self.members[0], self.members[1]
+        for owner in (first, second):
+            self._clear_cooldown_4011(owner)
+            self.addCleanup(self._clear_cooldown_4011, owner)
+        sdk = self._sdk_3251({self.id_a: set(), self.id_b: set()})
+        for owner, customer in ((first, self.id_a), (second, self.id_b)):
+            self._set("Member", owner.name, "mollie_customer_id", customer)
+            self._set("Member", owner.name, "mollie_subscription_id", None)
+            self._seed_4011(sdk, customer, owner)
+            with self.assertRaises(MolliePaymentError):
+                self._create_4011(owner)
+        self.assertEqual(self._notifications_4011(first), 1)
+        self.assertEqual(self._notifications_4011(second), 1)
+
+
 class TestIdempotencyKey4011(Duplicate4011Base):
     def _key_of_last_create(self, sdk):
         return self._creates_4011(sdk)[-1][1]
@@ -308,6 +401,63 @@ class TestUnownedPath4011(Duplicate4011Base):
         with patch.object(CompletePaymentService, "_lock_donor_for_email", spying_lock):
             self._unowned_4011(donor)
         self.assertEqual(events, ["lock", "create", "commit"])
+
+    def test_a_first_time_donor_double_submit_makes_one_customer_and_one_subscription(self):
+        sdk = self._sdk_3251({})
+        email = f"first4011.{frappe.generate_hash(length=8)}@example.com"
+        self.assertFalse(frappe.db.exists("Donor", {"donor_email": email}), "the control needs NO Donor")
+        subscription_data = {"amount": {"value": "5.00", "currency": "EUR"}, "interval": "1 month", "description": "d"}
+        results = [
+            CompletePaymentService().create_customer_subscription(
+                {"email": email, "name": "First Timer"}, dict(subscription_data)
+            )
+            for _ in range(2)
+        ]
+        self.assertEqual(results[0]["subscription_id"], results[1]["subscription_id"])
+        self.assertEqual(len(sdk.created), 1, "a second Mollie customer was created for the same e-mail")
+        held = {sid for cust in sdk._customers.values() for sid in cust.subscriptions.held}
+        self.assertEqual(len(held), 1, "a second subscription was created")
+
+    def test_a_first_time_donor_create_runs_inside_a_named_lock(self):
+        """A spy around the real advisory lock: acquire -> create -> release, in that order."""
+        from contextlib import contextmanager
+
+        from verenigingen.utils import db_advisory_lock
+        from verenigingen.verenigingen_payments.mollie.services import complete_payment_service as service_module
+
+        sdk = self._sdk_3251({})
+        events = []
+        real_lock = db_advisory_lock.advisory_lock_with_backend
+
+        @contextmanager
+        def spying_lock(name, **kwargs):
+            with real_lock(name, **kwargs) as acquired:
+                events.append("acquired")
+                yield acquired
+            events.append("released")
+
+        real_create = sdk.create
+
+        def recording_create(*args, **kwargs):
+            events.append("customer_create")
+            return real_create(*args, **kwargs)
+
+        sdk.create = recording_create
+        email = f"lock4011.{frappe.generate_hash(length=8)}@example.com"
+        subscription_data = {"amount": {"value": "5.00", "currency": "EUR"}, "interval": "1 month", "description": "d"}
+        with patch.object(service_module, "advisory_lock_with_backend", spying_lock):
+            CompletePaymentService().create_customer_subscription({"email": email, "name": "L"}, subscription_data)
+        self.assertEqual(events, ["acquired", "customer_create", "released"])
+
+    def test_control_two_different_first_time_donors_get_their_own_customers(self):
+        sdk = self._sdk_3251({})
+        subscription_data = {"amount": {"value": "5.00", "currency": "EUR"}, "interval": "1 month", "description": "d"}
+        for name in ("one", "two"):
+            email = f"{name}4011.{frappe.generate_hash(length=8)}@example.com"
+            CompletePaymentService().create_customer_subscription(
+                {"email": email, "name": name}, dict(subscription_data)
+            )
+        self.assertEqual(len(sdk.created), 2)
 
     def test_a_503_resolving_the_donors_customer_refuses_instead_of_creating_a_customer(self):
         donor = self.donors[0]

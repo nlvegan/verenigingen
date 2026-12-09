@@ -131,6 +131,7 @@ class FakeMollieSdk:
 
     def __init__(self, customers):
         self.asked, self.created, self.updates = [], [], []
+        self.customer_keys = {}  # idempotency key -> customer id created under it (#4011)
         self.get_fail = {}  # customer id -> the error customers.get raises for it (#4011)
         self._customers = {cid: _FakeCustomer(cid, held, self.updates) for cid, held in customers.items()}
         self.customers = self
@@ -155,9 +156,15 @@ class FakeMollieSdk:
         self._customers[customer_id].fail = error
 
     def create(self, data=None, idempotency_key="", **params):
+        # Mollie replays the first answer for a reused Idempotency-Key (#4011): same key, same customer.
+        replayed = self.customer_keys.get(idempotency_key) if idempotency_key else None
+        if replayed:
+            return self._customers[replayed]
         fresh = _FakeCustomer(f"cst_new{frappe.generate_hash(length=8)}", set(), self.updates)
         self._customers[fresh.id] = fresh
         self.created.append(fresh.id)
+        if idempotency_key:
+            self.customer_keys[idempotency_key] = fresh.id
         return fresh
 
 

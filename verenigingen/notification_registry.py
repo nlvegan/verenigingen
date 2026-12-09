@@ -658,10 +658,12 @@ NOTIFICATION_KEYS = {
         "category": CATEGORY_PAYMENT,
         "description": "Sent when a new subscription for a member was refused because Mollie already holds a live "
         "subscription for that member that no local record references (an earlier create whose answer was lost). "
-        "It is NOT adopted and no second one is created; staff reconcile by hand. Sent once per member. The mail "
-        "names the member, the Mollie customer and subscription ids.",
+        "It is NOT adopted and no second one is created; staff reconcile by hand. Sent at most once per member "
+        "per day, however often the member retries. The mail names the member, the Mollie customer and "
+        "subscription ids.",
         "priority": PRIORITY_HIGH,
         "recipient_policy": POLICY_ROLE_BASED,
+        "cooldown_minutes": 1440,
     },
     "mollie_invoice_payment_unbookable": {
         "label": "Mollie Invoice Payment Could Not Be Booked (Admin)",
