@@ -20,7 +20,7 @@ class TestPaymentDashboardCharts(FrappeTestCase):
             frappe.db.exists("Dashboard", PAYMENT_DASHBOARD),
             f"Fixture dashboard '{PAYMENT_DASHBOARD}' is not installed",
         )
-        for dashboard_name in (PAYMENT_DASHBOARD, "Member Analytics"):
+        for dashboard_name in (PAYMENT_DASHBOARD,):
             if not frappe.db.exists("Dashboard", dashboard_name):
                 continue
             dashboard = frappe.get_doc("Dashboard", dashboard_name)

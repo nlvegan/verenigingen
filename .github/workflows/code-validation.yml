@@ -1640,6 +1640,28 @@ jobs:
         fi
         echo "Baseline did not grow."
 
+  # Purely syntactic, no baseline: any whitelisted function (verenigingen/ and repo-root scripts/) that
+  # can answer GET and is not in GET_OPT_IN (get_open_writer_scan.py: reads and PSP/OAuth redirect
+  # callbacks) fails outright, so there is no file for a fix to leave stale (the push-only
+  # fail-on-shrink trap). No effect analysis, so nothing for an unresolved call to hide behind.
+  get-open-writer-guard:
+    name: 🚫 GET-open writer guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    # Stdlib-only (ast, os, re): no bench, no site, no install.
+    - name: No GET-answering endpoint changes state
+      run: python scripts/validation/get_open_writer_validator.py
+
   # A copy-pasted helper is where a fix goes to die. On 2026-08-19 that shape
   # produced four defects in one day -- each a fix applied to one copy, with a
   # comment explaining why, while its siblings kept the bug (#392, #394, #399, plus

@@ -24,7 +24,7 @@ from verenigingen.verenigingen_payments.utils.webhook_ack import (
 )
 
 
-def authenticate_mollie_webhook() -> str:
+def authenticate_mollie_webhook(log_signature_failure: bool = True) -> str:
     """
     Authenticate Mollie webhook requests with rate limiting, signature validation, and user context.
 
@@ -32,6 +32,11 @@ def authenticate_mollie_webhook() -> str:
     1. Rate limiting to prevent DoS attacks (checked first for efficiency)
     2. Validates the webhook signature (HMAC-SHA256) to ensure the request is from Mollie
     3. Sets the dedicated webhook user context for proper permission handling
+
+    Args:
+        log_signature_failure: write the (once per IP and reason per hour) security event for a
+            failed signature. A caller that records every refusal itself passes False, so its
+            Error Log row count does not depend on whether this window is already open.
 
     Returns:
         str: The validated raw payload from the request
@@ -84,7 +89,7 @@ def authenticate_mollie_webhook() -> str:
     except WebhookAuthenticationError as e:
         # One security-event row per (IP, reason) per hour: this is reachable by anyone who
         # adds an X-Mollie-Signature header (#2136).
-        if first_in_window(f"mollie_signature_failed:{ip_address}:{str(e)[:100]}"):
+        if log_signature_failure and first_in_window(f"mollie_signature_failed:{ip_address}:{str(e)[:100]}"):
             log_signature_validation_failed(
                 webhook_id="mollie",
                 expected_vs_actual={"error": str(e)},

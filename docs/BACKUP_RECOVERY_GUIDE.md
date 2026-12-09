@@ -280,7 +280,7 @@ bench --site recovery-site.local migrate
 bench --site recovery-site.local build
 
 # 7. Verify recovery
-bench --site recovery-site.local execute "verenigingen.tests.utils.quick_validation.run_quick_tests()"
+bench --site recovery-site.local list-apps
 ```
 
 ### 🎯 Selective Data Recovery
