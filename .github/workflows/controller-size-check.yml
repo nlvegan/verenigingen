@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   controller-size-check:
-    runs-on: ubuntu-latest
+    # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the self-hosted runner, fork PRs stay GitHub-hosted. Required checks stay hosted.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64"]') }}
     timeout-minutes: 5
 
     steps:
