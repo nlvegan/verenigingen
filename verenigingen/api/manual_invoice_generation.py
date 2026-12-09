@@ -54,6 +54,7 @@ from verenigingen.utils.security.api_security_framework import (
     critical_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 
 
 @frappe.whitelist()
@@ -152,7 +153,11 @@ def generate_manual_invoice(member_name: str) -> OperationResult[Dict[str, Any]]
         try:
             # generate_invoice returns the Sales Invoice document (or None), not
             # its name — take .name for the response payload and message.
-            invoice = schedule_doc.generate_invoice(force=True)  # Force generation for manual invoices
+            # Savepoint (#4089): a failure after the draft insert (e.g. the submit) is returned
+            # below as OperationResult.fail and the request then commits, so without this the
+            # draft would persist.
+            with atomic_status_transition("manual_dues_invoice"):
+                invoice = schedule_doc.generate_invoice(force=True)  # Force generation for manual invoices
 
             if invoice:
                 invoice_name = invoice.name
@@ -171,6 +176,9 @@ def generate_manual_invoice(member_name: str) -> OperationResult[Dict[str, Any]]
                     error_code="INVOICE_GENERATION_FAILED",
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # 1213/1205: the transaction is gone or half-applied; never a "failure result" (#4089)
+
         except Exception as invoice_error:
             frappe.log_error(
                 f"Invoice generation error for member {member_name}: {str(invoice_error)}\n{traceback.format_exc()}",
@@ -180,6 +188,9 @@ def generate_manual_invoice(member_name: str) -> OperationResult[Dict[str, Any]]
                 _("Error generating invoice: {0}").format(str(invoice_error)),
                 error_code="INVOICE_GENERATION_ERROR",
             )
+
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # see the inner handler (#4089)
 
     except Exception as e:
         frappe.log_error(
