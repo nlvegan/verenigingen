@@ -81,6 +81,17 @@ frappe.ui.form.on('Expense Claim', {
 	},
 
 	refresh(frm) {
+		// A Basic board seat is view-only (#1716): offer no way to change or decide the claim
+		if (frm.doc.__onload && frm.doc.__onload.view_only_seat) {
+			frm.disable_save();
+			frm.set_read_only();
+			frm.dashboard.add_comment(
+				__('Your Basic board seat can view this expense claim but not change or decide it.'),
+				'orange',
+				true
+			);
+		}
+
 		// Add "View Member Record" button if employee is linked
 		if (frm.doc.employee && !frm.doc.__islocal) {
 			// Check if this employee is linked to a member

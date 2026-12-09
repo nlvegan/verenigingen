@@ -1,0 +1,508 @@
+{
+	"review_account_types.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:16.933951",
+			"data": {
+				"issues": [],
+				"total_accounts": 0,
+				"issues_found": 0
+			},
+			"meta": {
+				"message": "Successfully analyzed 0 accounts and found 0 issues"
+			}
+		}
+	},
+	"review_account_types.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; failure by an injected fault in lookups called from the endpoint module",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:23:34.154699",
+			"error": {
+				"message": "Failed to review account types",
+				"errors": [
+					"injected fault"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "review_account_types",
+					"company": "X"
+				}
+			}
+		}
+	},
+	"fix_account_type_issues.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; empty issue list",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:20.302182",
+			"data": {
+				"fixed_count": 0,
+				"errors": []
+			},
+			"meta": {
+				"message": "No issues to fix"
+			}
+		}
+	},
+	"fix_account_type_issues.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; malformed issue row",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:22:20.493826",
+			"error": {
+				"message": "Failed to fix account type issues",
+				"errors": [
+					"'account_name'"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "fix_account_type_issues"
+				}
+			}
+		}
+	},
+	"retry_failed_payment.ok": {
+		"source": "DERIVED: serialised by the real OperationResult.to_dict(scrub_sensitive=True), the call the framework decorator makes; the payload is hand-written",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:42:14.954254",
+			"data": {
+				"payment_retry": "scheduled"
+			},
+			"meta": {
+				"message": "Payment retry scheduled"
+			}
+		}
+	},
+	"retry_failed_payment.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; unknown invoice id",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:22:21.321936",
+			"error": {
+				"message": "Invoice not found"
+			}
+		}
+	},
+	"check_member_dues_status.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:21.994631",
+			"data": {
+				"period_start": "2026-12-01",
+				"period_end": "2026-12-31",
+				"summary": {
+					"total_active_members": 21,
+					"members_with_invoices": 0,
+					"members_missing_invoices": 0,
+					"members_without_membership": 21,
+					"members_without_schedule": 0,
+					"invoice_breakdown": {
+						"draft_invoices": 0,
+						"submitted_invoices": 0,
+						"total_invoices": 0
+					},
+					"sepa_eligible": 0,
+					"sepa_missing": 0
+				},
+				"member_categories": {
+					"ineligible_status": {
+						"count": 0,
+						"members": [],
+						"description": "Members with Terminated/Expelled/Deceased/Quit status (will be skipped)"
+					},
+					"gap_reset": {
+						"count": 0,
+						"members": [],
+						"description": "Members with large coverage gaps >30 days (billing will restart)"
+					},
+					"already_covered": {
+						"count": 0,
+						"members": [],
+						"description": "Members with current coverage through 2026-12-31"
+					},
+					"needs_invoicing": {
+						"count": 0,
+						"members": [],
+						"description": "Members who will get new invoices generated"
+					},
+					"no_customer": {
+						"count": 0,
+						"members": [],
+						"description": "Members missing customer records (cannot invoice)"
+					},
+					"duplicate_coverage": {
+						"count": 0,
+						"members": [],
+						"description": "Members with overlapping invoice coverage"
+					},
+					"too_early": {
+						"count": 0,
+						"members": [],
+						"description": "Members not yet ready for next invoice"
+					},
+					"business_logic": {
+						"count": 0,
+						"members": [],
+						"description": "Members filtered by other business rules"
+					}
+				},
+				"processing_summary": {
+					"will_be_processed": 0,
+					"will_be_skipped": 0,
+					"will_restart_billing": 0,
+					"already_covered": 0,
+					"total_schedules_checked": 0
+				},
+				"_eligibility_breakdown": {
+					"ineligible_status": 0,
+					"test_mode_mismatch": 0,
+					"gap_reset": 0,
+					"business_logic": 0,
+					"no_customer": 0,
+					"duplicate_coverage": 0,
+					"too_early": 0,
+					"already_covered": 0
+				}
+			},
+			"meta": {
+				"message": "Member dues status retrieved successfully"
+			}
+		}
+	},
+	"check_member_dues_status.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; injected fault",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:23:36.032705",
+			"error": {
+				"message": "Failed to check member dues status: injected fault",
+				"code": "DUES_STATUS_CHECK_FAILED"
+			}
+		}
+	},
+	"validate_sepa_eligibility.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:22.053753",
+			"data": {
+				"eligible_invoices": [],
+				"ineligible_invoices": [],
+				"summary": {
+					"total_checked": 0,
+					"sepa_eligible": 0,
+					"missing_mandate": 0,
+					"invalid_mandate": 0
+				}
+			},
+			"meta": {
+				"message": "No unpaid invoices found to check"
+			}
+		}
+	},
+	"validate_sepa_eligibility.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; injected fault",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:23:36.842588",
+			"error": {
+				"message": "Failed to validate SEPA eligibility: injected fault",
+				"code": "SEPA_VALIDATION_FAILED"
+			}
+		}
+	},
+	"generate_missing_invoices.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; frappe.enqueue stubbed so no job is queued",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:23:41.878605",
+			"data": {
+				"job_id": "<__main__.J object at 0x792b30c37b60>",
+				"note": "Large-scale generation queued for async processing. You will see results in RQ Job List.",
+				"check_status_at": "/app/rq-job"
+			},
+			"meta": {
+				"message": "Invoice generation started in background. Check RQ Job List for progress."
+			}
+		}
+	},
+	"generate_missing_invoices.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; frappe.enqueue patched to raise",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:28:54.094600",
+			"error": {
+				"message": "Failed to generate invoices: queue unavailable",
+				"code": "INVOICE_GENERATION_FAILED"
+			}
+		}
+	},
+	"export_belastingdienst_report.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:22.512227",
+			"data": {
+				"file_url": "/private/files/ANBI_Report_20261203_20222293072d.csv",
+				"file_name": "ANBI_Report_20261203_202222.csv"
+			},
+			"meta": {
+				"message": "ANBI report exported successfully"
+			}
+		}
+	},
+	"export_belastingdienst_report.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; non-JSON filters string",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:26:40.974504",
+			"error": {
+				"message": "Failed to export ANBI report",
+				"errors": [
+					"Expecting value: line 1 column 1 (char 0)"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "export_belastingdienst_report"
+				}
+			}
+		}
+	},
+	"export_agreements.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:23.253639",
+			"data": {
+				"file_url": "/private/files/Periodic_Agreements_20261203_20222370dfad.csv",
+				"file_name": "Periodic_Agreements_20261203_202223.csv"
+			},
+			"meta": {
+				"message": "Agreements exported successfully"
+			}
+		}
+	},
+	"export_agreements.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; non-JSON filters string",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:26:41.112696",
+			"error": {
+				"message": "Failed to export agreements",
+				"errors": [
+					"Expecting value: line 1 column 1 (char 0)"
+				]
+			}
+		}
+	},
+	"generate_tax_receipts.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:23.342359",
+			"data": {
+				"generated_count": 0,
+				"failed": []
+			},
+			"meta": {
+				"message": "0 tax receipts generated"
+			}
+		}
+	},
+	"generate_tax_receipts.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; injected fault",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:23:38.474340",
+			"error": {
+				"message": "Failed to generate tax receipts",
+				"errors": [
+					"injected fault"
+				]
+			}
+		}
+	},
+	"import_mt940_improved.fail_unknown_iban": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; MT940 whose :25: IBAN matches no Bank Account",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:28:21.161649",
+			"error": {
+				"message": "No Bank Account found with IBAN NL91ABNA0417164300"
+			},
+			"meta": {
+				"extracted_iban": "NL91ABNA0417164300"
+			}
+		}
+	},
+	"import_mt940_improved.fail_no_iban": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; MT940 with no IBAN and no account given",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:22:23.574112",
+			"error": {
+				"message": "Could not extract IBAN from MT940 file and no bank account specified"
+			}
+		}
+	},
+	"import_mt940_improved.ok": {
+		"source": "DERIVED: serialised by the real OperationResult.to_dict(scrub_sensitive=True), the call the framework decorator makes; the payload is hand-written",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:42:14.954371",
+			"data": {
+				"transactions_created": 2,
+				"transactions_skipped": 1,
+				"bank_account": "Test Bank - TC",
+				"errors": [],
+				"debug_info": {}
+			},
+			"meta": {
+				"message": "Import completed: 2 transactions created, 1 skipped"
+			}
+		}
+	},
+	"get_coverage_data.ok": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; member rows trimmed to one",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:22:25.272716",
+			"data": {
+				"data": [
+					{
+						"member": "Assoc-Member-2026-12-0012",
+						"member_name": "TestukWt MemberAc5S",
+						"membership_start": null,
+						"membership_status": "Active",
+						"total_active_days": 0,
+						"covered_days": 0,
+						"gap_days": 0,
+						"coverage_percentage": 0,
+						"current_gaps": "No gaps",
+						"unpaid_coverage": 0,
+						"outstanding_amount": 0,
+						"billing_frequency": null,
+						"dues_rate": null,
+						"last_invoice_date": null,
+						"next_invoice_due": null,
+						"catchup_required": 0,
+						"catchup_amount": 0,
+						"catchup_periods": "None required"
+					}
+				],
+				"summary": {
+					"total_members": 21,
+					"members_with_gaps": 0,
+					"catchup_required": 0,
+					"total_catchup_amount": 0
+				}
+			},
+			"meta": {
+				"message": "Coverage data retrieved successfully"
+			}
+		}
+	},
+	"get_coverage_data.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; frappe.has_permission patched to False",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:28:54.233770",
+			"error": {
+				"message": "Insufficient permissions to view member data",
+				"errors": [
+					"Permission denied: Member read access required"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "get_coverage_data"
+				}
+			}
+		}
+	},
+	"update_member_mollie_fields.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; permission refusal (the endpoint answers an unknown and an unwritable member identically, #1334)",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:22:27.567275",
+			"error": {
+				"message": "Insufficient permissions to update this member",
+				"errors": [
+					"Permission denied"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "update_member_mollie_fields"
+				}
+			}
+		}
+	},
+	"update_member_mollie_fields.ok": {
+		"source": "DERIVED: serialised by the real OperationResult.to_dict(scrub_sensitive=True), the call the framework decorator makes; the payload is hand-written (payload = the endpoint's real result dict shape)",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:42:14.954420",
+			"data": {
+				"member_id": "M-1",
+				"updated_fields": [
+					"mollie_subscription_id"
+				],
+				"message": "Updated mollie_subscription_id for Test Member",
+				"updated_member": {
+					"member_id": "M-1",
+					"current_subscription_status": "Active",
+					"current_subscription_id": "sub_abc",
+					"current_next_payment_date": null,
+					"current_mollie_next_invoice_date": null
+				}
+			},
+			"meta": {
+				"message": "Member updated successfully"
+			}
+		}
+	},
+	"get_member_reconciliation_data.fail": {
+		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; no Mollie key configured on the site (natural failure)",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 20:23:41.775106",
+			"error": {
+				"message": "Unable to complete member reconciliation. Please contact support.",
+				"errors": [
+					"Mollie Live API Key not configured. This key is required for payment processing. Get it from: Mollie Dashboard → Developers → API keys. Add to: Mollie Settings → Live Secret Key field. (Format: live_xxx where xxx is your key)"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "get_member_reconciliation_data"
+				}
+			}
+		}
+	},
+	"get_member_reconciliation_data.ok": {
+		"source": "DERIVED: serialised by the real OperationResult.to_dict(scrub_sensitive=True), the call the framework decorator makes; the payload is hand-written",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 20:42:14.954442",
+			"data": {
+				"members": [],
+				"total_members": 0,
+				"dues_keywords": [
+					"contributie"
+				],
+				"test_mode": true
+			},
+			"meta": {
+				"message": "Member reconciliation completed"
+			}
+		}
+	}
+}

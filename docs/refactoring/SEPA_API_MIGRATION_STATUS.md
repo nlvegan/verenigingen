@@ -95,7 +95,6 @@ The following SEPA-related functions remain in `member_utils.py` as they are uti
 
 | Function | Purpose | Keep/Move |
 |----------|---------|-----------|
-| `generate_mandate_reference` | Generate mandate reference | Keep |
 | `validate_mandate_reference` | Check if reference available | Keep |
 | `check_and_handle_sepa_mandate` | Check/handle existing mandate | Keep |
 | `need_new_mandate` | Check if new mandate needed | Keep |

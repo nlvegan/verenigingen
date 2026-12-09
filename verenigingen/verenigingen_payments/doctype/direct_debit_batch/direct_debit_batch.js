@@ -170,7 +170,8 @@ frappe.ui.form.on('Direct Debit Batch', {
 			});
 		}
 
-		if (frm.doc.docstatus === 1 && frm.doc.status === 'Submitted') {
+		const sent_shortfall = frm.doc.status === 'Partially Collected' && frm.doc.submitted_on;
+		if (frm.doc.docstatus === 1 && (frm.doc.status === 'Submitted' || sent_shortfall)) {
 			frm.add_custom_button(
 				__('Process Returns'),
 				() => {
@@ -972,7 +973,10 @@ function format_currency(amount) {
 function set_field_properties(frm) {
 	// Disable editing fields after generation or submission
 	const is_generated =
-		frm.doc.status === 'Generated' || frm.doc.status === 'Submitted' || frm.doc.status === 'Processed';
+		frm.doc.status === 'Generated' ||
+		frm.doc.status === 'Submitted' ||
+		frm.doc.status === 'Processed' ||
+		(frm.doc.status === 'Partially Collected' && frm.doc.submitted_on);
 
 	// Fields to disable when batch is generated/submitted
 	const fields_to_disable = ['batch_date', 'batch_description', 'batch_type', 'sequence_type', 'currency'];
