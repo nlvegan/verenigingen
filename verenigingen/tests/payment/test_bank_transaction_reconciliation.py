@@ -513,6 +513,210 @@ class TestDescriptionInvoiceWordings4004(BTRBase):
         self.assertTrue(it["invoice"].name)
 
 
+class TestEmittedMessageIdNotStored4004(BTRBase):
+    """#4004 review: the name-fallback must read an emitted MsgId the batch did not store, in
+    any case, with a dangling hyphen. The id's format is the generator's own builder."""
+
+    def _unstored_batch_4004(self, first_name):
+        it = self._make_member_with_invoice(first_name=first_name, grand_total=30.0)
+        return self._make_batch([it])
+
+    def _unstored_match_4004(self, batch, description, deposit=None):
+        bt = self._make_bank_transaction(
+            deposit=batch.total_amount if deposit is None else deposit, description=description
+        )
+        return self.mgr.match_by_batch_reference(self._txn_dict(bt))
+
+    def test_unstored_emitted_message_id_matches_by_name(self):
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            build_message_id,
+        )
+
+        batch = self._unstored_batch_4004("NotStored")
+        self.assertFalse(batch.get("sepa_message_id"))
+        match = self._unstored_match_4004(batch, f"Incasso {build_message_id(batch.name)}")
+        self.assertIsNotNone(match)
+        self.assertEqual(match["reference"], batch.name)
+
+    def test_lowercase_name_with_dangling_hyphen_matches(self):
+        batch = self._unstored_batch_4004("LowerHyphen")
+        match = self._unstored_match_4004(batch, f"incasso {batch.name.lower()}- sepa")
+        self.assertIsNotNone(match)
+        self.assertEqual(match["reference"], batch.name)
+
+    def test_bare_hyphen_matches_no_batch(self):
+        """Control with a real batch present: an empty fragment must not LIKE-match everything."""
+        batch = self._unstored_batch_4004("BareHyphen")
+        self.assertIsNone(self._unstored_match_4004(batch, "incasso BATCH- sepa"))
+
+
+class TestRealGeneratorMsgIdMatches4004(BTRBase):
+    """#4004 review: run the REAL generator and match the MsgId it wrote into the XML.
+
+    Boundary stub (stated): ``get_payments_settings`` in the SEPA configuration service returns
+    a valid Dutch creditor, and its settings cache is swapped for the test.
+    """
+
+    def test_msgid_in_generated_xml_matches_its_batch(self):
+        import xml.etree.ElementTree as ET
+
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            sepa_xml_service,
+        )
+
+        it = self._make_member_with_invoice(first_name="RealGen", grand_total=30.0)
+        batch = self._make_batch([it], row_status="Pending", sepa_file_generated=False)
+        config = sepa_xml_service.config_service
+        original_cache = config._settings_cache
+        config._settings_cache = None
+        self.addCleanup(setattr, config, "_settings_cache", original_cache)
+        valid = {
+            "company_iban": "NL91ABNA0417164300",
+            "company_bic": "ABNANL2A",
+            "creditor_id": "NL98ZZZ999999990000",
+        }
+        with patch(
+            "verenigingen.verenigingen_payments.services.sepa_configuration_service.get_payments_settings",
+            return_value=frappe._dict(valid),
+        ):
+            file_url = sepa_xml_service.generate_sepa_xml_for_batch(batch)
+        content = frappe.get_doc("File", {"file_url": file_url}).get_content()
+        root = ET.fromstring(content if isinstance(content, bytes) else content.encode())
+        msg_ids = [e.text for e in root.iter() if e.tag.endswith("}MsgId") or e.tag == "MsgId"]
+        self.assertEqual(len(msg_ids), 1)
+        self.assertEqual(msg_ids[0], frappe.db.get_value("Direct Debit Batch", batch.name, "sepa_message_id"))
+        frappe.db.set_value("Direct Debit Batch", batch.name, "sepa_file_generated", 1)
+        bt = self._make_bank_transaction(deposit=batch.total_amount, description=f"Incasso {msg_ids[0]}")
+        match = self.mgr.match_by_batch_reference(self._txn_dict(bt))
+        self.assertIsNotNone(match)
+        self.assertEqual(match["reference"], batch.name)
+
+
+class TestDescriptionKeywordNoise4004(BTRBase):
+    """#4004 review: words between the keyword and the invoice name must not hide it from the
+    description match, the #2520 draft/cancelled refusal or the #2086 partly-paid hold."""
+
+    TEMPLATES = (
+        "Contributie 2026 invoice {}",
+        "Contributie 2026 factuur {}",
+        "Factuur 2026 {}",
+        "Contributie januari 2026 {}",
+    )
+
+    def _partly_paid_noise_4004(self, first_name):
+        from verenigingen.verenigingen_payments.services.payment import payment_entry_service
+
+        it = self._make_member_with_invoice(first_name=first_name, grand_total=30.0)
+        payment_entry_service.create_payment_entry_from_invoice(
+            invoice_name=it["invoice"].name,
+            amount=Decimal("10"),
+            posting_date=today(),
+            reference_no=f"PART-{frappe.generate_hash(length=6)}",
+            reference_date=today(),
+            mode_of_payment="SEPA Direct Debit",
+            payment_type="Receive",
+        )
+        return it
+
+    def _noise_txn_4004(self, template, name, deposit=10.0):
+        return self._txn_dict(self._make_bank_transaction(deposit=deposit, description=template.format(name)))
+
+    def test_description_match_finds_the_name_behind_filler_words(self):
+        for template in self.TEMPLATES:
+            with self.subTest(template=template):
+                it = self._make_member_with_invoice(first_name="Noise", grand_total=25.0)
+                match = self.mgr.match_by_description(self._noise_txn_4004(template, it["invoice"].name, 25.0))
+                self.assertIsNotNone(match)
+                self.assertEqual(match["reference"], it["invoice"].name)
+
+    def test_draft_invoice_behind_filler_words_is_refused(self):
+        for template in self.TEMPLATES:
+            with self.subTest(template=template):
+                it = self._make_member_with_invoice(first_name="NoiseDraft", grand_total=25.0, submit=False)
+                self.assertTrue(self.mgr._refuse_non_submitted_invoice(self._noise_txn_4004(template, it["invoice"].name)))
+
+    def test_partly_paid_invoice_behind_filler_words_is_held(self):
+        for template in self.TEMPLATES:
+            with self.subTest(template=template):
+                it = self._partly_paid_noise_4004("NoisePart")
+                self.assertTrue(self.mgr._hold_partly_paid_invoice(self._noise_txn_4004(template, it["invoice"].name)))
+
+    def test_invoices_is_not_a_keyword(self):
+        """Negative separator control, with real rows each user would act on."""
+        submitted = self._make_member_with_invoice(first_name="NoSepOK", grand_total=25.0)
+        draft = self._make_member_with_invoice(first_name="NoSepDraft", grand_total=25.0, submit=False)
+        part = self._partly_paid_noise_4004("NoSepPart")
+        match = self.mgr.match_by_description(self._noise_txn_4004("Invoices {}", submitted["invoice"].name, 25.0))
+        self.assertTrue(match is None or match["type"] != "invoice")
+        self.assertFalse(self.mgr._refuse_non_submitted_invoice(self._noise_txn_4004("Invoices {}", draft["invoice"].name)))
+        self.assertFalse(self.mgr._hold_partly_paid_invoice(self._noise_txn_4004("Invoices {}", part["invoice"].name)))
+
+
+class TestPendingBatchRowsAreHeld4004(BTRBase):
+    """#4004 item 3, maintainer ruling 2026-12-09: a batch match on a Submitted batch whose rows
+    are still Pending is a hold for staff: line stays Pending and retryable, a Comment says why,
+    no Payment Entry, no terminal 'Reconciliation Failed'. Booked on a later run."""
+
+    def _hold_match_4004(self, batch):
+        return {"type": "batch", "reference": batch.name, "confidence": 1.0, "match_reason": "exact batch ref"}
+
+    def _hold_comments(self, bt):
+        return frappe.get_all(
+            "Comment",
+            filters={
+                "reference_doctype": "Bank Transaction",
+                "reference_name": bt.name,
+                "comment_type": "Comment",
+                "content": ["like", "%batch rows are not collected yet%"],
+            },
+            pluck="content",
+        )
+
+    def test_pending_rows_hold_the_line(self):
+        it = self._make_member_with_invoice(first_name="HoldPend", grand_total=30.0)
+        batch = self._make_batch([it], row_status="Pending")
+        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today())
+        before = frappe.db.count("Payment Entry")
+
+        for _ in range(2):
+            self.assertFalse(self.mgr.create_reconciliation(self._txn_dict(bt), self._hold_match_4004(batch)))
+
+        bt.reload()
+        self.assertNotEqual(bt.custom_processing_status, "Reconciliation Failed")
+        self.assertEqual(frappe.db.count("Payment Entry"), before)
+        comments = self._hold_comments(bt)
+        self.assertEqual(len(comments), 1, "written once, not once per daily run")
+        self.assertIn(batch.name, comments[0])
+
+    def test_held_line_books_once_rows_are_collected(self):
+        it = self._make_member_with_invoice(first_name="HoldLater", grand_total=30.0)
+        batch = self._make_batch([it], row_status="Pending")
+        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today())
+        self.assertFalse(self.mgr.create_reconciliation(self._txn_dict(bt), self._hold_match_4004(batch)))
+        frappe.db.set_value(
+            "Direct Debit Batch Invoice", {"parent": batch.name}, "status", "Successful"
+        )  # stands in for staff processing the batch (probe shortcut)
+        self.assertTrue(self.mgr.create_reconciliation(self._txn_dict(bt), self._hold_match_4004(batch)))
+        bt.reload()
+        self.assertEqual(bt.custom_processing_status, "Fully Reconciled")
+
+    def test_collected_rows_still_book(self):
+        """Control: the hold keys on Pending rows, not on every batch match."""
+        it = self._make_member_with_invoice(first_name="HoldCtl", grand_total=30.0)
+        batch = self._make_batch([it], row_status="Successful")
+        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today())
+        self.assertTrue(self.mgr.create_reconciliation(self._txn_dict(bt), self._hold_match_4004(batch)))
+        self.assertEqual(self._hold_comments(bt), [])
+
+    def test_rolled_back_batch_with_pending_rows_is_still_refused(self):
+        it = self._make_member_with_invoice(first_name="HoldRolled", grand_total=30.0)
+        batch = self._make_batch([it], status="Rolled Back", row_status="Pending")
+        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today())
+        self.expectErrorLog("SEPA Batch Reconciliation")
+        self.assertFalse(self.mgr.create_reconciliation(self._txn_dict(bt), self._hold_match_4004(batch)))
+        self.assertEqual(self._hold_comments(bt), [])
+
+
 # =============================================================================
 # match_by_amount_and_reference
 # =============================================================================

@@ -122,10 +122,13 @@ class PaymentReconciliationManager:
     NON_SUBMITTED_INVOICE_COMMENT_MARKER = "names a Sales Invoice that is not submitted"
     # What a payer types before the invoice number: English plus the Dutch wordings (#4004).
     # Matched against the UPPERCASED description; FACTUURNUMMER must precede FACTUUR, and the
-    # separator is a colon or whitespace so "INVOICES" does not read as a reference.
-    DESCRIPTION_INVOICE_PATTERN = (
-        r"(?:INVOICE|FACTUURNUMMER|FACTUUR|CONTRIBUTIE(?:\s+\d{4})?)(?:\s*:\s*|\s+)([A-Z0-9-]+)"
-    )
+    # separator is a colon or whitespace so "INVOICES" does not read as a reference. The tokens
+    # AFTER the keyword are candidates (see `_named_invoice`): "Contributie januari 2026 <name>"
+    # has words between the keyword and the name.
+    DESCRIPTION_INVOICE_KEYWORD = r"(?:INVOICE|FACTUURNUMMER|FACTUUR|CONTRIBUTIE)(?:\s*:\s*|\s+)"
+    DESCRIPTION_INVOICE_MAX_CANDIDATES = 8
+    # #4004: the Comment left when the matched batch still has rows the bank has not collected.
+    BATCH_PENDING_HOLD_COMMENT_MARKER = "batch rows are not collected yet"
     # #2086: the Comment left when a description names a partly paid invoice (held for staff).
     PARTLY_PAID_HOLD_COMMENT_MARKER = "names a partly paid Sales Invoice"
 
@@ -311,6 +314,24 @@ class PaymentReconciliationManager:
 
         return False
 
+    def _named_invoice(self, description, docstatus=None):
+        """(name, docstatus) of the first Sales Invoice the description names after an
+        invoice keyword, else None. ``docstatus`` restricts to that docstatus.
+
+        Every token after the keyword is tried in order, not just the first: a word such as
+        "INVOICE" or "2026" there must not hide the real name (#4004 review).
+        """
+        text = (description or "").upper()
+        keyword = re.search(self.DESCRIPTION_INVOICE_KEYWORD, text)
+        if not keyword:
+            return None
+        tokens = re.findall(r"[A-Z0-9-]+", text[keyword.end() :])
+        for token in tokens[: self.DESCRIPTION_INVOICE_MAX_CANDIDATES]:
+            found = frappe.db.get_value("Sales Invoice", token, "docstatus")
+            if found is not None and docstatus in (None, found):
+                return token, found
+        return None
+
     def _refuse_non_submitted_invoice(self, transaction):
         """True (after leaving a Comment) when the description names an existing Sales
         Invoice that is a draft or cancelled, so the line is NOT auto-reconciled (#2520).
@@ -323,12 +344,11 @@ class PaymentReconciliationManager:
         staff. The line stays Pending (retryable), unlike a failed Payment Entry build,
         which marked it terminally 'Reconciliation Failed'.
         """
-        match = re.search(self.DESCRIPTION_INVOICE_PATTERN, (transaction.get("description") or "").upper())
-        if not match:
+        named = self._named_invoice(transaction.get("description"))
+        if not named:
             return False
-        invoice = match.group(1)
-        docstatus = frappe.db.get_value("Sales Invoice", invoice, "docstatus")
-        if docstatus is None or docstatus == 1:
+        invoice, docstatus = named
+        if docstatus == 1:
             return False
         self._comment_non_submitted_invoice(transaction, invoice, docstatus)
         return True
@@ -345,10 +365,10 @@ class PaymentReconciliationManager:
         invoice still auto-books. Mollie payment lines are exempt (see `_is_flagged_mollie_line`). Compared at the field's own precision, and against
         grand_total (not paid_amount, which a credit note or write-off would not move).
         """
-        match = re.search(self.DESCRIPTION_INVOICE_PATTERN, (transaction.get("description") or "").upper())
-        if not match:
+        named = self._named_invoice(transaction.get("description"), docstatus=1)
+        if not named:
             return False
-        invoice = match.group(1)
+        invoice = named[0]
         row = frappe.db.get_value(
             "Sales Invoice",
             {"name": invoice, "docstatus": 1},
@@ -395,6 +415,43 @@ class PaymentReconciliationManager:
             f"{invoice} (outstanding {row.outstanding_amount} of {row.grand_total}). It may be a "
             f"second instalment or money already booked elsewhere; reconcile this transaction manually."
         )
+        self._comment_hold_once(name, content)
+
+    def _hold_batch_with_pending_rows(self, transaction, batch_name):
+        """True (after leaving a Comment) when the matched batch still has rows nobody has
+        collected, so the line is held for staff (#4004, maintainer ruling 2026-12-09).
+
+        A normal Submitted batch has Pending rows until staff process it, and
+        `create_payment_entries_from_batch` books only collected rows, so booking now would
+        end in a terminal 'Reconciliation Failed' with no Payment Entry. Like #2520/#2086
+        the line stays Pending (retryable); the next run books it once the rows are
+        Successful/Processed. A rolled-back batch is refused first, as before.
+        """
+        from verenigingen.verenigingen_payments.services.batch_processing_service import (
+            batch_processing_service,
+        )
+
+        batch_processing_service.refuse_if_rolled_back(batch_name, _("reconciled"))
+        rows = frappe.get_all(
+            "Direct Debit Batch Invoice",
+            filters={"parent": batch_name, "parenttype": "Direct Debit Batch"},
+            fields=["status"],
+        )
+        pending = [r for r in rows if (r.status or "Pending") == "Pending"]
+        if not pending:
+            return False
+        name = transaction.get("name")
+        if name:
+            content = (
+                f"Not auto-reconciled: the matched batch {batch_name}: {self.BATCH_PENDING_HOLD_COMMENT_MARKER} "
+                f"({len(pending)} of {len(rows)} Pending). It is booked on a later run once staff "
+                f"have processed the batch."
+            )
+            self._comment_hold_once(name, content)
+        return True
+
+    def _comment_hold_once(self, name, content):
+        """Comment once per distinct content: the daily pool revisits every Pending line."""
         try:
             if self._near_miss_already_recorded(name, content):
                 return
@@ -417,17 +474,7 @@ class PaymentReconciliationManager:
             f"Not auto-reconciled: the description {self.NON_SUBMITTED_INVOICE_COMMENT_MARKER}: "
             f"{invoice} is {state}. Reconcile this transaction manually."
         )
-        try:
-            if self._near_miss_already_recorded(name, content):
-                return
-            bank_trans = frappe.get_doc("Bank Transaction", name)
-        except Exception as e:
-            _log_error_with_traceback(
-                "Bank Transaction Comment",
-                f"Could not read comment history for {name}: {str(e)}. Content was: {content}",
-            )
-            return
-        self._add_comment_without_failing(bank_trans, content)
+        self._comment_hold_once(name, content)
 
     def _record_near_miss(self, transaction, best_match):
         """Leave a Comment saying which candidate nearly matched and why it was refused.
@@ -499,10 +546,19 @@ class PaymentReconciliationManager:
 
     def _batch_by_name_fragment(self, description):
         """The generated batch whose name contains the BATCH-<fragment> the description quotes."""
-        match = re.search(r"BATCH-([A-Z0-9-]+)", description)
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            MESSAGE_ID_SUFFIX_LENGTH,
+        )
+
+        match = re.search(r"BATCH-([A-Z0-9-]+)", description, re.IGNORECASE)
         if not match:
             return None
-        batch_ref = match.group(1)
+        # An emitted MsgId carries a -<rand8> tail the batch name does not have, and a bank
+        # may cut the text mid-id: drop the tail and any dangling hyphen (#4004).
+        batch_ref = re.sub(rf"-[A-Za-z0-9]{{{MESSAGE_ID_SUFFIX_LENGTH}}}$", "", match.group(1).rstrip("-"))
+        batch_ref = batch_ref.rstrip("-")
+        if not batch_ref:
+            return None
         # Find matching batch. #1253: same gap #1246 fixed on the sibling
         # find_original_sepa_batch_for_return() -- a batch whose SEPA file
         # generation was deferred (Staff-submit path, PR #1231) can still be
@@ -629,9 +685,19 @@ class PaymentReconciliationManager:
 
         description = (transaction.get("description") or "").upper()
 
+        # docstatus 1 only (#2520, class of #856/#209/#939): a draft or cancelled invoice is
+        # not payable.
+        named = self._named_invoice(description, docstatus=1)
+        if named:
+            return {
+                "type": "invoice",
+                "reference": named[0],
+                "confidence": 0.9,
+                "match_reason": "Invoice number found in description",
+            }
+
         # Common patterns in SEPA descriptions
         patterns = [
-            (self.DESCRIPTION_INVOICE_PATTERN, "invoice"),
             (r"MEMBERSHIP\s+([A-Z0-9-]+)", "membership"),
             (r"MEMBER\s+ID\s*:?\s*([A-Z0-9-]+)", "member"),
             (r"MANDATE\s*:?\s*([A-Z0-9-]+)", "mandate"),
@@ -642,18 +708,7 @@ class PaymentReconciliationManager:
             if match:
                 reference = match.group(1)
 
-                if match_type == "invoice":
-                    # docstatus 1 only (#2520, class of #856/#209/#939): a draft or
-                    # cancelled invoice is not payable.
-                    if frappe.db.exists("Sales Invoice", {"name": reference, "docstatus": 1}):
-                        return {
-                            "type": "invoice",
-                            "reference": reference,
-                            "confidence": 0.9,
-                            "match_reason": "Invoice number found in description",
-                        }
-
-                elif match_type == "membership":
+                if match_type == "membership":
                     if frappe.db.exists("Membership", reference):
                         # Sales Invoice has no `membership` column; resolve the
                         # related invoice via the membership's member (Sales Invoice
@@ -1179,6 +1234,8 @@ class PaymentReconciliationManager:
                 # than passing the batch name to the invoice-only payment service
                 # (which would fail the Sales-Invoice existence check).
                 try:
+                    if self._hold_batch_with_pending_rows(transaction, match["reference"]):
+                        return False
                     created_entries = self.create_payment_entries_from_batch(bank_trans, match["reference"])
 
                     # S2: only mark Reconciled if the allocated Payment Entries fully

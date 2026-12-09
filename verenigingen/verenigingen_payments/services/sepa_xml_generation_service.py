@@ -27,11 +27,12 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import FileManageme
 
 #: Prefix of the pain.008 MsgId. The bank-line matcher imports it to recognise the id (#4004).
 MESSAGE_ID_PREFIX = "BATCH-"
+MESSAGE_ID_SUFFIX_LENGTH = 8
 
 
 def build_message_id(batch_name):
     """The MsgId minted for a batch's first generation: ``BATCH-<batch>-<rand8>``."""
-    return f"{MESSAGE_ID_PREFIX}{batch_name}-{random_string(8)}"
+    return f"{MESSAGE_ID_PREFIX}{batch_name}-{random_string(MESSAGE_ID_SUFFIX_LENGTH)}"
 
 
 class SEPAXMLGenerationService:
