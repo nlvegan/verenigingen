@@ -39,6 +39,18 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
         BP._last_processed.clear()
         BP._last_processed.update(saved)
 
+    @staticmethod
+    def _hold_drain3426():
+        """Re-stamp the 30 s drain gate right before a savepoint.
+
+        setUp's stamp expires on a slow box, and the next queue call inside the savepoint then
+        drains every earlier entry there, so the rollback undoes valid writes (#4119). Each
+        test queues within one cancel/insert of this stamp, far inside the 30 s gate, so no
+        inline drain fires inside the savepoint.
+        """
+        BP._last_processed["payments"] = now()
+        BP._last_processed["expenses"] = now()
+
     def _member3426(self):
         member = self.create_test_member(
             first_name="Save3426", last_name="Point", email="save.3426@example.com"
@@ -73,6 +85,7 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
     def test_a_rolled_back_cancel_does_not_remove_the_history_row(self):
         member = self._member3426()
         invoice = self._submitted_invoice_in_history3426(member)
+        self._hold_drain3426()
         with savepoint(catch=RuntimeError):
             invoice.cancel()
             BP.queue_payment_operation(member.name, invoice.name, "remove")
@@ -84,6 +97,7 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
     def test_control_a_real_cancel_still_removes_the_history_row(self):
         member = self._member3426()
         invoice = self._submitted_invoice_in_history3426(member)
+        self._hold_drain3426()
         with savepoint(catch=RuntimeError):
             invoice.cancel()
             BP.queue_payment_operation(member.name, invoice.name, "remove")
@@ -98,6 +112,7 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
         gone = self._submitted_invoice_in_history3426(member)
         live.cancel()  # committed-in-transaction cancel: its queued removal is LIVE
         BP.queue_payment_operation(member.name, live.name, "remove")
+        self._hold_drain3426()
         frappe.db.sql("savepoint raw3426")
         gone.cancel()
         BP.queue_payment_operation(member.name, gone.name, "remove")
@@ -122,6 +137,7 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
         """Add/update path (already safe): the invoice was rolled back, so no row appears."""
         member = self._member3426()
         names = []
+        self._hold_drain3426()
         with savepoint(catch=RuntimeError):
             invoice = self.create_test_sales_invoice(
                 customer=member.customer, is_membership_invoice=1, posting_date=today()
@@ -135,6 +151,7 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
 
     def test_control_a_kept_add_is_applied(self):
         member = self._member3426()
+        self._hold_drain3426()
         with savepoint(catch=RuntimeError):
             invoice = self.create_test_sales_invoice(
                 customer=member.customer, is_membership_invoice=1, posting_date=today()
