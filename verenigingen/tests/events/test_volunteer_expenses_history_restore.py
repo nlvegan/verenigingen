@@ -144,6 +144,9 @@ class TestVolunteerExpensesHistoryRestore(EnhancedTestCase):
         member.reload()
         self.assertEqual(len(member.get("volunteer_expenses") or []), 1)
 
+        # A removal is applied only if the claim is cancelled or gone (#3426). The
+        # fixture claim is a draft, so delete it (the "gone" branch).
+        frappe.delete_doc("Expense Claim", ec.name, force=True, ignore_permissions=True)
         with self.assertNoErrorLog():
             queue_expense_removal(member.name, ec.name)
             FinancialHistoryBatchProcessor.force_process_all()
