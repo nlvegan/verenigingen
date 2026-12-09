@@ -6,7 +6,6 @@ consistent, maintainable services across the Verenigingen application.
 
 Components:
 - base_service.py: Abstract base classes for services
-- service_factory.py: Service instantiation and dependency injection
 - service_config.py: Configuration management
 - service_metrics.py: Performance monitoring and metrics
 """

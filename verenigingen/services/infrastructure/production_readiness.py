@@ -11,7 +11,7 @@ from typing import Any, Dict, List
 
 import frappe
 
-from verenigingen.services.infrastructure.service_factory import get_service_factory
+from verenigingen.services.customer_handling_service import CustomerHandlingService
 from verenigingen.services.infrastructure.service_metrics import get_health_monitor
 from verenigingen.utils.service_error_handler import ServiceError
 
@@ -33,7 +33,6 @@ class ProductionReadinessValidator:
         start_time = time.time()
 
         validation_steps = [
-            ("Service Factory", self._validate_service_factory),
             ("Core Services", self._validate_core_services),
             ("Database Access", self._validate_database_access),
             ("Configuration", self._validate_configuration),
@@ -88,50 +87,20 @@ class ProductionReadinessValidator:
 
         return summary
 
-    def _validate_service_factory(self) -> Dict[str, Any]:
-        """Validate service factory functionality."""
-        try:
-            factory = get_service_factory()
-
-            # Test service registration
-            test_services = factory.registry.list_services()
-            if not test_services:
-                return {
-                    "success": False,
-                    "severity": "warning",
-                    "message": "No services registered in factory",
-                    "errors": ["Service factory has no registered services"],
-                }
-
-            # Test singleton creation
-            factory_metrics = factory.get_service_metrics()
-
-            return {
-                "success": True,
-                "message": f"Service factory operational with {len(test_services)} services",
-                "data": {"registered_services": test_services, "active_singletons": len(factory_metrics)},
-            }
-
-        except Exception as e:
-            return {
-                "success": False,
-                "severity": "critical",
-                "errors": [f"Service factory validation failed: {str(e)}"],
-            }
-
-    def _validate_core_services(self) -> Dict[str, Any]:
+    def _validate_core_services(self, core_services: Dict[str, type] = None) -> Dict[str, Any]:
         """Validate core services can be created and are functional."""
         try:
-            factory = get_service_factory()
-            core_services = ["customer_handling"]  # Start with migrated service
+            # Instantiated directly, as Member.after_insert does: the registry that used to
+            # hand these out never held anything the app calls (#3911).
+            core_services = core_services or {"customer_handling": CustomerHandlingService}
 
             validation_results = {}
             all_healthy = True
 
-            for service_name in core_services:
+            for service_name, service_class in core_services.items():
                 try:
                     # Try to create service
-                    service = factory.get_service(service_name)
+                    service = service_class()
 
                     # Validate configuration
                     config_valid = service.validate_configuration()

@@ -55,8 +55,6 @@ verenigingen/mijnrood_sync/doctype/mijnrood_sync_settings/mijnrood_sync_settings
 verenigingen/permissions.py::can_access_termination_functions_api::high_security_api(ADMIN)
 verenigingen/permissions.py::can_terminate_member_api::high_security_api(ADMIN)
 verenigingen/services/billing/dues_schedule_auto_creator.py::get_dues_schedule_retry_queue_status::high_security_api(ADMIN)
-verenigingen/services/infrastructure/service_integration.py::get_service_infrastructure_status::high_security_api(ADMIN)
-verenigingen/services/infrastructure/service_integration.py::run_service_integration_tests::high_security_api(ADMIN)
 verenigingen/services/member/account/account_creation_api.py::get_failed_requests::high_security_api(ADMIN)
 verenigingen/services/member/account/base_role_profile_manager.py::validate_all_role_profiles::high_security_api(ADMIN)
 verenigingen/services/member/account/base_role_profile_manager.py::validate_system_configuration::high_security_api(ADMIN)
