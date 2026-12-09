@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime, today
+from frappe.utils import today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.payment.validation_service import ValidationResult, get_payment_validation_service
@@ -50,11 +50,12 @@ from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
-from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
-    DATABASE_ERROR,
     NON_RESUMABLE_DB_ERRORS,
     rollback_to_savepoint,
+)
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
 )
 
 if TYPE_CHECKING:
@@ -95,10 +96,6 @@ class SEPAMandateManager(StatelessService):
     - verenigingen/doctype/member/mixins/sepa_mixin.py
     - verenigingen/doctype/member/member_utils.py
     """
-
-    # Configuration constants
-    MAX_MANDATES_PER_MEMBER_PER_DAY = 999  # Maximum sequence number
-    MANDATE_SEQUENCE_DIGITS = 3  # Zero-padding for sequence (supports 001-999)
 
     def __init__(self):
         """Initialize the SEPA Mandate Manager"""
@@ -156,7 +153,7 @@ class SEPAMandateManager(StatelessService):
             >>> len(mandates)
             1
             >>> mandates[0].mandate_id
-            'M-001-20251014-001'
+            'MANDATE-25-10-0001'
         """
         # No try/except: a query that cannot run is not the same fact as a member
         # without a mandate (#581, #607). Callers read [] as "no mandate" and go on to
@@ -255,7 +252,7 @@ class SEPAMandateManager(StatelessService):
             >>> manager = SEPAMandateManager()
             >>> mandate = manager.get_default_mandate("Assoc-Member-001")
             >>> mandate.mandate_id if mandate else None
-            'M-001-20251014-001'
+            'MANDATE-25-10-0001'
         """
         from verenigingen.verenigingen_payments.utils.mandate_candidates import (
             log_ambiguous_mandate_refusal,
@@ -357,7 +354,7 @@ class SEPAMandateManager(StatelessService):
             >>> result = manager.validate_mandate_creation(
             ...     "Assoc-Member-001",
             ...     "NL91ABNA0417164300",
-            ...     "M-001-20251014-001"
+            ...     "MANDATE-25-10-0001"
             ... )
             >>> result.valid
             True
@@ -404,122 +401,6 @@ class SEPAMandateManager(StatelessService):
             _("Mandate creation validation passed"),
             data={"member": member, "iban": iban_result.data["formatted_iban"], "mandate_id": mandate_id},
         )
-
-    def generate_mandate_reference(self, member: str, member_id: Optional[str] = None) -> str:
-        """
-        Generate a unique mandate reference for a member with atomic sequence allocation.
-
-        Consolidates:
-        - sepa_mixin.py:159 _generate_mandate_reference()
-        - member.py:2752 (embedded in create_and_link_mandate_enhanced)
-
-        Format: M-{member_id}-{YYYYMMDD}-{sequence}
-        Example: M-001-20251014-001
-
-        This method uses database-level locking to prevent race conditions when
-        multiple mandate creations happen concurrently.
-
-        Args:
-            member: Member name/ID
-            member_id: Optional member ID (will be retrieved if not provided)
-
-        Returns:
-            Generated mandate reference string
-
-        Raises:
-            frappe.ValidationError: If the reference cannot be generated
-            frappe.QueryDeadlockError / frappe.QueryTimeoutError: propagated, never retried in place
-
-        Examples:
-            >>> manager = SEPAMandateManager()
-            >>> ref = manager.generate_mandate_reference("Assoc-Member-001", "001")
-            >>> ref.startswith("M-001-")
-            True
-        """
-        # Get member ID if not provided
-        if not member_id:
-            member_id = frappe.db.get_value("Member", member, "member_id")
-            if not member_id:
-                # Fallback: use sanitized member name
-                member_id = member.replace("Assoc-Member-", "").replace("-", "")
-
-        # Sanitize member_id to prevent SQL injection in LIKE clause
-        # Replace SQL wildcards that could be used maliciously. See
-        # escape_sql_like_wildcards()'s docstring for why the order matters (#1153).
-        member_id_safe = escape_sql_like_wildcards(member_id)
-
-        # Format date as YYYYMMDD, on the SITE clock: the day named inside `mandate_id`
-        # should be the day the row's own `creation` and `sign_date` name, and those are
-        # site-tz. Three of the five writers of this field were already site-clock
-        # (`sepa_mandate_management.py:87,94` via nowdate(), `member_utils.py:394,904`
-        # via now()); this was one of two outliers (#637; the other, a second generator
-        # in `member_utils`, was deleted in #3913 -- this is now the only one).
-        #
-        # Scope, stated narrowly: this generator's own sequence lookup is keyed ONLY on
-        # the date string in `mandate_id`, with no `creation` filter, so a wrong clock
-        # here mislabels the day but cannot by itself produce a duplicate.
-        now = now_datetime()
-        date_str = now.strftime("%Y%m%d")
-        base_pattern = f"M-{member_id_safe}-{date_str}"
-
-        # Atomic sequence allocation. No in-place deadlock retry: see the NON_RESUMABLE_DB_ERRORS clause.
-        try:
-            # Use FOR UPDATE to lock rows and prevent concurrent reads
-            # This prevents race conditions where two threads get the same sequence
-            result = frappe.db.sql(
-                """
-                SELECT mandate_id
-                FROM `tabSEPA Mandate`
-                WHERE mandate_id LIKE %s
-                ORDER BY mandate_id DESC
-                LIMIT 1
-                FOR UPDATE
-                """,
-                (f"{base_pattern}-%",),
-                as_dict=1,
-            )
-
-            # Calculate next sequence number
-            if result and result[0].mandate_id:
-                try:
-                    last_seq = int(result[0].mandate_id.split("-")[-1])
-                    sequence = last_seq + 1
-                except (ValueError, IndexError):
-                    # Malformed mandate_id, start from 1
-                    sequence = 1
-            else:
-                # No existing mandates for this member today
-                sequence = 1
-
-            # Check sequence limit
-            if sequence > self.MAX_MANDATES_PER_MEMBER_PER_DAY:
-                raise frappe.ValidationError(
-                    _(
-                        "Maximum mandate limit ({0}) exceeded for member {1} on {2}. "
-                        "Please contact support."
-                    ).format(self.MAX_MANDATES_PER_MEMBER_PER_DAY, member_id, date_str)
-                )
-
-            # Format with zero-padding
-            sequence_str = str(sequence).zfill(self.MANDATE_SEQUENCE_DIGITS)
-            return f"M-{member_id}-{date_str}-{sequence_str}"
-
-        except NON_RESUMABLE_DB_ERRORS:
-            # 1213 rolls the WHOLE transaction back (savepoints included) and 1205 leaves a
-            # half-applied unit of work, so neither may be retried in place: a second lookup
-            # would run on a fresh transaction and the caller would carry on without the writes
-            # it made earlier in the request. This function re-raises it as itself; whether it then reaches
-            # the transaction owner depends on the caller (create_mandate's own `except Exception`
-            # still turns it into a failure result, see #2869).
-            raise
-
-        except DATABASE_ERROR as e:
-            self.logger.error(f"Database error generating mandate reference: {e}")
-            raise frappe.ValidationError(_("Unable to generate mandate reference. Please try again."))
-
-        except Exception as e:
-            self.logger.error(f"Unexpected error generating mandate reference: {e}")
-            raise frappe.ValidationError(_("Unable to generate mandate reference: {0}").format(str(e)))
 
     # ========== Mandate Creation Methods ==========
 
@@ -570,7 +451,7 @@ class SEPAMandateManager(StatelessService):
             >>> result.valid
             True
             >>> result.data["mandate_id"]
-            'M-001-20251014-001'
+            'MANDATE-25-10-0001'
         """
         try:
             # Step 1: Validate bank details (includes IBAN validation and BIC derivation)
@@ -590,9 +471,10 @@ class SEPAMandateManager(StatelessService):
             validated_bic = bank_validation.data.get("bic")
             validated_holder = bank_validation.data.get("account_holder_name", account_holder_name)
 
-            # Step 2: Generate mandate reference if not provided
+            # Step 2: Allocate the mandate id if not provided. The one allocator (#4031):
+            # the admin-configured `sepa_mandate_naming_pattern`, counter taken under a lock.
             if not mandate_id:
-                mandate_id = self.generate_mandate_reference(member)
+                mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
             # Step 3: Validate mandate creation
             validation_result = self.validate_mandate_creation(

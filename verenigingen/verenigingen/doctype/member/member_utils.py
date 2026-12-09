@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import cint, getdate, now, today
+from frappe.utils import cint, getdate, today
 
 # Import security framework
 from verenigingen.utils.constants import Roles
@@ -17,6 +17,9 @@ from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
     chapter_postal_codes_match,
+)
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
 )
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     cancel_active_mandates,
@@ -385,8 +388,9 @@ def create_sepa_mandate_from_bank_details(
         ],
     )
 
-    timestamp = now().replace(" ", "").replace("-", "").replace(":", "")[:14]
-    mandate_id = f"M-{member_doc.member_id}-{timestamp}"
+    # The one locked allocator (#4031); the old second-resolution `M-<member_id>-<timestamp>`
+    # id collided for two calls in the same second.
+    mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
     mandate = frappe.new_doc("SEPA Mandate")
     mandate.mandate_id = mandate_id
@@ -980,8 +984,9 @@ def create_and_link_mandate(
         new_status="Suspended",
     )
 
-    timestamp = now().replace(" ", "").replace("-", "").replace(":", "")[:14]
-    mandate_id = f"M-{member_doc.member_id}-{timestamp}"
+    # The one locked allocator (#4031); the old second-resolution `M-<member_id>-<timestamp>`
+    # id collided for two calls in the same second.
+    mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
     mandate = frappe.new_doc("SEPA Mandate")
     mandate.mandate_id = mandate_id

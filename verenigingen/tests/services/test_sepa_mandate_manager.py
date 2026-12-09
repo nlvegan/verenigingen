@@ -25,6 +25,9 @@ from verenigingen.services.payment.sepa_mandate_manager import (
 )
 from verenigingen.services.payment.validation_service import ValidationResult
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
+)
 
 
 class TestSEPAMandateManager(EnhancedTestCase):
@@ -170,7 +173,7 @@ class TestSEPAMandateManager(EnhancedTestCase):
 
     def test_validate_mandate_creation_success(self):
         """Test successful mandate creation validation"""
-        mandate_id = self.manager.generate_mandate_reference(self.test_member.name)
+        mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
         result = self.manager.validate_mandate_creation(self.test_member.name, self.valid_iban, mandate_id)
 
@@ -210,7 +213,7 @@ class TestSEPAMandateManager(EnhancedTestCase):
             self.test_member.name, self.valid_iban, status="Active", is_active=1
         )
 
-        new_mandate_id = self.manager.generate_mandate_reference(self.test_member.name)
+        new_mandate_id = sepa_mandate_identity_service.generate_mandate_id()
         result = self.manager.validate_mandate_creation(self.test_member.name, self.valid_iban, new_mandate_id)
 
         self.assertFalse(result.valid)
@@ -294,7 +297,7 @@ class TestSEPAMandateManager(EnhancedTestCase):
             used_for_donations=1,
         )
 
-        new_mandate_id = self.manager.generate_mandate_reference(self.test_member.name)
+        new_mandate_id = sepa_mandate_identity_service.generate_mandate_id()
         result = self.manager.validate_mandate_creation(
             self.test_member.name, self.valid_iban, new_mandate_id
         )
@@ -308,76 +311,12 @@ class TestSEPAMandateManager(EnhancedTestCase):
             self.test_member.name, self.valid_iban, status="Active", is_active=1
         )
 
-        new_mandate_id = self.manager.generate_mandate_reference(self.test_member.name)
+        new_mandate_id = sepa_mandate_identity_service.generate_mandate_id()
         result = self.manager.validate_mandate_creation(
             self.test_member.name, self.valid_iban, new_mandate_id, allow_duplicate_iban=True
         )
 
         self.assertTrue(result.valid)
-
-    # ========== Mandate Reference Generation Tests ==========
-
-    def test_generate_mandate_reference_format(self):
-        """Test mandate reference follows correct format"""
-        reference = self.manager.generate_mandate_reference(self.test_member.name, member_id="001")
-
-        # Format: M-{member_id}-{YYYYMMDD}-{sequence}
-        self.assertTrue(reference.startswith("M-001-"))
-        parts = reference.split("-")
-        self.assertEqual(len(parts), 4)
-        self.assertEqual(parts[0], "M")
-        self.assertEqual(parts[1], "001")
-        self.assertEqual(len(parts[2]), 8)  # YYYYMMDD
-        self.assertEqual(len(parts[3]), 3)  # 3-digit sequence
-
-    def test_generate_mandate_reference_increments_sequence(self):
-        """Test mandate reference sequence increments correctly"""
-        member_id = self.test_member.member_id or "TEST001"
-
-        # Generate first reference
-        ref1 = self.manager.generate_mandate_reference(self.test_member.name, member_id=member_id)
-
-        # Create mandate with that reference
-        mandate1 = self._create_test_mandate(self.test_member.name, self.valid_iban, mandate_id=ref1)
-
-        # Generate second reference
-        ref2 = self.manager.generate_mandate_reference(self.test_member.name, member_id=member_id)
-
-        # Should have incremented sequence
-        self.assertNotEqual(ref1, ref2)
-        # Same prefix, different sequence
-        self.assertEqual(ref1[:-3], ref2[:-3])  # Same except last 3 digits
-        self.assertEqual(int(ref2[-3:]), int(ref1[-3:]) + 1)
-
-    def test_generate_mandate_reference_increments_sequence_with_percent_wildcard_in_member_id(self):
-        """Regression for #1153: a `member_id` containing a LIKE wildcard (`%`)
-        must still get sequence 0001 then 0002, not 0001 twice.
-
-        `generate_mandate_reference` escapes `member_id` before using it in a
-        LIKE lookup that allocates the next sequence number. If the escape is
-        built in the wrong order (`%`/`_` before `\\`), the resulting pattern
-        matches nothing -- including the mandate this test creates -- so the
-        second call sees zero existing mandates and allocates 0001 again
-        instead of 0002.
-        """
-        member_id = "001%002"
-
-        ref1 = self.manager.generate_mandate_reference(self.test_member.name, member_id=member_id)
-        self._create_test_mandate(self.test_member.name, self.valid_iban, mandate_id=ref1)
-
-        ref2 = self.manager.generate_mandate_reference(self.test_member.name, member_id=member_id)
-
-        self.assertNotEqual(ref1, ref2, f"both references were {ref1!r}: sequence allocation did not see ref1")
-        self.assertEqual(int(ref2[-3:]), int(ref1[-3:]) + 1)
-
-    def test_generate_mandate_reference_without_member_id(self):
-        """Test reference generation when member_id is not provided"""
-        # Should auto-retrieve or generate from member name
-        reference = self.manager.generate_mandate_reference(self.test_member.name)
-
-        self.assertTrue(reference.startswith("M-"))
-        self.assertIsInstance(reference, str)
-        self.assertGreater(len(reference), 10)
 
     # ========== Mandate Creation Tests ==========
 

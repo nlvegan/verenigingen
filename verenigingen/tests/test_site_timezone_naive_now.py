@@ -47,13 +47,15 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
-from verenigingen.services.payment.sepa_mandate_manager import SEPAMandateManager
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.test_site_timezone_today import (
     site_a_day_ahead_of_process,
     site_timezone_diverging_from_process,
 )
 from verenigingen.verenigingen_payments.services.batch_validation_service import BatchValidationService
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
+)
 
 
 class TestBatchCollectionDateUsesSiteToday(FrappeTestCase):
@@ -143,11 +145,11 @@ class TestMollieDueDateWindowUsesSiteToday(FrappeTestCase):
 
 
 class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
-    """sepa_mandate_manager:495 -- a `unique: 1` field.
+    """the mandate id allocator -- a `unique: 1` field.
 
-    The manager stamps ``M-{member_id}-{YYYYMMDD}-{seq}`` into ``SEPA Mandate.mandate_id``,
-    which `sepa_mandate.json` declares ``unique: 1``. Its lookup is keyed ONLY on the
-    date string inside `mandate_id`, so a wrong clock mislabels the day. (#637 also fixed
+    The allocator stamps the configured pattern's date tokens into ``SEPA Mandate.mandate_id``,
+    which `sepa_mandate.json` declares ``unique: 1``. (Until #4031 this was the manager's
+    ``M-{member_id}-{YYYYMMDD}-{seq}``.) A wrong clock mislabels the day. (#637 also fixed
     a second generator in `member_utils` whose `creation >= <midnight>` window mixed the
     two clocks and could collide; that copy was deleted in #3913.)
 
@@ -168,20 +170,23 @@ class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
             email=f"tz.probe637.{frappe.generate_hash(length=8)}@example.com",
         )
 
-    @staticmethod
-    def _day_of(reference):
-        """`M-{member_id}-{YYYYMMDD}-{seq}` -> the YYYYMMDD field."""
-        return reference.split("-")[2]
-
-    def test_the_manager_stamps_the_site_day(self):
-        manager = SEPAMandateManager()
+    def test_the_allocator_stamps_the_site_day(self):
+        """#4031: the one allocator names the day inside `mandate_id` on the SITE clock."""
+        frappe.db.set_value(
+            "Verenigingen Payments Settings",
+            None,
+            "sepa_mandate_naming_pattern",
+            "TZ637.YYYY..MM..DD.####",
+            update_modified=False,
+        )
+        frappe.clear_cache(doctype="Verenigingen Payments Settings")
+        sepa_mandate_identity_service.clear_settings_cache()
         with site_timezone_diverging_from_process() as site_today:
-            reference = manager.generate_mandate_reference(self.member.name, member_id="TZ637")
-            self.assertEqual(
-                self._day_of(reference),
-                site_today.strftime("%Y%m%d"),
-                "the day inside mandate_id must be the day the row's own creation and "
-                "sign_date name, and those are site-tz",
+            reference = sepa_mandate_identity_service.generate_mandate_id()
+            self.assertTrue(
+                reference.startswith(f"TZ637-{site_today.strftime('%Y-%m-%d')}-"),
+                f"{reference!r}: the day inside mandate_id must be the day the row's own "
+                "creation and sign_date name, and those are site-tz",
             )
 
 

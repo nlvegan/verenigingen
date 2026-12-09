@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import nowdate, today
+from frappe.utils import today
 
 from verenigingen.utils.secure_operations import secure_document_operation
 
@@ -15,6 +15,9 @@ from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
     _ensure_staff_only_diagnostics_access,
+)
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
 )
 
 
@@ -84,17 +87,9 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
                     }
                 )
             else:
-                # Generate mandate reference
-                member_id = member.member_id or member.name.replace("Assoc-Member-", "").replace("-", "")
-                date_str = nowdate().replace("-", "")
-
-                # Count existing mandates for this member today
-                existing_today = frappe.db.count(
-                    "SEPA Mandate", {"mandate_id": ["like", f"M-{member_id}-{date_str}-%"]}
-                )
-
-                sequence = str(existing_today + 1).zfill(3)
-                mandate_id = f"M-{member_id}-{date_str}-{sequence}"
+                # The one locked allocator (#4031). The old `count(today) + 1` ignored
+                # deleted rows and took no lock, so it could mint a duplicate id.
+                mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
                 # Derive BIC if not present
                 bic = member.bic
