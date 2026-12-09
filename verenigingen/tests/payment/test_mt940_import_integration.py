@@ -160,6 +160,22 @@ class TestMT940ImportIntegration(MT940BankAccountFixtureMixin, EnhancedTestCase)
         self.assertEqual(bt.bank_party_iban, "NL44RABO0123456789")
         self.assertIn("Contributie", bt.description)
 
+    def test_ing_short_remi_form_imports_the_text_as_description(self):
+        """#3840: /REMI/Contributie/EREF/E1/ must import as description 'Contributie'
+        (it used to store 'EREF/E1')."""
+        result = M.process_mt940_document(
+            S.ing_name_layout_statement("REMI/Contributie/EREF/E1/"), self.bank_account, self.company
+        )
+        self.assertTrue(result["success"], msg=result.get("message"))
+        self.assertEqual(result["transactions_created"], 1)
+        bt = frappe.get_all(
+            "Bank Transaction",
+            filters={"bank_account": self.bank_account},
+            fields=["description", "reference_number"],
+        )[0]
+        self.assertEqual(bt.description, "Contributie")
+        self.assertEqual(bt.reference_number, "E1")
+
     def test_single_outgoing_debit_creates_withdrawal(self):
         result = M.process_mt940_document(S.SEPA_OUTGOING_DEBIT, self.bank_account, self.company)
         self.assertTrue(result["success"], msg=result.get("message"))
