@@ -36,6 +36,7 @@ from verenigingen.tests.payment.test_provider_webhook_urls_guest_reachable impor
     _dotted_method,
     _GuestDispatchMixin,
 )
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 
 UNBOOKABLE_KEY = "mollie_invoice_payment_unbookable"
 UNBOOKABLE_TITLE = "Mollie Invoice Payment Not Booked"
@@ -242,6 +243,9 @@ class TestSalesInvoiceCheckoutIdempotency2244(EnhancedTestCase):
 class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        # The webhook URL and the dues processor build a MollieClient, which refuses at test_mode=0
+        # (no live key); pin it rather than rely on an earlier module leaving 1 (#4107).
+        pin_mollie_test_mode(self, 1)
         from verenigingen.tests.fixtures.mollie_account_fixtures import (
             ensure_bank_account_record,
             provisioned_mollie_settings,

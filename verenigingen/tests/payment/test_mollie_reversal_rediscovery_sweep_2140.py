@@ -22,6 +22,7 @@ from frappe.utils import getdate
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.payment.test_mollie_dues_reversal_booking import _DuesReversalFixture
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.services import reversal_rediscovery_sweep
 from verenigingen.verenigingen_payments.mollie.services.reversal_rediscovery_sweep import (
     sweep_missed_reversals,
@@ -75,6 +76,12 @@ def _iso_days_ago(days_ago=0):
 
 
 class TestReversalRediscoverySweep(_DuesReversalFixture):
+    def setUp(self):
+        super().setUp()
+        # The sweep builds a MollieClient (only its SDK getter is patched), which refuses at test_mode=0
+        # (no live key); pin it rather than rely on an earlier module leaving 1 (#4107).
+        pin_mollie_test_mode(self, 1)
+
     def _refund(self, status="refunded", amount=20.0, payment_id=None, days_ago=0):
         return {
             "id": f"re_{frappe.generate_hash(length=8)}",
