@@ -596,7 +596,7 @@ class TestRetryFailedActivationsLoop(EnhancedTestCase):
         frappe.db.set_value(
             "Member",
             member.name,
-            {"mollie_subscription_id": "sub_existing", "subscription_status": "Active"},
+            {"mollie_subscription_id": "sub_existing", "subscription_status": "active"},
         )
         payment = _StubPayment(id="tr_retry_ref", paid=True, sequence_type="first")
         result = self._run_retry(member.customer, payment)
@@ -604,6 +604,21 @@ class TestRetryFailedActivationsLoop(EnhancedTestCase):
         # Active members are skipped before the without-subscription counter.
         self.assertEqual(result["members_without_subscriptions"], 0)
         self.assertEqual(result["retry_attempts"], 0)
+
+    def test_member_with_non_active_subscription_is_still_retried(self):
+        # Control for the test above (#4010): only status "active" skips. A pending
+        # subscription id must still be counted and retried.
+        member = self._make_member_with_customer("RetryPending")
+        frappe.db.set_value(
+            "Member",
+            member.name,
+            {"mollie_subscription_id": "sub_existing", "subscription_status": "pending"},
+        )
+        payment = _StubPayment(id="tr_retry_ref", paid=True, sequence_type="first")
+        result = self._run_retry(member.customer, payment)
+
+        self.assertEqual(result["members_without_subscriptions"], 1)
+        self.assertEqual(result["retry_attempts"], 1)
 
     def test_first_payment_without_dues_schedule_counts_as_failed(self):
         # First + paid -> a retry is attempted, but with no active dues schedule

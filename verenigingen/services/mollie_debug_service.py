@@ -1209,8 +1209,9 @@ class MollieDebugService(StatelessService):
                     "error_detail": f"Payment status '{payment.status}' does not allow cancellation",
                 }
 
-            # Check isCancelable first
-            if not getattr(payment, "isCancelable", False):
+            # SDK payments are dicts: "isCancelable" is a key, the property is is_cancelable.
+            # getattr(payment, "isCancelable") was always False, refusing every cancellation (#4010).
+            if not payment.is_cancelable:
                 return {
                     "status": "warning",
                     "message": _("Payment is not cancelable according to Mollie API"),
@@ -1463,6 +1464,7 @@ class MollieDebugService(StatelessService):
         mandate_id: str = None,
         start_date: str = None,
         times: int = None,
+        idempotency_key: str = None,
     ):
         """
         Create a new Mollie subscription for testing purposes.
@@ -1475,6 +1477,8 @@ class MollieDebugService(StatelessService):
             mandate_id: Optional specific mandate ID to use
             start_date: Optional start date (YYYY-MM-DD format)
             times: Optional number of payments (1 = single payment, None = unlimited)
+            idempotency_key: Optional key sent to Mollie so a repeated create with the
+                same key cannot make a second subscription
 
         Returns:
             Dict containing subscription details including:
@@ -1546,7 +1550,9 @@ class MollieDebugService(StatelessService):
 
             # Create the subscription through the standardised MollieClient
             # wrapper rather than reaching the raw SDK directly.
-            subscription = self.mollie_client.create_subscription(customer_id, subscription_data)
+            subscription = self.mollie_client.create_subscription(
+                customer_id, subscription_data, idempotency_key=idempotency_key
+            )
 
             # Structured audit trail logging
             self.audit_trail.log_event(

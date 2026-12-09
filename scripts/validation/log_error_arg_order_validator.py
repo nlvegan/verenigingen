@@ -55,14 +55,18 @@ literally ``frappe.log_error(...)`` or a bare ``log_error(...)`` name; see
 ``_is_unambiguously_frappes``. A call with exactly 2 positional arguments
 keeps the broader by-name match, unchanged.
 
-A bare variable in the first position (``log_error(some_var, "Title")``) is
-DELIBERATELY not flagged by shape alone: unlike an f-string or a ``str()``
-call, a name gives no static evidence of which parameter the author meant it
-for, and this repo's own code has legitimate ``log_error(title_var,
-message_var)`` calls where flagging by shape alone would be pure guesswork.
-#602's directory sweep handled the ones it could find manually; the
-validator's job is only to stop new EASILY-CONFIRMED swaps from arriving in
-the code that has not been swept yet.
+A bare variable in the first position followed by a string literal
+(``log_error(error_msg, "Title")``) IS flagged (#970), unless the variable's
+own name says it is the title (``_is_title_named``: ``log_error(title,
+"message text")`` is correctly ordered). This used to be deliberately skipped
+("a name gives no static evidence"), which left the same bug invisible one
+assignment away from the inline f-string #602 catches. Measured on this tree
+when the rule was widened: 62 sites (+1 ``self.log_error`` with 3 positional
+args, which the local-convention guard above keeps quiet), first-argument names
+``error_msg`` x51, ``message`` x4, ``error_message`` x2, ``error`` x2 and four
+singletons -- none of them title-named, so the exemption costs nothing today.
+Two variables (``log_error(some_var, other_var)``) remain governed by
+``_is_bare_name_pair_swap`` below.
 
 The ONE exception (#1121): when BOTH positional arguments are bare Names, the
 identifiers themselves can still be unambiguous evidence, via
@@ -117,6 +121,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
 import shrink_relocation  # noqa: E402
+from validator_file_walk import iter_py_files as _iter_py  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASELINE = Path(__file__).with_name("log_error_arg_order_baseline.txt")
@@ -213,6 +218,13 @@ def _is_bare_name_pair_swap(node_a: ast.AST, node_b: ast.AST) -> bool:
     return _is_title_named(node_b) and not _is_title_named(node_a)
 
 
+def _is_variable_message_literal_title(first: ast.AST, second: ast.AST) -> bool:
+    """#970: ``log_error(error_msg, "Title")`` -- the message pre-assigned to a
+    local. A bare Name first plus a string-literal second is a swap unless the
+    name itself says it is the title (``log_error(title, "message text")``)."""
+    return isinstance(first, ast.Name) and not _is_title_named(first) and _is_title_shaped(second)
+
+
 def _is_log_error_call(node: ast.AST) -> bool:
     if not isinstance(node, ast.Call):
         return False
@@ -257,6 +269,7 @@ def _is_swapped(node: ast.Call) -> bool:
     if node.keywords or len(node.args) < 2:
         return False
     shape_evidence = _is_message_shaped(node.args[0]) and _is_title_shaped(node.args[1])
+    shape_evidence = shape_evidence or _is_variable_message_literal_title(node.args[0], node.args[1])
     name_evidence = _is_bare_name_pair_swap(node.args[0], node.args[1])
     if not (shape_evidence or name_evidence):
         return False
@@ -403,37 +416,6 @@ def _rel(path: Path) -> str:
         return str(path.resolve().relative_to(REPO_ROOT))
     except ValueError:
         return str(path)
-
-
-def _iter_py(paths: list[str]):
-    """Yield the .py files under `paths`, each PHYSICAL file exactly once.
-
-    A symlinked module and its target are two `os.walk` entries but one file,
-    and `_rel` keys findings by `path.resolve()` -- so both visits would land
-    on the same baseline key and double its count. Same dedupe, same reason,
-    as `error_swallow_validator._iter_py` / `failed_write_validator._iter_py`.
-    """
-    candidates: list[Path] = []
-    for raw in paths:
-        p = Path(raw)
-        if p.is_dir():
-            for dirpath, dirnames, filenames in os.walk(p):
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d not in {"node_modules", ".git", "__pycache__", "worktrees", ".claude", "archived"}
-                ]
-                candidates.extend(Path(dirpath) / fn for fn in filenames if fn.endswith(".py"))
-        elif p.suffix == ".py" and p.exists():
-            candidates.append(p)
-
-    seen: set[Path] = set()
-    for path in sorted(candidates, key=lambda q: (q.is_symlink(), str(q))):
-        target = path.resolve()
-        if target in seen:
-            continue
-        seen.add(target)
-        yield path
 
 
 # #2815: a file the scan could not read or parse is reported, not treated as clean.

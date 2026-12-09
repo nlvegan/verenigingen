@@ -284,8 +284,10 @@ class TestBulkImporterEstimateSize(EnhancedTestCase):
         to_date = datetime(2024, 1, 31, tzinfo=timezone.utc)
         try:
             result = self.imp.estimate_import_size(from_date, to_date, "hybrid")
-        except Exception:
-            # Live Mollie call may not be available in CI; that is acceptable -
-            # the no-network path is covered by the other tests in this module.
+        except OSError:
+            # Only a network-level failure (requests' exceptions derive from
+            # OSError) means "Mollie not reachable"; anything else is a defect
+            # in estimate_import_size and must fail the test, not skip it.
+            # The no-network path is covered by the other tests in this module.
             self.skipTest("Mollie API not reachable from test environment")
         self.assertIsInstance(result, dict)

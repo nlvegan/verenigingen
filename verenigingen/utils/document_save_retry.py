@@ -14,6 +14,8 @@ from typing import Any, Callable, Dict, Optional
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 def save_with_timestamp_retry(
     doc,
@@ -168,6 +170,11 @@ def save_with_rollback(
             field_restore_callback=field_restore_callback,
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213 rolled the whole transaction back and 1205 left a half-applied unit of work, so
+        # the in-memory rollback_docs no longer match the database: a compensating cancel() or
+        # delete() would run on stale state. Propagate to whoever owns the transaction (#3642).
+        raise
     except Exception as save_error:
         # Save failed, attempt to rollback related documents
         if rollback_docs:
@@ -195,9 +202,11 @@ def save_with_rollback(
                 except Exception as rollback_error:
                     # Log rollback failure but don't prevent original exception
                     frappe.log_error(
-                        f"Failed to rollback {rollback_doc.doctype}:{rollback_doc.name}: "
-                        f"{str(rollback_error)}",
-                        "Document Rollback Failed",
+                        title="Document Rollback Failed",
+                        message=(
+                            f"Failed to rollback {rollback_doc.doctype}:{rollback_doc.name}: "
+                            f"{str(rollback_error)}"
+                        ),
                     )
 
         # Re-raise original save error

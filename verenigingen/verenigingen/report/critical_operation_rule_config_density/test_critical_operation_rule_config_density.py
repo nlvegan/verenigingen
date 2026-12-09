@@ -9,10 +9,35 @@ a valid Frappe 5-tuple, non-negative/bounded counts, monotonic cumulative
 coverage that reaches ~100%, and correct filter narrowing.
 """
 
+import frappe
+
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.report.critical_operation_rule_config_density.critical_operation_rule_config_density import (  # noqa: E501
+    _config_signature,
+    _flags_label,
     execute,
 )
+
+
+def _row_1652(**overrides):
+    row = {
+        "operation_name": "probe",
+        "security_level": "low",
+        "rate_limit_calls": 5,
+        "rate_limit_period_seconds": 60,
+        "rate_limit_scope": "per_user",
+        "batch_rate_limit_calls": 0,
+        "batch_rate_limit_period_seconds": 0,
+        "apply_batch_limits_to": "",
+        "audit_level": "minimal",
+        "enable_business_validation": 0,
+        "ip_restrictions": "",
+        "time_restrictions": "",
+        "allow_system_user": 0,
+        "bypass_validations": 0,
+    }
+    row.update(overrides)
+    return frappe._dict(row)
 
 
 class TestCriticalOperationRuleConfigDensity(VereningingenTestCase):
@@ -69,3 +94,22 @@ class TestCriticalOperationRuleConfigDensity(VereningingenTestCase):
             self.assertLessEqual(f_endpoints, all_endpoints)
             for row in f_data:
                 self.assertEqual(row["security_level"], "critical")
+
+
+class TestFlagsLabelSignatureIndices1652(VereningingenTestCase):
+    """_flags_label reads positions of the signature tuple; each flag must reach its own label."""
+
+    def _label(self, **overrides):
+        return _flags_label(_config_signature(_row_1652(**overrides)))
+
+    def test_each_flag_maps_to_its_own_label(self):
+        self.assertEqual(self._label(), "")
+        self.assertEqual(self._label(enable_business_validation=1), "business")
+        self.assertEqual(self._label(ip_restrictions="10.0.0.1"), "restriction")
+        self.assertEqual(self._label(time_restrictions="09:00-17:00"), "restriction")
+        self.assertEqual(self._label(allow_system_user=1), "escalation")
+        self.assertEqual(self._label(bypass_validations=1), "escalation")
+        self.assertEqual(
+            self._label(enable_business_validation=1, ip_restrictions="x", allow_system_user=1),
+            "business, restriction, escalation",
+        )

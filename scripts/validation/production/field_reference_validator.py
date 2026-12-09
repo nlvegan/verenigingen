@@ -88,7 +88,7 @@ class FieldReferenceValidator:
         # Import unified DocType loader
         import sys
         from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).parent))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # doctype_loader lives in scripts/validation (#1062)
         from doctype_loader import load_doctypes_simple
         
         return load_doctypes_simple(str(self.app_path), verbose=False)
@@ -527,7 +527,9 @@ def main():
     parser.add_argument("--pre-commit", action="store_true", help="Run in pre-commit mode")
     args = parser.parse_args()
     
-    app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root); the old
+    # hardcoded bench path (a different user's home) exists on no bench here or in CI (#1062, #2955).
+    app_path = str(Path(__file__).resolve().parents[3])
     validator = FieldReferenceValidator(app_path)
     
     success = validator.run_validation(pre_commit_mode=args.pre_commit)

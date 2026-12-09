@@ -24,7 +24,7 @@
 # one of them.
 
 _abort_on_duplicates::4
-_account::3  # clone family, 1 near-identical pair(s)
+_account::2  # clone family, 1 near-identical pair(s)
 _accounts::6  # clone family, 10 near-identical pair(s)
 _acquire_idempotency_lock::2
 _active_mandate::2
@@ -96,7 +96,7 @@ _clear_assignment_cache::3  # clone family, 3 near-identical pair(s)
 _clear_children::2  # clone family, 1 near-identical pair(s)
 _clear_rate_limit::5  # clone family, 3 near-identical pair(s)
 _client_with_stub::2
-_company::13  # clone family, 17 near-identical pair(s)
+_company::12  # clone family, 17 near-identical pair(s)
 _compute_file_hash::2
 _count_queries::2
 _coverage_invoice::3
@@ -180,13 +180,13 @@ _ensure_chapter_role::16  # clone family, 10 near-identical pair(s)
 _ensure_clearing_account::3  # clone family, 1 near-identical pair(s)
 _ensure_company::15  # clone family, 22 near-identical pair(s)
 _ensure_cost_center::12  # clone family, 35 near-identical pair(s)
-_ensure_current_fiscal_year::5  # clone family, 3 near-identical pair(s)
+_ensure_current_fiscal_year::4  # clone family, 3 near-identical pair(s)
 _ensure_customer::6
 _ensure_customer_bank_account::2
 _ensure_dues_item::2
 _ensure_expense_categories_exist::2  # clone family, 1 near-identical pair(s)
 _ensure_field_exists::2
-_ensure_fiscal_year::14  # clone family, 22 near-identical pair(s)
+_ensure_fiscal_year::3
 _ensure_income_account::2  # clone family, 1 near-identical pair(s)
 _ensure_item::2
 _ensure_item_group::3  # clone family, 1 near-identical pair(s)
@@ -294,7 +294,6 @@ _inv::2
 _invoice::5  # clone family, 1 near-identical pair(s)
 _is_chair_role::2  # clone family, 1 near-identical pair(s)
 _is_chapter_board_member::3  # clone family, 1 near-identical pair(s)
-_is_chapter_management_enabled::3  # clone family, 1 near-identical pair(s)
 _is_deadlock_error::2
 _is_movement_member::2
 _is_retryable_error::2
@@ -403,7 +402,7 @@ _make_role::9  # clone family, 10 near-identical pair(s)
 _make_role_profile::6  # clone family, 12 near-identical pair(s)
 _make_root::8  # clone family, 28 near-identical pair(s)
 _make_rule::2
-_make_sales_invoice::4
+_make_sales_invoice::3
 _make_schedule::5
 _make_service::5  # clone family, 1 near-identical pair(s)
 _make_settings::4  # clone family, 1 near-identical pair(s)
@@ -433,7 +432,7 @@ _make_volunteer::26  # clone family, 21 near-identical pair(s)
 _make_volunteer_claim::2  # clone family, 1 near-identical pair(s)
 _make_volunteer_member_employee::3  # clone family, 1 near-identical pair(s)
 _mandate::4
-_map_ledger::3  # clone family, 1 near-identical pair(s)
+_map_ledger::2  # clone family, 1 near-identical pair(s)
 _mapper::2  # clone family, 1 near-identical pair(s)
 _mask_iban::2
 _matched_member::2
@@ -489,7 +488,7 @@ _persist_bank_gl_account::2
 _persist_company::9  # clone family, 9 near-identical pair(s)
 _persist_customer::3
 _persist_doc::2  # clone family, 1 near-identical pair(s)
-_persist_eur_company::20  # clone family, 64 near-identical pair(s)
+_persist_eur_company::19  # clone family, 61 near-identical pair(s)
 _persist_isolated_company::2  # clone family, 1 near-identical pair(s)
 _persist_ledger_mapping::5
 _persist_settings::3  # clone family, 1 near-identical pair(s)
@@ -528,7 +527,7 @@ _restore_request::2  # clone family, 1 near-identical pair(s)
 _restore_settings::6
 _restore_site_state::2
 _results::2
-_root::4  # clone family, 3 near-identical pair(s)
+_root::3  # clone family, 1 near-identical pair(s)
 _root_account::2
 _row::7
 _row_for::4  # clone family, 3 near-identical pair(s)

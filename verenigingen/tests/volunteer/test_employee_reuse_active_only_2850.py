@@ -7,7 +7,8 @@ automatically; a rehire is an explicit staff action. Two lookups reused an Emplo
 * the Staff action ``create_employee_for_volunteer`` (services/volunteer/volunteer_employee_service)
 * the account pipeline's ``AccountCreationManager._insert_employee_for_created_user``
   (reached by a Member Account Creation Request that asks for the Employee role, for a user that
-  already exists)
+  already exists). REVERSED for this pipeline by the #2972 ruling (2026-12-02): it now reuses
+  and reactivates any status; only the Staff action stays Active-only
 
 Both are driven through their real entry points. Probe shortcuts, stated: the User is inserted
 directly, and the Employee's ``user_id`` and ``status`` are written with ``db.set_value`` after
@@ -156,27 +157,9 @@ class TestAccountPipelineReusesOnlyActive2850(_ReuseFixture2850, EnhancedTestCas
         request.reload()
         return request
 
-    def test_a_not_active_employee_is_not_reused_and_a_new_one_is_created(self):
-        for status in _NOT_REUSABLE:
-            with self.subTest(status=status):
-                frappe.db.set_value("Volunteer", self.volunteer_2850.name, "employee_id", None)
-                old = self._employee_2850(self.email, status)
-                known = self._employees_2850(self.email)
-
-                request = self._run_pipeline()
-                self._track_new_2850(self.email, known)
-
-                self.assertEqual(request.created_user, self.email)
-                self.assertTrue(request.created_employee)
-                self.assertNotEqual(request.created_employee, old)
-                self.assertEqual(frappe.db.get_value("Employee", request.created_employee, "status"), "Active")
-                self.assertEqual(frappe.db.get_value("Employee", old, "status"), status, "left alone")
-                self.assertEqual(
-                    frappe.db.get_value("Volunteer", self.volunteer_2850.name, "employee_id"),
-                    request.created_employee,
-                )
-                frappe.db.delete("Account Creation Request", {"name": request.name})
-                frappe.db.delete("Employee", {"name": ("in", list(self._employees_2850(self.email)))})
+    # The "a not-Active Employee is not reused, a new one is created" test that stood here was
+    # reversed by the maintainer's #2972 ruling (2026-12-02): the pipeline now reuses and
+    # reactivates it. See test_acr_reuses_existing_employee_2972.
 
     def test_an_active_employee_is_still_reused(self):
         active = self._employee_2850(self.email, "Active")
