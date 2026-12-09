@@ -224,8 +224,8 @@ class TestRoleSegmentsIgnoreConsentAndMembershipState(ChapterAudienceMixin, Enha
     2. `Member.status = 'Active'` - a member who Quit / was Banned still receives
        chapter mail as long as a Volunteer row survives.
 
-    3. `ChapterMember.enabled = 1` (volunteers segment) - someone who LEFT the
-       chapter keeps receiving that chapter's mail.
+    3. FIXED (#2768) - the volunteers segment had no `ChapterMember.enabled = 1`, so
+       someone who LEFT the chapter kept receiving that chapter's mail.
 
     Each is pinned below asserting the corrected behaviour.
     """
@@ -291,9 +291,9 @@ class TestRoleSegmentsIgnoreConsentAndMembershipState(ChapterAudienceMixin, Enha
 
         self.assertEqual(self._count("volunteers"), 0)
 
-    @unittest.expectedFailure
     def test_member_who_left_the_chapter_is_not_mailed_by_the_volunteers_segment(self):
-        """EXPECTED FAILURE - product bug 3, see class docstring."""
+        """Product bug 3 (see class docstring), fixed by #2768: the volunteers segment now needs an
+        enabled, non-Pending Chapter Member row."""
         departed = self._member("volleft")
         self._join(departed, enabled=0)
         self._volunteer(departed, status="Active")
