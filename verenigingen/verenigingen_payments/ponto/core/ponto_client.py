@@ -18,11 +18,12 @@ Usage:
     transactions = client.get_paginated("/accounts/{id}/transactions")
 """
 
-import uuid
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
 import requests
+import urllib3
 
 from verenigingen.utils.error_handling import sanitize_error_for_display
 from verenigingen.verenigingen_payments.core.resilience import (
@@ -307,16 +308,21 @@ class PontoClient:
         endpoint: str,
         data: Optional[Dict[str, Any]] = None,
         timeout: int = 30,
-        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Make POST request to Ponto API.
+
+        Retried ONLY when it cannot have been executed: a connect-phase failure (the
+        request never left this host) or a 401 (rejected before the bank acts; the token
+        is refreshed). A POST that may have reached the bank (read timeout, a 5xx/429
+        response, a reset mid-flight) is NOT retried: Ponto Connect documents no
+        idempotency key for its POST endpoints, so a replay could create a second
+        payment (#4080).
 
         Args:
             endpoint: API endpoint
             data: Request body (JSON:API format)
             timeout: Request timeout in seconds
-            idempotency_key: Optional caller key. Defaults to one UUID minted per call.
 
         Returns:
             Dict with JSON response data
@@ -324,19 +330,37 @@ class PontoClient:
         Raises:
             PontoAPIError: For API errors
         """
-        # One key per logical POST, shared by every retry attempt (#4080). Retrying a POST
-        # whose response was lost after the bank acted would otherwise create a second
-        # payment; Ponto dedupes a replay carrying the same Ibanity-Idempotency-Key.
-        return self._post_once(endpoint, data, timeout, idempotency_key or str(uuid.uuid4()))
+        max_attempts = self.DEFAULT_RETRY_CONFIG.max_attempts
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return self._post_once(endpoint, data, timeout)
+            except (PontoAPIError, PontoAuthenticationError) as e:
+                # A 401 is rejected before the bank acts, and _handle_error_response already
+                # invalidated the token, so the retry re-authenticates.
+                safe_to_replay = getattr(e, "request_never_sent", False) or isinstance(
+                    e, PontoAuthenticationError
+                )
+                if not safe_to_replay or attempt >= max_attempts:
+                    raise
+                time.sleep(self.DEFAULT_RETRY_CONFIG.base_delay * 2 ** (attempt - 1))
 
-    @with_circuit_breaker("ponto_api", DEFAULT_CIRCUIT_CONFIG)
-    @with_retry(DEFAULT_RETRY_CONFIG, "ponto_request")
+    @staticmethod
+    def _request_never_sent(error: requests.RequestException) -> bool:
+        """True only for failures raised while connecting, before any bytes were sent."""
+        if isinstance(error, requests.exceptions.ConnectTimeout):
+            return True
+        if isinstance(error, requests.exceptions.ConnectionError) and not isinstance(
+            error, requests.exceptions.ReadTimeout
+        ):
+            reason = getattr(error.args[0], "reason", None) if error.args else None
+            return isinstance(reason, urllib3.exceptions.NewConnectionError)
+        return False
+
     def _post_once(
         self,
         endpoint: str,
         data: Optional[Dict[str, Any]],
         timeout: int,
-        idempotency_key: str,
     ) -> Dict[str, Any]:
         url = f"{self.BASE_URL}{endpoint}" if endpoint.startswith("/") else endpoint
 
@@ -344,10 +368,8 @@ class PontoClient:
 
         try:
             # Build request kwargs
-            headers = self._get_headers()
-            headers["Ibanity-Idempotency-Key"] = idempotency_key
             request_kwargs = {
-                "headers": headers,
+                "headers": self._get_headers(),
                 "json": data,
                 "timeout": timeout,
             }
@@ -362,10 +384,12 @@ class PontoClient:
                 f"Failed to connect to Ponto API: {str(e)}",
                 "Unable to connect to the bank service. Please try again later.",
             )
-            raise PontoAPIError(
+            error = PontoAPIError(
                 user_message,
                 details={"endpoint": endpoint, "error": str(e)},
             )
+            error.request_never_sent = self._request_never_sent(e)
+            raise error
 
         if not response.ok:
             self._handle_error_response(response, endpoint)

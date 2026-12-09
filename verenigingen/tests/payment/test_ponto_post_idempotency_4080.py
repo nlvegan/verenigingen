@@ -1,45 +1,48 @@
-"""#4080: a retried Ponto POST must replay ONE Ibanity-Idempotency-Key.
+"""#4080: a Ponto payment POST must not be replayed once it may have reached the bank.
 
-Only the HTTP session under the real PontoClient / PontoPaymentClient is faked
-(nothing reaches the network); retry, header building and payload code are real.
-Ponto documents ``Ibanity-Idempotency-Key`` (UUID, optional, POST/PATCH) so a
-response lost after the bank acted does not create a second payment.
+Ponto Connect documents NO idempotency key for its POST endpoints (the
+``Ibanity-Idempotency-Key`` header belongs to consent/xs2a/isabel endpoints), so the only
+safe retry is a connect-phase failure, where the request was never sent. A read timeout
+or any HTTP response is surfaced instead of replayed.
+
+Only the HTTP session under the real PontoClient / PontoPaymentClient is faked (nothing
+reaches the network); retry, header building and error mapping are real.
 """
 
-import uuid
 from unittest.mock import MagicMock, patch
 
 import requests
+import urllib3
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.verenigingen_payments.ponto.clients.payment_client import PontoPaymentClient
 from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient
+from verenigingen.verenigingen_payments.ponto.exceptions import PontoAPIError
 
-KEY_HEADER = "Ibanity-Idempotency-Key"
 
-
-def _ok_response(body):
+def _response_4080(status, body=None):
     response = MagicMock()
-    response.ok = True
-    response.status_code = 201
+    response.ok = status < 400
+    response.status_code = status
     response.text = "x"
-    response.json.return_value = body
+    response.headers = {}
+    response.json.return_value = body if body is not None else {}
     return response
 
 
-class _FlakySession4080:
-    """Fails the first `fail_first` calls with a lost-response timeout, then succeeds."""
+class _ScriptedSession4080:
+    """Plays back `outcomes` in order: an exception is raised, anything else returned."""
 
-    def __init__(self, fail_first, body):
-        self.fail_first = fail_first
-        self.body = body
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
         self.calls = []
 
     def _call(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
-        if len(self.calls) <= self.fail_first:
-            raise requests.ReadTimeout("response lost after the bank acted")
-        return _ok_response(self.body)
+        outcome = self.outcomes[len(self.calls) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     def post(self, url, **kwargs):
         return self._call("POST", url, **kwargs)
@@ -47,11 +50,8 @@ class _FlakySession4080:
     def get(self, url, **kwargs):
         return self._call("GET", url, **kwargs)
 
-    def keys(self):
-        return [c[2]["headers"].get(KEY_HEADER) for c in self.calls]
 
-
-class TestPontoPostIdempotency4080(FrappeTestCase):
+class TestPontoPostNotReplayed4080(FrappeTestCase):
     PAYMENT_BODY = {"data": {"id": "pay-1", "attributes": {"status": "pending", "amount": "10.00"}}}
 
     def _client(self, session):
@@ -60,6 +60,12 @@ class TestPontoPostIdempotency4080(FrappeTestCase):
         client = PontoClient(token_manager=token_manager)
         client._session = session
         return client
+
+    def _payment_client(self, session):
+        with patch("verenigingen.verenigingen_payments.ponto.clients.payment_client.PontoClient"):
+            payment_client = PontoPaymentClient()
+        payment_client._client = self._client(session)
+        return payment_client
 
     def _create_payment(self, payment_client):
         return payment_client.create_payment(
@@ -71,40 +77,67 @@ class TestPontoPostIdempotency4080(FrappeTestCase):
             remittance_info="INV-1",
         )
 
-    def _payment_client(self, session):
-        with patch("verenigingen.verenigingen_payments.ponto.clients.payment_client.PontoClient"):
-            payment_client = PontoPaymentClient()
-        payment_client._client = self._client(session)
-        return payment_client
+    def test_read_timeout_on_payment_post_is_sent_once_and_surfaces(self):
+        # Old behaviour (8353c6473 and develop): "a lost response must still be retried".
+        # That premise was wrong: the bank may have executed it, so it must NOT be replayed.
+        session = _ScriptedSession4080([requests.ReadTimeout("lost"), _response_4080(201, self.PAYMENT_BODY)])
+        with patch("time.sleep"), self.assertRaises(PontoAPIError):
+            self._create_payment(self._payment_client(session))
+        self.assertEqual(len(session.calls), 1)
 
-    def test_retried_payment_post_replays_one_key(self):
-        session = _FlakySession4080(fail_first=1, body=self.PAYMENT_BODY)
+    def test_503_response_on_payment_post_is_not_retried(self):
+        session = _ScriptedSession4080([_response_4080(503), _response_4080(201, self.PAYMENT_BODY)])
+        with patch("time.sleep"), self.assertRaises(PontoAPIError) as ctx:
+            self._create_payment(self._payment_client(session))
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(len(session.calls), 1)
+
+    def test_connect_timeout_is_retried_and_succeeds(self):
+        session = _ScriptedSession4080(
+            [requests.ConnectTimeout("never connected"), _response_4080(201, self.PAYMENT_BODY)]
+        )
+        with patch("time.sleep"):
+            payment = self._create_payment(self._payment_client(session))
+        self.assertEqual(payment.id, "pay-1")
+        self.assertEqual(len(session.calls), 2)
+
+    def test_refused_connection_is_retried(self):
+        refused = requests.ConnectionError(
+            urllib3.exceptions.MaxRetryError(None, "/", reason=urllib3.exceptions.NewConnectionError(None, "x"))
+        )
+        session = _ScriptedSession4080([refused, _response_4080(201, self.PAYMENT_BODY)])
         with patch("time.sleep"):
             self._create_payment(self._payment_client(session))
-        keys = session.keys()
-        self.assertEqual(len(keys), 2, "the lost response must still be retried")
-        self.assertTrue(keys[0], "payment initiation POST carries an idempotency key")
-        self.assertEqual(keys[0], keys[1], "the retry must replay the SAME key")
-        uuid.UUID(keys[0])  # documented format
+        self.assertEqual(len(session.calls), 2)
 
-    def test_separate_logical_payments_get_distinct_keys(self):
-        session = _FlakySession4080(fail_first=0, body=self.PAYMENT_BODY)
-        payment_client = self._payment_client(session)
-        self._create_payment(payment_client)
-        self._create_payment(payment_client)
-        first, second = session.keys()
-        self.assertTrue(first and second)
-        self.assertNotEqual(first, second, "a new payment must not reuse the previous key")
+    def test_connection_reset_mid_flight_is_not_retried(self):
+        # A plain ConnectionError (peer closed after the request was written) may follow
+        # execution, so it is NOT treated as connect-phase.
+        reset = requests.ConnectionError("Connection aborted.", ConnectionResetError(104, "reset"))
+        session = _ScriptedSession4080([reset, _response_4080(201, self.PAYMENT_BODY)])
+        with patch("time.sleep"), self.assertRaises(PontoAPIError):
+            self._create_payment(self._payment_client(session))
+        self.assertEqual(len(session.calls), 1)
 
-    def test_caller_supplied_key_is_sent_on_every_attempt(self):
-        session = _FlakySession4080(fail_first=2, body=self.PAYMENT_BODY)
+    def test_401_is_retried_because_nothing_was_executed(self):
+        session = _ScriptedSession4080([_response_4080(401), _response_4080(201, self.PAYMENT_BODY)])
         with patch("time.sleep"):
-            self._client(session).post("/accounts/a/payments", data={}, idempotency_key="caller-key")
-        self.assertEqual(session.keys(), ["caller-key"] * 3)
+            self._create_payment(self._payment_client(session))
+        self.assertEqual(len(session.calls), 2)
 
-    def test_get_is_still_retried_and_sends_no_key(self):
-        session = _FlakySession4080(fail_first=1, body={"data": []})
+    def test_connect_timeouts_give_up_after_max_attempts(self):
+        session = _ScriptedSession4080([requests.ConnectTimeout("x")] * 5)
+        with patch("time.sleep"), self.assertRaises(PontoAPIError):
+            self._client(session).post("/accounts/a/payments", data={})
+        self.assertEqual(len(session.calls), PontoClient.DEFAULT_RETRY_CONFIG.max_attempts)
+
+    def test_get_is_still_retried_on_read_timeout(self):
+        session = _ScriptedSession4080([requests.ReadTimeout("slow"), _response_4080(200, {"data": []})])
         with patch("time.sleep"):
             self._client(session).get("/accounts")
         self.assertEqual(len(session.calls), 2, "GET keeps its retry")
-        self.assertEqual(session.keys(), [None, None])
+
+    def test_no_idempotency_header_is_sent(self):
+        session = _ScriptedSession4080([_response_4080(201, self.PAYMENT_BODY)])
+        self._client(session).post("/accounts/a/payments", data={})
+        self.assertFalse([h for h in session.calls[0][2]["headers"] if "idempotency" in h.lower()])
