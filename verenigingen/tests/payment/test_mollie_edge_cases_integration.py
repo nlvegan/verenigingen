@@ -7,7 +7,7 @@ Focuses on real-world scenarios that could cause failures.
 
 import json
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
@@ -94,6 +94,11 @@ class TestMollieEdgeCasesIntegration(EnhancedTestCase):
         self.dashboard.balances_client = Mock()
         self.dashboard.chargebacks_client = Mock()
         self.dashboard.invoices_client = Mock()
+        # FinancialDashboard() also builds a real PaymentsClient; unstubbed, every
+        # revenue calculation GETs api.mollie.com/v2/payments with whatever
+        # credentials the bench carries (#4098). Stub it at the client boundary.
+        self.dashboard.payments_client = Mock()
+        self.dashboard.payments_client.get.return_value = []
 
         # Default empty responses
         self.dashboard.settlements_client.get.return_value = []
@@ -139,6 +144,32 @@ class TestMollieEdgeCasesIntegration(EnhancedTestCase):
 
         # Settlement metrics should have error but not crash
         self.assertIn("settlement_metrics", summary)
+
+    def test_revenue_comes_from_the_stubbed_payments_client_4098(self):
+        """Revenue for unsettled periods is built from the (stubbed) payments listing:
+        paid EUR counts, failed and non-EUR do not. Values derive from the stub."""
+        created = (datetime.now(timezone.utc) - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+        def payment(status, value, currency="EUR"):
+            return {
+                "id": f"tr_4098_{status}_{currency}",
+                "status": status,
+                "createdAt": created,
+                "amount": {"value": value, "currency": currency},
+            }
+
+        paid, failed, usd = "12.50", "99.00", "77.00"
+        self.dashboard.payments_client.get.return_value = [
+            payment("paid", paid),
+            payment("failed", failed),
+            payment("paid", usd, currency="USD"),
+        ]
+        self.dashboard._settlements_cache = []
+
+        analysis = self.dashboard._get_revenue_analysis()
+
+        self.dashboard.payments_client.get.assert_called_once()
+        self.assertEqual(analysis["current_month"]["total_revenue"], float(Decimal(paid)))
 
     def _create_mock_balance(self, currency, available, pending):
         """Helper to create mock balance object"""
