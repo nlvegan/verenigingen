@@ -20,5 +20,4 @@ doctype_js = {
 # Custom JavaScript for DocType list views (currently unused)
 # doctype_list_js = {
 #     "Membership Termination Request": "public/js/membership_termination_request_list.js",
-#     "Termination Appeals Process": "public/js/termination_appeals_process_list.js",
 # }

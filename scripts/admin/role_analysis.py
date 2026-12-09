@@ -128,7 +128,7 @@ def analyze_current_role_structure():
     return results
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_role_usage_report():
     """Get comprehensive role usage analysis"""
     return analyze_current_role_structure()
@@ -215,7 +215,7 @@ def identify_role_problems():
     return problems
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_role_optimization_recommendations():
     """Get recommendations for optimizing role structure"""
 

@@ -162,6 +162,27 @@ def create_periodic_agreement(
 _LINK_SAVEPOINT = "link_donation_to_agreement"
 
 
+def _require_write_on_both_sides(donation, agreement):
+    """Throw one generic refusal for an unknown or write-forbidden donation or agreement."""
+    # Both sides are evaluated unconditionally (no short-circuit) so the work done, and
+    # therefore the query count, does not reveal which side or which reason refused.
+    donation_ok = _exists_and_writable("Donation", donation)
+    agreement_ok = _exists_and_writable("Periodic Donation Agreement", agreement)
+    if not (donation_ok and agreement_ok):
+        frappe.throw(
+            _("You are not permitted to link this donation to this agreement"), frappe.PermissionError
+        )
+
+
+def _exists_and_writable(doctype, name):
+    # One row read for both outcomes. An unknown name is evaluated against a blank document of
+    # the same name, so it runs the same permission path as a real row rather than skipping it.
+    row = frappe.db.get_value(doctype, name, "*", as_dict=True)
+    doc = frappe.get_doc({**(row or {}), "doctype": doctype, "name": name})
+    writable = bool(frappe.has_permission(doctype, "write", doc=doc))
+    return bool(row) and writable
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def link_donation_to_agreement(donation, agreement) -> OperationResult[Dict[str, Any]]:
@@ -181,6 +202,12 @@ def link_donation_to_agreement(donation, agreement) -> OperationResult[Dict[str,
     # pointing at an agreement that does not list it (#2281).
     frappe.db.savepoint(_LINK_SAVEPOINT)
     try:
+        # #2300: refuse a caller without write on both sides BEFORE anything is written, and
+        # refuse an unknown id with the same message, so a missing record is not distinguishable
+        # from a forbidden one. Verenigingen Staff would otherwise write the Donation as the
+        # system user through secure_document_operation's escalation.
+        _require_write_on_both_sides(donation, agreement)
+
         # Validate donation and agreement
         donation_doc = frappe.get_doc("Donation", donation)
         agreement_doc = frappe.get_doc("Periodic Donation Agreement", agreement)
@@ -205,6 +232,7 @@ def link_donation_to_agreement(donation, agreement) -> OperationResult[Dict[str,
             doc=donation_doc,
             justification=f"Link donation {donation} to periodic donation agreement {agreement}",
             required_permissions=["Donation:write"],
+            allow_system_user=False,  # #2300: no escalation to the system user for a Donation link
         )
 
         if not donation_result.success:

@@ -248,11 +248,25 @@ class TestMembersWithoutDuesScheduleReport(VereningingenTestCase):
             {
                 "dues_schedule_status": '<span class="indicator red">Critical</span>',
                 "days_overdue": 30,
+                "next_invoice_date": add_days(today(), -30),
                 "dues_rate": 10.0,
                 "billing_frequency": "Daily",
             }
         ]
         summary = report.get_report_summary(rows)
         labels = {s["label"]: s["value"] for s in summary}
-        # Daily * 30 days * 10.0 = 300
+        # Daily: 30 running periods missed * 10.0 = 300
         self.assertEqual(labels["Estimated Overdue Amount"], 300)
+
+    def test_report_summary_row_without_next_invoice_date_estimates_zero(self):
+        """#3897: no anchor date means no estimate (and no KeyError)."""
+        rows = [
+            {
+                "dues_schedule_status": '<span class="indicator red">Critical</span>',
+                "days_overdue": 30,
+                "dues_rate": 10.0,
+                "billing_frequency": "Daily",
+            }
+        ]
+        labels = {s["label"]: s["value"] for s in report.get_report_summary(rows)}
+        self.assertEqual(labels["Estimated Overdue Amount"], 0)

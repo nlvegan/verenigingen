@@ -588,7 +588,7 @@ class AccountCreationRequest(Document):
         frappe.logger().info(f"Account creation request cancelled: {self.name}")
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def cancel_account_creation_request(request_name: str, reason: str | None = None):
     """Dashboard entry point: cancel through ``cancel_request`` so the original error is kept."""
     request = frappe.get_doc("Account Creation Request", request_name)
@@ -597,7 +597,7 @@ def cancel_account_creation_request(request_name: str, reason: str | None = None
     return {"success": True, "status": "Cancelled"}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def queue_account_creation_request(request_name: str):
     """Dashboard entry point: queue through ``queue_processing`` (status guarded, enqueued)."""
     request = frappe.get_doc("Account Creation Request", request_name)

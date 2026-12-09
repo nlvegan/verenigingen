@@ -228,12 +228,28 @@ class TestSubscriptionActivationHelpers(EnhancedTestCase):
         frappe.db.set_value(
             "Member",
             member.name,
-            {"mollie_subscription_id": "sub_123", "subscription_status": "Active"},
+            {"mollie_subscription_id": "sub_123", "subscription_status": "active"},
         )
         gw = _make_gateway()
         result = pg._activate_subscription_after_first_payment(gw, member.name, "cust", "tr_1")
         self.assertEqual(result["status"], "skipped")
         self.assertIn("already has active subscription", result["reason"])
+
+    def test_activate_does_not_skip_member_whose_subscription_is_not_active(self):
+        # Control (#4010): the guard must key on the stored lowercase value. A member with a
+        # subscription id but a pending/canceled status is NOT "already active": the call
+        # carries on to the dues-schedule lookup (none here), a different skip reason.
+        for status in ("pending", "canceled", "suspended", "completed"):
+            member = self.create_test_member(first_name=f"Sub{status.title()}")
+            frappe.db.set_value(
+                "Member",
+                member.name,
+                {"mollie_subscription_id": "sub_123", "subscription_status": status},
+            )
+            result = pg._activate_subscription_after_first_payment(_make_gateway(), member.name, "cust", "tr_1")
+            self.assertEqual(result["status"], "skipped", status)
+            self.assertNotIn("already has active subscription", result["reason"], status)
+            self.assertIn("No active dues schedule", result["reason"], status)
 
     def test_activate_skips_when_no_dues_schedule(self):
         member = self.create_test_member(first_name="NoSchedule")
