@@ -97,7 +97,7 @@ def get_sort_name(first_name, tussenvoegsel=None, last_name=None):
     return f"{last_name}, {first_name}"
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def format_dutch_full_name(
     first_name: str, middle_name: str | None = None, tussenvoegsel=None, last_name: str | None = None
 ):

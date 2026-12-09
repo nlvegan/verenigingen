@@ -291,12 +291,9 @@ class DocumentPortalService(StatelessService):
         if not volunteer_name:
             return False
 
-        return bool(
-            frappe.db.exists(
-                "Chapter Board Member",
-                {"parent": chapter_name, "volunteer": volunteer_name, "is_active": 1},
-            )
-        )
+        from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
+
+        return volunteer_has_active_board_seat(volunteer_name, chapter_name)
 
     def _is_team_member(self, volunteer_name: str, team_name: str) -> bool:
         """Check if volunteer is an active member of the team"""
