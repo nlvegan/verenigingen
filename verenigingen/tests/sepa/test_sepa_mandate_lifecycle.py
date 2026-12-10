@@ -100,12 +100,12 @@ class TestSEPAMandateLifecycle(VereningingenTestCase):
         # treat that return value as a document NAME and pass it back into
         # frappe.get_doc(), which raised (a Document is not a valid filters
         # argument) rather than exercising the assertion below.
-        if hasattr(dues_schedule, 'generate_invoice'):
-            invoice = dues_schedule.generate_invoice()
-            if invoice:
-                self.assertEqual(invoice.customer, member.customer,
-                               "Generated invoice should be for member's customer")
-                self.track_doc("Sales Invoice", invoice.name)
+        # #4202: asserted unconditionally; a None here used to skip the check silently.
+        invoice = dues_schedule.generate_invoice()
+        self.assertIsNotNone(invoice, "generate_invoice() should return an invoice for the new schedule")
+        self.track_doc("Sales Invoice", invoice.name)
+        self.assertEqual(invoice.customer, member.customer,
+                       "Generated invoice should be for member's customer")
 
     def test_sepa_mandate_pattern_in_lifecycle(self):
         """Test that SEPA mandate IDs are generated correctly in full lifecycle"""
