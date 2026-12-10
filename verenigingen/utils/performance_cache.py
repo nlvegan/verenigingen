@@ -49,6 +49,8 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import frappe
 from frappe.utils import cstr
 
+from verenigingen.utils.member_scalar_reads import get_member_values
+
 
 class PerformanceCache:
     """High-performance caching layer with intelligent invalidation"""
@@ -381,7 +383,7 @@ def on_chapter_member_update(doc, method):
     """Invalidate chapter access caches when chapter memberships change"""
     if hasattr(doc, "member") and doc.member:
         try:
-            member_doc = frappe.get_doc("Member", doc.member)
+            member_doc = get_member_values(doc.member, ["user"])  # #1748
             if member_doc.user:
                 invalidate_user_cache(member_doc.user)
         except Exception:

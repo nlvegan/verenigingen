@@ -1,5 +1,6 @@
 import frappe
 
+from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.member_utils import get_dues_schedule_for_membership_name
 
 
@@ -13,7 +14,7 @@ def get_membership_payment_history(membership_doc):
         return []
 
     # Get member customer
-    member = frappe.get_doc("Member", membership_doc.member)
+    member = get_member_values(membership_doc.member, ["customer"])  # #1748
     if not member.customer:
         return []
 
