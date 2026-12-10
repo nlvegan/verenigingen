@@ -502,10 +502,33 @@ class TestMemberStepAlerts2309(EnhancedTestCase):
         self.assertEqual(self._sent(self._subject("chapter board addition")), 0)
         self.assertEqual(len(self._alert_events(MEMBER_KEY)), 1)
 
-    def test_a_board_add_without_create_volunteer_is_not_alerted_a_known_gap(self):
-        """Class F WITHOUT a cascade: add_to_chapter_board=1 and create_volunteer=0 (the settings validator
-        allows it) never seats a Volunteer-less member and nothing is alerted, by the #2309 ruling. Pins the
-        current silence so changing it is a decision, not an accident (issue filed for the gap)."""
+    def test_a_legacy_board_add_without_create_volunteer_stays_unalerted_by_ruling_2511(self):
+        """Class F WITHOUT a cascade: add_to_chapter_board=1 and create_volunteer=0 never seats a Volunteer-less
+        member and nothing is alerted. #2511 (maintainer ruling 2026-12-02) chose to refuse the combination at
+        Settings save instead of alerting at runtime, so this can only be reached by a row saved before the
+        refusal. The mapping is handed to the dispatcher directly (probe shortcut: that is how a legacy row
+        reaches it). Pins that the runtime stays silent by decision; the control proves the combination is
+        now refused where it is configured."""
+        control_role = frappe.get_doc(
+            {"doctype": "Chapter Role", "role_name": f"T2511 {frappe.generate_hash(length=6)}", "is_active": 1}
+        ).insert()
+        settings = frappe.get_single("MijnRood Sync Settings")
+        settings.set("role_mapping", [])
+        settings.append(
+            "role_mapping",
+            {
+                "mijnrood_role": ROLE_DIVISION_CONTACT,
+                "label": "legacy",
+                "add_to_chapter_board": 1,
+                "chapter_role": control_role.name,
+                "create_volunteer": 0,
+            },
+        )
+        # control: the settings validator refuses this row now, for the create_volunteer requirement
+        # (the Chapter Role is real, so no earlier check can be what raises)
+        with self.assertRaises(frappe.ValidationError) as refused:
+            settings._validate_role_mapping()
+        self.assertIn("Maak Vrijwilliger Aan", str(refused.exception))
         division = self._mapped_division_chapter()
 
         result = self._division_contact_event([division], add_to_chapter_board=True, chapter_role="Chair")
