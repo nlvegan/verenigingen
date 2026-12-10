@@ -145,6 +145,7 @@ class TestCreditNoteRefreshesTheOriginalInvoicesHistory(_UnpaidInvoiceFixture):
         """Cancelling gives the original invoice its outstanding back, so it is the
         same defect in the other direction."""
         note = self.credit_note()
+        self.forget_drain_claims()  # the submit above is a different "transaction" (#648)
 
         with patch("verenigingen.utils.background_jobs.frappe.enqueue") as enqueue:
             note.cancel()
@@ -225,6 +226,7 @@ class _ReconciliationFixture(MemberPaymentHistoryFixture):
         self.company = get_eur_test_company()
         self.invoice = build_eur_membership_invoice(self, self.member.customer, rate=self.INVOICE_AMOUNT)
         self.payment = self._unallocated_payment(self.INVOICE_AMOUNT)
+        self.forget_drain_claims()  # setup's voucher is a different "transaction" (#648)
 
     def _unallocated_payment(self, amount):
         """A submitted Receive with NO references -- money in, not yet attributed.
