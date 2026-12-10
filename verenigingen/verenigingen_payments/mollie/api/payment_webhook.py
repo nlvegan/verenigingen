@@ -10,7 +10,7 @@ from frappe import _
 
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.utils.security.constant_time import safe_compare_digest
-from verenigingen.utils.transaction_errors import insert_and_submit_atomically
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 # Import extracted handlers
@@ -633,6 +633,12 @@ def create_payment_entry_for_donation(donation, mollie_data):
             frappe.logger().error("❌ Duplicate error but no existing PE found")
             return None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 is not "not booked": the server threw the transaction away (1213) or
+        # half-applied it (1205), and insert_and_submit_atomically leaves a docstatus-1 row
+        # with no GL for the transaction owner to roll back. None would read as a refusal
+        # (#4155, same shape as #4123).
+        raise
     except Exception as e:
         frappe.logger().error("❌ Failed to create Payment Entry: %s", str(e))
         frappe.log_error(
