@@ -133,12 +133,10 @@ def validate_member_age_requirements(member_doc, allow_parental_consent=None):
         )
 
         if not membership_result.is_valid:
-            if allow_parental_consent and membership_result.warning:
-                # Show warning for applications requiring parental consent
-                frappe.msgprint(membership_result.warning)
-            else:
-                # Throw error for direct member creation or hard validation failures
-                frappe.throw(membership_result.message, frappe.ValidationError)
+            # An invalid result never carries a warning (validate_age builds it from the message
+            # only), so the former "invalid but warn" branch could not run; below the minimum is
+            # always refused (#4032).
+            frappe.throw(membership_result.message, frappe.ValidationError)
         elif membership_result.warning:
             # Show any warnings (e.g., parental consent required)
             frappe.msgprint(membership_result.warning)

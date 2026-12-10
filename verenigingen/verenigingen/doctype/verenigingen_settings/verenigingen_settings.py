@@ -19,7 +19,19 @@ class VerenigingenSettings(Document):
         self.validate_grace_period_settings()  # Moved from hooks.py
         self.validate_chapter_dues_accounts()
         self.validate_creation_user()
+        self.validate_age_bands()
         self._check_deprecated_email_fields()
+
+    def validate_age_bands(self):
+        """The consent and warning bands must be set; a 0 would make every age check a config error (#4032).
+
+        They are NOT compared with the minimum ages: a minimum above a band just makes that band inert.
+        """
+        for field in ("parental_consent_below_age", "warn_below_age"):
+            if cint(self.get(field)) < 1:
+                frappe.throw(_("{0} must be at least 1").format(self.meta.get_label(field)))
+        if cint(self.parental_consent_below_age) > cint(self.warn_below_age):
+            frappe.throw(_("Parental Consent Below Age cannot be higher than Warn Below Age"))
 
     def _keep_issued_member_id_counter(self):
         """Never write a stale ``last_member_id`` back (#2316).
