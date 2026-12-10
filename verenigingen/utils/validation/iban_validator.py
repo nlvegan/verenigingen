@@ -28,7 +28,7 @@ IBAN_SPECS = {
 }
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def validate_iban(iban: str) -> dict:
     """
     Comprehensive IBAN validation with mod-97 checksum
@@ -218,7 +218,7 @@ def generate_test_iban(bank_code="TEST", account_number=None):
     return iban
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def format_iban(iban: Optional[str]) -> Optional[str]:
     """
     Format IBAN with proper spacing (groups of 4)
@@ -234,7 +234,7 @@ def format_iban(iban: Optional[str]) -> Optional[str]:
     return formatted
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_bank_from_iban(iban: str) -> Optional[dict]:
     """
     Extract bank information from IBAN
@@ -318,7 +318,7 @@ def get_bank_from_iban(iban: str) -> Optional[dict]:
     return None
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def derive_bic_from_iban(iban: str) -> Optional[str]:
     """
     Enhanced BIC derivation from IBAN with extended bank database
@@ -460,7 +460,7 @@ def generate_invalid_iban(error_type="checksum"):
 BIC_REGEX = r"^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$"
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def validate_bic(bic: str) -> dict:
     """Return {"valid": bool, "message": str, "cleaned_bic": str}.
 

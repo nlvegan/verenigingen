@@ -97,7 +97,7 @@ def fix_chapter_permission_conflicts():
         return results
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def validate_role_cleanup():
     """Validate that role cleanup was successful"""
 
@@ -141,7 +141,7 @@ def validate_role_cleanup():
         return validation
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_role_hierarchy_documentation():
     """Create documentation of the proper role hierarchy"""
 

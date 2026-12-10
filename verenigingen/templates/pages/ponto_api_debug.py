@@ -10,6 +10,7 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 
 
 def get_context(context):
@@ -88,15 +89,7 @@ def get_context(context):
 
 def has_ponto_debug_access():
     """Check if current user has access to Ponto debug page"""
-    user_roles = frappe.get_roles(frappe.session.user)
-    allowed_roles = [
-        Roles.SYSTEM_MANAGER,
-        "Administrator",
-        Roles.VERENIGINGEN_ADMIN,
-        Roles.VERENIGINGEN_STAFF,
-        "Treasurer",
-    ]
-    return any(role in user_roles for role in allowed_roles)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 @frappe.whitelist(allow_guest=False)
