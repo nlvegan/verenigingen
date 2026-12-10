@@ -202,7 +202,7 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         self.assertEqual(_install_creation_user(), plain, "control: a non-admin session user is kept")
 
     @staticmethod
-    def _drop_legacy_row_3544(user):
+    def _cleanup_legacy_row_3544(user):
         frappe.db.delete("Has Role", {"parent": user, "parenttype": "User", "role": "System Manager"})
         frappe.db.commit()
 
@@ -240,7 +240,7 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
                     }
                 ).db_insert()
         self.addCleanup(_seed_verenigingen_test_system_user)
-        self.addCleanup(self._drop_legacy_row_3544, seeded)
+        self.addCleanup(self._cleanup_legacy_row_3544, seeded)
         frappe.clear_cache(user=seeded)
         self.assertTrue(w.holds_system_manager(seeded), "precondition: develop-seeded state reproduced")
 
@@ -273,7 +273,7 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
             }
         ).db_insert()
         # A seed regression must not leave the committed legacy row behind to poison the site.
-        self.addCleanup(self._drop_legacy_row_3544, seeded)
+        self.addCleanup(self._cleanup_legacy_row_3544, seeded)
         self.assertTrue(w.holds_system_manager(seeded), "precondition: legacy state reproduced")
 
         _seed_verenigingen_test_system_user()
