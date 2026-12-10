@@ -30,6 +30,7 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.harness_logger import get_harness_logger
 from verenigingen.tests.payment import test_mollie_gap_donation_financial_chain as chain
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import (
     AMBIGUOUS_ALERT_KEY,
     DONOR_LOG_TITLE,
@@ -433,6 +434,9 @@ class TestAlertOnlyOnDeliveryPaths(AmbiguousPartyBase):
 
     def setUp(self):
         super().setUp()
+        # The entry points build a real MollieClient, which refuses at test_mode=0 (no live key); pin it
+        # rather than rely on an earlier module leaving test_mode=1 (#4107).
+        pin_mollie_test_mode(self, 1)
         self._staff_recipient()
         self.cust = self._share("Member", "mollie_customer_id", self.members)
         self.other_id = f"tr_{frappe.generate_hash(length=10)}"
