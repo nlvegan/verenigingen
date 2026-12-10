@@ -563,7 +563,7 @@ _setup_donation_income_account::3  # clone family, 3 near-identical pair(s)
 _setup_donor::7  # clone family, 15 near-identical pair(s)
 _setup_mollie_bank_account::3  # clone family, 3 near-identical pair(s)
 _setup_mollie_clearing_account::3  # clone family, 3 near-identical pair(s)
-_setup_mollie_settings::4  # clone family, 6 near-identical pair(s)
+_setup_mollie_settings::4  # clone family, 3 near-identical pair(s)
 _setup_mtls::2
 _setup_origin::2
 _setup_role_mapping::2
