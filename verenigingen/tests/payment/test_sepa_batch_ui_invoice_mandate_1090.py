@@ -65,7 +65,9 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
         env = EnvironBuilder(
             path=f"/api/method/{cmd}",
             query_string=args,
-            method="GET",
+            # POST: secured endpoints are registered POST-only on develop (93b94f117), and the form's
+            # frappe.call is a POST; a GET dispatch is refused before the endpoint runs.
+            method="POST",
             environ_overrides={"REMOTE_ADDR": "10.90.0.1"},
         ).get_environ()
         original_request = getattr(frappe.local, "request", None)
