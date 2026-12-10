@@ -19,6 +19,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 @high_security_api(operation_type=OperationType.FINANCIAL)
@@ -149,14 +150,18 @@ def validate_sepa_mandates(batch):
 
 def validate_bank_details(batch):
     """Validate bank details for all invoices in batch"""
+    from verenigingen.utils.validation.iban_validator import validate_iban
+
     warnings = []
 
     for invoice_item in batch.invoices:
-        # Check IBAN format
+        # Check IBAN (canonical validator: country length, BBAN shape, mod-97)
         if not invoice_item.iban:
             warnings.append(f"Missing IBAN for invoice {invoice_item.invoice}")
-        elif not is_valid_iban_format(invoice_item.iban):
-            warnings.append(f"Invalid IBAN format for invoice {invoice_item.invoice}")
+        else:
+            iban_result = validate_iban(invoice_item.iban)
+            if not iban_result["valid"]:
+                warnings.append(f"Invalid IBAN for invoice {invoice_item.invoice}: {iban_result['message']}")
 
         # Check if IBAN matches mandate
         if invoice_item.mandate_reference and invoice_item.iban:
@@ -168,29 +173,6 @@ def validate_bank_details(batch):
                 warnings.append(f"IBAN mismatch with mandate for invoice {invoice_item.invoice}")
 
     return warnings
-
-
-def is_valid_iban_format(iban):
-    """Basic IBAN format validation"""
-    if not iban:
-        return False
-
-    # Remove spaces and convert to uppercase
-    iban = iban.replace(" ", "").upper()
-
-    # Basic length check (minimum 15, maximum 34 characters)
-    if len(iban) < 15 or len(iban) > 34:
-        return False
-
-    # Should start with two letters (country code)
-    if not iban[:2].isalpha():
-        return False
-
-    # Next two should be digits (check digits)
-    if not iban[2:4].isdigit():
-        return False
-
-    return True
 
 
 def normalize_iban(iban):
@@ -449,6 +431,10 @@ def trigger_sepa_generation(batch_name: str):
 
         return {"success": True, "sepa_file": sepa_file, "message": "SEPA file generated successfully"}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 must reach the caller as itself, not as a permanent-looking
+        # ValidationError (#958, uniform rule of #3002).
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error generating SEPA file for batch {batch_name}: {str(e)}", "DD SEPA Generation Error"

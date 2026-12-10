@@ -245,6 +245,22 @@ class TestMollieClientHappyPaths(_ClientTestBase):
         result = client.create_subscription("cst_s", {"amount": {"value": "5.00", "currency": "EUR"}})
         self.assertEqual(result.id, "subscriptions_new")
 
+    def test_create_subscription_forwards_caller_idempotency_key_only_when_given(self):
+        # The SDK invents a random key when none is passed, so only a caller-supplied
+        # key can dedupe a retried create (#4010).
+        seen = []
+
+        class _Subs:
+            def create(self, data=None, idempotency_key="", **params):
+                seen.append(idempotency_key)
+                return _Obj(id="sub_k")
+
+        cust = _Obj(id="cst_s", subscriptions=_Subs())
+        client = self._make_client(FakeSDK(customer=cust))
+        client.create_subscription("cst_s", {}, idempotency_key="key-abc")
+        client.create_subscription("cst_s", {})
+        self.assertEqual(seen, ["key-abc", ""])
+
     def test_get_subscription(self):
         cust = _Customer("cst_s", [])
         sdk = FakeSDK(customer=cust)
