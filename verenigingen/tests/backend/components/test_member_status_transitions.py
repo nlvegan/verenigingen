@@ -5,7 +5,7 @@ Tests for member lifecycle, status changes, and state validation
 
 import unittest
 import frappe
-from frappe.utils import add_months
+from frappe.utils import add_months, today
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -287,7 +287,11 @@ class TestMemberStatusTransitions(VereningingenTestCase):
 
         # Check volunteer status (should be updated or remain unchanged based on policy)
         updated_volunteer = frappe.get_doc("Volunteer", volunteer.name)
-        self.assertIn(updated_volunteer.status, ["Active", "Suspended", "Inactive"])
+        # Pins current behaviour; cascade policy undecided. No cascade on a direct member status
+        # edit (only a Membership Termination Request terminates volunteers), so the volunteer
+        # is exactly as the fixture made it.
+        self.assertEqual(updated_volunteer.status, volunteer.status)
+        self.assertEqual(updated_volunteer.status, "Active")
 
         # Terminate member
         member.reload()  # Prevent TimestampMismatchError
@@ -296,39 +300,45 @@ class TestMemberStatusTransitions(VereningingenTestCase):
 
         # Check volunteer termination
         updated_volunteer = frappe.get_doc("Volunteer", volunteer.name)
-        self.assertIn(updated_volunteer.status, ["Active", "Inactive", "Quit"])
+        # Pins current behaviour; cascade policy undecided. Setting Member.status="Quit" directly
+        # is not a termination: a Quit member keeps an Active volunteer.
+        self.assertEqual(updated_volunteer.status, "Active")
 
         # Cleanup handled automatically by VereningingenTestCase
     # ===== BUSINESS RULE VALIDATION =====
 
     def test_payment_status_business_rules(self):
-        """Test business rules around payment status and member status"""
+        """A lapsed membership does not block reactivating a suspended member.
+
+        Pins current behaviour: no code ties Member.status to a lapsed membership. "Overdue" is
+        a Sales Invoice status, not a Membership one; the lapsed Membership state is "Expired"
+        (Membership.set_status: submitted with a renewal_date in the past).
+        """
         member = self.create_test_member(
             first_name="Payment",
             last_name="Rules",
             email="payment.test.status@test.com",
-            status="Active"
+            status="Suspended"
         )
 
-        # Create overdue membership
         membership = self.create_test_membership(
             member=member.name,
-            status="Overdue"  # Overdue payment
+            # renewal_date is derived (start_date + 12 months); a start 13 months back lapses it.
+            # status="Expired" keeps the factory from treating the backdated start as an import.
+            start_date=add_months(today(), -13),
+            status="Expired",
         )
+        membership.submit()  # this factory only inserts; set_status needs a submitted doc
+        # Control: the membership really is lapsed, so the activation below is not trivially allowed
+        self.assertEqual(frappe.db.get_value("Membership", membership.name, "status"), "Expired")
 
-        # Test if member can be activated with overdue payments
-        try:
-            member.status = "Active"
-            member.save()
+        member.reload()
+        self.assertEqual(member.status, "Suspended")
+        member.status = "Active"
+        member.save()  # must not raise: no rule blocks activation
 
-            # Some systems may allow this, others may prevent it
-            self.assertIn(member.status, ["Active", "Suspended"])
-
-        except frappe.ValidationError:
-            # Prevention is also valid business rule
-            pass
-
-        # Cleanup handled automatically by VereningingenTestCase
+        member.reload()
+        self.assertEqual(member.status, "Active")
 
     def test_chapter_transfer_status_rules(self):
         """Test status rules during chapter transfers"""
