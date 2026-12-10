@@ -54,7 +54,7 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.support.invoice_payments import member_with_customer
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.utils.base import VereningingenTestCase
@@ -387,7 +387,7 @@ class TestCreatePaymentEntryPropagatesFailure(VereningingenTestCase):
         # involved here (that only happens inside finalize_payment_plan_
         # installment, exercised elsewhere in this file), so a plain
         # singleton_backup with its usual restore-on-exit is safe.
-        with singleton_backup("Verenigingen Settings"):
+        with committing_singleton_backup("Verenigingen Settings"):
             settings = frappe.get_single("Verenigingen Settings")
             settings.company = self.broken_company.name
             settings.save()
@@ -482,7 +482,7 @@ class TestMemberWithoutCustomerRefusesPayment(EnhancedTestCase):
         plan = _create_pp1288_plan(self, member.name)
         amount = plan.installments[0].amount
 
-        with singleton_backup("Verenigingen Settings"):
+        with committing_singleton_backup("Verenigingen Settings"):
             settings = frappe.get_single("Verenigingen Settings")
             settings.company = self.company
             settings.save()

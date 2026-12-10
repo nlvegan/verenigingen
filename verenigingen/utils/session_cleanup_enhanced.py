@@ -8,11 +8,8 @@ These utilities are designed to be safe to run in production and include
 comprehensive logging for monitoring and debugging.
 """
 
-from datetime import timedelta
-
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
@@ -33,7 +30,7 @@ def cleanup_corrupted_sessions():
         # Count invalid sessions before cleanup
         invalid_sessions = frappe.db.sql(
             """
-            SELECT sid, user, creation, modified
+            SELECT sid, user, lastupdate
             FROM tabSessions
             WHERE user IS NULL
                OR user = ''
@@ -53,7 +50,7 @@ def cleanup_corrupted_sessions():
             # Log details of corrupted sessions for debugging
             for session in invalid_sessions[:5]:  # Log first 5 for analysis
                 frappe.logger().warning(
-                    f"Corrupted session: sid={session.sid}, user={repr(session.user)}, created={session.creation}"
+                    f"Corrupted session: sid={session.sid}, user={repr(session.user)}, lastupdate={session.lastupdate}"
                 )
 
             # Delete invalid sessions
@@ -73,37 +70,16 @@ def cleanup_corrupted_sessions():
         else:
             frappe.logger().info("No corrupted sessions found")
 
-        # Clean up old sessions (older than 7 days) to prevent accumulation
-        # Site-tz clock: `tabSessions.creation` is written by Frappe on the SITE
-        # clock, so a process-clock cutoff makes this DELETE's retention window the
-        # full clock offset too long or too short -- at every instant (#637).
-        cutoff_date = now_datetime() - timedelta(days=7)
-        old_sessions_count = frappe.db.sql(
-            """
-            SELECT COUNT(*) as count FROM tabSessions
-            WHERE creation < %s
-        """,
-            (cutoff_date,),
-        )[0][0]
-
-        if old_sessions_count > 0:
-            frappe.db.sql(
-                """
-                DELETE FROM tabSessions
-                WHERE creation < %s
-            """,
-                (cutoff_date,),
-            )
-
-            frappe.logger().info(f"Deleted {old_sessions_count} old sessions")
-
+        # Expired sessions are NOT purged here: frappe.sessions.clear_expired_sessions (core's
+        # daily job) honours System Settings.session_expiry. A fixed 7-day cutoff would log out
+        # users whose configured expiry is longer, and the old query read tabSessions.creation,
+        # a column that table does not have (#4025).
         frappe.db.commit()
 
         result = {
             "success": True,
             "invalid_sessions_deleted": invalid_count,
-            "old_sessions_deleted": old_sessions_count,
-            "total_deleted": invalid_count + old_sessions_count,
+            "total_deleted": invalid_count,
         }
 
         frappe.logger().info(f"Session cleanup completed: {result}")
@@ -200,9 +176,9 @@ def run_session_cleanup():
 
     if result["success"]:
         frappe.msgprint(
-            _(
-                "Session cleanup completed successfully. Deleted {0} invalid sessions and {1} old sessions."
-            ).format(result["invalid_sessions_deleted"], result["old_sessions_deleted"])
+            _("Session cleanup completed successfully. Deleted {0} invalid sessions.").format(
+                result["invalid_sessions_deleted"]
+            )
         )
     else:
         frappe.throw(_("Session cleanup failed: {0}").format(result.get("error", "Unknown error")))

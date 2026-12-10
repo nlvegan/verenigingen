@@ -1309,6 +1309,16 @@ class PaymentGatewayFactory:
         return list(cls._gateways.keys())
 
 
+def member_has_active_mollie_subscription(subscription_id, subscription_status):
+    """True when a member already holds a live Mollie subscription.
+
+    Member.subscription_status is a Select whose options, and the value stored from
+    Mollie's own status, are lowercase ("active", "pending", ...). Three guards compared
+    it to "Active", so none could ever fire (#4010); they all go through here now.
+    """
+    return bool(subscription_id) and subscription_status == "active"
+
+
 def _activate_subscription_after_first_payment(gateway, member_name, member_customer, payment_id):
     """
     Activate subscription after first payment establishes a mandate
@@ -1327,7 +1337,7 @@ def _activate_subscription_after_first_payment(gateway, member_name, member_cust
         member = frappe.get_doc("Member", member_name)
 
         # Skip if member already has an active subscription
-        if member.mollie_subscription_id and member.subscription_status == "Active":
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {"status": "skipped", "reason": "Member already has active subscription"}
 
         # Find any Membership Dues Schedule for this member to determine subscription details
@@ -1440,7 +1450,9 @@ def retry_failed_subscription_activations():
             member = members[0]
 
             # Skip if member already has active subscription
-            if member["mollie_subscription_id"] and member["subscription_status"] == "Active":
+            if member_has_active_mollie_subscription(
+                member["mollie_subscription_id"], member["subscription_status"]
+            ):
                 continue
 
             retry_results["members_without_subscriptions"] += 1
@@ -2087,15 +2099,18 @@ def _authenticate_and_parse_subscription_payload():
             Success: ({"subscription_id": str, "payment_id": str|None}, None)
             Error/ping: (None, response_dict)
     """
-    from verenigingen.utils.webhook_security import (
-        authenticate_mollie_webhook,
-        log_webhook_security_event,
-    )
+    from verenigingen.utils.webhook_security import log_webhook_security_event
     from verenigingen.verenigingen_payments.mollie.utils.webhook_parser import MollieWebhookParser
+    from verenigingen.verenigingen_payments.mollie.utils.webhook_security import (
+        authenticate_mollie_webhook,
+    )
 
-    # Authenticate webhook
+    # Authenticate webhook. The failure event below is written on EVERY refusal, so the
+    # authenticator's own once-per-hour signature row is skipped: with both, the Error Log
+    # row count of a refusal depended on whether that window was open, and a non-ASCII and a
+    # wrong ASCII signature were told apart by call order alone (#1164, #3903).
     try:
-        payload = authenticate_mollie_webhook()
+        payload = authenticate_mollie_webhook(log_signature_failure=False)
         log_webhook_security_event(
             "success", {"event": "webhook_authenticated", "payload_length": len(payload)}
         )
@@ -2109,7 +2124,9 @@ def _authenticate_and_parse_subscription_payload():
                 "has_signature": bool(frappe.request.headers.get("X-Mollie-Signature")),
             },
         )
-        return None, create_error_response("Webhook authentication failed", {"details": str(auth_error)})
+        # No "details": the reason (limiter state, webhook-user configuration) is in the Error
+        # Log and the security event above; the caller gets one answer whatever refused it (#3903).
+        return None, create_error_response("Webhook authentication failed")
 
     frappe.logger().info("Mollie subscription webhook received and authenticated")
     frappe.logger().info(f"Payload length: {len(payload) if payload else 0}")
@@ -2762,10 +2779,8 @@ def create_member_subscription(member_id: str, amount, interval="1 month", descr
     try:
         member = frappe.get_doc("Member", member_id)
 
-        # Check if member already has an active subscription. The
-        # subscription_status Select field stores lowercase values
-        # ("active"/"pending"/...), so the comparison must be lowercase too.
-        if member.mollie_subscription_id and member.subscription_status == "active":
+        # Check if member already has an active subscription
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {
                 "status": "error",
                 "message": _(
