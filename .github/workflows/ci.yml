@@ -121,9 +121,9 @@ jobs:
 
   validation:
     name: Basic Validation
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
     # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 15
     strategy:
       matrix:
@@ -189,9 +189,9 @@ jobs:
 
   api-security-audit:
     name: API Security Audit
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
     # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 10
 
     steps:
@@ -232,9 +232,9 @@ jobs:
 
   documentation:
     name: Documentation Check
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
     # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 5
 
     steps:
