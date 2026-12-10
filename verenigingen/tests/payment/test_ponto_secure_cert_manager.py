@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.verenigingen_payments.ponto.utils.secure_cert_manager import SecureCertManager
 
 
@@ -180,7 +180,7 @@ class TestSecureCertManagerFromSettings(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls._singleton_backup = SingletonBackup("Ponto Settings")
+        cls._singleton_backup = CommittingSingletonBackup("Ponto Settings")
         cls._singleton_backup.backup()
         cls.cert_pem, cls.key_pem = _generate_cert_and_key()
 
