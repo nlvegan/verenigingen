@@ -448,13 +448,14 @@ COMMIT_EXEMPT tests/test_enhanced_test_factory_drain.py::7  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_cleanup_tracked_docs_dangling_link.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_drains_employees_of_tracked_users.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_drains_survive_setup_failure.py::2  # order-dep-exempt
-COMMIT_EXEMPT tests/test_harness_leak_attribution.py::19  # order-dep-exempt
+COMMIT_EXEMPT tests/test_harness_leak_attribution.py::21  # order-dep-exempt
 COMMIT_EXEMPT tests/test_invoice_price_list_2810.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_member_import_cleanup_engine.py::4  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_seed_leak_2053.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_sender_keys_registered_1999.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_public_document_creator_setup.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_compare_digest_non_ascii_1164.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/base.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/factories.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/reminder_mail_state.py::1  # order-dep-exempt

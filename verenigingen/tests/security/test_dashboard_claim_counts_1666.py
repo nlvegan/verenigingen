@@ -98,8 +98,14 @@ class TestDashboardClaimCounts(StaffExpenseBase):
                 )
                 self.assertEqual(self._filed(user), listed(approval_status=["!=", "Draft"]))
                 self.assertEqual(self._approved(user), listed(approval_status="Approved"))
-        # controls: the oracle is not trivially equal everywhere
-        self.assertEqual(self._filed(self.board_only), 3, "A (2) + the national claim")
+        # board_only holds a Financial seat on A, and A is the national chapter here: per the #1715
+        # maintainer ruling (2026-12-02) a national Financial seat acts on EVERY chapter's claims.
+        filed_everywhere = 5  # A (2) + B (2) + the national claim; drafts are not filed
+        self.assertEqual(self._filed(self.board_only), filed_everywhere)
+        # controls: the oracle is not trivially equal everywhere. Without a national chapter the
+        # same seat is an ordinary chapter-A seat and sees A's two filed claims only.
+        self.set_national(None)
+        self.assertEqual(self._filed(self.board_only), 2, "a non-national Financial seat: chapter A only")
         self.assertGreater(self._filed(self.treasurer), self._filed(self.board_only))
 
     def test_missing_custom_chapter_field_does_not_raise(self):

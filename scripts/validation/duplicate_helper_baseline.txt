@@ -186,7 +186,7 @@ _ensure_customer_bank_account::2
 _ensure_dues_item::2
 _ensure_expense_categories_exist::2  # clone family, 1 near-identical pair(s)
 _ensure_field_exists::2
-_ensure_fiscal_year::14  # clone family, 22 near-identical pair(s)
+_ensure_fiscal_year::3
 _ensure_income_account::2  # clone family, 1 near-identical pair(s)
 _ensure_item::2
 _ensure_item_group::3  # clone family, 1 near-identical pair(s)
@@ -237,7 +237,7 @@ _get_account_from_pattern::2
 _get_audit_logger::3  # clone family, 3 near-identical pair(s)
 _get_bulk_members_data::3
 _get_chapter_cost_center::2
-_get_client_ip::3
+_get_client_ip::2
 _get_company::4
 _get_config::3  # clone family, 1 near-identical pair(s)
 _get_cost_center::3
