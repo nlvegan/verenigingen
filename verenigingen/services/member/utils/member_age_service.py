@@ -17,13 +17,15 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
+from verenigingen.utils.age_arithmetic import completed_years
 from verenigingen.utils.service_error_handler import handle_service_error, safe_import
+from verenigingen.utils.validation_utilities import AgeValidator
 
 
 def calculate_member_age(birth_date, reference_date=None):
     """Calculate age based on birth_date field.
 
-    This is the single owner of the age formula in this app: completed calendar
+    The formula itself is owned by utils.age_arithmetic.completed_years (#675): completed calendar
     years, never a days/365.25 float (that dips ~0.002 below the integer on the
     person's own birthday -- #657).
 
@@ -46,8 +48,7 @@ def calculate_member_age(birth_date, reference_date=None):
                 born = datetime.strptime(birth_date, "%Y-%m-%d").date()
             else:
                 born = birth_date
-            age = today_date.year - born.year - ((today_date.month, today_date.day) < (born.month, born.day))
-            return age
+            return completed_years(born, today_date)
         else:
             return None
     except Exception as e:
@@ -98,19 +99,6 @@ def validate_member_age_requirements(member_doc, allow_parental_consent=None):
     """
     if not member_doc.birth_date:
         return  # Skip validation if no birth date provided
-
-    try:
-        from verenigingen.utils.validation_utilities import AgeValidator
-    except ImportError as e:
-        handle_service_error(
-            e,
-            "MemberAgeService",
-            "Import AgeValidator",
-            {"member": getattr(member_doc, "name", "Unknown")},
-            raise_error=False,
-            log_level="warning",
-        )
-        return  # Skip validation if AgeValidator not available
 
     try:
         # Determine parental consent setting
