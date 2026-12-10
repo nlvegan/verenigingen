@@ -363,12 +363,13 @@ def send_security_policy_change_digest():
     Run frequency: Every 15 minutes (via scheduler_events)
     """
     import json
-    from collections import defaultdict
 
     queue_key = "security_policy_change_queue"
 
-    # Collect all queued changes
+    # Collect all queued changes. rpop takes the oldest first; `raw_items` keeps what was popped so a
+    # run that does not deliver can put it back (Redis is not rolled back with the transaction).
     changes = []
+    raw_items = []
     while True:
         raw = frappe.cache().rpop(queue_key)
         if not raw:
@@ -377,9 +378,36 @@ def send_security_policy_change_digest():
             changes.append(json.loads(raw))
         except (json.JSONDecodeError, TypeError):
             continue
+        raw_items.append(raw)
 
     if not changes:
         return  # Nothing to send
+
+    # No handler swallows: Scheduled Job Type.execute() records a raised failure as Failed with the
+    # traceback. The old handler wrote only frappe.logger().warning, so an unsent digest read "Complete"
+    # (#4133). A failure re-queues first, so the Failed run does not also lose the changes.
+    try:
+        delivered = _deliver_security_policy_digest(changes)
+    except Exception:
+        _requeue_policy_changes(queue_key, raw_items)
+        raise
+    if not delivered:
+        _requeue_policy_changes(queue_key, raw_items)  # a configuration state, not a failure
+
+
+def _requeue_policy_changes(queue_key, raw_items):
+    """Put popped items back in their original order (lpush oldest first rebuilds the same list)."""
+    for raw in raw_items:
+        frappe.cache().lpush(queue_key, raw)
+
+
+def _deliver_security_policy_digest(changes):
+    """Send one digest for the drained changes.
+
+    Returns False when the digest was not attempted (no outgoing account, no recipients) so the caller
+    can keep the changes queued; raises when the send itself fails.
+    """
+    from collections import defaultdict
 
     # Deduplicate changes by operation_name (keep latest)
     unique_changes = {}
@@ -391,7 +419,7 @@ def send_security_policy_change_digest():
     changes = list(unique_changes.values())
 
     if not changes:
-        return
+        return True  # nothing usable was queued; nothing to keep
 
     # Group changes by security level for the digest
     by_level = defaultdict(list)
@@ -406,7 +434,7 @@ def send_security_policy_change_digest():
         frappe.logger("critical_operation_rule").info(
             f"Skipping security policy digest - email not configured. {len(changes)} changes pending."
         )
-        return
+        return False
 
     # Get admin emails
     admin_emails = _security_policy_digest_recipients()
@@ -415,7 +443,7 @@ def send_security_policy_change_digest():
         frappe.logger("critical_operation_rule").info(
             f"No admin emails found for security policy digest. {len(changes)} changes pending."
         )
-        return
+        return False
 
     # Build digest content
     try:
@@ -437,11 +465,7 @@ def send_security_policy_change_digest():
 
     digest_text = "\n".join(digest_lines)
 
-    # Send digest email using EmailService for UI controllability.
-    # No try/except: Scheduled Job Type.execute() records the run as Failed with the traceback.
-    # The old handler wrote only frappe.logger().warning, so an unsent digest read "Complete" (#4133).
-    # The queue is already drained (Redis, not rolled back), so a Failed run means those changes are
-    # lost; that is now visible instead of silent.
+    # Send digest email using EmailService for UI controllability
     from verenigingen.services.communication.email_service import get_email_service
 
     email_service = get_email_service()
@@ -459,7 +483,7 @@ def send_security_policy_change_digest():
         "company": company,
     }
 
-    email_service.send_templated_email(
+    result = email_service.send_templated_email(
         template_name="payment_notification",
         recipients=admin_emails,
         context=context,
@@ -470,9 +494,15 @@ def send_security_policy_change_digest():
         notification_key="security_policy_digest",
     )
 
+    # send_templated_email returns a failed OperationResult instead of raising, so the result is the
+    # only signal. A "skipped" success (notification disabled, in cooldown) is deliberate: not a failure.
+    if not result.success:
+        raise RuntimeError(f"Security policy digest not sent: {result.error_message}")
+
     frappe.logger("critical_operation_rule").info(
         f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
     )
+    return True
 
 
 def _security_policy_digest_recipients():

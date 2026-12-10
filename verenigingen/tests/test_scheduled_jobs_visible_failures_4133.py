@@ -23,6 +23,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.utils import bulk_queue_config
+from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen.doctype.member import scheduler as member_scheduler
 
 HISTORY_METHOD = "verenigingen.verenigingen.doctype.member.scheduler.refresh_all_member_financial_histories"
@@ -117,18 +118,30 @@ class TestScheduledJobsVisibleFailures4133(FrappeTestCase):
 
     # ------------------------------------------------------------------ security policy digest
 
-    def _queue_a_policy_change_4133(self):
-        change = {
-            "operation_name": "op4133",
-            "operation_type": "t",
-            "security_level": "critical",
-            "changed_by": "u",
-            "changed_at": "now",
-            "enabled_status": "Yes",
-        }
+    def _queue_policy_changes_4133(self, *names):
+        """Queue one change per name, oldest first; returns the raw queue items in that order."""
         frappe.cache().delete_value(QUEUE_KEY)
-        frappe.cache().lpush(QUEUE_KEY, json.dumps(change))
+        raws = []
+        for name in names:
+            raw = json.dumps(
+                {
+                    "operation_name": name,
+                    "operation_type": "t",
+                    "security_level": "critical",
+                    "changed_by": "u",
+                    "changed_at": "now",
+                    "enabled_status": "Yes",
+                }
+            )
+            frappe.cache().lpush(QUEUE_KEY, raw)
+            raws.append(raw)
         self.addCleanup(frappe.cache().delete_value, QUEUE_KEY)
+        return raws
+
+    def _queue_contents_4133(self):
+        """Raw items in the order the next run would pop them (oldest first)."""
+        items = [i.decode() if isinstance(i, bytes) else i for i in frappe.cache().lrange(QUEUE_KEY, 0, -1)]
+        return list(reversed(items))
 
     def _ensure_default_outgoing_account_4133(self):
         """The digest skips itself without one; a created account is rolled back with the test."""
@@ -150,31 +163,67 @@ class TestScheduledJobsVisibleFailures4133(FrappeTestCase):
         account.flags.ignore_mandatory = True
         account.insert()
 
-    def test_digest_send_failure_is_recorded_failed_with_the_cause(self):
-        self._queue_a_policy_change_4133()
+    def test_digest_factory_exception_is_recorded_failed_with_the_cause(self):
+        self._queue_policy_changes_4133("op4133")
         self._ensure_default_outgoing_account_4133()
         with patch(EMAIL_FACTORY, side_effect=RuntimeError("smtp down 4133")):
             log = self._run_scheduled_4133(DIGEST_METHOD)
         self.assertEqual(log.status, "Failed")
         self.assertIn("smtp down 4133", log.details)
 
-    def test_digest_that_sends_is_complete(self):
-        # control: a real queued change reaches the send, which succeeds
-        self._queue_a_policy_change_4133()
+    def test_digest_real_service_failures_are_recorded_failed_and_keep_the_queue(self):
+        # EmailService.send_templated_email catches everything and returns a failed OperationResult,
+        # so the real service (not the factory) must be what is faulted. Two real failure shapes.
+        from verenigingen.services.communication.email_service import EmailService
+
+        self._ensure_default_outgoing_account_4133()
+        faults = {
+            "template missing": patch.object(EmailService, "_get_template", return_value=None),
+            "send raises": patch.object(
+                EmailService, "_send_email_internal", side_effect=RuntimeError("smtp refused 4133")
+            ),
+        }
+        for label, fault in faults.items():
+            with self.subTest(label):
+                raws = self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
+                with fault:
+                    log = self._run_scheduled_4133(DIGEST_METHOD)
+                self.assertEqual(log.status, "Failed")
+                self.assertIn("Security policy digest not sent", log.details)
+                # nothing lost, and still oldest first
+                self.assertEqual(self._queue_contents_4133(), raws)
+
+    def test_digest_that_sends_is_complete_and_drains_the_queue(self):
+        # control: real queued changes reach the send, which succeeds
+        self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
         service = MagicMock()
+        service.send_templated_email.return_value = OperationResult.ok({"queued": True})
         self._ensure_default_outgoing_account_4133()
         with patch(EMAIL_FACTORY, return_value=service):
             log = self._run_scheduled_4133(DIGEST_METHOD)
         self.assertEqual(log.status, "Complete")
         service.send_templated_email.assert_called_once()
+        self.assertEqual(self._queue_contents_4133(), [])
 
-    def test_digest_lock_errors_propagate(self):
-        self._queue_a_policy_change_4133()
+    def test_digest_without_an_outgoing_account_is_complete_and_keeps_the_queue(self):
+        # a configuration state, not a failure: no Failed row, but the changes stay queued
+        raws = self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
+        frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+        service = MagicMock()
+        with patch(EMAIL_FACTORY, return_value=service):
+            log = self._run_scheduled_4133(DIGEST_METHOD)
+        self.assertEqual(log.status, "Complete")
+        service.send_templated_email.assert_not_called()
+        self.assertEqual(self._queue_contents_4133(), raws)
+
+    def test_digest_lock_errors_propagate_and_keep_the_queue(self):
+        raws = self._queue_policy_changes_4133("op4133")
         self._ensure_default_outgoing_account_4133()
-        with patch(EMAIL_FACTORY, side_effect=frappe.QueryTimeoutError):
-            from verenigingen.verenigingen.doctype.critical_operation_rule.critical_operation_rule import (
-                send_security_policy_change_digest,
-            )
+        from verenigingen.verenigingen.doctype.critical_operation_rule.critical_operation_rule import (
+            send_security_policy_change_digest,
+        )
 
+        with patch(EMAIL_FACTORY, side_effect=frappe.QueryTimeoutError):
             with self.assertRaises(frappe.QueryTimeoutError):
                 send_security_policy_change_digest()
+        self.assertEqual(self._queue_contents_4133(), raws)
