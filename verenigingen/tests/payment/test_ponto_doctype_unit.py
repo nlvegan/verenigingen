@@ -313,7 +313,7 @@ class TestPontoSettingsApi(EnhancedTestCase):
 
     def test_refresh_user_info_updates_activation_fields(self):
         """refresh_user_info maps /userinfo response onto activation fields."""
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 
         fake_client = MagicMock()
         fake_client.BASE_URL = "https://api.ibanity.com/ponto-connect"
@@ -327,7 +327,7 @@ class TestPontoSettingsApi(EnhancedTestCase):
             "paymentsActivationRequested": True,
             "paymentRequestsActivationRequested": False,
         }
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"

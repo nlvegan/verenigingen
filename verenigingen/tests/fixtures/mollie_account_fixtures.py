@@ -43,7 +43,10 @@ import contextlib
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import shared_fixture
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import (
+    committing_singleton_backup,
+    singleton_snapshot,
+)
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
@@ -198,10 +201,10 @@ def ensure_mollie_gl_accounts(company=None):
 
 
 @contextlib.contextmanager
-def provisioned_mollie_settings(company=None, **overrides):
+def provisioned_mollie_settings(company=None, commits=True, **overrides):
     """Point `Mollie Settings` at a provisioned, coherent account set.
 
-    Restores the ORIGINAL field values on exit -- via `singleton_backup`, not a
+    Restores the ORIGINAL field values on exit -- via `committing_singleton_backup`, not a
     hand-rolled snapshot, so the Password fields and the derived
     `MollieConfigurationService` cache are handled too. Restoring to the original
     rather than to `None` is what #548 is about: three tests currently depend on a
@@ -211,6 +214,11 @@ def provisioned_mollie_settings(company=None, **overrides):
     `overrides` replaces individual Mollie Settings fields after the coherent set is
     written, for tests that need a specific INcoherent configuration (e.g. pointing
     both fields at one account to exercise the #540 guard).
+
+    `commits` (default True, the historical behaviour) picks the restore flavour (#2160). Pass
+    `commits=False` from a test where nothing commits inside the block: the restore is then
+    `singleton_snapshot`, uncommitted, and a commit inside the block fails the test instead of
+    persisting a half restore for the rest of the shard.
 
     Yields the dict from `ensure_mollie_gl_accounts`.
     """
@@ -222,7 +230,8 @@ def provisioned_mollie_settings(company=None, **overrides):
     }
     fields.update(overrides)
 
-    with singleton_backup("Mollie Settings"):
+    backup = committing_singleton_backup if commits else singleton_snapshot
+    with backup("Mollie Settings"):
         for field, value in fields.items():
             frappe.db.set_value("Mollie Settings", "Mollie Settings", field, value)
         _clear_config_cache()

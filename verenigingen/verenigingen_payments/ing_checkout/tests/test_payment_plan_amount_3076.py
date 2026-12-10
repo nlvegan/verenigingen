@@ -15,9 +15,9 @@ import frappe
 from frappe.utils import flt
 
 from verenigingen.tests.payment import test_ing_payment_plan_webhook as _hook_tests
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.verenigingen_payments.ing_checkout.api import payment as payment_api
-from verenigingen.verenigingen_payments.ing_checkout.api import webhook as webhook_api
+from verenigingen.verenigingen_payments.ing_checkout.api import payment as payment_api, webhook as webhook_api
 from verenigingen.verenigingen_payments.ing_checkout.tests.test_payment_amount_3023 import _Fake3023Mixin
 
 MISMATCH_TITLE = "Payment Plan Payment Amount Mismatch"
@@ -32,6 +32,7 @@ class TestIdealPaymentPlanAmount3076(_Fake3023Mixin, VereningingenTestCase):
         super().setUp()
         self._orig_session_user = frappe.session.user
         frappe.set_user("Administrator")
+        ensure_webhook_service_user()
         self.member = self._create_member()
         self.plan = self._create_plan(self.member.name)
         self.intent = self._create_intent(payment_id="EX-3076")
