@@ -213,7 +213,9 @@ class TestProjectPermissionDbErrorHandlers(EnhancedTestCase):
     def test_role_level_lookups_deny_through_the_database_branch(self):
         for fn in (pp.get_chapter_permission_level, pp.get_team_permission_level):
             with self.subTest(fn.__name__), _LoggedErrors() as logged:
-                with patch.object(frappe.db, "get_value", side_effect=_sql_error()):
+                # The chapter lookup reads through the seat helper (frappe.db.sql, #3135); the team one through get_value.
+                attr = "sql" if fn is pp.get_chapter_permission_level else "get_value"
+                with patch.object(frappe.db, attr, side_effect=_sql_error()):
                     self.assertIs(fn("X-2700", "VOL-2700", "read"), False)
                 self.assertTrue(any("Database error" in m for m in logged.messages), logged.messages)
 
@@ -221,7 +223,7 @@ class TestProjectPermissionDbErrorHandlers(EnhancedTestCase):
         """The trailing ``except Exception`` must not turn 1213/1205 into a quiet deny."""
         sites = dict(self._sql_sites())
         sites["volunteer_lookup"] = (lambda: pp._query_volunteer_for_user(USER), "sql", "raises")
-        sites["chapter_level"] = (lambda: pp.get_chapter_permission_level("X", "V", "read"), "get_value", "")
+        sites["chapter_level"] = (lambda: pp.get_chapter_permission_level("X", "V", "read"), "sql", "")
         sites["team_level"] = (lambda: pp.get_team_permission_level("X", "V", "read"), "get_value", "")
         for exc in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
             self.assertIsInstance(exc, NON_RESUMABLE_DB_ERRORS)

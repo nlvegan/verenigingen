@@ -13,7 +13,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 from verenigingen.verenigingen.doctype.verenigingen_email_configuration import (
     verenigingen_email_configuration as vec,
 )
@@ -41,7 +41,7 @@ class TestUnregisteredNotificationDescription(FrappeTestCase):
 
     def test_stored_description_has_no_code_reference(self):
         key, entry = self._discover_as_unregistered()
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             config = frappe.get_single(DOCTYPE)
             config.notification_types = []
             config.save()

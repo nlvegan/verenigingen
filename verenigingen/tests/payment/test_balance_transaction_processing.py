@@ -482,9 +482,32 @@ class TestBalanceTransactionProcessingAPI(EnhancedTestCase):
         self.assertEqual(result["already_exists"], 1)
         self.assertEqual(result["processed"], 0)
 
-    def test_fetch_recent_new_tx_records_error_on_unconfigured_site(self):
-        """A new tx that cannot be created (no Mollie config) is surfaced as an
-        error in error_details, not silently dropped."""
+    def test_fetch_recent_hands_each_new_tx_to_the_processor_4073(self):
+        """The endpoint must call BalanceTransactionProcessor._process_single_transaction with
+        its real signature. A new balance transaction whose payment already has a Bank
+        Transaction is resolved by the processor's own idempotency check: it counts as
+        already_exists with no error. A wrong call arity raised TypeError, which the
+        per-transaction handler turned into an error (#4073)."""
+        payment_id = "tr_4073PAY"
+        self._make_bank_transaction(reference_number=payment_id, transaction_id=payment_id)
+        tx = _make_balance_transaction(tx_id="baltr_4073NEW", context={"paymentId": payment_id})
+        with patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+            return_value=_make_balance(balance_id="bal_PRIMARY"),
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=[tx],
+        ):
+            result = api.fetch_recent_transactions_for_search(limit=50)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["errors"], 0, result["error_details"])
+        self.assertEqual(result["already_exists"], 1, result)
+        self.assertEqual(result["processed"], 0)
+
+    def test_fetch_recent_new_tx_is_created_as_a_bank_transaction(self):
+        """A new balance transaction is booked as a Bank Transaction on the Mollie account.
+        This test used to assert an error on an "unconfigured site", but the account is pinned
+        in setUp: the error it saw was the endpoint's own TypeError (#4073)."""
         ref = "baltr_FETCH_NEW"
         tx = _make_balance_transaction(tx_id=ref, context={})
         with patch(
@@ -495,8 +518,30 @@ class TestBalanceTransactionProcessingAPI(EnhancedTestCase):
             return_value=[tx],
         ):
             result = api.fetch_recent_transactions_for_search(limit=50)
-        self.assertEqual(result["status"], "success")
-        self.assertEqual(result["total_fetched"], 1)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["errors"], 0, result["error_details"])
+        self.assertEqual(result["processed"], 1)
+        self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": ref}))
+
+    def test_fetch_recent_unresolvable_mollie_account_is_reported_as_error(self):
+        """Control: when the processor itself refuses (no resolvable Mollie account), the
+        endpoint counts an error and creates no Bank Transaction."""
+        ref = "baltr_FETCH_NOCONF"
+        tx = _make_balance_transaction(tx_id=ref, context={})
+        with patch(
+            "verenigingen.verenigingen_payments.services.bank_transaction_creator."
+            "BankTransactionCreator.get_mollie_bank_account_config",
+            return_value={"error": "no mollie account"},
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+            return_value=_make_balance(balance_id="bal_PRIMARY"),
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=[tx],
+        ):
+            result = api.fetch_recent_transactions_for_search(limit=50)
+        self.assertEqual(result["status"], "success", result)
         self.assertEqual(result["processed"], 0)
         self.assertEqual(result["errors"], 1)
+        self.assertIn("no mollie account", result["error_details"][0])
         self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": ref}))

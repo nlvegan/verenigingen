@@ -47,7 +47,7 @@ class TestRealDataPerformance(EnhancedTestCase):
         
     def test_payment_utils_with_real_customers(self):
         """Test payment utilities performance with actual customer data"""
-        from verenigingen.utils.payment_utils import (
+        from verenigingen.verenigingen_payments.utils.payment_utils import (
             get_customer_payments_summary,
             get_payment_history_for_customer
         )
@@ -87,7 +87,7 @@ class TestRealDataPerformance(EnhancedTestCase):
         
     def test_chapter_utils_with_real_users(self):
         """Test chapter utilities performance with actual user data"""
-        from verenigingen.utils.chapter_utils import (
+        from verenigingen.services.chapter.chapter_utils import (
             get_user_accessible_chapters,
             get_user_board_positions
         )
@@ -224,8 +224,8 @@ class TestRealDataPerformance(EnhancedTestCase):
             get_cache_statistics,
             invalidate_all_caches
         )
-        from verenigingen.utils.payment_utils import get_customer_payments_summary
-        from verenigingen.utils.chapter_utils import get_user_accessible_chapters
+        from verenigingen.verenigingen_payments.utils.payment_utils import get_customer_payments_summary
+        from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
         
         print("\nTesting cache system with real data...")
         
@@ -392,7 +392,7 @@ class TestRealDataScenarios(EnhancedTestCase):
             
     def test_data_consistency_validation(self):
         """Validate data consistency across utilities and reports"""
-        from verenigingen.utils.payment_utils import get_customer_payments_summary
+        from verenigingen.verenigingen_payments.utils.payment_utils import get_customer_payments_summary
         from verenigingen.utils.member_utils import get_member_for_customer
         
         print("\nValidating data consistency...")

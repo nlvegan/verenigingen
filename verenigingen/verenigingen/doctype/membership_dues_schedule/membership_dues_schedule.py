@@ -57,6 +57,7 @@ class MembershipDuesSchedule(Document):
         self.validate_dues_rate_configuration()
         self.validate_financial_constraints()
         self.validate_status_transitions()
+        self.clear_suspended_by_dunning_unless_suspended()
         self.validate_billing_frequency_consistency()
         self.validate_template_frequency_not_in_use()
         self.validate_rate_boundaries()
@@ -1023,6 +1024,16 @@ class MembershipDuesSchedule(Document):
         )
 
         get_dues_schedule_lifecycle_service().validate_status_transition(self)
+
+    def clear_suspended_by_dunning_unless_suspended(self):
+        """``suspended_by_dunning`` only means something while the status is Suspended (#4021).
+
+        Every status change away from Suspended (staff, payment plan, cancellation,
+        rejoin, the dunning reset) therefore clears it here, so a later staff
+        suspension of the same schedule starts with the flag unset.
+        """
+        if self.status != "Suspended":
+            self.suspended_by_dunning = 0
 
     def validate_billing_frequency_consistency(self):
         """

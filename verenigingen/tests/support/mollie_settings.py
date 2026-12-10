@@ -69,6 +69,17 @@ def pin_mollie_settings_bank_account(test_case, account: str) -> None:
     clear_mollie_config_cache()
 
 
+def pin_mollie_test_mode(test_case, test_mode: int) -> None:
+    """Force ``Mollie Settings.test_mode`` for this test's duration and put it back via ``addCleanup`` (#3899).
+
+    The flag is shared with every co-tenant class in the shard. The cache is cleared on both ends
+    (``addCleanup`` is LIFO, so the clear registered first runs after the restore).
+    """
+    test_case.addCleanup(clear_mollie_config_cache)
+    _pin_single(test_case, "Mollie Settings", test_mode=test_mode)
+    clear_mollie_config_cache()
+
+
 def pin_mollie_clearing_account(test_case, clearing_account: str) -> None:
     """Point ``Mollie Settings.mollie_clearing_account`` at this test's account.
 
