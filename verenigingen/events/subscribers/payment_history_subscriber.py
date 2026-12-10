@@ -136,6 +136,7 @@ def handle_invoice_submitted(event_name=None, event_data=None, **kwargs):
     # event_data: the job is queued enqueue_after_commit and a savepoint rollback (#4121's dues
     # submit) leaves that callback registered, so it can fire for an invoice that is a draft
     # again while the payload still says docstatus 1 (#4149).
+    # Must stay an UNCACHED DB read: Redis (get_cached_value) is not rolled back with the savepoint.
     docstatus = frappe.db.get_value("Sales Invoice", invoice, "docstatus")
     if docstatus is None:
         frappe.logger("payment_history").warning(
