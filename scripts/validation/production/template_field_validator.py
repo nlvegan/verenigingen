@@ -50,11 +50,22 @@ def load_doctypes_from_app(app_path: str) -> Dict[str, Set[str]]:
     return load_doctypes_simple(current_app_path, verbose=False)
 
 
+# The pre-commit hook's `exclude:` (.pre-commit-config.yaml, template-field-validator), so a
+# no-argument run scans the set pre-commit would feed it (#3843).
+_PRECOMMIT_EXCLUDE = re.compile(
+    r'(\.test\.js$)|^(tests/|test_|.*_test\.(html|js)|debug_|.*_debug\.(html|js)|scripts/testing/'
+    r'|scripts/debug/|frontend_tests/|node_modules/)'
+)
+
+
 def _walk_scannable_files(base_path: str):
     for root, dirs, files in os.walk(base_path):
+        dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
         for file in files:
-            if file.endswith(('.html', '.js')):
-                yield os.path.join(root, file)
+            file_path = os.path.join(root, file)
+            rel = os.path.relpath(file_path, base_path)
+            if file.endswith(('.html', '.js')) and not _PRECOMMIT_EXCLUDE.search(rel):
+                yield file_path
 
 
 def scan_all_files(base_path: str, doctypes: Dict[str, Set[str]],
@@ -581,9 +592,9 @@ def generate_report(results: Dict) -> str:
 def main():
     """Main JavaScript validation function"""
     
-    # Determine the base directory
-    current_dir = Path(__file__).parent
-    base_dir = current_dir.parent.parent
+    # The app root (scripts/validation/production/ -> repo root); the old parent.parent was
+    # scripts/validation, so a no-argument run scanned 2 files (#3843).
+    base_dir = Path(__file__).resolve().parents[3]
     
     print("🔍 Loading doctype definitions...")
     doctypes = load_doctype_fields()
