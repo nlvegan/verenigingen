@@ -47,6 +47,7 @@ from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     unambiguous_active_mandate,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_status_locks_invoices
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
 
@@ -590,7 +591,7 @@ def preview_sepa_xml_secure(batch_name: str):
     for i, inv in enumerate(batch.invoices[:5]):
         preview["transactions"].append(
             {
-                "end_to_end_id": f"E2E-{inv.invoice}",
+                "end_to_end_id": build_end_to_end_id(inv.invoice),
                 "amount": inv.amount,
                 "debtor_name": inv.member_name,
                 "debtor_iban": inv.iban[:4] + "****" + inv.iban[-4:] if inv.iban else "Missing",

@@ -31,6 +31,7 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     refuse_staff_cancelled_forward_payment,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -3105,11 +3106,10 @@ def handle_payment_rejection(end_to_end_id, reason_code, reason_text, file_key=N
     """Handle rejected SEPA payment"""
 
     # Extract invoice number from end-to-end ID
-    invoice_match = re.search(r"E2E-(.+)", end_to_end_id)
-    if not invoice_match:
+    invoice_name = invoice_name_from_end_to_end_id(end_to_end_id)
+    if not invoice_name:
         return
 
-    invoice_name = invoice_match.group(1)
     result = None
 
     # Dunning (#3347); the file hash makes re-processing the same file count once.
@@ -3145,11 +3145,9 @@ def mark_payment_successful(end_to_end_id):
     """Mark payment as successful"""
 
     # Extract invoice number from end-to-end ID
-    invoice_match = re.search(r"E2E-(.+)", end_to_end_id)
-    if not invoice_match:
+    invoice_name = invoice_name_from_end_to_end_id(end_to_end_id)
+    if not invoice_name:
         return
-
-    invoice_name = invoice_match.group(1)
 
     # Update invoice status
     invoice = frappe.get_doc("Sales Invoice", invoice_name)
