@@ -204,8 +204,8 @@ class TestDirectDebitBatchRefactoring(EnhancedTestCase):
         date_settings = sepa_config_service.get_collection_date_settings()
 
         self.assertIsInstance(date_settings, dict)
-        self.assertIn("offset_days", date_settings)
-        self.assertIn("grace_period_days", date_settings)
+        self.assertEqual(date_settings["minimum_notice_days"], 1)
+        self.assertEqual(date_settings["maximum_notice_days"], 35)
 
         # Test batch processing limits
         limits = sepa_config_service.get_batch_processing_limits()
