@@ -76,6 +76,7 @@ from verenigingen.utils.member_utils import (
     get_member_name_for_board_access,
     get_volunteer_name_for_user,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # REMOVED: validate_session_before_request function (August 21, 2025)
 #
@@ -145,8 +146,15 @@ def get_default_home_page(user=None):
     # Check if user is a member: Member.user link ONLY (#1936, #2207)
     try:
         member_record = get_member_name_for_board_access(user)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A lock error is not "no Member": answering from the role checks would route a linked
+        # user without the role to /app on a transient failure (#4136, #958).
+        raise
     except Exception as e:
-        frappe.logger().error(f"Error getting member record for user {repr(user)}: {str(e)}")
+        frappe.log_error(
+            title="Home page: Member lookup failed",
+            message=f"Error getting member record for user {repr(user)}: {str(e)}",
+        )
         member_record = None
 
     # A Member-role user without a linked Member still goes to the portal: the portal pages
@@ -157,8 +165,13 @@ def get_default_home_page(user=None):
     # Check if user is a volunteer
     try:
         volunteer_record = get_volunteer_name_for_user(user)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
-        frappe.logger().error(f"Error getting volunteer record for user {repr(user)}: {str(e)}")
+        frappe.log_error(
+            title="Home page: Volunteer lookup failed",
+            message=f"Error getting volunteer record for user {repr(user)}: {str(e)}",
+        )
         volunteer_record = None
 
     if volunteer_record or has_volunteer_role(user):
