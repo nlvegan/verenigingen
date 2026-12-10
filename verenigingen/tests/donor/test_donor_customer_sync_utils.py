@@ -9,7 +9,7 @@ import frappe
 from unittest.mock import patch
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.utils.donor_customer_sync import (
+from verenigingen.services.member.donor.donor_customer_sync import (
     sync_donor_to_customer,
     sync_customer_to_donor
 )

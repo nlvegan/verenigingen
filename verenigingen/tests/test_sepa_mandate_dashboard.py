@@ -51,6 +51,7 @@ Why this needs a test at all:
 
 import frappe
 
+from verenigingen.tests.fixtures.dutch_validation_helpers import generate_valid_bsn
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.doctype.sepa_mandate.sepa_mandate_dashboard import get_data
 
@@ -134,9 +135,11 @@ class TestSepaMandateDashboard(EnhancedTestCase):
 
         # #1318: Payment Entry was mapped via free-text `remarks` (always 0).
         self.assertNotIn("Payment Entry", found_doctypes)
-        # #2738: Donation is the one real connection (it holds the mandate's docname in
-        # `sepa_mandate`); everything else stays absent, so the set is exactly this.
-        self.assertEqual(found_doctypes, {"Donation"})
+        # #2738 + #2882: the offered connections are exactly Donation, the Periodic
+        # Donation Agreement (both hold the mandate's docname in `sepa_mandate`) and the
+        # member's Membership Dues Schedules; ING Checkout Mandate, Payment Plan and the
+        # SEPA Operation Audit Log are deliberately not offered.
+        self.assertEqual(found_doctypes, {"Donation", "Periodic Donation Agreement", "Membership Dues Schedule"})
 
         # #1261's fix: these three had no field that could ever hold this
         # mandate's docname, so they are no longer offered as connections at all.
@@ -167,12 +170,17 @@ class TestSepaMandateDashboard(EnhancedTestCase):
         return mandate, donation
 
     def _donation_connection(self, mandate_name):
-        from frappe.desk.notifications import get_open_count
+        return [d for d in self._all_connections(mandate_name) if d["doctype"] == "Donation"]
 
+    def _all_connections(self, mandate_name):
+        """Counts as the Desk form fetches them: the dashboard's own `method`, with the
+        items its own (permission-filtered) `transactions` list offers."""
+        data = get_data()
+        items = [i for group in data["transactions"] for i in group["items"]]
+        method = frappe.get_attr(data["method"])
         original_timeout = frappe.db.sql("SELECT @@session.max_statement_time")[0][0]
         self.addCleanup(frappe.db.sql, f"SET SESSION max_statement_time = {int(original_timeout)}")
-        found = get_open_count("SEPA Mandate", mandate_name)["count"]["external_links_found"]
-        return [d for d in found if d["doctype"] == "Donation"]
+        return method("SEPA Mandate", mandate_name, items)["count"]["external_links_found"]
 
     def test_dashboard_offers_donation_through_the_default_fieldname(self):
         """#2738: Donation has a `sepa_mandate` field, which is the dashboard's default
@@ -234,3 +242,150 @@ class TestSepaMandateDashboard(EnhancedTestCase):
         with mock.patch.object(frappe, "has_permission", side_effect=RuntimeError("boom")):
             data = get_data()
         self.assertEqual(data["transactions"], [])
+
+    # --- #2882: Periodic Donation Agreement and the member's Membership Dues Schedules ---
+
+    def _mandate_for_member_with_schedule(self):
+        """A mandate whose member has a real dues schedule, a second mandate/member pair
+        whose schedule is the control, and a Periodic Donation Agreement on the mandate.
+
+        Probe shortcut, stated: `Periodic Donation Agreement.sepa_mandate` is written with
+        `db.set_value` after the agreement is created through its real API."""
+        from verenigingen.api.periodic_donation_operations import create_periodic_agreement
+
+        membership_type = self.create_test_membership_type()
+        member, schedule = self.create_test_member_with_schedule(
+            first_name="MandateDash",
+            last_name="Own",
+            membership_type_name=membership_type.name,
+            start_date=frappe.utils.today(),
+        )
+        other_member, other_schedule = self.create_test_member_with_schedule(
+            first_name="MandateDash",
+            last_name="Other",
+            membership_type_name=membership_type.name,
+            start_date=frappe.utils.today(),
+        )
+        mandate = self._insert_minimal_test_mandate()
+        frappe.db.set_value("SEPA Mandate", mandate.name, "member", member.name)
+        donor = self.create_test_donor(
+            donor_type="Individual", anbi_consent=1, bsn_citizen_service_number=generate_valid_bsn()
+        )
+        agreement_name = create_periodic_agreement(
+            donor=donor.name, annual_amount=1200, payment_frequency="Monthly", payment_method="Bank Transfer"
+        )["data"]["agreement"]
+        self.track_doc("Periodic Donation Agreement", agreement_name)
+        frappe.db.set_value("Periodic Donation Agreement", agreement_name, "sepa_mandate", mandate.name)
+        self.assertNotEqual(schedule.name, other_schedule.name)
+        return mandate, schedule, other_schedule, agreement_name
+
+    def _connection(self, mandate_name, doctype):
+        return [d for d in self._all_connections(mandate_name) if d["doctype"] == doctype]
+
+    def test_reader_sees_own_member_schedules_and_the_agreement(self):
+        mandate, schedule, other_schedule, agreement = self._mandate_for_member_with_schedule()
+
+        dues = self._connection(mandate.name, "Membership Dues Schedule")
+        self.assertEqual(len(dues), 1, dues)
+        # Control: the other member's schedule exists and is readable, yet is not listed.
+        self.assertTrue(frappe.db.exists("Membership Dues Schedule", other_schedule.name))
+        own = set(frappe.get_all("Membership Dues Schedule", filters={"member": schedule.member}, pluck="name"))
+        self.assertEqual(set(dues[0]["names"]), own)
+        self.assertIn(schedule.name, dues[0]["names"])
+        self.assertNotIn(other_schedule.name, dues[0]["names"])
+        self.assertEqual(dues[0]["count"], len(own))
+
+        pda = self._connection(mandate.name, "Periodic Donation Agreement")
+        self.assertEqual([d["count"] for d in pda], [1], pda)
+        self.assertEqual(pda[0]["fieldname"], "sepa_mandate")
+
+    def test_mandate_without_member_lists_no_schedules(self):
+        mandate = self._insert_minimal_test_mandate()
+        self.create_test_member_with_schedule(
+            first_name="MandateDash",
+            last_name="Unrelated",
+            membership_type_name=self.create_test_membership_type().name,
+            start_date=frappe.utils.today(),
+        )
+        dues = self._connection(mandate.name, "Membership Dues Schedule")
+        self.assertEqual([(d["count"], d["names"]) for d in dues], [(0, [])])
+
+    def _deny_dues_schedule_read(self):
+        """Custom DocPerm on Membership Dues Schedule for System Manager only: a Custom DocPerm
+        replaces the stock permission set, so Staff (who may read SEPA Mandate) loses read.
+        Removed again on cleanup, with the permission cache cleared."""
+        perm = frappe.get_doc(
+            {
+                "doctype": "Custom DocPerm",
+                "parent": "Membership Dues Schedule",
+                "parenttype": "DocType",
+                "parentfield": "permissions",
+                "role": "System Manager",
+                "permlevel": 0,
+                "read": 1,
+            }
+        ).insert()
+
+        def _undo():
+            frappe.delete_doc("Custom DocPerm", perm.name, force=True)
+            frappe.clear_cache(doctype="Membership Dues Schedule")
+
+        self.addCleanup(_undo)
+        frappe.clear_cache(doctype="Membership Dues Schedule")
+
+    def test_user_without_dues_schedule_read_gets_no_group_and_no_count(self):
+        mandate, schedule, _other, _agreement = self._mandate_for_member_with_schedule()
+        self._deny_dues_schedule_read()
+        email = f"mandate-dash-{frappe.generate_hash(length=8)}@example.com"
+        self.create_test_user_with_roles(email=email, roles=["Verenigingen Staff"])
+        self._switch_to_dashboard_viewer(email)
+        self.assertTrue(frappe.has_permission("SEPA Mandate", "read", doc=mandate.name))
+        self.assertFalse(frappe.has_permission("Membership Dues Schedule", "read"))
+
+        offered = {i for g in get_data()["transactions"] for i in g["items"]}
+        self.assertNotIn("Membership Dues Schedule", offered)
+        self.assertEqual(self._connection(mandate.name, "Membership Dues Schedule"), [])
+
+        # A direct call that names the group anyway must not leak the count either.
+        direct = frappe.get_attr(get_data()["method"])(
+            "SEPA Mandate", mandate.name, ["Membership Dues Schedule", "Periodic Donation Agreement"]
+        )["count"]["external_links_found"]
+        self.assertEqual(direct, [])
+
+    def test_staff_sees_dues_schedules_but_not_agreements(self):
+        """Staff may read Membership Dues Schedule but not Periodic Donation Agreement:
+        each group follows its own doctype's permission."""
+        mandate, schedule, _other, _agreement = self._mandate_for_member_with_schedule()
+        email = f"mandate-dash-{frappe.generate_hash(length=8)}@example.com"
+        self.create_test_user_with_roles(email=email, roles=["Verenigingen Staff"])
+        self._switch_to_dashboard_viewer(email)
+        self.assertFalse(frappe.has_permission("Periodic Donation Agreement", "read"))
+
+        found = {d["doctype"] for d in self._all_connections(mandate.name)}
+        self.assertEqual(found, {"Membership Dues Schedule"})
+
+    def test_other_connection_doctypes_are_not_offered(self):
+        offered = {i for g in get_data()["transactions"] for i in g["items"]}
+        self.assertTrue({"Membership Dues Schedule", "Periodic Donation Agreement"} <= offered)
+        for doctype in ("ING Checkout Mandate", "Payment Plan", "SEPA Operation Audit Log"):
+            self.assertNotIn(doctype, offered)
+
+    def test_method_refuses_other_doctypes(self):
+        method = frappe.get_attr(get_data()["method"])
+        with self.assertRaises(frappe.PermissionError):
+            method("Member", "anything", [])
+
+    def test_caller_who_cannot_read_the_mandate_is_refused_before_any_dues_lookup(self):
+        """A Verenigingen Member may read Membership Dues Schedule at doctype level but has no
+        read on this mandate: the call must raise PermissionError and return no schedule names.
+        The refusal comes from the #2889 delegation, so the dues lookup must run after it."""
+        mandate, schedule, _other, _agreement = self._mandate_for_member_with_schedule()
+        email = f"mandate-dash-{frappe.generate_hash(length=8)}@example.com"
+        self.create_test_user_with_roles(email=email, roles=["Verenigingen Member"])
+        self._switch_to_dashboard_viewer(email)
+        self.assertTrue(frappe.has_permission("Membership Dues Schedule", "read"))
+        self.assertFalse(frappe.has_permission("SEPA Mandate", "read", doc=mandate.name))
+
+        method = frappe.get_attr(get_data()["method"])
+        with self.assertRaises(frappe.PermissionError):
+            method("SEPA Mandate", mandate.name, ["Membership Dues Schedule"])
