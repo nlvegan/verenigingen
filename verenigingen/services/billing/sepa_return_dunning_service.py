@@ -246,6 +246,10 @@ def _has_waiver_since(schedule_name: str, last_failure) -> bool:
     Maintainer ruling on #4062 (2026-12-10): a full waiver alone ends Grace Period, no payment
     needed. Only the credit note's existence is checked here; whether it cleared the arrears
     is ``_has_open_dues_invoice``'s net-outstanding test, so a partial waiver still holds.
+
+    Accepted edge: a waiver plus a young SEPA payment can
+    exit before that payment's SEPA_RETURN_WINDOW_DAYS window closes; a later bank return
+    cancels the PE, reopens the invoice and counts as a new failure.
     """
     rows = frappe.db.sql(
         """
@@ -312,7 +316,7 @@ def _reset_schedule(schedule_name: str) -> int:
         schedule.save()
         schedule.add_comment(
             "Info",
-            f"SEPA collection went {SEPA_RETURN_WINDOW_DAYS} days without a return: failure count reset",
+            "Arrears cleared (payment or credit note): failure count reset",
         )
         frappe.db.release_savepoint(savepoint)
         return 1
