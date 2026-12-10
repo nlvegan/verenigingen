@@ -20,8 +20,8 @@ import json
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
 
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils import bulk_queue_config
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen.doctype.member import scheduler as member_scheduler
@@ -36,7 +36,7 @@ EMAIL_FACTORY = "verenigingen.services.communication.email_service.get_email_ser
 QUEUE_KEY = "security_policy_change_queue"
 
 
-class TestScheduledJobsVisibleFailures4133(FrappeTestCase):
+class TestScheduledJobsVisibleFailures4133(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         self.addCleanup(frappe.db.rollback)
@@ -79,7 +79,9 @@ class TestScheduledJobsVisibleFailures4133(FrappeTestCase):
         self.assertIn("no_such_column_4133", log.details)
 
     def test_history_refresh_that_works_is_complete(self):
-        # control: the site has Members with a Customer, so the run really processes rows
+        # control: the run really processes rows. A fresh site (CI) has no Member with a Customer, so
+        # the test creates one instead of relying on whatever the site happens to hold.
+        self.create_test_member()
         self._force_history_run_4133()
         self.assertTrue(frappe.db.exists("Member", {"customer": ["is", "set"], "docstatus": ["!=", 2]}))
         log = self._run_scheduled_4133(HISTORY_METHOD)
