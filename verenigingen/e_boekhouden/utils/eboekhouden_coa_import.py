@@ -428,22 +428,13 @@ def generate_dutch_iban(account_number, bank_code):
         elif len(clean_account) > 10:
             clean_account = clean_account[:10]
 
-        # Calculate proper check digits using MOD-97 algorithm
-        # Create the IBAN structure: NL + check digits + bank code + account number
-        # For calculation, we use: bank code + account number + country code (NL=2321) + 00
-        check_string = f"{bank_code}{clean_account}232100"
+        if not clean_account.isdigit():
+            return None
 
-        # Convert letters to numbers (A=10, B=11, ..., Z=35)
-        check_digits_calc = ""
-        for char in check_string:
-            if char.isalpha():
-                check_digits_calc += str(ord(char.upper()) - ord("A") + 10)
-            else:
-                check_digits_calc += char
+        # Check digits come from the canonical mod-97 routine (#3900)
+        from verenigingen.utils.validation.iban_validator import calculate_iban_checksum
 
-        # Calculate check digits
-        check_digits = 98 - (int(check_digits_calc) % 97)
-        check_digits_str = f"{check_digits:02d}"
+        check_digits_str = calculate_iban_checksum("NL", bank_code, clean_account)
 
         # Create final IBAN
         iban = f"NL{check_digits_str}{bank_code}{clean_account}"

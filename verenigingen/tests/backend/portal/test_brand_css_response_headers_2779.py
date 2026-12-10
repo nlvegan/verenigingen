@@ -45,7 +45,8 @@ for key, path in (
     ("disabled", "/brand_css_disabled"),
     ("api", "/api/method/verenigingen.templates.pages.brand_css.serve_brand_css"),
 ):
-    r = c.get(path, headers=H)
+    # The endpoint is POST-only (a GET is refused at dispatch); the pages are plain GET routes.
+    r = (c.post if key == "api" else c.get)(path, headers=H)
     out[key] = {
         "status": r.status_code,
         "headers": {k.lower(): v for k, v in r.headers},

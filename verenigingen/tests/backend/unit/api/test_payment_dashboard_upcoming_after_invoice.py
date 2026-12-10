@@ -12,6 +12,8 @@ Expected dates are derived from the schedule's own frequency and its real last i
 date through the running-period chain (``calculate_next_invoice_date``), never hardcoded.
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, add_months, getdate, today
 
@@ -37,11 +39,29 @@ class TestUpcomingDatesAfterInvoice(EnhancedTestCase):
 
     def _posting_date(self):
         """A recent posting date (so every projected date is still in the future) that is
-        NOT the 1st: a calendar-anchored implementation would land on the wrong day."""
+        NOT the 1st: a calendar-anchored implementation would land on the wrong day.
+
+        Nor past the 28th (#4066): a running period from the 29th-31st is correctly clamped to
+        the end of a shorter month (29 Nov + 3 months = 28 Feb), so "same day of month" would
+        not hold and the test went red for a few days around each such date."""
         posting = getdate(add_days(today(), -10))
+        if posting.day > 28:
+            posting = posting.replace(day=28)
         if posting.day == 1:
-            posting = add_days(posting, -1)
+            # forward, not back: the day before the 1st is a month end (29th-31st) again
+            posting = getdate(add_days(posting, 1))
         return posting
+
+    def test_posting_date_helper_stays_on_days_2_to_28_in_the_past(self):
+        """#4066: every day of a leap and a non-leap year, the helper's date has a day in 2..28
+        (so no running period from it is clamped) and lies in the past (projections stay future)."""
+        start = getdate("2027-01-01")
+        for offset in range(366 + 365):
+            fake_today = add_days(start, offset)
+            with patch(f"{__name__}.today", return_value=str(fake_today)):
+                posting = self._posting_date()
+            self.assertTrue(2 <= posting.day <= 28, f"{fake_today}: {posting}")
+            self.assertLess(posting, getdate(fake_today), f"{fake_today}: {posting}")
 
     def _leave_schedule_invoiced(self, frequency):
         """Leave the schedule exactly as the real invoice flow does after one invoice."""

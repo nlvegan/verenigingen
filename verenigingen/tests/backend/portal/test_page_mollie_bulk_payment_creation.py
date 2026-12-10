@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
+from mollie.api.objects.subscription import Subscription
 
 from verenigingen.templates.pages import mollie_bulk_payment_creation as page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -397,11 +398,15 @@ class TestPageMollieBulkPaymentCreation(EnhancedTestCase):
     def test_create_bulk_payments_skips_duplicate_subscription(self):
         """An existing active subscription with same date/amount is skipped, not re-created."""
         charge_date = _future_date()
-        existing = SimpleNamespace(
-            id="sub_existing",
-            status="active",
-            startDate=charge_date,
-            amount={"value": "12.50", "currency": "EUR"},
+        # A REAL SDK Subscription (a dict): "startDate" is a key, not an attribute (#4010).
+        existing = Subscription(
+            {
+                "id": "sub_existing",
+                "status": "active",
+                "startDate": charge_date,
+                "amount": {"value": "12.50", "currency": "EUR"},
+            },
+            None,
         )
         payload = json.dumps(
             [
