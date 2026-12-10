@@ -595,18 +595,6 @@ def check_mandate_iban_mismatch(member: str, current_iban: str):
 
 
 @frappe.whitelist()
-@standard_api(operation_type=OperationType.UTILITY)
-def derive_bic_from_iban(iban: str):
-    """Derive BIC from IBAN using the IBAN validator utility.
-
-    Uses Dutch bank code mappings to derive BIC from IBAN.
-    """
-    from verenigingen.utils.validation.iban_validator import derive_bic_from_iban as _derive_bic
-
-    return _derive_bic(iban)
-
-
-@frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
 def get_member_termination_status(member: str):
     """Get termination status for a member"""

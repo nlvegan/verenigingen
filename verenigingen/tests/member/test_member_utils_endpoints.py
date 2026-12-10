@@ -16,6 +16,7 @@ from frappe.utils import add_days, add_months, get_datetime, getdate, now_dateti
 
 from verenigingen.tests.support.termination_request import execute_real_termination
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.verenigingen.doctype.member import member_utils as mu
 
 # Valid test-bank IBANs (mod-97 valid, recognised by iban_validator). Their BICs
@@ -67,18 +68,19 @@ class TestMemberUtilsEndpoints(VereningingenTestCase):
             self.assertEqual(result["chapter_field_label"], "")
 
     # --------------------------------------------------------------------- BIC derivation
+    # (the str-returning member_utils copy was deleted in #4091; these cases now cover the core helper)
 
     def test_derive_bic_from_iban_test_bank(self):
-        self.assertEqual(mu.derive_bic_from_iban(IBAN_TEST), "TESTNL2A")
-        self.assertEqual(mu.derive_bic_from_iban(IBAN_MOCK), "MOCKNL2A")
+        self.assertEqual(derive_bic_from_iban(IBAN_TEST), "TESTNL2A")
+        self.assertEqual(derive_bic_from_iban(IBAN_MOCK), "MOCKNL2A")
 
     def test_derive_bic_from_iban_real_dutch_bank(self):
         # RABO bank code -> RABONL2U
-        self.assertEqual(mu.derive_bic_from_iban("NL39RABO0300065264"), "RABONL2U")
+        self.assertEqual(derive_bic_from_iban("NL39RABO0300065264"), "RABONL2U")
 
     def test_derive_bic_from_iban_invalid_returns_none(self):
-        self.assertIsNone(mu.derive_bic_from_iban("NL00TEST0123456789"))  # bad checksum
-        self.assertIsNone(mu.derive_bic_from_iban(""))
+        self.assertIsNone(derive_bic_from_iban("NL00TEST0123456789"))  # bad checksum
+        self.assertIsNone(derive_bic_from_iban(""))
 
     # --------------------------------------------------------------- mandate reference helpers
 

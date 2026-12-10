@@ -14,7 +14,7 @@ whitelisted helper endpoints defined here:
   check_and_handle_sepa_mandate, create_sepa_mandate_from_bank_details
 - donation/termination lookups: get_linked_donations, get_member_termination_status
 - chapter/postal helpers: find_chapter_by_postal_code, debug_postal_code_matching
-- derive_bic_from_iban
+- derive_bic_from_iban (removed in #4091; its case now covers the core helper)
 
 Real Member/SEPA Mandate/Chapter/Donor records via the factory; run as
 Administrator. No business logic is mocked.
@@ -23,6 +23,7 @@ Administrator. No business logic is mocked.
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.verenigingen.doctype.member import member_utils as mu
 
 
@@ -183,5 +184,5 @@ class TestMemberUtilsDoctypeCoverage(VereningingenTestCase):
     def test_derive_bic_from_iban(self):
         # Dutch IBAN with bank code ABNA derives the ABN AMRO BIC. Assert the
         # exact value (a wrong BIC or an echoed IBAN must fail, not just non-None).
-        result = mu.derive_bic_from_iban("NL02ABNA0123456789")
+        result = derive_bic_from_iban("NL02ABNA0123456789")
         self.assertEqual(result, "ABNANL2A")
