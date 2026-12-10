@@ -33,6 +33,7 @@ import json
 from unittest.mock import patch
 
 import frappe
+from mollie.api.objects.subscription import Subscription
 
 # ---------------------------------------------------------------------------
 # Module under test.
@@ -71,19 +72,33 @@ class _Recorder:
         self.subscriptions_created = []  # list of (customer_id, data)
         self.customers_fetched = []
         self.subscription_lists = []
+        self.idempotency_keys = []  # key sent with each create (parallel to subscriptions_created)
 
 
-class _Sub:
+class _Sub(Subscription):
+    """A REAL mollie SDK ``Subscription`` (a dict subclass), not a hand-rolled attribute bag.
+
+    The page reads these objects with the SDK's snake_case properties; the API's own
+    camelCase keys (``startDate``) are dict keys, NOT attributes. The previous fake set
+    ``self.startDate`` as an attribute, which real objects never have, and so hid #4010
+    (the duplicate guard read ``getattr(sub, "startDate")`` and was always None).
+    """
+
     def __init__(self, sub_id="sub_FAKE0001", status="active", amount=None, start_date=None):
-        self.id = sub_id
-        self.status = status
-        self.amount = amount if amount is not None else {"value": "25.00", "currency": "EUR"}
-        self.interval = "1 month"
-        self.description = "Fake subscription"
-        self.created_at = "2025-01-01T00:00:00+00:00"
-        self.startDate = start_date
-        self.start_date = start_date
-        self.next_payment_date = None
+        super().__init__(
+            {
+                "resource": "subscription",
+                "id": sub_id,
+                "status": status,
+                "amount": amount if amount is not None else {"value": "25.00", "currency": "EUR"},
+                "interval": "1 month",
+                "description": "Fake subscription",
+                "createdAt": "2025-01-01T00:00:00+00:00",
+                "startDate": start_date,
+                "nextPaymentDate": None,
+            },
+            None,
+        )
 
 
 class _Mandate:
@@ -120,6 +135,7 @@ class _SubCollection:
 
     def create(self, data=None, idempotency_key="", **params):
         self._recorder.subscriptions_created.append((self._customer_id, data))
+        self._recorder.idempotency_keys.append(idempotency_key)
         if self._raise_on_create:
             # Simulate the Mollie SDK rejecting the create (e.g. revoked mandate,
             # API 422). The real MollieClient.create_subscription re-raises and the
@@ -642,7 +658,6 @@ class TestCreateBulkPayments(_BulkPageTest):
         charge = _future_date(30)
         # An existing ACTIVE subscription with the same start date + amount.
         existing = _Sub(sub_id="sub_EXISTING", status="active", start_date=charge)
-        existing.amount = {"value": "25.00", "currency": "EUR"}
         sdk = FakeSDKClient(subs=[existing])
         payment = self._payment(charge_date=charge, amount=25.0)
 
@@ -657,10 +672,78 @@ class TestCreateBulkPayments(_BulkPageTest):
         # No new subscription was created.
         self.assertEqual(len(sdk.recorder.subscriptions_created), 0)
 
+    def test_existing_subscription_with_other_start_date_does_not_block_creation(self):
+        # Control (#4010): a real, active subscription for the same amount but another
+        # start date is a different charge, so the row must still be created.
+        charge = _future_date(30)
+        other = _Sub(sub_id="sub_OTHERDATE", status="active", start_date=_future_date(60))
+        sdk = FakeSDKClient(subs=[other])
+
+        with _patch_sdk(sdk):
+            res = page.create_bulk_payments(json.dumps([self._payment(charge_date=charge, amount=25.0)]))
+
+        self.assertEqual(res["summary"]["skipped"], 0)
+        self.assertEqual(res["summary"]["success"], 1)
+        self.assertEqual(len(sdk.recorder.subscriptions_created), 1)
+
+    def test_existing_subscription_with_other_amount_does_not_block_creation(self):
+        charge = _future_date(30)
+        other = _Sub(
+            sub_id="sub_OTHERAMT",
+            status="active",
+            start_date=charge,
+            amount={"value": "40.00", "currency": "EUR"},
+        )
+        sdk = FakeSDKClient(subs=[other])
+
+        with _patch_sdk(sdk):
+            res = page.create_bulk_payments(json.dumps([self._payment(charge_date=charge, amount=25.0)]))
+
+        self.assertEqual(res["summary"]["skipped"], 0)
+        self.assertEqual(len(sdk.recorder.subscriptions_created), 1)
+
+    def test_resubmitting_a_bulk_run_creates_no_second_subscription(self):
+        # The #4010 harm end to end: after a timeout the operator submits the same run
+        # again. The first run's subscription is now listed by Mollie (as a real SDK
+        # object); the second run must skip it rather than create another.
+        charge = _future_date(30)
+        sdk = FakeSDKClient()
+        payload = json.dumps([self._payment(charge_date=charge, amount=25.0)])
+
+        with _patch_sdk(sdk):
+            first = page.create_bulk_payments(payload)
+            self.assertEqual(first["summary"]["success"], 1)
+            created_for, data = sdk.recorder.subscriptions_created[0]
+            sdk.customers._subs.append(
+                _Sub(sub_id="sub_CREATED1", status="active", start_date=data["startDate"], amount=data["amount"])
+            )
+            second = page.create_bulk_payments(payload)
+
+        self.assertEqual(second["summary"]["skipped"], 1)
+        self.assertEqual(second["summary"]["success"], 0)
+        self.assertEqual(len(sdk.recorder.subscriptions_created), 1)
+
+    def test_create_sends_a_deterministic_idempotency_key(self):
+        # The key the page computes must reach Mollie (it was discarded, #4010): the same
+        # customer/amount/date gives the same key, a different date gives a different one.
+        sdk = FakeSDKClient()
+        same = self._payment(charge_date=_future_date(30), amount=25.0)
+        other_date = self._payment(charge_date=_future_date(31), amount=25.0)
+
+        with _patch_sdk(sdk):
+            page.create_bulk_payments(json.dumps([same]))
+            page.create_bulk_payments(json.dumps([same]))
+            page.create_bulk_payments(json.dumps([other_date]))
+
+        keys = sdk.recorder.idempotency_keys
+        self.assertEqual(len(keys), 3)
+        self.assertTrue(keys[0])
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
+
     def test_cancelled_existing_subscription_does_not_block_creation(self):
         charge = _future_date(30)
         cancelled = _Sub(sub_id="sub_CANCELLED", status="canceled", start_date=charge)
-        cancelled.amount = {"value": "25.00", "currency": "EUR"}
         sdk = FakeSDKClient(subs=[cancelled])
         payment = self._payment(charge_date=charge, amount=25.0)
 
