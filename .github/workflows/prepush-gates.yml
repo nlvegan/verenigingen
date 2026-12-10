@@ -40,16 +40,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # Every later step reads only the local clone (cat-file, diff, rev-parse) and
+          # pre-commit clones public hook repos without these credentials.
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
+      # Hook environments live under the per-job temp dir, never in a persistent ~/.cache on a
+      # non-ephemeral self-hosted runner: an unreviewed same-repo PR run could otherwise tamper with
+      # environments that a later merge_group run executes. (`runner` is not available in job-level
+      # `env`, so PRE_COMMIT_HOME is exported from a step.)
+      - name: Point pre-commit at the per-job temp dir
+        run: echo "PRE_COMMIT_HOME=$RUNNER_TEMP/pre-commit" >> "$GITHUB_ENV"
+
       - name: Cache pre-commit environments
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pre-commit
+          path: ${{ runner.temp }}/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Install pre-commit
@@ -91,8 +101,10 @@ jobs:
           # - need a bench/site/Node, stay local: make-test-quick, pytest-coverage-critical,
           #   runtime-import-check, coverage-report-generator, jest-testing,
           #   external-api-contracts, performance-benchmarking.
-          # - already enforced by their own workflow: pylint (pylint.yml), make-lint (the ruff hook
-          #   runs the same check), test-quality-enforcer, enhanced-field-validator,
+          # - NOT enforced anywhere blocking, skipped for runtime/scope (see the PR body's prerequisites):
+          #   pylint (pylint.yml is advisory: --fail-under=6.0 --exit-zero; the hook is a blocking 7.0),
+          #   make-lint (whole-tree `ruff check verenigingen` incl. tests; no workflow runs ruff).
+          # - already run by code-validation.yml (not every twin there is a required check; see the PR body): test-quality-enforcer, enhanced-field-validator,
           #   duplicate-helper-validator, harness-method-shadow-validator,
           #   harness-super-skip-validator, harness-factory-shadow-validator,
           #   weakened-test-validator, submittability-drift-validator, api-security-validator,
