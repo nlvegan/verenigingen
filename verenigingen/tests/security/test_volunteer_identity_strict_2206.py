@@ -29,7 +29,7 @@ from verenigingen.templates.pages.volunteer import (
     profile as volunteer_profile,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.member_utils import get_volunteer_name_for_user
+from verenigingen.utils.member_utils import get_volunteer_name_for_user, get_volunteer_record_for_user
 
 
 class TestVolunteerIdentityStrict2206(EnhancedTestCase):
@@ -69,8 +69,8 @@ class TestVolunteerIdentityStrict2206(EnhancedTestCase):
         frappe.set_user(user)
         try:
             return (
-                volunteer_profile.get_user_volunteer_record(),
-                volunteer_dashboard.get_user_volunteer_record(),
+                get_volunteer_record_for_user(user),
+                get_volunteer_record_for_user(user),
                 get_volunteer_name_for_user(user),
             )
         finally:

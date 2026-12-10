@@ -43,6 +43,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -248,7 +249,7 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
         frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
         # settlement bank validation is skipped for payment processing
         frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )

@@ -1,62 +1,14 @@
 """
 Payment import function for E-Boekhouden integration.
 
-This module provides the main entry point for processing E-Boekhouden payment
-mutations with proper bank account mapping and multi-invoice support.
+This module provides payment statistics logging and a comparison report. Payment Entry creation
+lives in consolidated/payment_entry_creation.py (#3904).
 """
 
 import frappe
 from frappe import _
 
-from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
-
-
-def create_payment_entry(mutation_detail, company, cost_center, debug_info):
-    """
-    Create Payment Entry with bank account mapping and invoice reconciliation.
-
-    This function replaces the hardcoded _create_payment_entry implementation
-    with a handler that:
-    - Maps E-Boekhouden ledger IDs to correct bank accounts
-    - Handles multi-invoice payments with comma-separated invoice numbers
-    - Allocates payments to specific invoices based on row data
-    - Provides comprehensive error handling and logging
-
-    Args:
-        mutation_detail: E-Boekhouden mutation data
-        company: Company name
-        cost_center: Cost center
-        debug_info: List to append debug messages
-
-    Returns:
-        Payment Entry name if successful, None otherwise
-    """
-    try:
-        # Initialize handler
-        handler = PaymentEntryHandler(company, cost_center)
-
-        # Process the payment
-        payment_name = handler.process_payment_mutation(mutation_detail)
-
-        # Add handler logs to debug info
-        debug_info.extend(handler.get_debug_log())
-
-        if payment_name:
-            debug_info.append(f"Successfully created enhanced Payment Entry: {payment_name}")
-
-            # Log statistics
-            log_payment_statistics(payment_name, mutation_detail, handler)
-        else:
-            debug_info.append(f"Failed to create Payment Entry for mutation {mutation_detail.get('id')}")
-
-        return payment_name
-
-    except Exception as e:
-        error_msg = f"Enhanced payment creation failed: {str(e)}"
-        debug_info.append(f"ERROR: {error_msg}")
-        frappe.log_error(title="Enhanced Payment Import", message=error_msg)
-        return None
 
 
 def log_payment_statistics(payment_name, mutation_detail, handler):

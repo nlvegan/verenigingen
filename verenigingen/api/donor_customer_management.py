@@ -232,7 +232,7 @@ def get_donor_sync_dashboard() -> OperationResult[Dict[str, Any]]:
         OperationResult: Dashboard statistics and data
     """
     try:
-        from verenigingen.utils.donor_customer_sync import get_sync_status_summary
+        from verenigingen.services.member.donor.donor_customer_sync import get_sync_status_summary
 
         # Get sync status summary
         sync_summary = get_sync_status_summary()

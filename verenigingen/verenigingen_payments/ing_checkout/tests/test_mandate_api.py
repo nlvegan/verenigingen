@@ -74,7 +74,7 @@ class MandateAPITestBase(FrappeTestCase):
                 "mandate_type": "flexible",
                 "status": status,
                 "debtor_name": "Ing Mandate",
-                "debtor_iban": "NL91INGB0001234567",
+                "debtor_iban": "NL20INGB0001234567",
                 "member": member_name,
             }
         )
@@ -181,7 +181,7 @@ class TestGetMandateStatus(MandateAPITestBase):
         self.assertEqual(result["mandate_id"], "IO-STATUS-0001")
         self.assertEqual(result["status"], "Active")
         self.assertEqual(result["mandate_type"], "flexible")
-        self.assertEqual(result["debtor_iban"], "NL91INGB0001234567")
+        self.assertEqual(result["debtor_iban"], "NL20INGB0001234567")
         self.assertEqual(result["member"], member)
 
 

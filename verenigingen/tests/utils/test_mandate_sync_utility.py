@@ -180,3 +180,79 @@ class TestMandateSyncUtility(VereningingenTestCase):
         self.assertEqual(
             frappe.db.get_value("Member", member.name, "mollie_mandate_id"), "mdt_0"
         )
+
+
+class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
+    """#3424 / #2675: mollie_customer_id may list several ids; sync must read every one.
+
+    The Mollie SDK is faked at its boundary (customers.get(id) -> that customer's mandates),
+    one distinct customer per id, so a call with the whole field string finds nothing.
+    """
+
+    @staticmethod
+    def _utility_by_customer(mandates_by_customer):
+        from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
+
+        def get(customer_id):
+            # An unknown id (e.g. the whole "a, b" string) raises, as the real API would 404.
+            mandates = mandates_by_customer[customer_id]
+            return SimpleNamespace(mandates=SimpleNamespace(list=lambda: list(mandates)))
+
+        utility = MandateSyncUtility()
+        utility.client = SimpleNamespace(sdk_client=SimpleNamespace(customers=SimpleNamespace(get=get)))
+        return utility
+
+    @staticmethod
+    def _mandate(mandate_id, status="valid"):
+        return SimpleNamespace(
+            id=mandate_id,
+            status=status,
+            method="directdebit",
+            created_at="2026-01-01",
+            signature_date="2026-01-01",
+        )
+
+    @staticmethod
+    def _member_with_customer_field_3424(customer_field):
+        return frappe._dict(
+            name="MEMBER-3424",
+            full_name="Multi Customer",
+            mollie_customer_id=customer_field,
+            mollie_mandate_id=None,
+        )
+
+    def test_mandates_under_every_customer_id_are_seen(self):
+        """Two customers, one valid mandate each -> both are seen, so manual review
+        (not a silent pick of the first customer's mandate)."""
+        utility = self._utility_by_customer(
+            {"cst_a": [self._mandate("mdt_a")], "cst_b": [self._mandate("mdt_b")]}
+        )
+        utility._process_member(self._member_with_customer_field_3424("cst_a, cst_b"), dry_run=True)
+        self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
+        self.assertEqual(len(utility.results["multiple_mandates"]), 1)
+        seen = {m["id"] for m in utility.results["multiple_mandates"][0]["mandates"]}
+        self.assertEqual(seen, {"mdt_a", "mdt_b"})
+
+    def test_mandate_only_under_second_customer_is_synced(self):
+        """First customer has none, second has one valid -> synced, owner id reported."""
+        utility = self._utility_by_customer({"cst_a": [], "cst_b": [self._mandate("mdt_b")]})
+        utility._process_member(self._member_with_customer_field_3424("cst_a,cst_b"), dry_run=True)
+        self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
+        self.assertEqual(len(utility.results["updated"]), 1)
+        self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_b")
+        self.assertEqual(utility.results["updated"][0]["customer_id"], "cst_b")
+
+    def test_single_id_unchanged(self):
+        """Control: one id behaves as before."""
+        utility = self._utility_by_customer({"cst_a": [self._mandate("mdt_a")]})
+        utility._process_member(self._member_with_customer_field_3424("cst_a"), dry_run=True)
+        self.assertEqual(len(utility.results["updated"]), 1)
+        self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_a")
+        self.assertEqual(utility.results["updated"][0]["customer_id"], "cst_a")
+
+    def test_empty_and_whitespace_entries_are_ignored(self):
+        """' , cst_a ,, ' must query only cst_a (an empty id would raise in the fake)."""
+        utility = self._utility_by_customer({"cst_a": [self._mandate("mdt_a")]})
+        utility._process_member(self._member_with_customer_field_3424(" , cst_a ,, "), dry_run=True)
+        self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
+        self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_a")
