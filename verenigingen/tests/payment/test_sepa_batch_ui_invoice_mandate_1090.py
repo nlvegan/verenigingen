@@ -236,6 +236,24 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
                     self.assertEqual(unavailable[channel], unknown[channel], f"{user} {cmd}: {channel}")
                 self.assertNotIn(self.batched_invoice, str(unavailable))
                 self.assertNotIn(self.unknown_invoice, str(unknown))
+                # Equality alone is satisfied by two identical SUCCESSES or two identical errors of
+                # any kind (#4180). Pin that both ARE the gate's refusal, so a disabled gate fails here.
+                self._assert_refused_mi1090(unavailable)
+                self._assert_refused_mi1090(unknown)
+                self.assertEqual(unknown["http_status"], 403, f"{user} {cmd}")
+
+    def test_refusal_equality_has_a_control_that_the_gates_can_fail(self):
+        # Control for the test above (#4180): the SAME callers on an invoice that IS available
+        # (open, unbatched) get the outcome the refusals are being compared against. The reader
+        # succeeds with the member's IBAN; the outsider is refused at the batch-read gate. With
+        # all three gates removed the outsider would succeed too, and the unavailable/unknown
+        # refusals above would stop being refusals.
+        for cmd in (INFO, VALIDATE):
+            allowed = self._dispatch_mi1090(self.reader, cmd, invoice=self.invoice)
+            self.assertIsNone(allowed["exc_type"], allowed)
+            self.assertEqual(allowed["value"]["iban"], self.own_iban)
+            self.assertNotEqual(allowed["shape"], self._dispatch_mi1090(self.reader, cmd, invoice=self.unknown_invoice)["shape"])
+            self._assert_refused_mi1090(self._dispatch_mi1090(self.outsider, cmd, invoice=self.invoice))
 
 
 class _QueryCounter_1090:
