@@ -21,6 +21,7 @@ from frappe.database import savepoint
 from frappe.utils import now, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.utils.financial_history_batch_processor import FinancialHistoryBatchProcessor as BP
 
 
@@ -129,6 +130,8 @@ class TestDrainValidatesQueuedEntries3426(EnhancedTestCase):
         invoice = self._submitted_invoice_in_history3426(member)
         invoice.cancel()
         frappe.delete_doc("Sales Invoice", invoice.name, force=True)
+        # delete_doc leaves the voucher's GL / Payment Ledger rows behind (#1343/#1387).
+        purge_ledger_rows("Sales Invoice", invoice.name)
         BP.queue_payment_operation(member.name, invoice.name, "remove")
         BP.force_process_all()
         self.assertNotIn(invoice.name, self._history3426(member))
