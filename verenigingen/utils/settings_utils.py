@@ -100,7 +100,7 @@ def get_verenigingen_settings() -> Optional[Any]:
 
 def get_payments_settings() -> Optional[Any]:
     """
-    Get Verenigingen Payments Settings with caching and error handling.
+    Get Verenigingen Payments Settings with error handling.
 
     This DocType contains:
     - Financial settings (company IBAN, BIC, bank accounts)
@@ -112,14 +112,16 @@ def get_payments_settings() -> Optional[Any]:
 
     Returns:
         Frappe Document object with settings (supports attribute access like
-        settings.company_iban). Returns None only in catastrophic database failures.
+        settings.company_iban). Returns None only when the read FAILED (an Error Log
+        row is written); callers must treat None as "settings unavailable".
 
     Error Handling:
-        Creates settings if missing, logs errors but continues.
-        Only returns None in catastrophic database failures.
-
-    Performance:
-        Uses frappe.get_single() for settings retrieval.
+        A deadlock or lock-wait timeout (NON_RESUMABLE_DB_ERRORS) is re-raised: it has
+        already destroyed the caller's transaction state and this helper sits on the
+        Sales Invoice validate path (#4146). Any other failure is logged and returns
+        None. It never writes: ``frappe.get_single`` returns a default document even for
+        a Single with no stored rows, so no lazy create is needed, and inserting after a
+        failed read would replace the stored values with defaults and commit them.
 
     Usage:
         settings = get_payments_settings()
@@ -128,35 +130,15 @@ def get_payments_settings() -> Optional[Any]:
             income_account = settings.dues_income_account
     """
     try:
-        # Try to get existing settings
-        settings = frappe.get_single("Verenigingen Payments Settings")
-        if settings:
-            return settings
-    except Exception as e:
-        frappe.logger().error(f"Error retrieving Verenigingen Payments Settings: {str(e)}")
-
-    # Settings don't exist - create them with minimal defaults
-    try:
-        frappe.logger().info("Creating default Verenigingen Payments Settings")
-        settings_doc = frappe.get_doc(
-            {
-                "doctype": "Verenigingen Payments Settings",
-            }
-        )
-        # Security: System auto-creates singleton settings on first access - essential for operation
-        settings_doc.insert(ignore_permissions=True)
-        frappe.db.commit()
-
-        # Clear cache and get fresh Document (not dict) for consistent return type
-        frappe.cache().delete_key("single:Verenigingen Payments Settings")
         return frappe.get_single("Verenigingen Payments Settings")
-
-    except Exception as creation_error:
-        frappe.logger().error(f"Failed to create Verenigingen Payments Settings: {str(creation_error)}")
-
-    # Last resort - return None only if everything failed
-    frappe.logger().error("CRITICAL: Unable to load or create Verenigingen Payments Settings")
-    return None
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:  # swallow-ok: caller-checks (None = read failed, callers guard on falsy)
+        frappe.log_error(
+            title="Failed to load Verenigingen Payments Settings",
+            message=frappe.get_traceback(),
+        )
+        return None
 
 
 def get_e_boekhouden_settings() -> Optional[Dict[str, Any]]:
