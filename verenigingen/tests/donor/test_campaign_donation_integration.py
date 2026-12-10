@@ -8,6 +8,7 @@ and that campaign budget totals are calculated correctly.
 import frappe
 from frappe.utils import flt, getdate, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_payments_settings
 
 
 class TestCampaignDonationIntegration(EnhancedTestCase):
@@ -16,6 +17,11 @@ class TestCampaignDonationIntegration(EnhancedTestCase):
     def setUp(self):
         """Set up test data"""
         super().setUp()
+
+        # The form flows below pay by Bank Transfer, which PaymentHook offers only when
+        # Payments Settings carries a company IBAN. A site without one (CI) makes the method
+        # "not available", which submit_donation now reports as a failed submission (#2423).
+        pin_payments_settings(self, company_iban="NL91ABNA0417164300")
 
         # Create test donor
         self.donor = self.create_test_donor(
