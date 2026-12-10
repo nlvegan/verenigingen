@@ -169,7 +169,7 @@ def get_default_home_page(user=None):
     return "/app"
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_member_home_page():
     """
     API method to get the home page for the current user

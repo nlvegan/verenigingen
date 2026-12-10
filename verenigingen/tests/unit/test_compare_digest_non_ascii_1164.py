@@ -24,6 +24,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.payment.test_payment_gateways_subscription_sweep import (
     WEBHOOK_SECRET,
     _json_event,
@@ -199,6 +200,67 @@ class TestMollieWebhookAuthentication(EnhancedTestCase):
         body = _json_event(payment_id="tr_1164", subscription_id="sub_1164")
         parsed = self._auth_valid(body)
         self.assertEqual(parsed["subscription_id"], "sub_1164")
+
+    def test_valid_signature_is_accepted_when_no_webhook_user_is_configured(self):
+        """Order dependence: a shard in which nothing earlier configured the webhook user
+        refused this valid signature with "no usable webhook_user". The helper brings its own."""
+        settings = "Verenigingen Payments Settings"
+        previous = frappe.db.get_single_value(settings, "webhook_user")
+        frappe.db.set_single_value(settings, "webhook_user", None)
+        self.addCleanup(frappe.db.set_single_value, settings, "webhook_user", previous)
+        body = _json_event(payment_id="tr_1164", subscription_id="sub_1164")
+        self.assertEqual(self._auth_valid(body)["subscription_id"], "sub_1164")
+
+    def test_a_built_webhook_user_survives_the_teardown_drain(self):
+        """The user is ABSENT (not just unnamed): the fixture builds it, and the captured-insert
+        drain at the end of the building test must not delete it again (#4077)."""
+        import unittest
+
+        settings = "Verenigingen Payments Settings"
+        email = frappe.db.get_single_value(settings, "webhook_user")
+        if not email or not frappe.db.exists("User", email):
+            self.skipTest("site has no webhook user to move aside")
+        # delete by SQL (rename_doc is queued and refuses while pending); the cleanup rebuilds
+        # the canonical user through the same production setup, so the site ends as it began
+        self._create_absent_webhook_user_1164(email)
+        self.addCleanup(self._cleanup_rebuild_webhook_user_1164, email)
+        outer = frappe.session.user
+
+        class Inner(EnhancedTestCase):
+            def test_builds_it(self):
+                ensure_webhook_service_user()
+
+        result = unittest.TextTestRunner(stream=open("/dev/null", "w")).run(
+            unittest.defaultTestLoader.loadTestsFromTestCase(Inner)
+        )
+        frappe.set_user(outer)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        built = frappe.db.get_single_value(settings, "webhook_user")
+        self.assertTrue(built)
+        self.assertTrue(frappe.db.exists("User", built), "the drain deleted the webhook user")
+        self.assertIn("Verenigingen Webhook User", frappe.get_roles(built))
+
+    def _create_absent_webhook_user_1164(self, email):
+        """Commit is essential: the inner test's tearDown rolls back, which would bring an
+        uncommitted delete back and leave nothing for the fixture to build."""
+        self._delete_webhook_user_1164(email)
+        frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", None)
+        frappe.db.commit()
+
+    @staticmethod
+    def _delete_webhook_user_1164(email):
+        # Contact.user links the User; a dangling link makes the rebuild fail validation
+        frappe.db.sql("update `tabContact` set user=NULL where user=%s", email)
+        frappe.db.sql("delete from `tabHas Role` where parent=%s and parenttype='User'", email)
+        frappe.db.sql("delete from `tabUser` where name=%s", email)
+
+    def _cleanup_rebuild_webhook_user_1164(self, email):
+        self._delete_webhook_user_1164(email)
+        frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", None)
+        frappe.db.commit()
+        self.assertEqual(ensure_webhook_service_user(), email)
+        frappe.db.sql("update `tabContact` set user=%s where name='Webhook User' and user is null", email)
+        frappe.db.commit()
 
     def _auth_valid(self, body):
         with _mollie_auth_config(test_mode=False):

@@ -393,6 +393,36 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
         self.assertEqual(frappe.db.get_value("Sales Invoice", self.invoice.name, "status"), "Paid")
         self.assertEqual(len(books["bts"]), 1)
 
+    def test_a_webhook_booked_payment_entry_carries_the_id_the_settlement_dedupes_on(self):
+        """#4008: the settlement import skips a payment as ``duplicate`` only when a submitted Payment
+        Entry has ``custom_mollie_payment_id``; the webhook writer set ``reference_no`` alone, so the
+        settlement tried to book the same invoices again and never closed. Real Guest dispatch,
+        real dues writer, real settlement lookup (a fresh manager, so no in-process cache)."""
+        from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
+            PaymentReconciliationManager,
+        )
+
+        result = self._deliver_si2244(self._paid_invoice_payment())
+
+        pes = self._books()["pes"]
+        self.assertEqual([p["docstatus"] for p in pes], [1], result)
+        self.assertEqual(
+            frappe.db.get_value("Payment Entry", pes[0]["name"], "custom_mollie_payment_id"),
+            self.payment_id,
+        )
+        self.assertTrue(PaymentReconciliationManager()._is_mollie_payment_processed(self.payment_id))
+
+    def test_a_payment_the_webhook_never_booked_is_not_processed_for_the_settlement(self):
+        """Control for the lookup above: it is not true of every id."""
+        from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
+            PaymentReconciliationManager,
+        )
+
+        self._deliver_si2244(self._paid_invoice_payment())
+
+        other = f"tr_{frappe.generate_hash(length=10)}"
+        self.assertFalse(PaymentReconciliationManager()._is_mollie_payment_processed(other))
+
     def test_an_overpayment_settles_the_invoice_and_keeps_the_excess_unallocated(self):
         paid = round(self.total + 1.37, 2)
 

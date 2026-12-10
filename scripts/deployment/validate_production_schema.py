@@ -8,7 +8,7 @@ import frappe
 from frappe.utils import now_datetime
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def validate_production_schema():
     """Comprehensive validation of production schema readiness"""
     
@@ -330,7 +330,7 @@ def create_production_indexes():
     }
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def validate_production_data():
     """Validate existing data integrity for production readiness"""
     
