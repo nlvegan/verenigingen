@@ -24,6 +24,7 @@ from frappe.utils import get_bench_path, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.gateway_stub import stub_redirect_gateway
 from verenigingen.tests.support.ing_return import create_ing_order
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.utils.security.guest_return_tokens import verify_guest_return_token
 from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings import get_mollie_settings
 from verenigingen.verenigingen_payments.utils.payment_gateways import MollieGateway
@@ -63,6 +64,9 @@ class TestMollieReturnUrl(ReturnUrlCase):
 
     def test_the_url_the_gateway_hands_mollie_is_the_underscore_page(self):
         """MollieGateway.process_payment is the producer for PaymentHook, payment plans and checkout."""
+        # process_payment still builds a real MollieClient, which refuses at test_mode=0 (no live key); pin it
+        # rather than rely on an earlier module leaving test_mode=1 (#4107).
+        pin_mollie_test_mode(self, 1)
         gateway = MollieGateway.__new__(MollieGateway)
         gateway.settings = self._settings_with_redirect_override()
         gateway.client = MagicMock()
