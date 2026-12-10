@@ -2300,6 +2300,11 @@ def _update_subscription_status(gateway, customer_id, subscription_id, member_na
         result["subscription_error"] = status_result["message"]
 
 
+def _live_payment_entry_for(payment_id):
+    """Name of the non-cancelled Payment Entry already booked for this Mollie payment id, else None."""
+    return frappe.db.exists("Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]})
+
+
 def _process_subscription_payment(gateway, member_name, member_customer, payment_id, subscription_id):
     """
     Process a subscription payment by creating Payment Entry for unpaid invoices
@@ -2334,6 +2339,19 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
         # same number of euros (#4051). Same reader and same refusal as the plan finalizer (#3355).
         if paid_amount_in_eur(payment) is None:
             return _refuse_non_eur_subscription_payment(payment, payment_id, member_name)
+
+        # A redelivery of a payment that already paid its invoice in full finds that invoice Paid, so
+        # the candidate filter below would call it "no_invoice" and log an Unmatched error for a
+        # harmless retry (#4057). Ask first. Lock-free on purpose: nothing is held yet, so there is
+        # nothing to release; the locked re-check further down still closes the concurrent race.
+        already_booked = _live_payment_entry_for(payment_id)
+        if already_booked:
+            return {
+                "status": "duplicate",
+                "payment_entry": already_booked,
+                "payment_id": payment_id,
+                "reason": "Payment already processed for this Mollie payment ID",
+            }
 
         # Which of the member's open invoices this payment is for.
         #
@@ -2499,9 +2517,7 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
             # lock contention. This stays a cheap fast-path pre-check; the
             # actual, indexed safety net is `custom_mollie_idempotency_key`
             # (see the recovery around insert() below).
-            existing_payment = frappe.db.exists(
-                "Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]}
-            )
+            existing_payment = _live_payment_entry_for(payment_id)
             if existing_payment:
                 frappe.db.commit()  # release the lock
                 return {
@@ -2648,9 +2664,7 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
                 frappe.db.rollback()
                 return {
                     "status": "duplicate",
-                    "payment_entry": frappe.db.exists(
-                        "Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]}
-                    ),
+                    "payment_entry": _live_payment_entry_for(payment_id),
                     "payment_id": payment_id,
                     "reason": "Payment already processed for this Mollie payment ID",
                 }
