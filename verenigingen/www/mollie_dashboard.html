@@ -138,6 +138,11 @@ title: Mollie Financial Dashboard
 </div>
 
 <script>
+// Escape a server/Mollie-derived value before it is written into innerHTML (#3596).
+function esc(value) {
+    return frappe.utils.escape_html(value == null ? '' : String(value));
+}
+
 // Helper to unwrap OperationResult format from security-decorated APIs
 function unwrapOperationResult(response) {
     if (!response) return null;
@@ -199,10 +204,10 @@ function displayDashboard(data) {
         data.recent_settlements.forEach(function(settlement) {
             tableHTML += `
                 <tr>
-                    <td>${settlement.settled_at || settlement.date}</td>
-                    <td>${settlement.reference}</td>
-                    <td>€${settlement.amount}</td>
-                    <td><span class="badge badge-${getStatusBadge(settlement.status)}">${settlement.status}</span></td>
+                    <td>${esc(settlement.settled_at || settlement.date)}</td>
+                    <td>${esc(settlement.reference)}</td>
+                    <td>€${esc(settlement.amount)}</td>
+                    <td><span class="badge badge-${getStatusBadge(settlement.status)}">${esc(settlement.status)}</span></td>
                 </tr>
             `;
         });
@@ -236,7 +241,7 @@ function displayDashboard(data) {
         // Update status badge based on actual settlement
         const statusElement = document.getElementById('next-payout-status');
         const status = nextSettlement.status || 'pending';
-        statusElement.innerHTML = `<span class="badge badge-${getStatusBadge(status)}">Settlement ${status}</span>`;
+        statusElement.innerHTML = `<span class="badge badge-${getStatusBadge(status)}">Settlement ${esc(status)}</span>`;
 
         // Update date information
         const dateElement = document.getElementById('next-payout-date');
