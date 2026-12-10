@@ -45,6 +45,7 @@ from verenigingen.tests.payment.test_payment_gateways_unit import _StubAmount, _
 from verenigingen.tests.support.error_log_assertions import assert_error_log
 from verenigingen.tests.support.invoice_payments import member_with_customer, receive_against_invoice
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings import MollieSettings
 from verenigingen.verenigingen_payments.mollie.tests.fixtures.webhook_fixtures import (
@@ -55,19 +56,6 @@ from verenigingen.verenigingen_payments.utils import payment_gateways as pg
 from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import reset_rate_limiter
 
 WEBHOOK_SECRET = "whsec_subscription_sweep_secret_key"
-
-
-def _ensure_webhook_user():
-    """Authentication ends in require_service_user(webhook_user), which refuses without a
-    usable one. A fresh CI site has none until migrate runs ensure_webhook_user, so a shard
-    in which no earlier module configured it refused every VALID signature here. Run the
-    production setup (idempotent) rather than lean on what ran before."""
-    from verenigingen.utils.service_user import get_service_user
-
-    if not get_service_user("Verenigingen Payments Settings", "webhook_user", "Mollie Webhook"):
-        from verenigingen.setup.webhook_user_setup import setup_webhook_user
-
-        assert setup_webhook_user()["success"]
 
 
 @contextmanager
@@ -89,7 +77,7 @@ def _mollie_auth_config(*, test_mode, webhook_secret=WEBHOOK_SECRET):
     # minute trip its 20/min limit and the last ones are refused (seen without credentials,
     # where the run is faster). Each configuration block is one fresh webhook sender.
     reset_rate_limiter()
-    _ensure_webhook_user()
+    ensure_webhook_service_user()
     prev_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
     frappe.db.set_single_value("Mollie Settings", "test_mode", 1 if test_mode else 0)
     frappe.clear_document_cache("Mollie Settings", "Mollie Settings")
