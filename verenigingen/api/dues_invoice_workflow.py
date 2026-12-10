@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, today
+from frappe.utils import add_days, date_diff, getdate, today
 
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
@@ -166,7 +166,7 @@ def _member_dues_status(period_start: str = None, period_end: str = None) -> Ope
                 "members_without_membership": members_without_membership,
                 "members_without_schedule": members_without_schedule,
                 "invoice_breakdown": {
-                    "draft_invoices": 0,  # Would require additional query
+                    **_blocking_draft_summary(filtered_members.get("duplicate_coverage", [])),
                     "submitted_invoices": 0,  # Would require additional query
                     "total_invoices": 0,
                 },
@@ -749,3 +749,47 @@ def _coverage_scheduling_mismatches() -> OperationResult[Dict[str, Any]]:
             message=_("Failed to check coverage scheduling mismatches: {0}").format(str(e)),
             error_code="COVERAGE_MISMATCH_CHECK_FAILED",
         )
+
+
+def _blocking_draft_summary(duplicate_coverage_members: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Draft dues invoices that keep their schedule's period from being billed (#4056).
+
+    Since #4016 a draft counts as coverage, so it blocks its period until staff submit or
+    delete it, and the bulk run just files the member under duplicate_coverage. Only the
+    members already filed there can be draft-blocked, so look at those alone.
+    """
+    drafts = []
+    for entry in duplicate_coverage_members:
+        drafts.extend(_blocking_drafts_of_schedule(entry))
+    ages = [d["age_days"] for d in drafts]
+    return {
+        "draft_invoices": len(drafts),
+        "oldest_draft_age_days": max(ages) if ages else 0,
+        "blocking_drafts": drafts,
+    }
+
+
+def _blocking_drafts_of_schedule(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The draft invoices overlapping the period this schedule would bill next."""
+    from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
+
+    schedule = frappe.get_doc("Membership Dues Schedule", entry["schedule"])
+    customer = frappe.db.get_value("Member", entry["member_id"], "customer")
+    if not customer:
+        return []
+    period_start, period_end = schedule.calculate_next_coverage_period()
+    overlapping = find_overlapping_invoices(customer, period_start, period_end)
+    drafts = []
+    for invoice in overlapping:
+        if invoice.docstatus != 0:
+            continue
+        created = getdate(frappe.db.get_value("Sales Invoice", invoice.name, "creation"))
+        drafts.append(
+            {
+                "invoice": invoice.name,
+                "member_id": entry["member_id"],
+                "schedule": entry["schedule"],
+                "age_days": date_diff(today(), created),
+            }
+        )
+    return drafts

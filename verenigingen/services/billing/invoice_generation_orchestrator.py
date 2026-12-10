@@ -107,7 +107,13 @@ class InvoiceGenerationOrchestrator(StatelessService):
 
         if not can_generate and not force:
             reason_lower = reason.lower()
-            if "not eligible for billing" in reason_lower or "coverage overlap" in reason_lower:
+            # "duplicate coverage prevented" (#4056): the period is already billed, by an
+            # invoice or (since #4016) a draft; a refusal every repeat run expects.
+            if (
+                "not eligible for billing" in reason_lower
+                or "coverage overlap" in reason_lower
+                or "duplicate coverage prevented" in reason_lower
+            ):
                 frappe.logger().info(f"Invoice generation skipped for {self.schedule.name}: {reason}")
             else:
                 frappe.log_error(
