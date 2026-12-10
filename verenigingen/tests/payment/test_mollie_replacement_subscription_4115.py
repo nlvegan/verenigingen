@@ -28,13 +28,13 @@ from verenigingen.tests.payment.test_mollie_amendment_subscription_sync import (
     _FakeSubscription,
     _make_mollie_client,
 )
-from verenigingen.tests.support.mollie_fake_list_page import FakeListPage
 from verenigingen.tests.payment.test_mollie_customer_id_list_writers_3251 import _real_not_found_3251
 from verenigingen.tests.payment.test_mollie_duplicate_subscription_4011 import (
     LOOKUP_TITLE_4011,
     ORPHAN_KEY_4011,
     Duplicate4011Base,
 )
+from verenigingen.tests.support.mollie_fake_list_page import FakeListPage
 from verenigingen.verenigingen_payments.mollie.services.mollie_subscription_sync_service import (
     MollieSubscriptionSyncService,
 )
@@ -189,7 +189,7 @@ class TestReplacementIsGuarded4115(ReplacementSubscription4115Base):
         self.assertEqual(first["status"], "error", first)
         self.assertEqual(len(self.sdk.creates), 1, "fixture precondition: the first create reached Mollie")
         self.assertEqual(len(self._alerts_4011(self.member.name)), 1, "finance learned nothing before a retry")
-        self.assertIn("finance has been alerted", first["message"])
+        self.assertIn("a finance alert was raised", first["message"])
         self.assertNotIn("Original subscription unchanged", first["message"])
         second = self._swap_4115()
         self.assertEqual(second["status"], "error", second)
@@ -216,7 +216,7 @@ class TestReplacementIsGuarded4115(ReplacementSubscription4115Base):
         self.assertEqual(len(self.sdk.creates), 1)
         self.assertEqual(self._alerts_4011(self.member.name), [])
         self.assertIn("Original subscription unchanged", result["message"])
-        self.assertNotIn("finance has been alerted", result["message"])
+        self.assertNotIn("a finance alert was raised", result["message"])
 
     def test_a_lost_response_whose_check_also_fails_says_it_cannot_tell(self):
         self.sdk.lose_response_once = True

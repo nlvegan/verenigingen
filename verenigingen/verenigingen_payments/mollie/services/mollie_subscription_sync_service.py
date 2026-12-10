@@ -460,7 +460,7 @@ class MollieSubscriptionSyncService:
         """
         if isinstance(error, OrphanSubscriptionRefused):
             return (
-                "A replacement subscription may exist at Mollie; finance has been alerted and nothing "
+                "A replacement subscription may exist at Mollie; a finance alert was raised (see Error Log) and nothing "
                 f"was adopted or cancelled: {error}"
             )
         if isinstance(error, ReplacementOutcomeUnknown):
