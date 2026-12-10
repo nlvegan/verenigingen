@@ -66,33 +66,6 @@ def get_production_email(key: str) -> str:
         return ""
 
 
-def get_support_email() -> str:
-    """
-    Get the support email from settings.
-
-    Returns:
-        str: Support email address
-    """
-    # Try to get from Verenigingen Settings
-    email = get_production_email("support_email")
-    if email:
-        return email
-
-    # Fallback to default outgoing email account
-    try:
-        default_account = frappe.db.get_value(
-            "Email Account",
-            {"default_outgoing": 1, "enable_outgoing": 1},
-            "email_id",
-        )
-        if default_account:
-            return default_account
-    except Exception:
-        pass
-
-    return ""
-
-
 def get_email(category: str, key: str, fallback: str = None) -> str:
     """
     Get an email address from the fixtures.
