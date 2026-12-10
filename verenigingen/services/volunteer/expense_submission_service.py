@@ -467,11 +467,23 @@ class VolunteerExpenseSubmissionService(StatelessService):
         """Get cost center for the expense"""
         from verenigingen.utils.cost_center_resolver import get_organization_cost_center
 
-        return get_organization_cost_center(
+        cost_center = get_organization_cost_center(
             organization_type=request.organization_type,
             chapter=request.chapter,
             team=request.team,
         )
+        if not cost_center:
+            # The resolver returns None when the company has no Cost Center of its own and
+            # none could be created (#1477 removed the other-company fallback). HRMS refuses
+            # to submit a claim whose lines lack one, so filing a blank draft would only
+            # defer an unclear error to the approver. Refuse here (#1520).
+            frappe.throw(
+                _(
+                    "No Cost Center could be determined for company {0}. "
+                    "Please ask your administrator to set up a Cost Center for this company."
+                ).format(self.company)
+            )
+        return cost_center
 
     def _create_expense_claim(
         self,
