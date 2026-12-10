@@ -201,6 +201,11 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         frappe.set_user(plain)
         self.assertEqual(_install_creation_user(), plain, "control: a non-admin session user is kept")
 
+    @staticmethod
+    def _drop_legacy_row_3544(user):
+        frappe.db.delete("Has Role", {"parent": user, "parenttype": "User", "role": "System Manager"})
+        frappe.db.commit()
+
     def test_the_seeded_test_system_user_is_not_a_system_manager_and_is_a_valid_creation_user(self):
         """The harness seeds `verenigingen-test-system@example.invalid` as Settings.creation_user.
         It used to hold System Manager (direct role AND via the Verenigingen Administrator role
@@ -222,6 +227,8 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
                 "role": "System Manager",
             }
         ).db_insert()
+        # A seed regression must not leave the committed legacy row behind to poison the site.
+        self.addCleanup(self._drop_legacy_row_3544, seeded)
         self.assertTrue(w.holds_system_manager(seeded), "precondition: legacy state reproduced")
 
         _seed_verenigingen_test_system_user()

@@ -869,7 +869,8 @@ def _seed_verenigingen_test_system_user():
     ``bench import-fixtures``, which do NOT run on fresh CI sites created via
     ``bench new-site``. Appending a non-existent role link would make
     ``user.insert()`` throw, so it is added only when the Role actually exists.
-    (We must NOT add ``Verenigingen Administrator`` — same fixture-role caveat.)
+    ``Verenigingen Administrator`` is likewise a fixture role, so it is granted only
+    when the Role exists (see the profile step below).
     """
     test_user_email = "verenigingen-test-system@example.invalid"
     desired_roles = []
@@ -914,9 +915,10 @@ def _seed_verenigingen_test_system_user():
     # bare CI site).
     #
     # "Verenigingen Administrator" is NOT a candidate: its profile includes System
-    # Manager, which the creation_user may not hold (#3544). National Board Member
-    # is the highest-tier profile (CRITICAL) without it.
-    for profile_name in ("Verenigingen National Board Member", "Verenigingen Staff"):
+    # Manager, which the creation_user may not hold (#3544). Treasurer is a CRITICAL-tier
+    # profile without it that also carries the accounting rights (Sales Invoice, Journal
+    # Entry, Payment Entry, Cost Center) the secure_document_operation escalations need.
+    for profile_name in ("Verenigingen Treasurer", "Verenigingen Staff"):
         if not frappe.db.exists("Role Profile", profile_name):
             continue
         user = frappe.get_doc("User", test_user_email)
@@ -935,7 +937,7 @@ def _seed_verenigingen_test_system_user():
                 user.set("role_profiles", [{"role_profile": profile_name}])
                 user.role_profile_name = profile_name
                 user.save(ignore_permissions=True)
-            if frappe.db.exists("Role", "Verenigingen Administrator"):
+            if needs_admin_role:
                 # Granted AFTER the save above, as a Has Role row: a later User.save() re-runs
                 # the profile sync and strips it, which the next seed call repairs.
                 _grant_test_user_admin_role(test_user_email)

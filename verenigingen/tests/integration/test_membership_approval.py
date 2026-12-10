@@ -144,21 +144,6 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
             }).insert(ignore_permissions=True)
         self.membership_type.get_or_create_membership_item()
 
-        # The membership invoice is created via secure_document_operation under
-        # the configured system user (Verenigingen Settings.creation_user). On a
-        # fresh test site that system user has System Manager + Verenigingen Staff,
-        # neither of which grants "Sales Invoice: create" (only Accounts User /
-        # Accounts Manager do). In production the automated system user is given
-        # accounting permissions; grant the test system user the Accounts User
-        # role so it can create the membership invoice during approval.
-        creation_user = frappe.db.get_single_value("Verenigingen Settings", "creation_user")
-        if creation_user and frappe.db.exists("User", creation_user):
-            su = frappe.get_doc("User", creation_user)
-            if "Accounts User" not in {r.role for r in su.roles}:
-                su.append("roles", {"role": "Accounts User"})
-                su.save(ignore_permissions=True)
-                frappe.db.commit()
-
         # Create test admin user for approval workflow
         admin_unique_id = int(time.time() * 1000) % 10000 + 200
         self.admin_user = self.create_test_user_with_roles(
