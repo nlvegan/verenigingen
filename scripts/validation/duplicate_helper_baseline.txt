@@ -607,7 +607,6 @@ _update_member_tracking_fields::2
 _update_progress::3
 _update_subscription_status::2
 _user::2
-_user_still_in_other_entities::3
 _valid_params::2  # clone family, 1 near-identical pair(s)
 _validate_and_map_data::2  # clone family, 1 near-identical pair(s)
 _validate_and_preview_csv::4

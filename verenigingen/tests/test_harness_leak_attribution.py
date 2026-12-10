@@ -352,6 +352,13 @@ class SharedFixturesAreNotCapturedTest(unittest.TestCase):
                 f"the captured-insert drain will claim its rows for one test",
             )
 
+    def test_the_webhook_service_user_fixture_is_declared_shared(self):
+        """It creates a User and Has Role rows lazily from inside a test; undeclared, the drain
+        deletes them at that test's teardown and the setting names a user that is gone."""
+        from verenigingen.tests.support import webhook_service_user
+
+        self.assertTrue(hasattr(webhook_service_user.ensure_webhook_service_user, "__wrapped__"))
+
     def test_the_shared_module_level_fixture_builders_are_declared_shared(self):
         """Shared master data is not always built from an EnhancedTestCase method.
 
