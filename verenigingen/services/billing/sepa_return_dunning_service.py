@@ -234,7 +234,33 @@ def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
         """,
         {"schedule": schedule_name, "last_failure": last_failure, "cutoff": getdate(cutoff)},
     )
-    return bool(rows) and not _has_open_dues_invoice(schedule_name)
+    cleared_by_payment = bool(rows)
+    return (
+        cleared_by_payment or _has_waiver_since(schedule_name, last_failure)
+    ) and not _has_open_dues_invoice(schedule_name)
+
+
+def _has_waiver_since(schedule_name: str, last_failure) -> bool:
+    """A credit note against a dues invoice of the schedule was submitted after the latest failure.
+
+    Maintainer ruling on #4062 (2026-12-10): a full waiver alone ends Grace Period, no payment
+    needed. Only the credit note's existence is checked here; whether it cleared the arrears
+    is ``_has_open_dues_invoice``'s net-outstanding test, so a partial waiver still holds.
+    """
+    rows = frappe.db.sql(
+        """
+        SELECT ret.name
+        FROM `tabSales Invoice` ret
+        INNER JOIN `tabSales Invoice` si ON si.name = ret.return_against
+        WHERE si.membership_dues_schedule_display = %(schedule)s
+            AND ret.docstatus = 1
+            AND ret.is_return = 1
+            AND ret.creation > %(last_failure)s
+        LIMIT 1
+        """,
+        {"schedule": schedule_name, "last_failure": last_failure},
+    )
+    return bool(rows)
 
 
 def _has_open_dues_invoice(schedule_name: str) -> bool:
