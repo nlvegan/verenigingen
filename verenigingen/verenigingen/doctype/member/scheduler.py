@@ -8,6 +8,9 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+HISTORY_BATCH_FAILED_TITLE = "Member history refresh: members failed"
 
 
 def refresh_all_member_financial_histories():
@@ -111,6 +114,7 @@ def process_member_history_batch(members):
     success_count = 0
     error_count = 0
     errors = []
+    failed_members = []
 
     for member_data in members:
         try:
@@ -124,14 +128,20 @@ def process_member_history_batch(members):
                 success_count += 1
             else:
                 error_count += 1
+                failed_members.append(member_data.name)
                 errors.append(f"Member {member_data.name}: {result.get('message', 'Unknown error')}")
 
             # Log progress every 50 members
             if success_count % 50 == 0:
                 frappe.logger().info(f"Processed {success_count} members successfully")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock/timeout leaves the transaction unusable; carrying on would run the
+            # remaining members against state the server has thrown away (#958, #3002).
+            raise
         except Exception as e:
             error_count += 1
+            failed_members.append(member_data.name)
             error_msg = f"Error processing member {member_data.name} ({member_data.full_name}): {str(e)}"
             errors.append(error_msg)
             frappe.logger().error(error_msg)
@@ -146,9 +156,7 @@ def process_member_history_batch(members):
     frappe.logger().info(result_message)
 
     if error_count > 0:
-        frappe.logger().warning(
-            f"Errors occurred during member history refresh: {errors[:5]}"
-        )  # Log first 5 errors
+        _record_history_batch_failures(failed_members, errors, len(members))
 
     return {
         "success": True,
@@ -158,6 +166,24 @@ def process_member_history_batch(members):
         "total": len(members),
         "error_details": errors if error_count <= 10 else errors[:10],  # Limit error details
     }
+
+
+def _record_history_batch_failures(failed_members, errors, total):
+    """
+    One Error Log row per batch (not per member) naming the members that failed, so a run in
+    which some members failed is traceable. When EVERY member failed the job is broken, not the
+    data, so raise: the scheduler (or the RQ worker for an enqueued batch) then records Failed.
+    Continuing past individual members stays right: one bad member must not stop the others.
+    """
+    shown = failed_members[:50]
+    summary = (
+        f"{len(failed_members)} of {total} members failed the financial history refresh: "
+        f"{', '.join(shown)}{' ...' if len(failed_members) > len(shown) else ''}\n\n" + "\n".join(errors[:50])
+    )
+    frappe.log_error(title=HISTORY_BATCH_FAILED_TITLE, message=summary)
+
+    if len(failed_members) == total:
+        raise RuntimeError(f"Member financial history refresh failed for all {total} members. {summary}")
 
 
 @frappe.whitelist()
