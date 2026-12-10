@@ -3,6 +3,9 @@ Mollie Debug Service
 Unified service layer for all Mollie API debugging operations
 """
 
+import hashlib
+import json
+
 import frappe
 from frappe import _
 from frappe.utils import add_days, today
@@ -29,6 +32,24 @@ from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     names_listing_customer_id,
 )
 from verenigingen.verenigingen_payments.utils.timezone_utils import mollie_timestamp_to_local_date
+
+# Stamped into the metadata of every subscription this admin tool creates, so a later
+# orphan check (#4011) can tell an admin-made subscription from a member-owned one.
+DEBUG_SERVICE_ORIGIN = "mollie_debug_service"
+
+
+def _debug_subscription_idempotency_key(customer_id, subscription_data):
+    """Deterministic Idempotency-Key: same customer and payload give the same key.
+
+    ``metadata.created_at`` is a wall-clock stamp that differs between a request and its
+    retry, so it is left out; everything else that defines the subscription is hashed.
+    Mollie keeps a key for one hour, so an intentional identical re-create inside that
+    window is replayed rather than duplicated.
+    """
+    stable = {k: v for k, v in subscription_data.items() if k != "metadata"}
+    stable["metadata"] = {k: v for k, v in subscription_data.get("metadata", {}).items() if k != "created_at"}
+    payload = json.dumps([customer_id, stable], sort_keys=True, default=str)
+    return "dbg-sub-" + hashlib.sha256(payload.encode()).hexdigest()
 
 
 class MollieDebugService(StatelessService):
@@ -1709,6 +1730,7 @@ class MollieDebugService(StatelessService):
         times: int = None,
         start_date: str = None,
         mandate_id: str = None,
+        idempotency_key: str = None,
     ):
         """
         Create a new Mollie subscription with flexible scheduling options.
@@ -1723,6 +1745,9 @@ class MollieDebugService(StatelessService):
             start_date: Optional start date (YYYY-MM-DD format). If None and interval is quarterly/yearly,
                        will use configured scheduled months
             mandate_id: Optional specific mandate ID to use
+            idempotency_key: Optional Mollie Idempotency-Key. Defaults to a key derived from
+                the customer and the payload, so a retry of the same request (e.g. after a
+                lost response) is replayed by Mollie instead of making a second subscription.
 
         Returns:
             Dict containing subscription details including:
@@ -1752,6 +1777,7 @@ class MollieDebugService(StatelessService):
                 "description": description,
                 "metadata": {
                     "created_via": "debug_page_scheduled",
+                    "origin": DEBUG_SERVICE_ORIGIN,
                     "created_by": frappe.session.user,
                     "created_at": frappe.utils.now(),
                     "interval_count": interval_count_int,
@@ -1770,7 +1796,12 @@ class MollieDebugService(StatelessService):
 
             # Create the subscription through the standardised MollieClient
             # wrapper rather than reaching the raw SDK directly.
-            subscription = self.mollie_client.create_subscription(customer_id, subscription_data)
+            subscription = self.mollie_client.create_subscription(
+                customer_id,
+                subscription_data,
+                idempotency_key=idempotency_key
+                or _debug_subscription_idempotency_key(customer_id, subscription_data),
+            )
 
             result["status"] = "success"
             result["subscription_id"] = subscription.id
