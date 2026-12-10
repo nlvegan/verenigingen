@@ -207,9 +207,13 @@ class MandateSyncUtility:
         owner = {}
         for single_id in split_mollie_customer_ids(customer_field):
             customer = self.client.sdk_client.customers.get(single_id)
-            for mandate in retried_sdk_read("list_customer_mandates", lambda: customer.mandates.list()):
-                mandates.append(mandate)
-                owner[mandate.id] = single_id
+            # The SDK's list() is one page; walk get_next() as MollieClient.list_mandates does (#3917).
+            page = retried_sdk_read("list_customer_mandates", lambda: customer.mandates.list())
+            while page is not None:
+                for mandate in page:
+                    mandates.append(mandate)
+                    owner[mandate.id] = single_id
+                page = retried_sdk_read("list_customer_mandates_next", page.get_next)
         return mandates, owner
 
     def _generate_report(self, dry_run: bool) -> Dict[str, Any]:

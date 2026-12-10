@@ -46,6 +46,13 @@ def _mollie_429_2778():
     return RequestError("429 Too Many Requests")
 
 
+class _Page2778(list):
+    """A one-page SDK list: the real ObjectList has get_next() (None on the last page, #3917)."""
+
+    def get_next(self):
+        return None
+
+
 class _FlakyList2778:
     """`<resource>.list(**kw)`: raises a 429 for the first `failures` calls, then returns `items`."""
 
@@ -56,7 +63,7 @@ class _FlakyList2778:
         self.calls += 1
         if self.calls <= self.failures:
             raise _mollie_429_2778()
-        return list(self.items)
+        return _Page2778(self.items)
 
 
 class _SdkWithCustomerList2778:
