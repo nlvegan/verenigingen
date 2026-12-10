@@ -27,7 +27,13 @@ _WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 # Workflows owning a check in develop's required set ("Merge gates for default
 # branch" ruleset, read 2026-11-07), plus server-tests.yml, whose Test Summary
 # becomes required when the queue is enabled (#2184).
-QUEUE_WORKFLOWS = ("ci.yml", "code-validation.yml", "quality-assurance.yml", "server-tests.yml")
+QUEUE_WORKFLOWS = (
+    "ci.yml",
+    "code-validation.yml",
+    "prepush-gates.yml",
+    "quality-assurance.yml",
+    "server-tests.yml",
+)
 
 # The PR- and ref-dependent context these workflows read: expressions, the runner's env
 # vars, and actions/github-script's `context`. Each is empty, absent or different on a
