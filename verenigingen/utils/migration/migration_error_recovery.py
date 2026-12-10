@@ -15,6 +15,7 @@ import frappe
 from frappe.utils import add_days, now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
+from verenigingen.utils.service_error_handler import loggable_context
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
@@ -76,14 +77,15 @@ def with_retry(retry_strategy=None, error_handler=None):
                     return func(*args, **kwargs)
                 except Exception as e:
                     reraise_if_job_timeout(e)
+                    logged_call = loggable_context({"args": args, "kwargs": kwargs})
                     last_error = MigrationError(
                         error_type=type(e).__name__,
                         message=str(e),
                         context={
                             "function": func.__name__,
                             "attempt": attempt,
-                            "args": str(args)[:200],
-                            "kwargs": str(kwargs)[:200],
+                            "args": str(logged_call["args"])[:200],
+                            "kwargs": str(logged_call["kwargs"])[:200],
                         },
                     )
 
