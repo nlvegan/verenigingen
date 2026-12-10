@@ -521,11 +521,7 @@ class EmailService(StatelessService):
                             f"Notification '{notification_key}' disabled in Verenigingen Email Configuration"
                         )
                         return OperationResult.ok(
-                            {
-                                "skipped": True,
-                                "reason": f"Notification '{notification_key}' disabled",
-                                "reason_code": "notification_disabled",
-                            }
+                            {"skipped": True, "reason": f"Notification '{notification_key}' disabled"}
                         )
 
                     # Delegate to Frappe's native Notification when configured

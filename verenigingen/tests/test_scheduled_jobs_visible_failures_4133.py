@@ -251,12 +251,28 @@ class TestScheduledJobsVisibleFailures4133(FrappeTestCase):
                 self.assertEqual(log.status, "Complete")  # skipped, not failed
                 self.assertEqual(self._queue_contents_4133(), raws)
 
-    def test_digest_for_a_key_staff_disabled_drops_the_changes(self):
-        # Staff chose not to receive this digest: keeping the queue forever would be wrong.
-        self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
-        log = self._run_digest_with_config_4133(self._config_service_stub_4133(is_notification_enabled=False))
+    def test_digest_for_a_key_staff_disabled_keeps_the_queue_with_a_ttl(self):
+        # Real Verenigingen Email Configuration row, no stub: a disabled row resolves to no recipients, so
+        # the digest keeps its changes and the 24h TTL bounds them.
+        from verenigingen.tests.payment.test_sepa_literal_recipients import _put_key_row
+
+        raws = self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
+        self._ensure_default_outgoing_account_4133()
+        self.addCleanup(frappe.clear_cache, doctype="Verenigingen Email Configuration")
+        _put_key_row("security_policy_digest", "Role-Based", enabled=0, recipient_roles="System Manager")
+        log = self._run_scheduled_4133(DIGEST_METHOD)
         self.assertEqual(log.status, "Complete")
-        self.assertEqual(self._queue_contents_4133(), [])
+        self.assertEqual(self._queue_contents_4133(), raws)
+        self.assertGreater(frappe.cache().ttl(frappe.cache().make_key(QUEUE_KEY)), 0)
+
+    def test_requeue_does_not_extend_the_producers_ttl(self):
+        # an unconfigured site re-queues on every run; a fresh 24h each time would make the cap infinite
+        self._queue_policy_changes_4133("op-a-4133")
+        key = frappe.cache().make_key(QUEUE_KEY)
+        frappe.cache().expire_key(QUEUE_KEY, 100)
+        frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+        self._run_scheduled_4133(DIGEST_METHOD)
+        self.assertTrue(0 < frappe.cache().ttl(key) <= 100, frappe.cache().ttl(key))
 
     def test_requeued_digest_changes_get_a_ttl(self):
         # an unconfigured site must not grow the queue forever

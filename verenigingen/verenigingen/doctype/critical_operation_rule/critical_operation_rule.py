@@ -32,6 +32,9 @@ CONFIG_FIELDS = [
 ]
 
 
+QUEUE_TTL_SECONDS = 86400  # max retention of queued policy changes
+
+
 class CriticalOperationRule(Document):
     """
     Critical Operation Rule DocType for runtime security configuration
@@ -353,9 +356,6 @@ class CriticalOperationRule(Document):
         return rules or {}
 
 
-QUEUE_TTL_SECONDS = 86400  # max retention of queued policy changes, also after a re-queue
-
-
 def send_security_policy_change_digest():
     """
     Scheduled task to send aggregated security policy change notifications.
@@ -369,6 +369,10 @@ def send_security_policy_change_digest():
     import json
 
     queue_key = "security_policy_change_queue"
+
+    # Draining deletes the Redis key, taking its TTL with it; remember what was left so a re-queue can
+    # restore it instead of granting a fresh 24h.
+    remaining_ttl = frappe.cache().ttl(frappe.cache().make_key(queue_key))
 
     # Collect all queued changes. rpop takes the oldest first; `raw_items` keeps what was popped so a
     # run that does not deliver can put it back (Redis is not rolled back with the transaction).
@@ -393,27 +397,29 @@ def send_security_policy_change_digest():
     try:
         delivered = _deliver_security_policy_digest(changes)
     except Exception:
-        _requeue_policy_changes(queue_key, raw_items)
+        _requeue_policy_changes(queue_key, raw_items, remaining_ttl)
         raise
     if not delivered:
-        _requeue_policy_changes(queue_key, raw_items)  # a configuration state, not a failure
+        _requeue_policy_changes(queue_key, raw_items, remaining_ttl)  # a configuration state, not a failure
 
 
-def _requeue_policy_changes(queue_key, raw_items):
+def _requeue_policy_changes(queue_key, raw_items, remaining_ttl):
     """Put popped items back in their original order (lpush oldest first rebuilds the same list)."""
     for raw in raw_items:
         frappe.cache().lpush(queue_key, raw)
     if raw_items:
-        # Bounded like the producer, so a site that never gets mail configured does not grow it forever
-        frappe.cache().expire_key(queue_key, QUEUE_TTL_SECONDS)
+        # Keep the producer's deadline so the 24h cap holds: a site that never gets mail configured
+        # re-queues on every run, and a fresh TTL each time would keep the changes forever. Only a key
+        # that had no TTL (ttl -1) gets one.
+        frappe.cache().expire_key(queue_key, remaining_ttl if remaining_ttl > 0 else QUEUE_TTL_SECONDS)
 
 
 def _deliver_security_policy_digest(changes):
     """Send one digest for the drained changes.
 
     Returns False when nothing was delivered (no outgoing account, no recipients, or the send was
-    skipped) so the caller keeps the changes queued; True when delivered or deliberately dropped (the
-    digest key is disabled); raises when the send itself fails.
+    skipped) so the caller keeps the changes queued; True when delivered; raises when the send itself
+    fails.
     """
     from collections import defaultdict
 
@@ -507,18 +513,11 @@ def _deliver_security_policy_digest(changes):
     if not result.success:
         raise RuntimeError(f"Security policy digest not sent: {result.error_message}")
 
-    # A skipped "success" delivered nothing. Staff turning THIS digest off is a decision, so the changes
-    # are dropped; every other skip (cooldown, email paused, opt-out) is transient or configuration, so
-    # they stay queued.
-    skip = result.data if isinstance(result.data, dict) and result.data.get("skipped") else None
-    if skip:
-        if skip.get("reason_code") == "notification_disabled":
-            frappe.logger("critical_operation_rule").info(
-                f"Security policy digest is disabled by staff; dropping {len(changes)} changes."
-            )
-            return True
+    # A skipped "success" (cooldown, email paused, opt-out, notification disabled) delivered nothing:
+    # keep the changes queued. The queue's 24h TTL bounds how long they wait.
+    if isinstance(result.data, dict) and result.data.get("skipped"):
         frappe.logger("critical_operation_rule").info(
-            f"Security policy digest skipped ({skip.get('reason')}); {len(changes)} changes pending."
+            f"Security policy digest skipped ({result.data.get('reason')}); {len(changes)} changes pending."
         )
         return False
 
