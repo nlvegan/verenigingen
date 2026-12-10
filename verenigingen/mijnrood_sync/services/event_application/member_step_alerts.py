@@ -57,7 +57,7 @@ def key_for(step: str) -> str:
 def step_failed_claim(step: str, member_name: str, reason: str) -> str:
     """The Redis key that holds the once-a-day claim for one member's one step failing for one reason."""
     parts = (key_for(step), step, member_name, (reason or "").strip())
-    digest = hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:16]
+    digest = hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
     return frappe.cache.make_key(f"{key_for(step)}:{digest}")
 
 
