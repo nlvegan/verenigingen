@@ -20,6 +20,7 @@ from verenigingen.tests.payment.test_bulk_transaction_importer_sweep import (
     _StubPaymentsClient,
 )
 from verenigingen.tests.payment.test_mollie_bulk_run_fetch import _FakePage, _mk_payment
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.tests.support.system_timezone import system_timezone
 from verenigingen.tests.test_site_timezone_today import site_a_day_ahead_of_process
 from verenigingen.verenigingen_payments.monitoring.balance_monitor import BalanceMonitor
@@ -199,6 +200,12 @@ class TestAdminWindowLocalDay(_BulkImporterSweepBase):
 class TestDebugServiceWindowLocalDay(_BulkImporterSweepBase):
     """The orphan-payments retrieval in MollieDebugService carries the same created_at window."""
 
+    def setUp(self):
+        super().setUp()
+        # MollieDebugService() builds a real MollieClient, which refuses at test_mode=0 (no live key); pin it
+        # rather than rely on an earlier module leaving test_mode=1 (#4107).
+        pin_mollie_test_mode(self, 1)
+
     class _PastTheDateFilter(Exception):
         pass
 
@@ -247,6 +254,12 @@ class TestCutoffIsTheSiteDayNotTheProcessDay(_BulkImporterSweepBase):
     """
 
     days_back = 5
+
+    def setUp(self):
+        super().setUp()
+        # MollieDebugService() builds a real MollieClient, which refuses at test_mode=0 (no live key); pin it
+        # rather than rely on an earlier module leaving test_mode=1 (#4107).
+        pin_mollie_test_mode(self, 1)
 
     def _kept_flags(self, site_today):
         on_cutoff = add_days(site_today, -self.days_back)
