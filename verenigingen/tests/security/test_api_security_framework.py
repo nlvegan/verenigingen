@@ -718,7 +718,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
         # process; _detect_execution_context() reads exactly these flags to
         # pick a branch, so setting them directly drives it into INTERACTIVE.
         frappe.local.request = MagicMock()  # Mock justified: Infrastructure - simulated HTTP request
-        frappe.local.request.method = "GET"  # Need method attr for detection
+        frappe.local.request.method = "GET"  # Mock justified: Infrastructure - simulated HTTP request (method attr needed for detection)
         frappe.flags.in_background_job = False  # Mock justified: Infrastructure - context flag
         frappe.flags.in_scheduler = False  # Mock justified: Infrastructure - context flag
         # Temporarily disable in_test flag to test INTERACTIVE detection
@@ -738,7 +738,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
         # Mock justified: Infrastructure - simulate background-job context by
         # setting the same flags _detect_execution_context() reads.
         frappe.flags.in_background_job = True
-        frappe.flags.in_scheduler = False
+        frappe.flags.in_scheduler = False  # Mock justified: Infrastructure - context flag
 
         context = self.framework._detect_execution_context()
         self.assertEqual(context, ExecutionContext.BACKGROUND_JOB)
@@ -750,7 +750,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
         # Mock justified: Infrastructure - simulate scheduler context by
         # setting the same flags _detect_execution_context() reads.
         frappe.flags.in_background_job = False
-        frappe.flags.in_scheduler = True
+        frappe.flags.in_scheduler = True  # Mock justified: Infrastructure - context flag
 
         context = self.framework._detect_execution_context()
         self.assertEqual(context, ExecutionContext.SCHEDULED_TASK)

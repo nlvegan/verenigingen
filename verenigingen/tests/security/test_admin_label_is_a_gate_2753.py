@@ -118,12 +118,12 @@ class TestAdminLabelIsAGate2753(VereningingenTestCase):
         dev_mode = frappe.conf.get("developer_mode", _NO_DEV_MODE_3628)
         frappe.conf["developer_mode"] = 0
         frappe.set_user(user)
-        frappe.flags.in_test = False
+        frappe.flags.in_test = False  # Mock justified: Infrastructure - lets the real dispatch run outside test mode
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd;
         # dispatch itself, the security wrapper and the endpoint bodies are all real.
         frappe.local.request = Request(env)
-        frappe.local.form_dict = frappe._dict(args)
-        frappe.local.response = frappe._dict()
+        frappe.local.form_dict = frappe._dict(args)  # Mock justified: Infrastructure - request-local form data
+        frappe.local.response = frappe._dict()  # Mock justified: Infrastructure - request-local response
         # Mock justified: Infrastructure - empty request-local log so the delta below is this call's
         frappe.local.message_log = []
         errors_before = frappe.db.count("Error Log")
