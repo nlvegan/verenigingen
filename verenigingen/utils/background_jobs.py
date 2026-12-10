@@ -754,8 +754,10 @@ def retry_missing_invoice_payment_history(member, invoice, attempts=0):
 
     # The retry is detached from the batch dict, so a later queue_payment_removal
     # (invoice cancelled) can no longer supersede it. Re-adding a cancelled
-    # invoice's row would undo that removal, so skip it quietly.
-    if frappe.db.get_value("Sales Invoice", invoice, "docstatus") == 2:
+    # invoice's row would undo that removal, so skip it quietly. Payment history holds
+    # only SUBMITTED invoices (#4149): a draft (a rolled-back submit) is skipped too.
+    # A missing invoice (None) still proceeds: that is the miss this job retries.
+    if frappe.db.get_value("Sales Invoice", invoice, "docstatus") in (0, 2):
         return
 
     queue_payment_update(member, invoice, attempts=attempts)

@@ -131,3 +131,36 @@ class TestPaymentHistoryJobRechecksDocstatus4149(EnhancedTestCase):
         self._drain_history_queue()
         self.assertTrue([j for j in jobs if "cancelled" in j["method"]])
         self.assertEqual(self._history_rows(), [])
+
+    def _run_retry_job(self):
+        from verenigingen.utils.background_jobs import retry_missing_invoice_payment_history
+
+        retry_missing_invoice_payment_history(self.member.name, self.invoice.name)
+
+    def test_retry_job_writes_no_row_for_a_draft_invoice(self):
+        self.assertEqual(frappe.db.get_value("Sales Invoice", self.invoice.name, "docstatus"), 0)
+        self._run_retry_job()
+        self._drain_history_queue()
+        self.assertEqual(self._history_rows(), [], "payment history holds only submitted invoices")
+
+    def test_control_retry_job_writes_the_row_for_a_submitted_invoice(self):
+        self.assertTrue(self.generator._submit_invoice(self.invoice).success)
+        self._run_retry_job()
+        self._drain_history_queue()
+        self.assertEqual(len(self._history_rows()), 1)
+
+    def test_cancel_job_still_removes_the_row_of_a_deleted_invoice(self):
+        self.assertTrue(self.generator._submit_invoice(self.invoice).success)
+        self._fire_history_jobs()
+        self._drain_history_queue()
+        self.assertEqual(len(self._history_rows()), 1, "precondition: row exists")
+        customer = self.invoice.customer
+        name = self.invoice.name
+        # The invoice row is gone (cancelled then deleted) while its history row remains.
+        frappe.db.sql("delete from `tabSales Invoice` where name = %s", name)
+        self.assertIsNone(frappe.db.get_value("Sales Invoice", name, "docstatus"))
+        from verenigingen.events.subscribers import payment_history_subscriber as phs
+
+        phs.handle_invoice_cancelled("invoice_cancelled", {"customer": customer, "invoice": name})
+        self._drain_history_queue()
+        self.assertEqual(self._history_rows(), [], "a deleted invoice's row must still be removed")
