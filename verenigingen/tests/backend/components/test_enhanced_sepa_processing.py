@@ -142,10 +142,20 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
 
         # A member may hold only one Active dues schedule.
         self._cancel_auto_schedules(self.test_member.name)
-        flexible_schedule = self.create_test_dues_schedule_flexible()
+        flexible_schedule = self.create_test_dues_schedule_with_mode("Flexible")
         description = processor.generate_invoice_description(flexible_schedule)
         self.assertIn("Flexible contribution", description)
         self.assertIn("Coverage:", description)
+        self.assertNotIn("Contribution:", description)
+
+        # Control: Fixed adds nothing to the base text, so a builder that labels
+        # every non-Income-Based schedule Flexible is caught here.
+        self._cancel_auto_schedules(self.test_member.name)
+        fixed_schedule = self.create_test_dues_schedule_with_mode("Fixed")
+        description = processor.generate_invoice_description(fixed_schedule)
+        self.assertIn(f"Membership dues - {fixed_schedule.billing_frequency}", description)
+        self.assertIn("Coverage:", description)
+        self.assertNotIn("Flexible contribution", description)
         self.assertNotIn("Contribution:", description)
 
     def test_invoice_description_uses_upcoming_not_previous_coverage(self):
@@ -350,7 +360,12 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
 
         # Control: today is not a creation day, so nothing is created even
         # though an eligible invoice exists.
-        self.assertIsNone(self._scheduled_task_with_creation_days([other_day]))
+        # Tracked before asserting: if the task wrongly creates a batch it is
+        # committed, and a leftover would exclude this invoice from every later run.
+        control_batch = self._scheduled_task_with_creation_days([other_day])
+        if control_batch:
+            self.track_doc("Direct Debit Batch", control_batch)
+        self.assertIsNone(control_batch)
 
         batch_name = self._scheduled_task_with_creation_days([today_day])
         self.assertIsNotNone(batch_name, "no batch created on a configured creation day")
@@ -486,8 +501,10 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         dues_schedule.member = self.test_member.name
         dues_schedule.membership_type = self.test_membership_type.name
         dues_schedule.contribution_mode = "Income-Based"
-        dues_schedule.default_multiplier = 1.5
-        dues_schedule.dues_rate = 30.0  # 20 * 1.5
+        # Deliberately not dues_rate / minimum_amount (30 / 20 = 1.5): the
+        # percentage must come from default_multiplier, not a derived ratio.
+        dues_schedule.default_multiplier = 1.75
+        dues_schedule.dues_rate = 30.0
         dues_schedule.billing_frequency = "Monthly"
         dues_schedule.status = "Active"
             
@@ -495,14 +512,14 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         self.track_doc("Membership Dues Schedule", dues_schedule.name)
         return dues_schedule
             
-    def create_test_dues_schedule_flexible(self):
-        """Create flexible-contribution dues schedule for testing"""
+    def create_test_dues_schedule_with_mode(self, contribution_mode):
+        """Create a dues schedule in the given non-income-based contribution mode"""
         self._ensure_active_membership()
         dues_schedule = frappe.new_doc("Membership Dues Schedule")
         dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
         dues_schedule.member = self.test_member.name
         dues_schedule.membership_type = self.test_membership_type.name
-        dues_schedule.contribution_mode = "Flexible"
+        dues_schedule.contribution_mode = contribution_mode
         dues_schedule.dues_rate = 25.0  # at/above the type minimum (20.0)
         dues_schedule.billing_frequency = "Monthly"
         dues_schedule.status = "Active"
