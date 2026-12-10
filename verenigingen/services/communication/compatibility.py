@@ -73,6 +73,12 @@ def send_sepa_email(
     try:
         email_service = get_email_service()
 
+        # Imports and bulk jobs must not mail members. The single path passes no
+        # notification_key, so EmailService never reaches the suppression check on its own.
+        config_service = email_service._get_config_service()
+        if config_service and config_service._is_suppressed():
+            return OperationResult.ok({"skipped": True, "reason": "Notifications suppressed"})
+
         file_html = _get_sepa_html_template(template) if template else None
         if file_html is not None:
             # No Email Template row: render the shipped html file, the same source the

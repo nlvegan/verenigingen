@@ -352,6 +352,9 @@ class TestScheduleRetryNotification(RetryBase):
 
     def _schedule(self, invoice):
         email_service = MagicMock()
+        # A bare MagicMock answers every question truthily, including "are notifications
+        # suppressed?" (#4129); say the real answer for a normal, non-import run.
+        email_service._get_config_service.return_value._is_suppressed.return_value = False
         with patch("frappe.enqueue", return_value=None), patch(
             "verenigingen.services.communication.compatibility.get_email_service",
             return_value=email_service,

@@ -7,6 +7,8 @@ from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
 
+EXPIRY_NOTICE_MARKER = "SEPA mandate expiring-soon notice sent"
+
 
 class SEPAMandateNotificationManager:
     """Manages notifications for SEPA mandate status changes"""
@@ -57,6 +59,31 @@ class SEPAMandateNotificationManager:
                 message=f"{reference}\nError: {result.error_message} ({result.error_code})",
             )
         return result
+
+    @staticmethod
+    def get_max_retries():
+        """The retry limit PaymentRetryManager enforces, so the mail cannot disagree with it."""
+        from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
+
+        return PaymentRetryManager().retry_config["max_retries"]
+
+    def _record_expiry_notice(self, mandate_name):
+        """Leave the marker the daily expiry scan dedupes on.
+
+        EmailService writes no Communication (only an Email Queue row referencing the
+        Member), so the scan's old Communication lookup never matched and every Active
+        mandate in the 30-day window was mailed daily. A Comment on the mandate is written
+        by this code, transactional with the send, and visible to staff.
+        """
+        frappe.get_doc(
+            {
+                "doctype": "Comment",
+                "comment_type": "Info",
+                "reference_doctype": "SEPA Mandate",
+                "reference_name": mandate_name,
+                "content": EXPIRY_NOTICE_MARKER,
+            }
+        ).insert(ignore_permissions=True)
 
     def _load_member_data_bulk(self, member_names):
         """Load member data in bulk to reduce queries"""
@@ -207,7 +234,7 @@ class SEPAMandateNotificationManager:
         # scheduler scanning many mandates); log and swallow so one bad address
         # doesn't halt the batch.
         try:
-            self._deliver_single(
+            result = self._deliver_single(
                 "SEPA: mandate-expiring notification failed",
                 f"Mandate: {mandate.mandate_id}",
                 recipients=[member.email],
@@ -216,6 +243,8 @@ class SEPAMandateNotificationManager:
                 context=context,
                 member=member.name,
             )
+            if result.success and isinstance(result.data, dict) and result.data.get("queued"):
+                self._record_expiry_notice(mandate.name)
         except Exception as e:
             frappe.log_error(
                 title="SEPA: mandate-expiring notification failed",
@@ -250,6 +279,7 @@ class SEPAMandateNotificationManager:
             "amount": frappe.utils.fmt_money(retry_record.original_amount, currency="EUR"),
             "retry_date": frappe.utils.format_date(retry_record.next_retry_date),
             "retry_count": retry_record.retry_count,
+            "max_retries": self.get_max_retries(),
             "failure_reason": retry_record.last_failure_reason or _("Payment failed"),
             "company_name": self._get_settings().company_name,
             "payment_link": f"{frappe.utils.get_url()}/payment-dashboard",
@@ -331,12 +361,12 @@ class SEPAMandateNotificationManager:
         for mandate_data in expiring_mandates:
             # Check if we already sent a notification recently
             last_notification = frappe.db.get_value(
-                "Communication",
+                "Comment",
                 {
                     "reference_doctype": "SEPA Mandate",
                     "reference_name": mandate_data.name,
-                    "communication_type": "Automated Message",
-                    "subject": ["like", "%Expiring Soon%"],
+                    "comment_type": "Info",
+                    "content": EXPIRY_NOTICE_MARKER,
                     "creation": [">", add_days(today(), -7)],
                 },
                 "name",

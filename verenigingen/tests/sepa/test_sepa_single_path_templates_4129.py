@@ -30,6 +30,7 @@ from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_a
 from verenigingen.verenigingen_payments.services.sepa_mandate_lifecycle_service import (
     SEPAMandateLifecycleService,
 )
+from verenigingen.utils.notification_suppression import suppress_all_notifications
 from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
 from verenigingen.verenigingen_payments.utils.sepa_notifications import SEPAMandateNotificationManager
 
@@ -175,3 +176,74 @@ class TestSepaSinglePathTemplates4129(EnhancedTestCase):
         self.manager.send_mandate_cancelled_notification(self.mandate, "Member request")
         self.assertEqual(len(_mails_to_4129(self, self.member.email, "Mandate Cancelled")), 1)
         self.assertEqual(_error_log_count_4129(title, self.mandate.mandate_id), before)
+
+    # --- review round: daily expiry scan, suppression, template details -----------------
+
+    def test_daily_expiry_scan_mails_a_mandate_once_not_every_day(self):
+        """Red before: the scan deduped on a Communication nothing writes, so a second run
+        (the next day's scheduler) mailed the member again."""
+        frappe.db.set_value("SEPA Mandate", self.mandate.name, "expiry_date", add_days(today(), 12))
+        for _run in range(2):
+            self.manager.check_and_send_expiry_notifications()
+        self.assertEqual(len(_mails_to_4129(self, self.member.email, "Expiring Soon")), 1)
+
+    def test_control_expiry_scan_still_mails_a_mandate_outside_the_dedup_window(self):
+        """Control: the marker only blocks within 7 days, and only for the marked mandate."""
+        frappe.db.set_value("SEPA Mandate", self.mandate.name, "expiry_date", add_days(today(), 12))
+        self.manager.check_and_send_expiry_notifications()
+        marker = frappe.db.get_value(
+            "Comment",
+            {"reference_doctype": "SEPA Mandate", "reference_name": self.mandate.name, "comment_type": "Info"},
+            "name",
+        )
+        self.assertTrue(marker, "premise: the first send left a marker")
+        frappe.db.set_value("Comment", marker, "creation", add_days(today(), -8), update_modified=False)
+        self.manager.check_and_send_expiry_notifications()
+        self.assertEqual(len(_mails_to_4129(self, self.member.email, "Expiring Soon")), 2)
+
+    def _assert_suppressed_4129(self):
+        title = "SEPA: mandate-cancelled notification failed"
+        before = _error_log_count_4129(title, self.mandate.mandate_id)
+        self.manager.send_mandate_cancelled_notification(self.mandate, "Member request")
+        self.assertEqual(len(_mails_to_4129(self, self.member.email, "Mandate Cancelled")), 0)
+        self.assertEqual(_error_log_count_4129(title, self.mandate.mandate_id), before)
+
+    def test_a_send_during_an_import_is_suppressed_without_an_error(self):
+        flag = frappe.flags.in_import
+        self.addCleanup(setattr, frappe.flags, "in_import", flag)
+        frappe.flags.in_import = True
+        self._assert_suppressed_4129()
+
+    def test_a_send_under_suppress_all_notifications_is_suppressed_without_an_error(self):
+        with suppress_all_notifications():
+            self._assert_suppressed_4129()
+
+    def test_payment_success_hides_an_empty_payment_method(self):
+        self._retry_record_4129("Pending")
+        pe = frappe._dict(
+            name="ACC-PAY-4129B",
+            party_type="Customer",
+            party=self.member.customer,
+            paid_amount=25.0,
+            paid_to_account_currency="EUR",
+            posting_date=today(),
+            mode_of_payment=None,
+        )
+        body = self._new_body_4129("Payment Received", lambda: self.manager.send_payment_success_notification(pe))
+        self.assertNotIn("Payment Method", body)
+
+    def test_retry_scheduled_shows_the_configured_limit_not_a_literal_3(self):
+        limit = 7
+        _doc, invoice = self._retry_record_4129("Pending")
+
+        def schedule():
+            config = {**PaymentRetryManager().get_retry_config(), "max_retries": limit}
+            with patch("frappe.enqueue", return_value=None), patch.object(
+                PaymentRetryManager, "get_retry_config", return_value=config
+            ):
+                PaymentRetryManager().schedule_retry(invoice.name, reason_code="AM04")
+
+        body = self._new_body_4129("Payment Retry Scheduled", schedule)
+        self.assertIn(f"of {limit}", body)
+        self.assertNotIn("of 3", body)
+        self.assertNotIn("solid: #", body)
