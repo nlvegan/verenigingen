@@ -2,10 +2,10 @@ name: Pre-push gates
 
 # #4118: the pre-push hooks that need no bench, DB or site, run as a CI job so they can be a
 # REQUIRED check. Locally the whole pre-push suite takes 10-25 minutes, SSH idles out and the push
-# silently fails; once this check is required the local hook can be trimmed without losing the
-# push-only gates. Hooks that need a bench (make test-quick, pytest-coverage-critical,
-# runtime-import-check) or Node (jest) stay local, and the hooks that an existing workflow already
-# enforces are skipped here (see SKIP below).
+# silently fails. Once this check is required AND the prerequisites in the PR body are met (pylint
+# 7.0, ruff on tests, and six code-validation.yml twins that are not required checks), the local
+# hook can be trimmed. Hooks that need a bench (make test-quick, pytest-coverage-critical,
+# runtime-import-check) or Node (jest) stay local; hooks skipped here are listed under SKIP below.
 
 on:
   # merge_group: a REQUIRED check must report on queue runs or the queue stalls. No `paths:` on
