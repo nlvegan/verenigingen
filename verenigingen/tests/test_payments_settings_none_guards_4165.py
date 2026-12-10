@@ -118,8 +118,10 @@ class TestPaymentsSettingsNoneGuards4165(EnhancedTestCase):
         from verenigingen.verenigingen_payments.api import dd_batch_scheduler as mod
 
         with patch.object(mod, "get_payments_settings", return_value=None):
-            with self.assertRaises(frappe.ValidationError):
+            with self.assertRaises(frappe.ValidationError) as ctx:
                 mod.toggle_auto_batch_creation(1)
+        # the broad handler used to replace this with a generic "Failed to toggle" text
+        self.assertIn(UNAVAILABLE, str(ctx.exception))
 
     def test_manual_batch_run_still_reports_created_batches_without_settings_stamp(self):
         """Batches are committed by then: a failed last-run stamp must not turn into
@@ -141,6 +143,7 @@ class TestPaymentsSettingsNoneGuards4165(EnhancedTestCase):
         ):
             result = mod.run_batch_creation_now()
         self.assertTrue(result.get("success"), result)
+        self.assertTrue(result.get("stamp_skipped"), result)
         self.assertEqual(len(notified), 1)
 
     # --- SEPA money paths --------------------------------------------------------------

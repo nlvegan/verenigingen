@@ -581,6 +581,10 @@ def toggle_auto_batch_creation(enabled):
 
         return {"success": True, "message": f"Auto batch creation {action}", "enabled": bool(enabled_bool)}
 
+    except frappe.ValidationError:
+        # A deliberate refusal (bad input, unreadable settings #4165) already carries its
+        # own message; the generic handler below would replace it.
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to toggle auto batch creation: {str(e)}")
         if hasattr(e, "message"):
@@ -651,6 +655,7 @@ def run_batch_creation_now():
         if result["success"]:
             # Update last run timestamp
             payments_settings = get_payments_settings()
+            stamp_skipped = not payments_settings
             if payments_settings:
                 payments_settings.last_batch_creation_run = now_datetime()
                 payments_settings.save()
@@ -661,11 +666,14 @@ def run_batch_creation_now():
             # notification now surfaces as an error rather than a quiet success (#2996).
             send_batch_creation_notification(result)
 
-            return {
+            response = {
                 "success": True,
                 "message": f"Created {result['batches_created']} batches",
                 "result": result,
             }
+            if stamp_skipped:
+                response["stamp_skipped"] = True
+            return response
         else:
             return {"success": False, "message": result.get("error", "Unknown error"), "result": result}
 
