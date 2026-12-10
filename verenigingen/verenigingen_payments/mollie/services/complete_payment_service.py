@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import frappe
 from frappe.query_builder import DocType
+from mollie.api.error import ResponseError
 
 from verenigingen.utils.db_advisory_lock import AdvisoryLockError, advisory_lock_with_backend
 from verenigingen.utils.error_codes import log_operation_error
@@ -41,6 +42,15 @@ from ..utils.common_helpers import (
     validate_mollie_interval,
 )
 from .webhook_wrapper_service_unified import UnifiedWebhookWrapperService
+
+
+class OrphanSubscriptionRefused(MolliePaymentError):
+    """A live, unlinked subscription of this owner exists at Mollie; staff were alerted (#4011, #4115)."""
+
+
+class ReplacementOutcomeUnknown(MolliePaymentError):
+    """The replacement create failed ambiguously and the follow-up check could not run (#4115)."""
+
 
 # A subscription in one of these states never charges again; it is neither an orphan nor a usable result.
 _TERMINAL_SUBSCRIPTION_STATUSES_4011 = frozenset({"canceled", "completed"})
@@ -561,7 +571,76 @@ class CompletePaymentService:
         known_subscription_ids = self._refuse_if_orphan_subscription(
             owner_doctype, owner_name, customer_id, stored_subscription_id
         )
-        return self._create_keyed_subscription(customer_id, subscription_data, known_subscription_ids)
+        try:
+            return self._create_keyed_subscription(customer_id, subscription_data, known_subscription_ids)
+        except MolliePaymentError as create_error:
+            if self._create_may_have_reached_mollie(create_error):
+                self._refuse_if_this_swaps_replacement_exists(
+                    owner_doctype,
+                    owner_name,
+                    customer_id,
+                    subscription_data,
+                    stored_subscription_id,
+                    create_error,
+                )
+            raise
+
+    @staticmethod
+    def _create_may_have_reached_mollie(error: MolliePaymentError) -> bool:
+        """
+        True unless Mollie definitely refused the create (a 4xx answer) (#4115).
+
+        The client wraps every SDK failure with ``original_error``; a timeout, a dropped connection or
+        a 5xx says nothing about whether Mollie created the subscription. A failure with no
+        ``original_error`` (the terminal-status refusal) was answered by Mollie and created nothing new.
+        """
+        original = getattr(error, "original_error", None)
+        if original is None:
+            return False
+        status = getattr(original, "status", None)
+        return not (isinstance(original, ResponseError) and isinstance(status, int) and 400 <= status < 500)
+
+    def _refuse_if_this_swaps_replacement_exists(
+        self,
+        owner_doctype: str,
+        owner_name: str,
+        customer_id: str,
+        subscription_data: Dict[str, Any],
+        stored_subscription_id: str,
+        create_error: BaseException,
+    ) -> None:
+        """
+        After an ambiguous create failure, look NOW for the replacement it may have left (#4115).
+
+        Waiting for a retry is not safe: a retry happens only if someone saves the amendment again,
+        and until then the member is billed twice. A live subscription carrying this owner reference
+        and this amendment is refused and finance alerted, like #4011's orphan (never adopted). When
+        the check itself fails the outcome is unknown, and the caller is told so.
+        """
+        amendment_id = (subscription_data.get("metadata") or {}).get("amendment_id")
+        try:
+            held = self.client.list_subscriptions(customer_id)
+        except Exception as list_error:
+            frappe.log_error(
+                title=_LOOKUP_UNAVAILABLE_TITLE,
+                message=f"The replacement create for {owner_doctype} {owner_name} failed ambiguously "
+                f"({create_error}) and the subscriptions of {customer_id} could not be checked: {list_error}",
+            )
+            raise ReplacementOutcomeUnknown(
+                f"A replacement subscription may exist at Mollie for {owner_doctype} {owner_name}, but "
+                f"Mollie could not be checked afterwards. Please verify it by hand.",
+                original_error=create_error,
+            )
+        orphans = [
+            subscription
+            for subscription in held
+            if getattr(subscription, "id", None) != stored_subscription_id
+            and getattr(subscription, "status", None) not in _TERMINAL_SUBSCRIPTION_STATUSES_4011
+            and self._references_owner(subscription, owner_doctype, owner_name)
+            and (getattr(subscription, "metadata", None) or {}).get("amendment_id") == amendment_id
+        ]
+        if orphans:
+            self._refuse_orphan_subscription(owner_doctype, owner_name, customer_id, orphans)
 
     def _create_keyed_subscription(
         self, customer_id: str, subscription_data: Dict[str, Any], anchor_ids: Optional[List[str]]
@@ -647,7 +726,7 @@ class CompletePaymentService:
         frappe.log_error(title="Mollie Subscription Create", message=details)
         if self._orphan_alert_due(owner_name):
             self._alert_orphan_subscription(owner_doctype, owner_name, details)
-        raise MolliePaymentError(
+        raise OrphanSubscriptionRefused(
             f"A Mollie subscription already exists for {owner_doctype} {owner_name} that is not linked "
             f"here ({orphan_ids}). Staff have been alerted; no second subscription was created."
         )

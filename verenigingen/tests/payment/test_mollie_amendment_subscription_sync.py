@@ -15,6 +15,7 @@ never touches the live Mollie API.
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_fake_list_page import FakeListPage
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.services.mollie_subscription_sync_service import (
     MollieSubscriptionSyncService,
@@ -64,11 +65,6 @@ class _FakeMandates:
         return _FakeMandate(mandate_id=mandate_id)
 
 
-class _FakePage4115(list):
-    def get_next(self):
-        return None
-
-
 class _FakeSubscriptions:
     def __init__(self, sdk):
         self._sdk = sdk
@@ -79,7 +75,7 @@ class _FakeSubscriptions:
 
     def list(self, **params):
         # No subscriptions beyond the one under test: the replacement's orphan check (#4115) lists them.
-        return _FakePage4115()
+        return FakeListPage()
 
     def get(self, subscription_id):
         live = self._sdk.live_subscription

@@ -16,7 +16,11 @@ from ..core.client import MollieClient
 from ..exceptions import MollieIntegrationError
 from ..utils.amount_helpers import extract_amount_float
 from ..utils.common_helpers import format_mollie_amount
-from .complete_payment_service import CompletePaymentService
+from .complete_payment_service import (
+    CompletePaymentService,
+    OrphanSubscriptionRefused,
+    ReplacementOutcomeUnknown,
+)
 from .subscription_description import get_member_subscription_description
 from .subscription_service import SubscriptionService
 
@@ -322,7 +326,7 @@ class MollieSubscriptionSyncService:
 
                     return {
                         "status": "error",
-                        "message": f"Failed to create new subscription. Original subscription unchanged: {str(sync_error)}",
+                        "message": self._failed_create_message(sync_error),
                         "requires_admin_review": True,
                     }
 
@@ -445,6 +449,23 @@ class MollieSubscriptionSyncService:
         """The live subscription's mandate is authoritative; the Member
         field is a fallback for subscriptions Mollie reports without one."""
         return live_subscription.get("mandate_id") or member.mollie_mandate_id
+
+    @staticmethod
+    def _failed_create_message(error: Exception) -> str:
+        """
+        What the sync result may claim about the old subscription after the replacement create failed.
+
+        "Unchanged" is only known when the failure was a definite refusal. After an orphan refusal or
+        an unverifiable ambiguous failure a replacement may exist next to the old one (#4115).
+        """
+        if isinstance(error, OrphanSubscriptionRefused):
+            return (
+                "A replacement subscription may exist at Mollie; finance has been alerted and nothing "
+                f"was adopted or cancelled: {error}"
+            )
+        if isinstance(error, ReplacementOutcomeUnknown):
+            return f"A replacement subscription may exist at Mollie and could not be checked: {error}"
+        return f"Failed to create new subscription. Original subscription unchanged: {error}"
 
     def _create_replacement_subscription(
         self,
