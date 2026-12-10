@@ -3,7 +3,7 @@
 
 ``PaymentEntry.validate()`` regenerates ``remarks`` ("Amount EUR .. received from ..") unless
 ``custom_remarks`` is truthy, so a writer that only assigns ``remarks`` loses its text. Every
-dict-built Mollie writer is driven through its real function and the STORED row is read back.
+live dict-built Mollie writer is driven through its real function and the STORED row is read back.
 The stored text is compared with what the writer intended, derived from the same inputs.
 
 Run:
@@ -27,7 +27,6 @@ from verenigingen.tests.support.mollie_settings import (
     pin_mollie_settings_bank_account,
     pin_verenigingen_settings,
 )
-from verenigingen.verenigingen_payments.mollie.api.payment_webhook import create_payment_entry_for_donation
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
     create_refund_payment_entry,
     create_unified_payment_entry,
@@ -61,13 +60,6 @@ class TestMollieAuditRemarksSurviveValidate(_RefundFixtureMixin, EnhancedTestCas
     def _stored_remarks(self, pe):
         self.assertIsNotNone(pe, "the writer did not book a Payment Entry")
         return frappe.db.get_value("Payment Entry", pe.name, "remarks")
-
-    def test_webhook_donation_entry_keeps_its_remark(self):
-        pe = create_payment_entry_for_donation(self.donation, {"payment_id": self.payment_id, "method": "ideal"})
-        stored = self._stored_remarks(pe)
-        self.assertIn("via Mollie (ideal)", stored)
-        self.assertIn(self.donor_name, stored)
-        self.assertNotIn(ERPNEXT_DEFAULT_MARKER, stored)
 
     def test_unified_receive_entry_keeps_its_remark(self):
         pe = create_unified_payment_entry(

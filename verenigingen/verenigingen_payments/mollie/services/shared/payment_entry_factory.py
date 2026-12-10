@@ -494,9 +494,7 @@ class PaymentEntryFactory:
                         # Create customer for donor if missing, then link it
                         # back onto the donor. Without persisting donor.customer
                         # the next donation for this donor would re-enter this
-                        # branch and create a DUPLICATE Customer. (The webhook
-                        # path in payment_webhook.create_payment_entry_for_donation
-                        # does the same write-back.)
+                        # branch and create a DUPLICATE Customer.
                         customer = self._create_customer_for_donor(donor)
                         if customer:
                             donor.customer = customer

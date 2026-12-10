@@ -588,8 +588,6 @@ verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook._get_sepa_
 verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.get_payment_status::1
 verenigingen/verenigingen_payments/hooks/payment_hook.py::PaymentHook.initiate_payment::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::_validate_payment_amount::5
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::create_payment_entry_for_donation::1
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::update_donation_payment_history::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::_handle_subscription_status_change::1
 verenigingen/verenigingen_payments/mollie/api/sync.py::bulk_sync_recent_payments::2
 verenigingen/verenigingen_payments/mollie/api/sync.py::sync_customer_payments::2

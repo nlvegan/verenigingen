@@ -108,8 +108,8 @@ def get_cost_center_for_donation(donation, company: str) -> str:
     """
     Get appropriate cost center based on donation purpose.
 
-    This function provides backward compatibility with the original
-    get_appropriate_cost_center() function from payment_webhook.py.
+    Replaces the original get_appropriate_cost_center() function of
+    payment_webhook.py (deleted in #4167).
 
     Args:
         donation: Donation document (can be None)

@@ -1,7 +1,9 @@
 """
 #2406: a forward (Receive) Mollie Payment Entry whose submit fails must leave nothing behind.
 
-Sibling of #2384 (refunds). Real writers, real Payment Entry; the only stub is a submit-time
+Sibling of #2384 (refunds). The legacy donation-webhook writer
+(payment_webhook.create_payment_entry_for_donation) was deleted in #4167; its donation-side
+equivalent is the factory tests below. Real writers, real Payment Entry; the only stub is a submit-time
 failure injected on ``PaymentEntry`` (before posting: ``submit`` raises, leaving a draft;
 after docstatus 1 is written: ``on_submit`` raises, the GL post never happened).
 Assertions read the ``Payment Entry`` table: a retry must be able to book the payment.
@@ -30,7 +32,6 @@ from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_verenigingen_settings,
 )
-from verenigingen.verenigingen_payments.mollie.api.payment_webhook import create_payment_entry_for_donation
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
     create_unified_payment_entry,
 )
@@ -75,24 +76,6 @@ class TestForwardPaymentEntryFailedSubmit(_RefundFixtureMixin, EnhancedTestCase)
             "GL Entry", {"voucher_type": "Payment Entry", "voucher_no": pe.name, "is_cancelled": 0}
         )
         self.assertGreater(live_gl, 0, "the booked Payment Entry posted no GL rows")
-
-    def _webhook_data(self):
-        return {"payment_id": self.payment_id, "method": "ideal"}
-
-    # -- webhook writer (payment_webhook.create_payment_entry_for_donation) ----------------
-
-    def _webhook_fails_then_retries(self, how):
-        self.expectErrorLog("Payment Entry Creation")
-        with self._fail_submit(how):
-            self.assertIsNone(create_payment_entry_for_donation(self.donation, self._webhook_data()))
-        self.assertEqual(self._rows(), [], "the failed webhook submit left a row claiming the payment")
-        self._assert_booked_once(create_payment_entry_for_donation(self.donation, self._webhook_data()))
-
-    def test_webhook_failed_submit_before_posting_leaves_no_draft(self):
-        self._webhook_fails_then_retries("before_posting")
-
-    def test_webhook_failed_submit_after_docstatus_written_leaves_no_row(self):
-        self._webhook_fails_then_retries("on_submit")
 
     # -- dues writer (DuesPaymentProcessor._create_unallocated_payment_entry) ---------------
 
@@ -145,7 +128,8 @@ class TestForwardPaymentEntryFailedSubmit(_RefundFixtureMixin, EnhancedTestCase)
         self.assertIsNotNone(pe, "the retry was handed the failed attempt as 'already exists'")
         self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 1)
 
-    # -- factory (delete_doc cannot remove a row already written as docstatus 1) ------------
+    # -- factory (delete_doc cannot remove a row already written as docstatus 1); both seams.
+    # Re-pointed from the deleted webhook writer's before_posting / on_submit tests (#4167) ---
 
     def test_factory_failed_on_submit_leaves_no_row_and_retry_books(self):
         from verenigingen.verenigingen_payments.mollie.services.payment_context_resolver import (
@@ -165,78 +149,26 @@ class TestForwardPaymentEntryFailedSubmit(_RefundFixtureMixin, EnhancedTestCase)
         pe = factory.create_payment_entry(context, data, customer=self.customer)
         self._assert_booked_once(pe)
 
+    def test_factory_failed_before_posting_leaves_no_draft_and_retry_books(self):
+        from verenigingen.verenigingen_payments.mollie.services.payment_context_resolver import (
+            PaymentContext,
+        )
+        from verenigingen.verenigingen_payments.mollie.services.shared.payment_entry_factory import (
+            PaymentEntryFactory,
+        )
+
+        context = PaymentContext("donation", "Donation", self.donation.name)
+        data = {"payment_id": self.payment_id, "amount": "100.00"}
+        factory = PaymentEntryFactory()
+        self.expectErrorLog("Payment Entry")
+        with self._fail_submit("before_posting"):
+            self.assertIsNone(factory.create_payment_entry(context, data, customer=self.customer))
+        self.assertEqual(self._rows(docstatus=["!=", 2]), [], "the failed submit left a live row (draft)")
+        pe = factory.create_payment_entry(context, data, customer=self.customer)
+        self._assert_booked_once(pe)
+
     # -- a staff-cancelled forward entry is NOT re-booked: refuse, log, alert, acknowledge ---
     # Maintainer ruling 2026-11-11 on #2406. Staff decide by hand.
-
-    def test_webhook_redelivery_after_staff_cancel_is_refused_end_to_end(self):
-        """Real flow through process_successful_payment_with_idempotency with the real idempotency
-        check (which counts submitted entries only, so it reports 'not created')."""
-        from types import SimpleNamespace
-
-        from verenigingen.verenigingen_payments.mollie.api.payment_webhook import (
-            check_payment_processing_status,
-            process_successful_payment_with_idempotency,
-        )
-
-        payment = SimpleNamespace(
-            id=self.payment_id,
-            status="paid",
-            amount={"value": "100.00", "currency": "EUR"},
-            method="ideal",
-            customer_id=None,
-            mandate_id=None,
-            subscription_id=None,
-            created_at="2024-02-01T10:00:00+00:00",
-            paid_at="2024-02-01T10:05:00+00:00",
-            description=None,
-            metadata={},
-            sequence_type=None,
-        )
-
-        def deliver():
-            self.donation.reload()  # the webhook saves the donation; avoid a stale timestamp
-            status = check_payment_processing_status(self.donation, self.payment_id)
-            return process_successful_payment_with_idempotency(self.donation, payment, status)
-
-        def book():
-            return frappe.get_doc("Payment Entry", deliver()["payment_entry"])
-
-        first = refusal.book_then_staff_cancel(self, self.payment_id, book)
-        result = deliver()  # must not raise: an exception would make Mollie retry
-        self.assertNotIn("payment_entry", result)
-        refusal.assert_not_rebooked(self, self.payment_id, first)
-        refusal.assert_refused_once(self, self.payment_id, "100.00")
-        deliver()  # a second redelivery stays refused and does not alert staff again
-        refusal.assert_not_rebooked(self, self.payment_id, first)
-        refusal.assert_refused_once(self, self.payment_id, "100.00")
-
-    def test_webhook_writer_direct_call_after_staff_cancel_refuses(self):
-        first = refusal.book_then_staff_cancel(self, self.payment_id, 
-            lambda: create_payment_entry_for_donation(self.donation, self._webhook_data())
-        )
-        self.assertIsNone(create_payment_entry_for_donation(self.donation, self._webhook_data()))
-        refusal.assert_not_rebooked(self, self.payment_id, first)
-        refusal.assert_refused_once(self, self.payment_id, "100.00")
-
-    def test_webhook_lookup_race_branch_ignores_cancelled_entries(self):
-        """The inner `except` lookup (duplicate-race recovery) must not hand back a cancelled
-        row. The race is simulated by forcing the duplicate branch, which is only reachable when
-        the pre-insert refusal is bypassed (a cancel landing between check and insert)."""
-        first = refusal.book_then_staff_cancel(self, self.payment_id, 
-            lambda: create_payment_entry_for_donation(self.donation, self._webhook_data())
-        )
-        with patch(
-            "verenigingen.verenigingen_payments.mollie.api.payment_webhook.refuse_staff_cancelled_forward_payment",
-            return_value=False,
-        ), patch(
-            "verenigingen.verenigingen_payments.mollie.api.payment_webhook.insert_and_submit_atomically",
-            side_effect=frappe.DuplicateEntryError("Payment Entry", "x", Exception("dup")),
-        ):
-            result = create_payment_entry_for_donation(self.donation, self._webhook_data())
-        self.assertFalse(
-            result is not None and result.name == first.name,
-            "the duplicate-race branch returned the cancelled Payment Entry",
-        )
 
     def test_unified_receive_redelivery_after_staff_cancel_is_refused(self):
         first = refusal.book_then_staff_cancel(self, self.payment_id, self._unified)
