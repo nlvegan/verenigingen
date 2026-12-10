@@ -238,17 +238,32 @@ def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
 
 
 def _has_open_dues_invoice(schedule_name: str) -> bool:
-    return bool(
-        frappe.db.exists(
-            "Sales Invoice",
-            {
-                "membership_dues_schedule_display": schedule_name,
-                "docstatus": 1,
-                "is_return": 0,
-                "outstanding_amount": [">", 0],
-            },
-        )
+    """True when some dues invoice of the schedule is still owed, net of its own credit notes.
+
+    ``make_sales_return`` books a credit note against itself by default
+    (``update_outstanding_for_self=1``), so a waived invoice keeps ``outstanding_amount > 0``
+    and the credit note carries the matching negative outstanding until staff reconcile them
+    (#4062). Netting per invoice, through ``return_against``, counts a credit note only
+    against the invoice it waives; once reconciled the credit note's outstanding is 0 and
+    nothing is netted twice.
+    """
+    rows = frappe.db.sql(
+        """
+        SELECT si.name
+        FROM `tabSales Invoice` si
+        LEFT JOIN `tabSales Invoice` ret
+            ON ret.return_against = si.name AND ret.docstatus = 1 AND ret.is_return = 1
+        WHERE si.membership_dues_schedule_display = %(schedule)s
+            AND si.docstatus = 1
+            AND si.is_return = 0
+            AND si.outstanding_amount > 0
+        GROUP BY si.name, si.outstanding_amount
+        HAVING ROUND(si.outstanding_amount + COALESCE(SUM(ret.outstanding_amount), 0), 2) > 0
+        LIMIT 1
+        """,
+        {"schedule": schedule_name},
     )
+    return bool(rows)
 
 
 def _reset_schedule(schedule_name: str) -> int:
