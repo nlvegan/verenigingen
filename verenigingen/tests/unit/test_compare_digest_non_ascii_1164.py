@@ -200,6 +200,18 @@ class TestMollieWebhookAuthentication(EnhancedTestCase):
         parsed = self._auth_valid(body)
         self.assertEqual(parsed["subscription_id"], "sub_1164")
 
+    def test_valid_signature_is_accepted_when_no_webhook_user_is_configured(self):
+        """Order dependence: a shard in which nothing earlier configured the webhook user
+        (a fresh CI site has none until migrate/ensure_webhook_user runs) refused this
+        valid signature with "no usable webhook_user". The helper must bring its own
+        service user rather than lean on whatever ran before."""
+        settings = "Verenigingen Payments Settings"
+        previous = frappe.db.get_single_value(settings, "webhook_user")
+        frappe.db.set_single_value(settings, "webhook_user", None)
+        self.addCleanup(frappe.db.set_single_value, settings, "webhook_user", previous)
+        body = _json_event(payment_id="tr_1164", subscription_id="sub_1164")
+        self.assertEqual(self._auth_valid(body)["subscription_id"], "sub_1164")
+
     def _auth_valid(self, body):
         with _mollie_auth_config(test_mode=False):
             with install_fake_request(body, signature=sign_payload(body, WEBHOOK_SECRET)):

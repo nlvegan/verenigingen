@@ -57,6 +57,19 @@ from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import reset_
 WEBHOOK_SECRET = "whsec_subscription_sweep_secret_key"
 
 
+def _ensure_webhook_user():
+    """Authentication ends in require_service_user(webhook_user), which refuses without a
+    usable one. A fresh CI site has none until migrate runs ensure_webhook_user, so a shard
+    in which no earlier module configured it refused every VALID signature here. Run the
+    production setup (idempotent) rather than lean on what ran before."""
+    from verenigingen.utils.service_user import get_service_user
+
+    if not get_service_user("Verenigingen Payments Settings", "webhook_user", "Mollie Webhook"):
+        from verenigingen.setup.webhook_user_setup import setup_webhook_user
+
+        assert setup_webhook_user()["success"]
+
+
 @contextmanager
 def _mollie_auth_config(*, test_mode, webhook_secret=WEBHOOK_SECRET):
     """Configure Mollie Settings for webhook authentication WITHOUT saving the doc.
@@ -76,6 +89,7 @@ def _mollie_auth_config(*, test_mode, webhook_secret=WEBHOOK_SECRET):
     # minute trip its 20/min limit and the last ones are refused (seen without credentials,
     # where the run is faster). Each configuration block is one fresh webhook sender.
     reset_rate_limiter()
+    _ensure_webhook_user()
     prev_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
     frappe.db.set_single_value("Mollie Settings", "test_mode", 1 if test_mode else 0)
     frappe.clear_document_cache("Mollie Settings", "Mollie Settings")
