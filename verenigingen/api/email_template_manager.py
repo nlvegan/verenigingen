@@ -459,7 +459,11 @@ def get_email_template(template_name, context=None, fallback_subject="", fallbac
 
         # Render with Jinja2
         subject = frappe.render_template(template_doc.subject, context)
-        message = frappe.render_template(template_doc.response, context)
+        # use_html=1 renders response_html, as Frappe's own send path does. The Text Editor field
+        # `response` is sanitised on save, which hoists a {% for %} out of its <tbody> (#3537).
+        # use_html=0 rows still render the sanitised `response`, so staff rich text is not trusted.
+        body = template_doc.response_html if template_doc.use_html else template_doc.response
+        message = frappe.render_template(body, context)
 
         return {"subject": subject, "message": message}
 
