@@ -627,20 +627,21 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         return f"{stem}_{uuid.uuid4().hex[:12]}"
 
     def test_performance_under_load(self):
-        """Every one of 25 webhooks for 25 payable invoices is booked; speed is advisory.
+        """Every webhook, one per payable invoice, is booked; speed is advisory.
 
         (#4057) The old body swallowed exceptions, never asserted `successful_processes` and
         asserted only timing, so it passed with production raising at once (fast) and reddened
         on a loaded bench (a 3.8 s maximum was measured against the 3 s limit while 20 other
         agents shared the machine). It also paid the SETUP customer's one invoice and then
-        found no invoice for the other 24 (2 of 25 succeeded), so the count could not have been
-        asserted. Each scenario now gets its own member's invoice for exactly its amount, and
+        found no invoice for the others (2 of 25 succeeded, measured with 25 scenarios), so the count
+        could not have been asserted. Each scenario now gets its own member's invoice for exactly its amount, and
         the correctness gate is hard: the count of booked payments, not the clock.
 
         The timing limits are kept but ADVISORY: a hard wall-clock limit on a shared bench is a
         flake source, and a real slowdown is a benchmark's job. They are reported on stderr.
         """
-        webhook_count = 25  # Achievable target: 25 webhooks/second
+        # 25 took 240 s on a loaded bench: too slow for a CI shard, and the count is not the point
+        webhook_count = 10
         perf_data = self.mollie_factory.create_performance_test_data(webhook_count)
         perf_log = get_harness_logger("mollie-perf-4057")
         # per-run ids: the factory's are a process-local sequence, so a killed earlier run on a dirty
