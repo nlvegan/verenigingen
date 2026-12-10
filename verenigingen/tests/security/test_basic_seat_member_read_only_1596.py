@@ -154,10 +154,13 @@ class TestBasicSeatMemberReadOnly1596(EnhancedTestCase):
     def test_inactive_admin_role_grants_no_write(self):
         seat = self._board_seat_1596("Admin")
         self.assertTrue(self._can(seat.user, "write"), "control: active Admin role writes")
+        self.assertTrue(self._can(seat.user, "read"), "control: active Admin role reads")
         frappe.db.set_value("Chapter Role", seat.chapter_role, "is_active", 0, update_modified=False)
         frappe.local.cache.pop("verenigingen_board_seat_lookups", None)
         self.assertFalse(self._can(seat.user, "write"))
-        self.assertTrue(self._can(seat.user, "read"))
+        # #2958/#3135 maintainer ruling (2026-11-24): a seat on an inactive Chapter Role is NOT board
+        # membership anywhere, so it grants no read either (this line used to expect a read).
+        self.assertFalse(self._can(seat.user, "read"))
 
     def test_no_seat_and_other_chapter_are_refused_alike(self):
         seat = self._board_seat_1596("Admin", chapter=self.other_chapter)
