@@ -179,37 +179,39 @@ class TestMollieBulkTransactionCoreFunctionality(EnhancedTestCase):
         # Use one of our test members with known IBAN
         test_member = self.test_members[0]
         test_sepa = self._get_member_sepa_mandate(test_member.name)
-        
-        if test_sepa:
-            # Test exact IBAN match
-            matched_member = self.bulk_importer._find_member_by_payment_details(
-                consumer_name=None,  # Test IBAN-only matching
-                consumer_iban=test_sepa.iban
-            )
-            
-            self.assertEqual(matched_member, test_member.name, "Should match member by exact IBAN")
+        # #4202: setUp built an Active mandate for this member; None means the fixture broke.
+        self.assertIsNotNone(test_sepa, "setUp should have created an Active SEPA mandate")
+
+        # Test exact IBAN match
+        matched_member = self.bulk_importer._find_member_by_payment_details(
+            consumer_name=None,  # Test IBAN-only matching
+            consumer_iban=test_sepa.iban
+        )
+
+        self.assertEqual(matched_member, test_member.name, "Should match member by exact IBAN")
     
     def test_member_matching_by_iban_case_insensitive(self):
         """Test case-insensitive IBAN matching"""
         test_member = self.test_members[0]
         test_sepa = self._get_member_sepa_mandate(test_member.name)
-        
-        if test_sepa:
-            # Test lowercase IBAN
-            matched_member = self.bulk_importer._find_member_by_payment_details(
-                consumer_name=None,
-                consumer_iban=test_sepa.iban.lower()
-            )
-            self.assertEqual(matched_member, test_member.name, "Should match member with lowercase IBAN")
-            
-            # Test IBAN with spaces
-            spaced_iban = " ".join([test_sepa.iban[i:i+4] for i in range(0, len(test_sepa.iban), 4)])
-            matched_member = self.bulk_importer._find_member_by_payment_details(
-                consumer_name=None,
-                consumer_iban=spaced_iban
-            )
-            self.assertEqual(matched_member, test_member.name, "Should match member with spaced IBAN")
-    
+        # #4202: unconditional; see the exact-match test above.
+        self.assertIsNotNone(test_sepa, "setUp should have created an Active SEPA mandate")
+
+        # Test lowercase IBAN
+        matched_member = self.bulk_importer._find_member_by_payment_details(
+            consumer_name=None,
+            consumer_iban=test_sepa.iban.lower()
+        )
+        self.assertEqual(matched_member, test_member.name, "Should match member with lowercase IBAN")
+
+        # Test IBAN with spaces
+        spaced_iban = " ".join([test_sepa.iban[i:i+4] for i in range(0, len(test_sepa.iban), 4)])
+        matched_member = self.bulk_importer._find_member_by_payment_details(
+            consumer_name=None,
+            consumer_iban=spaced_iban
+        )
+        self.assertEqual(matched_member, test_member.name, "Should match member with spaced IBAN")
+
     def test_member_matching_by_exact_name(self):
         """Test exact name matching when IBAN is not available"""
         test_member = self.test_members[1]

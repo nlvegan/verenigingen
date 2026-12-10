@@ -152,10 +152,11 @@ class TestConsumerBankDataSave(EnhancedTestCase):
         self.assertEqual(saved.replace(" ", "").upper(), VALID_IBAN.replace(" ", "").upper())
         # A Bank Account link should now exist for the member's customer
         customer = frappe.db.get_value("Member", self.member.name, "customer")
-        if customer:
-            ba = frappe.db.get_value("Bank Account", {"iban": VALID_IBAN}, ["party_type", "party"], as_dict=True)
-            self.assertIsNotNone(ba)
-            self.assertEqual(ba.party, customer)
+        # #4202: create_test_member builds a customer; a missing one is a fixture failure, not a skip.
+        self.assertTrue(customer, "test member should have a customer")
+        ba = frappe.db.get_value("Bank Account", {"iban": VALID_IBAN}, ["party_type", "party"], as_dict=True)
+        self.assertIsNotNone(ba)
+        self.assertEqual(ba.party, customer)
 
     def test_existing_iban_not_overwritten(self):
         frappe.db.set_value(
