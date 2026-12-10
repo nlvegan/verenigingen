@@ -1,10 +1,14 @@
 # Copyright (c) 2026, Verenigingen
 """Webhook confirmation for payment-plan installment payments."""
 
+import unittest
+from types import SimpleNamespace
+
 import frappe
 from frappe.utils import today
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.verenigingen_payments.mollie.utils.amount_helpers import paid_amount_in_eur
 
 
 def _payment(payment_id, intent_name, status="paid", amount="40.00", currency="EUR"):
@@ -255,3 +259,21 @@ class TestPaymentPlanPaymentWebhook(VereningingenTestCase):
         self.assertEqual(result["status"], "skipped")
         intent.reload()
         self.assertEqual(intent.status, "Failed")
+
+
+class TestPaidAmountInEurReader(unittest.TestCase):
+    """The shared "EUR amount or None" reader (#4051): dict and object amounts, same answer."""
+
+    def test_eur_reads_in_both_amount_forms(self):
+        self.assertEqual(paid_amount_in_eur({"amount": {"value": "40.00", "currency": "EUR"}}), 40.0)
+        self.assertEqual(paid_amount_in_eur(SimpleNamespace(amount={"value": "40.00", "currency": "EUR"})), 40.0)
+        self.assertEqual(paid_amount_in_eur(SimpleNamespace(amount=SimpleNamespace(value="40.00", currency="EUR"))), 40.0)
+
+    def test_other_blank_or_missing_currency_is_none_in_both_forms(self):
+        for currency in ("USD", "", None, "eur"):
+            with self.subTest(currency=currency):
+                self.assertIsNone(paid_amount_in_eur({"amount": {"value": "40.00", "currency": currency}}))
+                self.assertIsNone(
+                    paid_amount_in_eur(SimpleNamespace(amount=SimpleNamespace(value="40.00", currency=currency)))
+                )
+        self.assertIsNone(paid_amount_in_eur(SimpleNamespace(amount=None)))
