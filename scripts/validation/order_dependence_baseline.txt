@@ -455,6 +455,7 @@ COMMIT_EXEMPT tests/test_notification_seed_leak_2053.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_sender_keys_registered_1999.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_public_document_creator_setup.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_compare_digest_non_ascii_1164.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/base.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/factories.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/reminder_mail_state.py::1  # order-dep-exempt

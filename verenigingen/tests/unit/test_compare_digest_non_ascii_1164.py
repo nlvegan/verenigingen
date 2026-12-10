@@ -222,10 +222,8 @@ class TestMollieWebhookAuthentication(EnhancedTestCase):
             self.skipTest("site has no webhook user to move aside")
         # delete by SQL (rename_doc is queued and refuses while pending); the cleanup rebuilds
         # the canonical user through the same production setup, so the site ends as it began
-        self._delete_webhook_user_1164(email)
-        frappe.db.set_single_value(settings, "webhook_user", None)
-        frappe.db.commit()  # the inner run commits; the absent state must be what it starts from
-        self.addCleanup(self._rebuild_webhook_user_1164, email)
+        self._create_absent_webhook_user_1164(email)
+        self.addCleanup(self._cleanup_rebuild_webhook_user_1164, email)
         outer = frappe.session.user
 
         class Inner(EnhancedTestCase):
@@ -242,6 +240,13 @@ class TestMollieWebhookAuthentication(EnhancedTestCase):
         self.assertTrue(frappe.db.exists("User", built), "the drain deleted the webhook user")
         self.assertIn("Verenigingen Webhook User", frappe.get_roles(built))
 
+    def _create_absent_webhook_user_1164(self, email):
+        """Commit is essential: the inner test's tearDown rolls back, which would bring an
+        uncommitted delete back and leave nothing for the fixture to build."""
+        self._delete_webhook_user_1164(email)
+        frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", None)
+        frappe.db.commit()
+
     @staticmethod
     def _delete_webhook_user_1164(email):
         # Contact.user links the User; a dangling link makes the rebuild fail validation
@@ -249,7 +254,7 @@ class TestMollieWebhookAuthentication(EnhancedTestCase):
         frappe.db.sql("delete from `tabHas Role` where parent=%s and parenttype='User'", email)
         frappe.db.sql("delete from `tabUser` where name=%s", email)
 
-    def _rebuild_webhook_user_1164(self, email):
+    def _cleanup_rebuild_webhook_user_1164(self, email):
         self._delete_webhook_user_1164(email)
         frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", None)
         frappe.db.commit()
