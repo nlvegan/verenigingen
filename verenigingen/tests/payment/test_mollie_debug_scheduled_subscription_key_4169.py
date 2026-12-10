@@ -24,11 +24,18 @@ class _ReplayingClient4169(FakeMollieClient):
     def __init__(self, *args, lose_first_response=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.live_4169 = {}
+        self.bodies_4169 = {}
         self.sent_4169 = []
         self._lose_first_4169 = lose_first_response
 
     def create_subscription(self, customer_id, subscription_data, idempotency_key=None):
         self.sent_4169.append((customer_id, subscription_data, idempotency_key))
+        if idempotency_key and idempotency_key in self.bodies_4169:
+            if self.bodies_4169[idempotency_key] != (customer_id, repr(subscription_data)):
+                # Like Mollie: a reused key with a different body is a 400, not a replay.
+                raise ValueError("400 idempotency key reused with a different request body")
+        if idempotency_key:
+            self.bodies_4169.setdefault(idempotency_key, (customer_id, repr(subscription_data)))
         if idempotency_key and idempotency_key in self.live_4169:
             sub = self.live_4169[idempotency_key]
         else:
@@ -53,8 +60,9 @@ class _Harness4169(_MollieDebugServiceHarness):
 
 
 def _create_4169(h, customer="cst_1", amount=30.0, description="Scheduled"):
-    # created_at (frappe.utils.now) differs between a retry and its original; the key must not.
-    with patch("frappe.utils.now", side_effect=lambda: f"2026-12-10 10:00:{len(h.client.sent_4169):02d}"):
+    # The clock moves between a request and its retry; the sent body must not depend on it.
+    tick = len(h.client.sent_4169)
+    with patch("frappe.utils.now", return_value=f"2026-12-10 10:00:{tick:02d}"):
         return h.service.create_scheduled_subscription(customer, amount, 1, "months", description)
 
 
@@ -86,3 +94,19 @@ class TestScheduledSubscriptionIdempotency4169(EnhancedTestCase):
             self.assertTrue(all(keys))
             self.assertEqual(len(set(keys)), 3)
             self.assertEqual(len(h.client.live_4169), 3)
+
+    def test_retry_body_is_identical_so_mollie_would_not_400(self):
+        with _Harness4169(lose_first_response=True) as h:
+            with self.set_user("Administrator"):
+                _create_4169(h)
+                _create_4169(h)
+            (_, body1, key1), (_, body2, key2) = h.client.sent_4169
+            self.assertEqual(repr(body1), repr(body2))
+            self.assertEqual(key1, key2)
+
+    def test_same_key_with_a_different_body_is_refused_by_the_fake(self):
+        # Control for the fake itself: without this the body-sensitivity above proves nothing.
+        with _Harness4169() as h:
+            h.client.create_subscription("cst_1", {"a": 1}, idempotency_key="k")
+            with self.assertRaises(ValueError):
+                h.client.create_subscription("cst_1", {"a": 2}, idempotency_key="k")

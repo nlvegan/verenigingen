@@ -41,14 +41,12 @@ DEBUG_SERVICE_ORIGIN = "mollie_debug_service"
 def _debug_subscription_idempotency_key(customer_id, subscription_data):
     """Deterministic Idempotency-Key: same customer and payload give the same key.
 
-    ``metadata.created_at`` is a wall-clock stamp that differs between a request and its
-    retry, so it is left out; everything else that defines the subscription is hashed.
+    Mollie 400s a reused key whose body differs, so the payload must be byte-identical
+    across retries (no wall-clock stamps in it) and the key must change with the body.
     Mollie keeps a key for one hour, so an intentional identical re-create inside that
     window is replayed rather than duplicated.
     """
-    stable = {k: v for k, v in subscription_data.items() if k != "metadata"}
-    stable["metadata"] = {k: v for k, v in subscription_data.get("metadata", {}).items() if k != "created_at"}
-    payload = json.dumps([customer_id, stable], sort_keys=True, default=str)
+    payload = json.dumps([customer_id, subscription_data], sort_keys=True, default=str)
     return "dbg-sub-" + hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -1779,7 +1777,6 @@ class MollieDebugService(StatelessService):
                     "created_via": "debug_page_scheduled",
                     "origin": DEBUG_SERVICE_ORIGIN,
                     "created_by": frappe.session.user,
-                    "created_at": frappe.utils.now(),
                     "interval_count": interval_count_int,
                     "interval_unit": interval_unit,
                 },
