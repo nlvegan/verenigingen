@@ -976,7 +976,15 @@ class InvoiceGenerator(MemberCostCenterResolver):
                     break  # Success - exit retry loop
 
                 except frappe.QueryDeadlockError as deadlock_error:
-                    self._undo_failed_submit(invoice, savepoint_name)
+                    if not self._undo_failed_submit(invoice, savepoint_name):
+                        # A real 1213 rolled the whole transaction back, the draft included:
+                        # a retry would submit a row that no longer exists.
+                        error_msg = (
+                            f"Invoice {invoice.name} was lost to a deadlock rollback and could not be "
+                            f"submitted: {str(deadlock_error)}"
+                        )
+                        self.logger.error(error_msg)
+                        return OperationResult.fail(error_msg, invoice=invoice, submitted=False)
                     if attempt < max_retries - 1:
                         # Retry with exponential backoff
                         import time
@@ -1010,16 +1018,21 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
         return OperationResult.ok(invoice, submitted=submitted, coverage_tracked=True)
 
-    def _undo_failed_submit(self, invoice: Any, savepoint_name: str) -> None:
+    def _undo_failed_submit(self, invoice: Any, savepoint_name: str) -> bool:
         """Roll a failed submit back to the draft the caller inserted (#4121).
 
-        After a real 1213 the savepoint is gone (the server rolled everything back, the
-        draft included): ``rollback_to_savepoint`` returns False and there is nothing
-        to reload. After a 1205 or any ordinary error the transaction is live, so the
-        posting is undone and the in-memory doc is re-read to match the DB.
+        Returns False when the draft no longer exists. After a real 1213 the server has
+        rolled everything back, the draft insert included, and the savepoint is gone:
+        ``rollback_to_savepoint`` returns False and there is nothing to reload. After a
+        1205 or any ordinary error the transaction is live, so the posting is undone and
+        the in-memory doc is re-read to match the DB.
         """
-        if rollback_to_savepoint(savepoint_name):
+        rolled_back = rollback_to_savepoint(savepoint_name)
+        if not frappe.db.exists("Sales Invoice", invoice.name):
+            return False
+        if rolled_back:
             invoice.reload()
+        return True
 
 
 def get_invoice_generator(schedule_doc) -> InvoiceGenerator:

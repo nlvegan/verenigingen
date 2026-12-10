@@ -15,14 +15,10 @@ the hook's seam and nowhere earlier. The transaction is NOT actually killed
 (the test's fixtures would go with it); only the exception type is injected.
 """
 
-import sys
-
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils import financial_utils
-
-_SEAM = "_emit_invoice_event"
+from verenigingen.tests.support.invoice_hook_seam_faults import fault_at_invoice_hook_seam
 
 
 class TestInvoiceEventNonResumable4114(EnhancedTestCase):
@@ -33,31 +29,16 @@ class TestInvoiceEventNonResumable4114(EnhancedTestCase):
         )
         return self.create_test_sales_invoice(member.name)
 
-    def _fault_at_hook_seam(self, exc_factory):
-        """Patch get_member_for_customer to raise only for the hook's call."""
-        real = financial_utils.get_member_for_customer
-        hits = []
-
-        def _fake(*args, **kwargs):
-            if sys._getframe(1).f_code.co_name == _SEAM:
-                hits.append(1)
-                raise exc_factory()
-            return real(*args, **kwargs)
-
-        self.addCleanup(setattr, financial_utils, "get_member_for_customer", real)
-        financial_utils.get_member_for_customer = _fake
-        return hits
-
     def test_deadlock_propagates_out_of_submit(self):
         invoice = self._member_invoice_draft()
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
         with self.assertRaises(frappe.QueryDeadlockError):
             invoice.submit()
         self.assertTrue(hits, "the fault must have been raised from inside the hook")
 
     def test_lock_timeout_propagates_out_of_submit(self):
         invoice = self._member_invoice_draft()
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryTimeoutError("(1205, 'Lock wait timeout')"))
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryTimeoutError("(1205, 'Lock wait timeout')"))
         with self.assertRaises(frappe.QueryTimeoutError):
             invoice.submit()
         self.assertTrue(hits)
@@ -65,7 +46,7 @@ class TestInvoiceEventNonResumable4114(EnhancedTestCase):
     def test_deadlock_propagates_out_of_cancel(self):
         invoice = self._member_invoice_draft()
         invoice.submit()
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
         with self.assertRaises(frappe.QueryDeadlockError):
             invoice.cancel()
         self.assertTrue(hits)
@@ -75,7 +56,7 @@ class TestInvoiceEventNonResumable4114(EnhancedTestCase):
 
         invoice = self._member_invoice_draft()
         invoice.submit()
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
         with self.assertRaises(frappe.QueryDeadlockError):
             ie.emit_invoice_updated_after_submit(frappe.get_doc("Sales Invoice", invoice.name))
         self.assertTrue(hits)
@@ -83,7 +64,7 @@ class TestInvoiceEventNonResumable4114(EnhancedTestCase):
     def test_ordinary_error_in_hook_is_still_swallowed_and_submit_succeeds(self):
         """Control: a non-DB failure in event emission must not block the submit."""
         invoice = self._member_invoice_draft()
-        hits = self._fault_at_hook_seam(lambda: RuntimeError("not a db error"))
+        hits = fault_at_invoice_hook_seam(self, lambda: RuntimeError("not a db error"))
         self.expectErrorLog("Invoice Event Emission Error")
         invoice.submit()
         self.assertTrue(hits, "the fault must have been raised from inside the hook")

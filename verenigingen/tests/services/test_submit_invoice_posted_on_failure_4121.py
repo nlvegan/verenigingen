@@ -13,15 +13,13 @@ only the exception type is injected. A real 1213 rolls the whole transaction bac
 DB then holds neither the posting nor the draft; that case cannot be reproduced here.
 """
 
-import sys
+from unittest.mock import patch
 
 import frappe
 
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils import financial_utils
-
-_SEAM = "_emit_invoice_event"
+from verenigingen.tests.support.invoice_hook_seam_faults import fault_at_invoice_hook_seam
 
 
 class TestSubmitInvoicePostedOnFailure4121(EnhancedTestCase):
@@ -36,20 +34,6 @@ class TestSubmitInvoicePostedOnFailure4121(EnhancedTestCase):
             member=member.name, billing_frequency="Annual", dues_rate=100, name="SCHED-4121"
         )
         self.generator = InvoiceGenerator(schedule)
-
-    def _fault_at_hook_seam(self, exc_factory, times=None):
-        real = financial_utils.get_member_for_customer
-        hits = []
-
-        def _fake(*args, **kwargs):
-            if sys._getframe(1).f_code.co_name == _SEAM and (times is None or len(hits) < times):
-                hits.append(1)
-                raise exc_factory()
-            return real(*args, **kwargs)
-
-        self.addCleanup(setattr, financial_utils, "get_member_for_customer", real)
-        financial_utils.get_member_for_customer = _fake
-        return hits
 
     def _db_state(self):
         docstatus = frappe.db.get_value("Sales Invoice", self.invoice.name, "docstatus")
@@ -75,7 +59,7 @@ class TestSubmitInvoicePostedOnFailure4121(EnhancedTestCase):
         self.assertGreater(gl, 0, "a real submit must post GL entries (else the other tests prove nothing)")
 
     def test_lock_timeout_from_hook_leaves_no_posted_invoice(self):
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryTimeoutError("(1205, 'Lock wait timeout')"))
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryTimeoutError("(1205, 'Lock wait timeout')"))
         result = self.generator._submit_invoice(self.invoice)
         self.assertTrue(hits, "the fault must have been raised from inside the hook")
         self.assertFalse(result.success)
@@ -84,7 +68,7 @@ class TestSubmitInvoicePostedOnFailure4121(EnhancedTestCase):
         self.assertEqual(result.metadata.get("invoice").docstatus, 0, "in-memory doc must match the DB")
 
     def test_deadlock_exhausting_retries_leaves_no_posted_invoice(self):
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"))
         result = self.generator._submit_invoice(self.invoice)
         self.assertEqual(len(hits), 3, "all three retry attempts must have reached the hook")
         self.assertFalse(result.success)
@@ -93,7 +77,7 @@ class TestSubmitInvoicePostedOnFailure4121(EnhancedTestCase):
 
     def test_deadlock_retry_that_then_succeeds_submits_once(self):
         """Control: the retry path still works (first attempt faulted, second clean)."""
-        hits = self._fault_at_hook_seam(lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"), times=1)
+        hits = fault_at_invoice_hook_seam(self, lambda: frappe.QueryDeadlockError("(1213, 'Deadlock found')"), times=1)
         result = self.generator._submit_invoice(self.invoice)
         self.assertEqual(len(hits), 1)
         self.assertTrue(result.success, result.error_message if not result.success else "")
@@ -101,3 +85,33 @@ class TestSubmitInvoicePostedOnFailure4121(EnhancedTestCase):
         docstatus, gl = self._db_state()
         self.assertEqual(docstatus, 1)
         self.assertGreater(gl, 0)
+
+    def test_real_deadlock_that_rolled_back_the_draft_returns_fail_instead_of_raising(self):
+        """A real 1213 discards the whole transaction, the draft insert included.
+
+        Simulated: a full ``frappe.db.rollback()`` inside the first submit (the savepoint goes
+        with it), the draft row deleted by hand (the fixture's draft is committed, a
+        production one is not, so the rollback alone would not remove it here), then
+        QueryDeadlockError. Later attempts run the REAL submit, which is what raised
+        DoesNotExistError out of the except handler on ea2318a00.
+        """
+        from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
+
+        name = self.invoice.name
+        real_submit = SalesInvoice.submit
+        calls = []
+
+        def _killed_submit(doc, *args, **kwargs):
+            calls.append(1)
+            if len(calls) > 1:
+                return real_submit(doc, *args, **kwargs)
+            frappe.db.rollback()
+            frappe.db.sql("delete from `tabSales Invoice` where name = %s", name)
+            raise frappe.QueryDeadlockError("(1213, 'Deadlock found')")
+
+        with patch.object(SalesInvoice, "submit", _killed_submit):
+            result = self.generator._submit_invoice(self.invoice)  # must not raise
+        self.assertEqual(len(calls), 1, "no retry against a draft that no longer exists")
+        self.assertFalse(result.success)
+        self.assertFalse(result.metadata["submitted"])
+        self.assertIs(result.metadata["invoice"], self.invoice)
