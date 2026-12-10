@@ -41,7 +41,7 @@ FIELDNAME = "custom_mollie_idempotency_key"
 # "_refund_<id>" / "_chargeback_<id>" -- so a refund and its original share a payment id
 # and are separated only by the suffix and `payment_type`. That is why the key is the
 # composite and NOT `custom_mollie_payment_id`, which would reject a legitimate refund
-# (and is not written by this creator at all -- only by the settlement path).
+# (stamped on forward entries only, by `set_payment_entry_mollie_payment_id`).
 #
 # Only the LIVE prefixes are adopted. `constants.py` also declares
 # MOLLIE_TEST_PAYMENT_PREFIX = "test_", and pulling that in would be actively harmful
@@ -127,6 +127,67 @@ def set_payment_entry_idempotency_key(doc, method=None):
         return
 
     doc.set(FIELDNAME, build_idempotency_key(doc.reference_no, doc.payment_type, doc.party))
+
+
+PAYMENT_ID_FIELDNAME = "custom_mollie_payment_id"
+
+
+def is_forward_mollie_payment_reference(reference_no, payment_type) -> bool:
+    """True for the reference of a Receive entry that books one Mollie payment itself.
+
+    Not a refund or a chargeback (their reference is the payment id plus a suffix, on a
+    Pay entry): stamping those with the payment id would make the settlement lookup read a
+    reversal as the payment it reverses.
+    """
+    if payment_type != "Receive" or not reference_no:
+        return False
+    lowered = reference_no.lower()
+    return lowered.startswith(MOLLIE_LIVE_PAYMENT_PREFIX) and not any(
+        infix in lowered for infix in _MOLLIE_INFIXES
+    )
+
+
+def set_payment_entry_mollie_payment_id(doc, method=None):
+    """`validate` on Payment Entry: the ONE place that stamps `custom_mollie_payment_id` on a
+    Mollie-booked entry that books to the clearing account (#4008).
+
+    The settlement import skips a payment as already processed only when a submitted
+    Payment Entry carries this field (`_is_mollie_payment_processed`). The webhook writers
+    set `reference_no` alone, so every payment they booked was invisible to it: the
+    settlement tried to book the same invoices again, never reached `fully_reconciled`, and
+    booked neither the payout nor the fee. Stamping in each writer would leave the next
+    writer unstamped, so it is derived here from `reference_no`, as the idempotency key above
+    is, and covers the dues, orphan, factory and unified-creator writers alike.
+
+    An id already present is left alone: the settlement path writes the same id itself.
+    Guarded on the field existing, as `set_payment_entry_idempotency_key` is.
+    """
+    if not doc.meta.has_field(PAYMENT_ID_FIELDNAME) or doc.get(PAYMENT_ID_FIELDNAME):
+        return
+
+    if is_forward_mollie_payment_reference(doc.reference_no, doc.payment_type) and _books_to_clearing_account(
+        doc.paid_to
+    ):
+        doc.set(PAYMENT_ID_FIELDNAME, doc.reference_no)
+
+
+def get_mollie_clearing_account_or_none():
+    """The configured clearing account, the one the settlement itself reads, or None."""
+    from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+
+    try:
+        return get_mollie_config().get_clearing_account()
+    except frappe.ValidationError:
+        return None
+
+
+def _books_to_clearing_account(paid_to) -> bool:
+    """Only an entry that debits the clearing account is a payment the settlement's payout
+    leg (Dr bank / Cr clearing) can close. One booked straight to the bank would be paid twice:
+    left unstamped it stays `no_invoice_match`, which is safe and retryable. Fails closed when
+    the clearing account is not configured."""
+    clearing = get_mollie_clearing_account_or_none()
+    return bool(paid_to and clearing and paid_to == clearing)
 
 
 FORWARD_REFUSED_KEY = "mollie_forward_payment_staff_cancelled"
