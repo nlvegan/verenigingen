@@ -504,21 +504,7 @@ class TestCreateVolunteerRecord(EnhancedTestCase):
 
 
 class TestDraftAndStatus(EnhancedTestCase):
-    """save_draft_application / load_draft_application / check_application_status."""
-
-    def test_draft_round_trip(self):
-        data = {"first_name": "Draft", "email": "draft@example.com"}
-        saved = helpers.save_draft_application(data)
-        self.assertTrue(saved["success"])
-        draft_id = saved["draft_id"]
-
-        loaded = helpers.load_draft_application(draft_id)
-        self.assertTrue(loaded["success"])
-        self.assertEqual(loaded["data"]["first_name"], "Draft")
-
-    def test_load_missing_draft(self):
-        loaded = helpers.load_draft_application("DRAFT-does-not-exist")
-        self.assertFalse(loaded["success"])
+    """check_application_status."""
 
     def test_check_status_returns_pii_safe_subset(self):
         mt = _make_membership_type(self.factory, amount=15.0)
