@@ -529,13 +529,7 @@ class CompletePaymentService:
         # Without a mandate (no consumerAccount and none established via a
         # sequenceType="first" payment) Mollie rejects the create.
         try:
-            created = self.client.create_subscription(
-                customer_id,
-                subscription_data,
-                idempotency_key=self._subscription_idempotency_key(
-                    customer_id, subscription_data, anchor_ids
-                ),
-            )
+            return self._create_keyed_subscription(customer_id, subscription_data, anchor_ids)
         except Exception as e:
             if "No suitable mandates found" in str(e):
                 raise MolliePaymentError(
@@ -545,6 +539,38 @@ class CompletePaymentService:
                     original_error=e,
                 )
             raise
+
+    def create_guarded_replacement_subscription(
+        self,
+        owner_doctype: str,
+        owner_name: str,
+        customer_id: str,
+        subscription_data: Dict[str, Any],
+        stored_subscription_id: str,
+    ) -> Any:
+        """
+        Create the replacement for ``stored_subscription_id`` under the same guards as the owner path (#4115).
+
+        For a caller that already holds a validated payload (an amendment swap): stamps the owner
+        reference, refuses (and alerts staff) when an unlinked live subscription of this owner exists or
+        the lookup fails, then creates under a deterministic key. The payload's own metadata
+        (``previous_subscription_id``, ``amendment_id``) is part of the key, so a retry of the same
+        swap reuses it and a different swap does not.
+        """
+        subscription_data = self._with_owner_reference(subscription_data, owner_doctype, owner_name)
+        known_subscription_ids = self._refuse_if_orphan_subscription(
+            owner_doctype, owner_name, customer_id, stored_subscription_id
+        )
+        return self._create_keyed_subscription(customer_id, subscription_data, known_subscription_ids)
+
+    def _create_keyed_subscription(
+        self, customer_id: str, subscription_data: Dict[str, Any], anchor_ids: Optional[List[str]]
+    ) -> Any:
+        created = self.client.create_subscription(
+            customer_id,
+            subscription_data,
+            idempotency_key=self._subscription_idempotency_key(customer_id, subscription_data, anchor_ids),
+        )
         if getattr(created, "status", None) in _TERMINAL_SUBSCRIPTION_STATUSES_4011:
             # Mollie replays the first answer for a reused key for an hour: a cancelled subscription
             # coming back here would be recorded as the live one. Never report that as success.

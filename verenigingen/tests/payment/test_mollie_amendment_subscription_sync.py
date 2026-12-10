@@ -64,6 +64,11 @@ class _FakeMandates:
         return _FakeMandate(mandate_id=mandate_id)
 
 
+class _FakePage4115(list):
+    def get_next(self):
+        return None
+
+
 class _FakeSubscriptions:
     def __init__(self, sdk):
         self._sdk = sdk
@@ -71,6 +76,10 @@ class _FakeSubscriptions:
     def create(self, data=None, idempotency_key="", **params):
         self._sdk.subscriptions_created.append(data)
         return _FakeSubscription(mandate_id=(data or {}).get("mandateId"))
+
+    def list(self, **params):
+        # No subscriptions beyond the one under test: the replacement's orphan check (#4115) lists them.
+        return _FakePage4115()
 
     def get(self, subscription_id):
         live = self._sdk.live_subscription
@@ -170,7 +179,8 @@ class TestAmendmentSubscriptionSync(EnhancedTestCase):
             previous_subscription_id="sub_OLD",
         )
 
-        self.assertEqual(sdk.customers.fetched, ["cst_SYNC"])
+        # Two fetches of the customer: the orphan check's subscription list (#4115), then the create.
+        self.assertEqual(sdk.customers.fetched, ["cst_SYNC", "cst_SYNC"])
         self.assertEqual(len(sdk.subscriptions_created), 1)
         payload = sdk.subscriptions_created[0]
         self.assertEqual(payload["amount"], {"value": "17.50", "currency": "EUR"})

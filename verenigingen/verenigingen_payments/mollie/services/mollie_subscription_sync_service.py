@@ -16,6 +16,7 @@ from ..core.client import MollieClient
 from ..exceptions import MollieIntegrationError
 from ..utils.amount_helpers import extract_amount_float
 from ..utils.common_helpers import format_mollie_amount
+from .complete_payment_service import CompletePaymentService
 from .subscription_description import get_member_subscription_description
 from .subscription_service import SubscriptionService
 
@@ -491,7 +492,18 @@ class MollieSubscriptionSyncService:
         if start_date:
             subscription_data["startDate"] = start_date
 
-        return self.client.create_subscription(member.mollie_customer_id, subscription_data)
+        # Same guards as the owner create (#4115): owner reference stamped, an unlinked live subscription
+        # of this member refused (staff alerted, nothing adopted), a lookup failure refused, and a key
+        # derived from the payload, whose metadata carries the previous subscription and the amendment.
+        # A retry after a lost response or a failed local write is therefore refused, never a second
+        # live subscription.
+        return CompletePaymentService(self.client).create_guarded_replacement_subscription(
+            "Member",
+            member.name,
+            member.mollie_customer_id,
+            subscription_data,
+            stored_subscription_id=previous_subscription_id,
+        )
 
     def _get_subscription_parameters(
         self, amendment_doc: "frappe.model.document.Document", membership: "frappe.model.document.Document"
