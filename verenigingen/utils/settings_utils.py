@@ -98,6 +98,11 @@ def get_verenigingen_settings() -> Optional[Any]:
     return None
 
 
+def payments_settings_unavailable_message() -> str:
+    """The one user-facing message for a None from get_payments_settings() (#4165)."""
+    return _("Payments settings could not be read; see Error Log")
+
+
 def get_payments_settings() -> Optional[Any]:
     """
     Get Verenigingen Payments Settings with error handling.
@@ -133,7 +138,7 @@ def get_payments_settings() -> Optional[Any]:
         return frappe.get_single("Verenigingen Payments Settings")
     except NON_RESUMABLE_DB_ERRORS:
         raise
-    except Exception:  # swallow-ok: caller-checks (None = read failed, callers guard on falsy)
+    except Exception:  # swallow-ok: caller-checks (None = read failed; dereferencers guard, #4165)
         frappe.log_error(
             title="Failed to load Verenigingen Payments Settings",
             message=frappe.get_traceback(),

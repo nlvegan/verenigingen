@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.verenigingen_payments.core.mollie_base_client import MollieBaseClient
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     split_mollie_customer_ids,
@@ -43,6 +43,10 @@ class MollieReconciliationService:
         """Get membership dues keywords from settings (cached)."""
         if self._dues_keywords is None:
             settings = get_payments_settings()
+            if not settings:
+                # Which subscriptions count as dues decides what is reconciled; do not
+                # guess (and do not cache a guess) when settings are unreadable (#4165).
+                frappe.throw(payments_settings_unavailable_message())
             self._dues_keywords = [
                 k.strip().lower() for k in (settings.dues_keywords or "contributie").split(",")
             ]
