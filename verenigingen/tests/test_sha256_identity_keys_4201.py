@@ -1,8 +1,9 @@
 """#4201: identity keys are sha256, not sha1/md5 (CodeQL py/weak-sensitive-data-hashing).
 
 Each test calls the real key function and compares with a digest derived here from hashlib, truncated
-the way the site truncates. The csv import lock name additionally has a 64-character ceiling (MariaDB
-GET_LOCK), proved by acquiring the lock through the real path.
+the way the site truncates. The csv import lock name is also kept within the documented 64-character
+GET_LOCK limit (a MySQL 5.7+ rule; MariaDB 10.11 accepts longer names, so the length assertion is
+what holds the limit, and the acquisition only shows the real lock path works).
 """
 
 import hashlib
@@ -59,7 +60,7 @@ class TestSha256IdentityKeys4201(IntegrationTestCase):
         name = csv_import_processor.import_run_lock_name("Member CSV Import", "IMP-0001")
         key = f"{frappe.local.site}|Member CSV Import|IMP-0001"
         self.assertLessEqual(len(name), 64)
-        self.assertTrue(get_lock(name, 0))  # MariaDB refuses a >64 char name outright
+        self.assertTrue(get_lock(name, 0))  # the real lock path acquires it (MariaDB would also take >64)
         try:
             self.assertTrue(is_lock_held(name))
         finally:
