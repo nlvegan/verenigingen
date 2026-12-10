@@ -7,7 +7,6 @@ from frappe.model.document import Document
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 # Every field _build_config reads; get_all_rules selects exactly these.
@@ -438,45 +437,42 @@ def send_security_policy_change_digest():
 
     digest_text = "\n".join(digest_lines)
 
-    # Send digest email using EmailService for UI controllability
-    try:
-        from verenigingen.services.communication.email_service import get_email_service
+    # Send digest email using EmailService for UI controllability.
+    # No try/except: Scheduled Job Type.execute() records the run as Failed with the traceback.
+    # The old handler wrote only frappe.logger().warning, so an unsent digest read "Complete" (#4133).
+    # The queue is already drained (Redis, not rolled back), so a Failed run means those changes are
+    # lost; that is now visible instead of silent.
+    from verenigingen.services.communication.email_service import get_email_service
 
-        email_service = get_email_service()
+    email_service = get_email_service()
 
-        # Build context for the template
-        context = {
-            "member_name": "System Administrator",
-            "notification_message": f"{len(changes)} security rule(s) were modified and require your attention.",
-            "payment_reference": f"Security Digest {frappe.utils.today()}",
-            "amount": f"{len(changes)} rules",
-            "payment_date": str(frappe.utils.now()),
-            "payment_method": "Security Policy Change",
-            "action_required": digest_text,
-            "next_steps": "Please review these changes to ensure they align with security policies.",
-            "company": company,
-        }
+    # Build context for the template
+    context = {
+        "member_name": "System Administrator",
+        "notification_message": f"{len(changes)} security rule(s) were modified and require your attention.",
+        "payment_reference": f"Security Digest {frappe.utils.today()}",
+        "amount": f"{len(changes)} rules",
+        "payment_date": str(frappe.utils.now()),
+        "payment_method": "Security Policy Change",
+        "action_required": digest_text,
+        "next_steps": "Please review these changes to ensure they align with security policies.",
+        "company": company,
+    }
 
-        email_service.send_templated_email(
-            template_name="payment_notification",
-            recipients=admin_emails,
-            context=context,
-            subject_override=f"Security Policy Digest: {len(changes)} rule(s) modified",
-            reference_doctype="Critical Operation Rule",
-            reference_name=None,
-            priority="high",
-            notification_key="security_policy_digest",
-        )
+    email_service.send_templated_email(
+        template_name="payment_notification",
+        recipients=admin_emails,
+        context=context,
+        subject_override=f"Security Policy Digest: {len(changes)} rule(s) modified",
+        reference_doctype="Critical Operation Rule",
+        reference_name=None,
+        priority="high",
+        notification_key="security_policy_digest",
+    )
 
-        frappe.logger("critical_operation_rule").info(
-            f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
-        )
-
-    except NON_RESUMABLE_DB_ERRORS:
-        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
-        raise
-    except Exception as e:
-        frappe.logger("critical_operation_rule").warning(f"Could not send security policy digest: {str(e)}")
+    frappe.logger("critical_operation_rule").info(
+        f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
+    )
 
 
 def _security_policy_digest_recipients():
