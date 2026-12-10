@@ -38,15 +38,20 @@ from typing import Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
+from frappe.utils import add_days, cint, get_datetime, now_datetime
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_xml import XMLSecurityError, parse_xml_safely
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 
 # Default directory paths
 DEFAULT_INBOX_DIR = "/var/sepa/inbox"
 DEFAULT_ARCHIVE_DIR = "/var/sepa/archive"
 DEFAULT_ERROR_DIR = "/var/sepa/error"
+
+# Site config key: days without a pain.002 file before the health check warns (#4142).
+DEFAULT_STALE_DAYS = 7
 
 # pain.002 XML namespace
 PAIN002_NAMESPACE = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.03"
@@ -110,6 +115,51 @@ class Pain002IngestionService(StatelessService):
             self._get_config_value("sepa_pain002_inbox", "")
         )
         return explicit or os.path.isdir(self.inbox_dir)
+
+    def get_inbox_status(self) -> dict:
+        """
+        State of the pain.002 inbox for the SEPA health check (#4142).
+
+        The hourly job stays silent when unconfigured (#4055), so the state is
+        reported here instead. "Last processed" is the newest
+        bank_acknowledgement_time on a SEPA Batch Upload Log: only a file that
+        was parsed AND matched a batch writes it, so a file in the error dir does
+        not count. A warning needs both no file for N days (site config
+        sepa_pain002_stale_days, default 7) and a batch submitted in that window.
+
+        Returns:
+            Dict with configured, inbox_dir, last_processed, stale_days,
+            submitted_batches_in_window and warning.
+        """
+        if not self._is_configured():
+            return {"configured": False, "warning": False}
+
+        stale_days = self._get_stale_days()
+        cutoff = add_days(now_datetime(), -stale_days)
+        last_processed = frappe.db.sql(
+            "SELECT MAX(bank_acknowledgement_time) FROM `tabSEPA Batch Upload Log`"
+        )[0][0]
+        submitted = frappe.db.sql(
+            f"""
+            SELECT COUNT(*) FROM `tabDirect Debit Batch`
+            WHERE submitted_on >= %s AND {batch_submitted_sql_condition("")}
+            """,
+            (cutoff,),
+        )[0][0]
+        no_recent_file = last_processed is None or get_datetime(last_processed) < get_datetime(cutoff)
+        return {
+            "configured": True,
+            "inbox_dir": self.inbox_dir,
+            "last_processed": last_processed,
+            "stale_days": stale_days,
+            "submitted_batches_in_window": submitted,
+            "warning": bool(no_recent_file and submitted),
+        }
+
+    def _get_stale_days(self) -> int:
+        """Site config sepa_pain002_stale_days; a missing or invalid value falls back to the default."""
+        days = cint(self._get_config_value("sepa_pain002_stale_days", DEFAULT_STALE_DAYS))
+        return days if days > 0 else DEFAULT_STALE_DAYS
 
     def _get_config_value(self, key: str, default: str) -> str:
         """Get configuration value from site config with fallback to default."""

@@ -10,6 +10,8 @@ from frappe.query_builder.functions import Count
 from frappe.utils import add_days, now_datetime
 
 from verenigingen.api.sepa_duplicate_prevention import check_redis_health
+from verenigingen.services.payment.pain002_ingestion_service import Pain002IngestionService
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     standard_api,
@@ -33,6 +35,7 @@ def get_sepa_health() -> dict:
     - pending_batches: Count of batches awaiting processing
     - unreconciled: Count of old unreconciled transactions
     - recent_uploads: Recent upload activity
+    - pain002_inbox: pain.002 inbox state (informational; never flips the status)
 
     Returns:
         dict with status, timestamp, and checks
@@ -55,6 +58,10 @@ def get_sepa_health() -> dict:
 
     # Check 4: Recent upload logs
     checks["recent_uploads"] = _check_recent_uploads()
+
+    # Check 5: pain.002 inbox (#4142). Informational: not configured is not a failure
+    # and a stalled inbox is a warning flag, like pending_batches, not "degraded".
+    checks["pain002_inbox"] = _check_pain002_inbox()
 
     return {
         "status": "healthy" if overall_healthy else "degraded",
@@ -190,3 +197,49 @@ def _check_recent_uploads() -> dict:
             "count_24h": 0,
             "error": str(e),
         }
+
+
+def _check_pain002_inbox() -> dict:
+    """
+    Report the pain.002 inbox state (#4142): not configured, or configured with the
+    time of the last processed file and a warning when it has gone quiet while SEPA
+    batches were submitted.
+
+    The inbox path is shown to staff only (Roles.ADMIN_ROLES); no other path or
+    credential is returned.
+
+    Returns:
+        Dict with healthy (always True here), configured, message and warning
+    """
+    try:
+        status = Pain002IngestionService().get_inbox_status()
+    except Exception as e:
+        return {"healthy": False, "configured": None, "warning": False, "error": str(e)}
+
+    if not status["configured"]:
+        return {
+            "healthy": True,
+            "configured": False,
+            "warning": False,
+            "message": "pain.002 inbox: not configured",
+        }
+
+    last = status["last_processed"]
+    message = (
+        f"pain.002 inbox: last file processed {last}" if last else "pain.002 inbox: no file processed yet"
+    )
+    if status["warning"]:
+        message += (
+            f"; no file for {status['stale_days']} days while "
+            f"{status['submitted_batches_in_window']} batch(es) were submitted"
+        )
+    result = {
+        "healthy": True,
+        "configured": True,
+        "warning": status["warning"],
+        "last_processed": str(last) if last else None,
+        "message": message,
+    }
+    if set(frappe.get_roles()) & Roles.ADMIN_ROLES:
+        result["inbox_dir"] = status["inbox_dir"]
+    return result
