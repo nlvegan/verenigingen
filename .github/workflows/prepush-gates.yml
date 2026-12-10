@@ -31,9 +31,9 @@ jobs:
   # The job name below is the future required-check name: keep it stable.
   prepush-gates:
     name: Pre-push gates
-    # #4118: optional job until it is added to the ruleset; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # #4118: optional job until it is added to the ruleset; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send it back to GitHub-hosted (runner outage).
     # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout (full history, for the from/to refs)
