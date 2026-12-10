@@ -96,7 +96,7 @@ _clear_assignment_cache::3  # clone family, 3 near-identical pair(s)
 _clear_children::2  # clone family, 1 near-identical pair(s)
 _clear_rate_limit::5  # clone family, 3 near-identical pair(s)
 _client_with_stub::2
-_company::12  # clone family, 17 near-identical pair(s)
+_company::10  # clone family, 16 near-identical pair(s)
 _compute_file_hash::2
 _count_queries::2
 _coverage_invoice::3
@@ -166,7 +166,6 @@ _detect_and_emit_settings_changes::2
 _detect_execution_context::2
 _detect_namespace::2
 _determine_party_type::2
-_determine_recurring_status::2  # clone family, 1 near-identical pair(s)
 _discard_probe::2  # clone family, 1 near-identical pair(s)
 _dispatch::2
 _donation::8  # clone family, 2 near-identical pair(s)
@@ -423,7 +422,6 @@ _make_transaction::2
 _make_type::2
 _make_unpaid_invoice::3
 _make_unprivileged_user::3
-_make_unsubmitted_donation::2  # clone family, 1 near-identical pair(s)
 _make_user::19  # clone family, 7 near-identical pair(s)
 _make_user_with_role_profile::3
 _make_user_with_roles::3
@@ -486,7 +484,7 @@ _percentile::3  # clone family, 1 near-identical pair(s)
 _persist_account::9  # clone family, 6 near-identical pair(s)
 _persist_bank_gl_account::2
 _persist_company::9  # clone family, 9 near-identical pair(s)
-_persist_customer::3
+_persist_customer::2
 _persist_doc::2  # clone family, 1 near-identical pair(s)
 _persist_eur_company::19  # clone family, 61 near-identical pair(s)
 _persist_isolated_company::2  # clone family, 1 near-identical pair(s)
