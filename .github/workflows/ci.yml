@@ -121,7 +121,9 @@ jobs:
 
   validation:
     name: Basic Validation
-    runs-on: ubuntu-latest
+    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 15
     strategy:
       matrix:
@@ -187,7 +189,9 @@ jobs:
 
   api-security-audit:
     name: API Security Audit
-    runs-on: ubuntu-latest
+    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 10
 
     steps:
@@ -228,7 +232,9 @@ jobs:
 
   documentation:
     name: Documentation Check
-    runs-on: ubuntu-latest
+    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted.
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 5
 
     steps:
