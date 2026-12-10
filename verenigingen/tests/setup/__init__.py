@@ -928,18 +928,19 @@ def _seed_verenigingen_test_system_user():
         # profile before #3544). The application cohort needs that role: only it (and
         # System Manager) may read Volunteer Interest Category, so without it adding
         # ticked interest areas as this user fails with an empty PermissionError.
-        needs_admin_role = frappe.db.exists("Role", "Verenigingen Administrator") and not frappe.db.exists(
+        # The grant must FOLLOW this seed's own profile save below: a user seeded by develop
+        # holds the role until that save strips it. It is a Has Role row; idempotent.
+        admin_role_exists = frappe.db.exists("Role", "Verenigingen Administrator")
+        admin_role_missing = admin_role_exists and not frappe.db.exists(
             "Has Role",
             {"parent": test_user_email, "parenttype": "User", "role": "Verenigingen Administrator"},
         )
-        if profile_name not in assigned or needs_admin_role:
+        if profile_name not in assigned or admin_role_missing:
             if profile_name not in assigned:
                 user.set("role_profiles", [{"role_profile": profile_name}])
                 user.role_profile_name = profile_name
                 user.save(ignore_permissions=True)
-            if needs_admin_role:
-                # Granted AFTER the save above, as a Has Role row: a later User.save() re-runs
-                # the profile sync and strips it, which the next seed call repairs.
+            if admin_role_exists:
                 _grant_test_user_admin_role(test_user_email)
             frappe.db.commit()
             try:

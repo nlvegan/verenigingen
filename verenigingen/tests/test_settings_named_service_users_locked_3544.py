@@ -206,6 +206,51 @@ class TestSettingsNamedServiceUsersLocked3544(VereningingenTestCase):
         frappe.db.delete("Has Role", {"parent": user, "parenttype": "User", "role": "System Manager"})
         frappe.db.commit()
 
+    def test_a_develop_seeded_user_keeps_the_admin_role_after_one_seed(self):
+        """A site seeded before this change has the user on the Verenigingen Administrator PROFILE
+        (VA role + System Manager). ONE seed call must leave it without System Manager but WITH the
+        Verenigingen Administrator role: the seed's own profile save re-runs the profile sync and
+        strips direct roles, so the grant has to follow that save (a second seed used to repair it)."""
+        from verenigingen.tests.setup import _seed_verenigingen_test_system_user
+
+        if not frappe.db.exists("Role Profile", "Verenigingen Administrator"):
+            self.skipTest("Verenigingen Administrator role profile not installed on this site")
+        seeded = "verenigingen-test-system@example.invalid"
+        _seed_verenigingen_test_system_user()
+        # Rows only (db_insert): a User.save() would re-run the profile sync. Restores develop's state.
+        frappe.db.delete("User Role Profile", {"parent": seeded})
+        frappe.get_doc(
+            {
+                "doctype": "User Role Profile",
+                "parent": seeded,
+                "parenttype": "User",
+                "parentfield": "role_profiles",
+                "role_profile": "Verenigingen Administrator",
+            }
+        ).db_insert()
+        for role in ("System Manager", "Verenigingen Administrator"):
+            if not frappe.db.exists("Has Role", {"parent": seeded, "parenttype": "User", "role": role}):
+                frappe.get_doc(
+                    {
+                        "doctype": "Has Role",
+                        "parent": seeded,
+                        "parenttype": "User",
+                        "parentfield": "roles",
+                        "role": role,
+                    }
+                ).db_insert()
+        self.addCleanup(_seed_verenigingen_test_system_user)
+        self.addCleanup(self._drop_legacy_row_3544, seeded)
+        frappe.clear_cache(user=seeded)
+        self.assertTrue(w.holds_system_manager(seeded), "precondition: develop-seeded state reproduced")
+
+        _seed_verenigingen_test_system_user()
+        frappe.clear_cache(user=seeded)
+
+        roles = frappe.get_roles(seeded)
+        self.assertNotIn("System Manager", roles)
+        self.assertIn("Verenigingen Administrator", roles)
+
     def test_the_seeded_test_system_user_is_not_a_system_manager_and_is_a_valid_creation_user(self):
         """The harness seeds `verenigingen-test-system@example.invalid` as Settings.creation_user.
         It used to hold System Manager (direct role AND via the Verenigingen Administrator role
