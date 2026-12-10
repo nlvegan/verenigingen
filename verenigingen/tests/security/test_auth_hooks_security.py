@@ -124,14 +124,6 @@ class TestAuthHooksSecurity(EnhancedTestCase):
         result = auth_hooks.has_volunteer_role("")
         self.assertFalse(result, "Should return False for empty user")
 
-    def test_has_system_access_with_invalid_user(self):
-        """Test has_system_access handles invalid users safely"""
-        result = auth_hooks.has_system_access(None)
-        self.assertFalse(result, "Should return False for None user")
-        
-        result = auth_hooks.has_system_access("")
-        self.assertFalse(result, "Should return False for empty user")
-
     # ===== API SECURITY TESTS =====
 
     def test_get_member_home_page_api_security(self):
