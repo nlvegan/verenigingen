@@ -87,7 +87,7 @@ class TestMemberManagementMemberDataGates(PortalSelfServiceTestMixin, EnhancedTe
         User. Returns (member, user)."""
         member = self._make_member()
         volunteer = self.factory.create_volunteer(member_name=member.name)
-        role = self.factory.ensure_chapter_role(
+        role = self.factory.ensure_throwaway_chapter_role(
             f"MME Board Role {self.uid}", attributes={"permissions_level": "Admin"}
         )
         chapter_doc = frappe.get_doc("Chapter", self.chapter.name)

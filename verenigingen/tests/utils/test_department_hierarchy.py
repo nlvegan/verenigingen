@@ -456,7 +456,7 @@ class TestDepartmentHierarchy(EnhancedTestCase):
         the flag decides, not the role name)."""
         self._ensure_company()
         treasurer_role = self._ensure_chapter_role("Treasurer")
-        chair_role = self.factory.ensure_chapter_role(
+        chair_role = self.factory.ensure_throwaway_chapter_role(
             f"Chair{frappe.generate_hash(length=6)}", {"permissions_level": "Basic"}
         ).name
         chapter = self._make_chapter()

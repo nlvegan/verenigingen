@@ -44,7 +44,7 @@ class TestExpenseApproverRefreshOnSeatChange(EnhancedTestCase):
 
     def _chapter_role_at_level(self, level):
         name = f"Ref{level}{frappe.generate_hash(length=6)}"
-        return self.factory.ensure_chapter_role(name, {"permissions_level": level}).name
+        return self.factory.ensure_throwaway_chapter_role(name, {"permissions_level": level}).name
 
     def _user_backed_volunteer(self, prefix):
         user = self.factory.create_user_with_roles(roles=["Verenigingen Volunteer"])

@@ -70,7 +70,7 @@ class _VolunteerFixtures:
         Per-test unique name instead.
         """
         if not getattr(self, "_board_role_name", None):
-            role = self.factory.ensure_chapter_role(
+            role = self.factory.ensure_throwaway_chapter_role(
                 f"TestBoardRole-{frappe.generate_hash(length=8)}", {"permissions_level": "Basic"}
             )
             self.factory.track_document("Chapter Role", role.name)
