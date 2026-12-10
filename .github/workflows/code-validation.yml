@@ -1697,9 +1697,7 @@ jobs:
   # This does not stop the copies that already exist; it stops new ones.
   duplicate-helper-ratchet:
     name: 👯 Duplicate Helper Guard (ratchet)
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
@@ -1943,9 +1941,7 @@ jobs:
         fi
 
   fast-validation:
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     # merge_group: skipped ON PURPOSE (a job skipped by `if:` reports success). Its validator
     # used to end in `|| echo` (#2190); it now fails the job on a finding. A queue

@@ -32,12 +32,8 @@ concurrency:
 
 jobs:
   build:
-    # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Required checks stay hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     strategy:
-      # #4118: one matrix leg dying (e.g. memory on a shared self-hosted box) must not cancel the others.
-      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
     steps:
@@ -58,9 +54,7 @@ jobs:
       run: |
         # Use the .pylintrc configuration if it exists
         if [ -f .pylintrc ]; then
-          # #4118: .pylintrc asks for jobs=4. On the self-hosted runners (~6 GB shared with a bench,
-          # two runners) four workers per leg got one killed (BrokenProcessPool), so use one there.
-          pylint verenigingen --rcfile=.pylintrc --jobs=${{ runner.environment == 'self-hosted' && '1' || '4' }} --fail-under=6.0 --exit-zero
+          pylint verenigingen --rcfile=.pylintrc --fail-under=6.0 --exit-zero
         else
           pylint $(git ls-files '*.py') --fail-under=6.0 --exit-zero
         fi

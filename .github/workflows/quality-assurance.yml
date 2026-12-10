@@ -46,9 +46,7 @@ jobs:
   # ============================================================================
   api-contract-validation:
     name: API Contract Validation
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
@@ -68,7 +66,7 @@ jobs:
       - name: 🔍 Run API Contract Tests
         run: |
           echo "🧪 Running API Contract Validation Tests..."
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="api-contract" --coverage
+          npm test -- --testPathPattern="api-contract" --coverage
           echo "✅ API Contract validation completed"
 
       - name: 📊 Validate Contract Coverage
@@ -105,13 +103,13 @@ jobs:
       - name: 🏦 External API Contract Testing
         run: |
           echo "🏦 Running eBoekhouden & Mollie API Contract Tests..."
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="external-api-contracts" --verbose
+          npm test -- --testPathPattern="external-api-contracts" --verbose
           echo "✅ External API contract testing completed"
 
       - name: ⚡ Performance Benchmark
         run: |
           echo "⚡ Running API Contract Performance Tests..."
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="api-contract-performance" --verbose
+          npm test -- --testPathPattern="api-contract-performance" --verbose
           echo "📊 Performance benchmark completed"
 
       - name: 📋 Generate Contract Report
@@ -179,9 +177,7 @@ jobs:
   # ============================================================================
   controller-testing:
     name: Controller Testing
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: api-contract-validation
 
@@ -200,13 +196,13 @@ jobs:
       - name: 🧪 Run All Controller Tests
         run: |
           echo "🎮 Running All Controller Tests..."
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="focused" --coverage --verbose
+          npm test -- --testPathPattern="focused" --coverage --verbose
           echo "✅ Controller testing completed"
 
       - name: 🏆 Run High Priority Controller Tests
         run: |
           echo "🏆 Running High Priority Controller Tests..."
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="membership_termination_request_controller_focused" --verbose
+          npm test -- --testPathPattern="membership_termination_request_controller_focused" --verbose
           echo "✅ High priority controller testing completed"
 
       - name: 📊 Performance Analysis & Regression Detection
@@ -214,7 +210,7 @@ jobs:
           echo "📊 Controller Test Performance Analysis..."
 
           # Run performance tests and capture timing data
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="focused" --verbose > test-performance.log 2>&1 || true
+          npm test -- --testPathPattern="focused" --verbose > test-performance.log 2>&1 || true
 
           # Extract timing information
           echo "⏱️ Performance Metrics:"
@@ -264,9 +260,7 @@ jobs:
   # ============================================================================
   integration-validation:
     name: Integration Validation
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [api-contract-validation, controller-testing]
 
@@ -285,7 +279,7 @@ jobs:
       - name: 🔗 Run Integration Tests
         run: |
           echo "🔗 Running Controller + API Contract Integration Tests..."
-          npm test -- ${{ runner.environment == 'self-hosted' && '--maxWorkers=2' || '' }} --testPathPattern="simple_contracts" --verbose
+          npm test -- --testPathPattern="simple_contracts" --verbose
           echo "✅ Integration validation completed"
 
       - name: 📈 Generate Quality Report
@@ -391,9 +385,7 @@ jobs:
   # ============================================================================
   quality-gate:
     name: Quality Gate Summary
-    # #4118: short required job (measured <=90s on hosted); trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
-    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
-    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    runs-on: ubuntu-latest
     needs: [api-contract-validation, controller-testing, integration-validation]
     if: always()
 
