@@ -276,8 +276,8 @@ class TestChapter(EnhancedTestCase):
         # Clean up. The Chapter is NOT force-deleted here: the board seat made its Member a
         # referrer (Chapter Membership History), which a Chapter delete refuses (#2745); the
         # harness drain removes the Member before the Chapter.
-        frappe.delete_doc("Chapter Role", role.name, force=True)
-        frappe.delete_doc("Volunteer", volunteer.name, force=True)
+        # The seated Volunteer (and its Chapter Role) are NOT deleted here: both are refused while a board row names them, force
+        # included (#3480, maintainer ruling 2026-12-01); the harness drain vacates the row first.
 
     def test_chapter_statistics(self):
         """Test chapter statistics functionality"""
@@ -543,7 +543,8 @@ class TestChapter(EnhancedTestCase):
                 self.assertEqual(getdate(chapter.board_members[0].to_date), getdate(today()))
 
         # Clean up
-        frappe.delete_doc("Volunteer", volunteer.name, force=True)
+        # The seated Volunteer (and its Chapter Role) are NOT deleted here: both are refused while a board row names them, force
+        # included (#3480, maintainer ruling 2026-12-01); the harness drain vacates the row first.
 
     def test_board_manager_functionality(self):
         """Test BoardManager API for adding/removing board members"""
@@ -616,9 +617,8 @@ class TestChapter(EnhancedTestCase):
         self.assertEqual(chapter.board_members[0].is_active, 0, "Board member should be inactive")
 
         # Clean up
-        frappe.delete_doc("Volunteer", volunteer.name, force=True)
-        if frappe.db.exists("Chapter Role", role_name):
-            frappe.delete_doc("Chapter Role", role_name, force=True)
+        # The seated Volunteer (and its Chapter Role) are NOT deleted here: both are refused while a board row names them, force
+        # included (#3480, maintainer ruling 2026-12-01); the harness drain vacates the row first.
         # No Chapter force-delete: its Member still references it (#2745); the drain owns it.
 
     def test_chapter_search_and_filtering(self):
