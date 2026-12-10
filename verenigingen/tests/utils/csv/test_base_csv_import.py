@@ -119,6 +119,33 @@ class TestPrepareBackgroundImport(EnhancedTestCase):
         # Flag was NOT flipped by the rejected call.
         self.assertFalse(getattr(frappe.flags, "in_background_job", False))
 
+    def test_staff_may_prepare_import_and_member_may_not_3905(self):
+        """Maintainer ruling on #3905 (2026-12-06): Verenigingen Staff may run CSV imports.
+
+        Callers are real scratch users. Staff holds neither System Manager nor Verenigingen
+        Administrator, so only ``Roles.ADMIN_ROLES`` lets it through; a plain member is the control.
+        """
+        from verenigingen.utils.constants import Roles
+        from verenigingen.utils.csv.base_csv_import import prepare_background_import
+
+        try:
+            with self.as_role(Roles.VERENIGINGEN_STAFF):
+                roles = frappe.get_roles()
+                self.assertNotIn(Roles.SYSTEM_MANAGER, roles)
+                self.assertNotIn(Roles.VERENIGINGEN_ADMIN, roles)
+                # Past the role gate the helper loads the import doc; a name that does not exist
+                # proves the gate let Staff through (a refusal would be PermissionError instead).
+                with self.assertRaises(frappe.DoesNotExistError):
+                    prepare_background_import("Procurios Mandate Import", "PMI-NO-SUCH-3905", False)
+            frappe.flags.in_background_job = False
+            with self.as_role(Roles.VERENIGINGEN_MEMBER):
+                with self.assertRaisesRegex(frappe.PermissionError, "only allowed"):
+                    prepare_background_import("Procurios Mandate Import", "PMI-X", False)
+            self.assertFalse(getattr(frappe.flags, "in_background_job", False))
+        finally:
+            frappe.flags.in_background_job = False
+            frappe.flags.ignore_version_changes = False
+
     def test_string_test_mode_is_coerced(self):
         # Round-2 finding: REST callers send strings; "false" is truthy if not coerced.
         from verenigingen.utils.csv.base_csv_import import prepare_background_import

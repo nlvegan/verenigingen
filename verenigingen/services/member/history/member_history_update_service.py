@@ -173,7 +173,7 @@ class MemberHistoryUpdateService(StatelessService):
             True if changes were made
         """
         try:
-            from verenigingen.utils.donor_member_reconciliation import get_donor_for_member
+            from verenigingen.services.member.donor.donor_member_reconciliation import get_donor_for_member
 
             donor_name = get_donor_for_member(member_doc)
             if donor_name:

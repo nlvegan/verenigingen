@@ -38,6 +38,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _import_opening_balances_from_data,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 COMPANY_NAME = "TEST-EB-Opening-Company"
@@ -752,7 +753,7 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         cls.asset = cls._ensure_account("FC Asset", "Asset")
         cls.liability = cls._ensure_account("FC Liability", "Liability")
         cls.cost_center = cls._ensure_cost_center()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(FORCE_COMPANY)
         frappe.db.commit()
 
     @classmethod
@@ -817,32 +818,6 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         leaf.parent_cost_center = root
         leaf.insert(ignore_permissions=True)
         return leaf.name
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        fy = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", today()], "year_end_date": [">=", today()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy:
-            # Fresh site with no current-year Fiscal Year: create one so the seeded
-            # Opening-Entry JE (posting_date today()) can validate/submit.
-            from frappe.utils import getdate
-
-            year = getdate(today()).year
-            fy = f"TEBOF-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy):
-                fyd = frappe.new_doc("Fiscal Year")
-                fyd.year = fy
-                fyd.year_start_date = f"{year}-01-01"
-                fyd.year_end_date = f"{year}-12-31"
-                fyd.insert(ignore_permissions=True)
-        fyd = frappe.get_doc("Fiscal Year", fy)
-        if not any(c.company == FORCE_COMPANY for c in fyd.companies):
-            fyd.append("companies", {"company": FORCE_COMPANY})
-            fyd.save(ignore_permissions=True)
 
     def _seed_ob_je(self):
         je = frappe.new_doc("Journal Entry")
@@ -949,3 +924,103 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         self.assertTrue(result["success"], msg=result)
         self.assertEqual(result.get("journal_entry"), seeded)
         self.assertTrue(frappe.db.exists("Journal Entry", seeded))
+
+
+# ===========================================================================
+# #3548: a stale DRAFT opening entry must not read as "already imported"
+# ===========================================================================
+class TestStaleDraftOpeningEntry3548(TestImportOpeningBalances):
+    """Reuses the seeding helper of the class above; its own tests are shadowed to nothing."""
+
+    def _rows_3548(self):
+        return [
+            self._mut("asset", 1000.0, mid=1, date=today()),
+            self._mut("liability", 1000.0, mid=2, date=today()),
+        ]
+
+    def _seed_stale_draft_3548(self, amount=100.0):
+        """What a failed earlier run strands: a saved, never submitted opening JE."""
+        je = frappe.new_doc("Journal Entry")
+        je.company = self.company
+        je.posting_date = today()
+        je.voucher_type = "Opening Entry"
+        je.eboekhouden_mutation_nr = "OPENING_BALANCE"
+        for key, debit, credit in (("asset", amount, 0), ("liability", 0, amount)):
+            je.append(
+                "accounts",
+                {
+                    "account": self.accounts[key],
+                    "debit_in_account_currency": debit,
+                    "credit_in_account_currency": credit,
+                    "cost_center": self.cost_center,
+                },
+            )
+        je.save()
+        self.assertEqual(je.docstatus, 0)
+        return je.name
+
+    def _rerun_via_api_3548(self):
+        fake_api = MagicMock()
+        fake_api.make_request.return_value = {
+            "success": True,
+            "status_code": 200,
+            "data": frappe.as_json(self._rows_3548()),
+        }
+        with patch("verenigingen.e_boekhouden.utils.eboekhouden_api.EBoekhoudenAPI", return_value=fake_api):
+            return _import_opening_balances(self.company, self.cost_center, [], dry_run=False, force=False)
+
+    def _opening_jes_3548(self):
+        return frappe.get_all(
+            "Journal Entry",
+            filters={"eboekhouden_mutation_nr": "OPENING_BALANCE"},
+            fields=["name", "docstatus", "total_debit"],
+        )
+
+    def test_rerun_replaces_stale_draft_and_books_one_submitted_entry(self):
+        self._seed_stale_draft_3548(amount=100.0)
+        result = self._rerun_via_api_3548()
+        self.assertTrue(result["success"], result)
+        self.assertNotIn("already imported", result.get("message", ""))
+        booked = self._opening_jes_3548()
+        self.assertEqual([je.docstatus for je in booked], [1], "exactly one entry, and it is submitted")
+        self.assertEqual(booked[0].total_debit, 1000.0, "built from the current data, not the stale draft")
+
+    def test_from_data_path_replaces_stale_draft_too(self):
+        self._seed_stale_draft_3548()
+        muts = [
+            self._mut("asset", 1000.0, amount_field="balance", mid=1, date=today()),
+            self._mut("liability", 1000.0, amount_field="balance", mid=2, date=today()),
+        ]
+        result = _import_opening_balances_from_data(muts, self.company, self.cost_center, [])
+        self.assertTrue(result["success"], result)
+        self.assertNotIn("already imported", result.get("message", ""))
+        booked = self._opening_jes_3548()
+        self.assertEqual([je.docstatus for je in booked], [1])
+        self.assertEqual(booked[0].total_debit, 1000.0, "the stale 100.0 draft is replaced, not reused")
+
+    def test_dry_run_does_not_delete_the_stale_draft(self):
+        stale = self._seed_stale_draft_3548()
+        muts = [self._mut("asset", 1000.0, amount_field="balance", mid=1, date=today())]
+        _import_opening_balances_from_data(muts, self.company, self.cost_center, [], dry_run=True)
+        self.assertEqual(frappe.db.get_value("Journal Entry", stale, "docstatus"), 0)
+
+    def test_control_submitted_entry_still_refuses_rerun(self):
+        existing = self._seed_existing_ob_je()
+        fake_api = MagicMock()
+        with patch("verenigingen.e_boekhouden.utils.eboekhouden_api.EBoekhoudenAPI", return_value=fake_api):
+            result = _import_opening_balances(self.company, self.cost_center, [], dry_run=False, force=False)
+        self.assertIn("already imported", result["message"])
+        self.assertEqual(result["journal_entry"], existing)
+        fake_api.make_request.assert_not_called()
+        self.assertEqual([je.docstatus for je in self._opening_jes_3548()], [1])
+
+    def test_control_clean_site_books_normally(self):
+        result = self._rerun_via_api_3548()
+        self.assertTrue(result["success"], result)
+        self.assertEqual([je.docstatus for je in self._opening_jes_3548()], [1])
+
+
+# The inherited tests of TestImportOpeningBalances already run in their own class
+for _name in [n for n in dir(TestImportOpeningBalances) if n.startswith("test_")]:
+    if "3548" not in _name and _name not in TestStaleDraftOpeningEntry3548.__dict__:
+        setattr(TestStaleDraftOpeningEntry3548, _name, None)
