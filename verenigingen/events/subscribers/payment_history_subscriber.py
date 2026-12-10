@@ -132,10 +132,20 @@ def handle_invoice_submitted(event_name=None, event_data=None, **kwargs):
     if not customer or not invoice:
         return
 
-    # First check if invoice exists to avoid race conditions
-    if not frappe.db.exists("Sales Invoice", invoice):
+    # First check if invoice exists to avoid race conditions. Read docstatus from the DB, NOT from
+    # event_data: the job is queued enqueue_after_commit and a savepoint rollback (#4121's dues
+    # submit) leaves that callback registered, so it can fire for an invoice that is a draft
+    # again while the payload still says docstatus 1 (#4149).
+    docstatus = frappe.db.get_value("Sales Invoice", invoice, "docstatus")
+    if docstatus is None:
         frappe.logger("payment_history").warning(
             f"Invoice {invoice} does not exist yet - likely a race condition. Skipping payment history update."
+        )
+        return
+    if docstatus != 1:
+        # Expected path (a rolled-back submit), not an anomaly: no Error Log row.
+        frappe.logger("payment_history").info(
+            f"Invoice {invoice} is not submitted (docstatus {docstatus}) - skipping payment history update."
         )
         return
 
@@ -179,6 +189,15 @@ def handle_invoice_cancelled(event_name=None, event_data=None, **kwargs):
     invoice = event_data.get("invoice")
 
     if not customer or not invoice:
+        return
+
+    # Re-check at run time (#4149): a savepoint rollback leaves this after_commit job registered
+    # for a cancel that never happened. A deleted invoice (None) still has its row removed.
+    docstatus = frappe.db.get_value("Sales Invoice", invoice, "docstatus")
+    if docstatus is not None and docstatus != 2:
+        frappe.logger("payment_history").info(
+            f"Invoice {invoice} is not cancelled (docstatus {docstatus}) - keeping its payment history row."
+        )
         return
 
     # Find members for this customer and remove invoice from their payment history

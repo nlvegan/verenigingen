@@ -309,7 +309,9 @@ class TestInvoiceEventsCoverage(EnhancedTestCase):
         FinancialHistoryBatchProcessor.force_process_all()
         self.assertIn(invoice.name, self._payment_history_invoices(member.name))
 
-        # Now cancel -> queued removal -> forced -> row gone.
+        # Now really cancel it (#4149: the handler re-checks docstatus at run time, so calling it
+        # for a still-submitted invoice is a no-op) -> queued removal -> forced -> row gone.
+        frappe.get_doc("Sales Invoice", invoice.name).cancel()
         with self.assertNoErrorLog():
             phs.handle_invoice_cancelled("e", {"customer": customer, "invoice": invoice.name})
         FinancialHistoryBatchProcessor.force_process_all()
