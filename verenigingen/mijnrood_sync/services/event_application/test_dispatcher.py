@@ -832,3 +832,254 @@ class TestBatchEventWorker(TestDispatcherBase):
             _batch_event_worker([ev.name], batch_id="b3", approve_first=True)
             # apply_event must NOT be called for an already-Applied event.
             mock_apply.assert_not_called()
+
+
+class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
+    """#3750: a 1213/1205 from a related-records step must not be turned into a failure string.
+
+    ``_create_related_records`` runs six independent steps. Each step wraps its DB writes in a broad
+    ``except Exception`` that logs, calls ``alert_step_failed`` and returns a failure string, after which
+    the next step writes into a transaction MariaDB has already discarded (1213) or half-applied (1205).
+    The #3002 ruling is that NON_RESUMABLE_DB_ERRORS propagate to the transaction owner.
+
+    Fault injection (a real 1213 cannot be provoked from one connection): the error is raised by the
+    COLLABORATOR each step delegates its write to, so the step's own handler is what is under test.
+    The membership step is also driven through the real ``apply_event`` with a real, committed event row.
+    """
+
+    def _orchestrator_3750(self):
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        return get_related_records_orchestrator()
+
+    def _member_3750(self):
+        member = self.factory.create_member(
+            first_name="Orch",
+            last_name="Nonres",
+            email=f"orch-nonres-{frappe.generate_hash(length=8)}@example.org",
+        )
+        self.addCleanup(self._cleanup_member_3750, member.name)
+        return member
+
+    def _cleanup_member_3750(self, member_name):
+        for cust in frappe.get_all("Customer", filters={"member": member_name}, pluck="name"):
+            frappe.db.set_value("Customer", cust, "member", None, update_modified=False)
+            frappe.delete_doc("Customer", cust, ignore_permissions=True, force=True)
+        if frappe.db.exists("Member", member_name):
+            frappe.delete_doc("Member", member_name, ignore_permissions=True, force=True)
+        frappe.db.commit()
+
+    def _create_approved_member_event_3750(self):
+        mid = _next_id()
+        ev = self._make_event(
+            "New",
+            "admin_member",
+            new_data={
+                "id": mid,
+                "first_name": "Orch",
+                "last_name": "Event",
+                "email": f"orch-event-{mid}@example.com",
+                "current_membership_status_id": 1,
+                "contribution_per_period_in_cents": 1500,
+                "contribution_period": 1,
+            },
+        )
+        ev.approve()
+        frappe.db.commit()
+        return ev
+
+    def _membership_service_3750(self):
+        from verenigingen.services.csv_import.membership_import_service import (
+            get_membership_import_service,
+        )
+
+        return get_membership_import_service()
+
+    def _row_3750(self):
+        return {"dues_rate": 15.0, "payment_period": "Per kwartaal"}
+
+    # --- the named site, through the real event flow ---------------------------------------------
+
+    def _assert_event_reraises_3750(self, error):
+        self.expectErrorLog("MijnRood Event Application Failed")
+        ev = self._create_approved_member_event_3750()
+        orch = self._orchestrator_3750()
+        calls = []
+
+        def _raise(*args, **kwargs):
+            calls.append(args)
+            raise error
+
+        with (
+            patch.object(self._membership_service_3750(), "create_membership_from_csv", side_effect=_raise),
+            patch.object(orch, "alert_step_failed", wraps=orch.alert_step_failed) as alert,
+        ):
+            with self.assertRaises(type(error)):
+                get_event_application_service().apply_event(ev.name)
+
+        self.assertTrue(calls, "the injection point was never reached; the test proves nothing")
+        alert.assert_not_called()
+        ev.reload()
+        self.assertEqual(ev.status, "Approved")
+        self.assertTrue(ev.error_message, "the abandoned event left no durable record")
+
+    def test_membership_step_reraises_deadlock_through_apply_event(self):
+        self._assert_event_reraises_3750(frappe.QueryDeadlockError("Deadlock found"))
+
+    def test_membership_step_reraises_lock_timeout_through_apply_event(self):
+        self._assert_event_reraises_3750(frappe.QueryTimeoutError("Lock wait timeout exceeded"))
+
+    def test_membership_step_returns_no_failure_string_on_deadlock(self):
+        member = self._member_3750()
+        self.assertFalse(
+            frappe.db.exists("Membership", {"member": member.name, "status": "Active", "docstatus": 1}),
+            "fixture already has a membership, so the creation branch would be skipped",
+        )
+        orch = self._orchestrator_3750()
+        with patch.object(
+            self._membership_service_3750(),
+            "create_membership_from_csv",
+            side_effect=frappe.QueryDeadlockError("Deadlock found"),
+        ):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                orch._ensure_membership_and_dues(member.name, self._row_3750())
+
+    def test_membership_step_still_logs_alerts_and_returns_for_an_ordinary_error(self):
+        """Control: an ordinary failure keeps the degrade-and-continue behaviour."""
+        self.expectErrorLog("MijnRood Sync - Membership Creation Failed")
+        member = self._member_3750()
+        orch = self._orchestrator_3750()
+        with (
+            patch.object(
+                self._membership_service_3750(),
+                "create_membership_from_csv",
+                side_effect=RuntimeError("ordinary failure"),
+            ) as create,
+            patch.object(orch, "alert_step_failed") as alert,
+            self.assertErrorLog("MijnRood Sync - Membership Creation Failed"),
+        ):
+            msg = orch._ensure_membership_and_dues(member.name, self._row_3750())
+
+        create.assert_called_once()
+        alert.assert_called_once()
+        self.assertEqual(alert.call_args.args[0], "membership")
+        self.assertIn("ordinary failure", msg)
+
+    # --- the sibling steps in the same file (class sweep) ----------------------------------------
+
+    def _assert_step_reraises_3750(self, step, error):
+        orch = self._orchestrator_3750()
+        with (
+            patch.object(orch, "alert_step_failed") as alert,
+            patch.object(orch, "_alert_chapter_move_failed") as chapter_alert,
+        ):
+            with self.assertRaises(type(error)):
+                step(orch)
+        alert.assert_not_called()
+        chapter_alert.assert_not_called()
+
+    def _errors_3750(self):
+        return (
+            frappe.QueryDeadlockError("Deadlock found"),
+            frappe.QueryTimeoutError("Lock wait timeout exceeded"),
+        )
+
+    def test_address_step_reraises(self):
+        from verenigingen.services.csv_import.address_import_service import get_address_import_service
+
+        member = self._member_3750()
+        row = {"address_line1": "Straat 1", "city": "Utrecht"}
+        for error in self._errors_3750():
+            with self.subTest(error=type(error).__name__):
+                with patch.object(
+                    get_address_import_service(), "create_or_update_address", side_effect=error
+                ):
+                    self._assert_step_reraises_3750(lambda o: o._ensure_address(member.name, row), error)
+
+    def test_mollie_step_reraises(self):
+        from verenigingen.services.csv_import.mollie_sync_service import get_mollie_sync_service
+
+        member = self._member_3750()
+        row = {"custom_mollie_customer_id": "cst_3750"}
+        for error in self._errors_3750():
+            with self.subTest(error=type(error).__name__):
+                with patch.object(get_mollie_sync_service(), "sync_mollie_data", side_effect=error):
+                    self._assert_step_reraises_3750(lambda o: o._ensure_mollie_data(member.name, row), error)
+
+    def test_chapter_assignment_step_reraises(self):
+        from verenigingen.services.chapter.chapter_assignment_service import ChapterAssignmentService
+
+        member = self._member_3750()
+        chapter = self.create_test_chapter()
+        div_id = _next_id()
+        frappe.db.set_value("Chapter", chapter.name, "mijnrood_division_id", div_id)
+        ev = self._make_event("New", "admin_member", new_data={"id": _next_id()})
+        for error in self._errors_3750():
+            with self.subTest(error=type(error).__name__):
+                with patch.object(ChapterAssignmentService, "assign_with_cleanup", side_effect=error):
+                    self._assert_step_reraises_3750(
+                        lambda o: o._assign_chapter_from_division(member.name, div_id, ev), error
+                    )
+
+    def test_member_account_step_reraises(self):
+        member = self._member_3750()
+        setting = "MijnRood Sync Settings"
+        previous = frappe.db.get_single_value(setting, "create_member_accounts")
+        frappe.db.set_single_value(setting, "create_member_accounts", 1)
+        self.addCleanup(frappe.db.set_single_value, setting, "create_member_accounts", previous)
+        self.assertFalse(frappe.db.get_value("Member", member.name, "user"), "fixture already has a user")
+        for error in self._errors_3750():
+            with self.subTest(error=type(error).__name__):
+                orch = self._orchestrator_3750()
+                orch.reset_acr_dedup()
+                with patch.object(orch, "_queue_account_request", side_effect=error):
+                    self._assert_step_reraises_3750(lambda o: o._ensure_user_account(member.name), error)
+
+    def test_volunteer_account_step_reraises(self):
+        member = self._member_3750()
+        self.assertFalse(frappe.db.get_value("Member", member.name, "user"), "fixture already has a user")
+        for error in self._errors_3750():
+            with self.subTest(error=type(error).__name__):
+                orch = self._orchestrator_3750()
+                orch.reset_acr_dedup()
+                with patch.object(orch, "_queue_account_request", side_effect=error):
+                    self._assert_step_reraises_3750(
+                        lambda o: o._ensure_user_account_for_volunteer(member.name), error
+                    )
+
+    def test_dues_backfill_step_reraises(self):
+        from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
+            MembershipDuesSchedule,
+        )
+
+        member = self._member_3750()
+        resolver = "verenigingen.utils.csv.data_transformers.get_dues_schedule_template_from_payment_period"
+        for error in self._errors_3750():
+            with self.subTest(error=type(error).__name__):
+                with (
+                    patch(resolver, return_value="Template-3750"),
+                    patch.object(MembershipDuesSchedule, "create_from_template", side_effect=error),
+                ):
+                    self._assert_step_reraises_3750(
+                        lambda o: o._backfill_dues_schedule(member, "MEM-3750", self._row_3750()), error
+                    )
+
+    def test_address_step_still_degrades_for_an_ordinary_error(self):
+        """Control for the sibling steps: an ordinary error is still logged, alerted and returned."""
+        from verenigingen.services.csv_import.address_import_service import get_address_import_service
+
+        self.expectErrorLog("MijnRood Sync - Address Creation Failed")
+        member = self._member_3750()
+        orch = self._orchestrator_3750()
+        with (
+            patch.object(
+                get_address_import_service(), "create_or_update_address", side_effect=RuntimeError("plain")
+            ),
+            patch.object(orch, "alert_step_failed") as alert,
+            self.assertErrorLog("MijnRood Sync - Address Creation Failed"),
+        ):
+            msg = orch._ensure_address(member.name, {"address_line1": "Straat 1", "city": "Utrecht"})
+        alert.assert_called_once()
+        self.assertIn("plain", msg)

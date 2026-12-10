@@ -35,6 +35,7 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
 )
 from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.utils.service_logger import get_service_logger
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.related_records")
 
@@ -143,6 +144,10 @@ class MijnRoodRelatedRecordsOrchestrator:
                 )
                 self.logger.info("Address %s linked to member %s", address_name, member_name)
                 return _("Address {0} linked").format(address_name)
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             self.logger.error("Address creation failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -185,6 +190,10 @@ class MijnRoodRelatedRecordsOrchestrator:
 
             self.logger.info("Mollie data synced for member %s (terminal=%s)", member_name, is_terminal)
             return _("Mollie data synced")
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             self.logger.error("Mollie sync failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -252,6 +261,10 @@ class MijnRoodRelatedRecordsOrchestrator:
         except frappe.ValidationError as e:
             self.logger.info("Chapter assignment skipped for %s: %s", member_name, e)
             return None
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             self.logger.error("Chapter assignment failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -461,6 +474,10 @@ class MijnRoodRelatedRecordsOrchestrator:
                 )
                 return _("Account creation queued ({0})").format(request_name)
             return refusal
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             frappe.log_error(title="MijnRood account creation failed", message=frappe.get_traceback())
             self.alert_step_failed("account", member_name, str(e)[:200])
@@ -587,6 +604,10 @@ class MijnRoodRelatedRecordsOrchestrator:
             if membership_name:
                 self.logger.info("Created membership %s for synced member %s", membership_name, member_name)
                 return _("Membership {0} created").format(membership_name)
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             self.logger.error("Membership creation failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -647,6 +668,10 @@ class MijnRoodRelatedRecordsOrchestrator:
                 membership_name,
             )
             return _("Dues schedule {0} created for existing membership").format(schedule_name)
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             self.logger.error("Dues schedule backfill failed for %s: %s", member_doc.name, e)
             frappe.log_error(
@@ -743,6 +768,10 @@ class MijnRoodRelatedRecordsOrchestrator:
                 )
                 return _("Account creation queued for volunteer ({0})").format(request_name)
             return refusal
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            raise
         except Exception as e:
             frappe.log_error(title="MijnRood account creation failed", message=frappe.get_traceback())
             self.alert_step_failed("account", member_name, str(e)[:200])
