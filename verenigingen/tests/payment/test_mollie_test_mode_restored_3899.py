@@ -16,6 +16,8 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import (
     clear_mollie_config_cache,
+    pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
     pin_mollie_test_mode,
 )
 
@@ -100,3 +102,67 @@ class TestMollieTestModeRestored3899(EnhancedTestCase):
         unittest.TextTestRunner(verbosity=0, stream=io.StringIO()).run(unittest.TestSuite([Probe("test_probe")]))
         self.assertEqual([1], seen)
         self.assertEqual(0, _test_mode(), "pin_mollie_test_mode must put the value back via addCleanup")
+
+
+def _mollie_account_fields():
+    """The two GL-account fields the gap chain points at its own accounts, read past the value cache."""
+    rows = dict(
+        frappe.db.sql(
+            "select field, value from `tabSingles` where doctype=%s and field in (%s, %s)",
+            ("Mollie Settings", "mollie_bank_account", "mollie_clearing_account"),
+        )
+    )
+    return {f: rows.get(f) or None for f in ("mollie_bank_account", "mollie_clearing_account")}
+
+
+class TestMollieAccountFieldsRestored3899(EnhancedTestCase):
+    """The gap chain also repoints ``mollie_bank_account`` / ``mollie_clearing_account`` (#3899 comments).
+
+    Their only restore used to be ``tearDownClass``; a teardown that dies first left both pointing
+    at a "_Test Company 2" account, and test_mollie_shared_payment_entry_factory then failed 2/25.
+    FAULT INJECTION: the nested subclass raises from ``tearDownClass`` before restoring anything.
+    """
+
+    def test_the_account_fields_survive_a_class_teardown_that_dies(self):
+        from verenigingen.tests.payment.test_mollie_gap_donation_financial_chain import (
+            TestMollieDonationFinancialChain as Gap,
+        )
+
+        class DiesInTeardown(Gap):
+            @classmethod
+            def tearDownClass(cls):
+                raise RuntimeError("injected: teardown dies before it restores")
+
+        # Start from empty accounts (committed), so a leak of the gap chain's accounts shows.
+        pin_mollie_settings_bank_account(self, None)
+        pin_mollie_clearing_account(self, None)
+        pin_mollie_test_mode(self, 0)
+        frappe.db.value_cache.clear()
+        before = _mollie_account_fields()
+        self.assertEqual({"mollie_bank_account": None, "mollie_clearing_account": None}, before)
+
+        name = "test_donation_journal_entry_link_is_persisted"
+        result = unittest.TextTestRunner(verbosity=0, stream=io.StringIO()).run(
+            unittest.TestSuite([DiesInTeardown(name)])
+        )
+
+        # Only the injected teardown error is expected; the test itself must have run and passed.
+        self.assertEqual(1, result.testsRun)
+        self.assertEqual([], result.failures)
+        self.assertEqual(1, len(result.errors))
+        self.assertIn("tearDownClass", str(result.errors[0][0]))
+        self.assertEqual(before, _mollie_account_fields(), "the gap chain leaked Mollie Settings accounts")
+        self.assertEqual(0, _test_mode(), "the gap chain leaked test_mode")
+
+    def test_control_the_nested_run_does_repoint_the_account_fields(self):
+        # Without this, "unchanged" would also hold for a class that never wrote them.
+        seen = []
+
+        class Probe(unittest.TestCase):
+            def test_probe(self_inner):
+                pin_mollie_settings_bank_account(self_inner, "Probe Bank - X")
+                pin_mollie_clearing_account(self_inner, "Probe Clearing - X")
+                seen.append(_mollie_account_fields())
+
+        unittest.TextTestRunner(verbosity=0, stream=io.StringIO()).run(unittest.TestSuite([Probe("test_probe")]))
+        self.assertEqual([{"mollie_bank_account": "Probe Bank - X", "mollie_clearing_account": "Probe Clearing - X"}], seen)
