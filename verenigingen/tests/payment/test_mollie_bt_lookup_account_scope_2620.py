@@ -355,7 +355,9 @@ class TestBalanceRaceAndConfig2620(BankTransactionScopeCase):
             type="payment",
             context={"paymentId": self.ref},
             result_amount=None,
-            initial_amount=None,
+            # Non-zero: a zero-amount balance transaction is skipped before Bank Transaction
+            # creation (#4009), which would bypass the create/duplicate-entry path under test.
+            initial_amount=SimpleNamespace(decimal_value="10.00"),
             created_at=None,
             get_total_deductions=lambda: 0,
         )
