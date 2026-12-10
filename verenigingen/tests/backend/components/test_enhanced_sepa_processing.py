@@ -130,25 +130,23 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         
         processor = SEPAProcessor()
         
-        # Test tier-based description
-        tier_schedule = self.create_test_dues_schedule_tier_based()
-        if tier_schedule:
-            description = processor.generate_invoice_description(tier_schedule)
-            self.assertIn("Tier:", description)
-            self.assertIn("Coverage:", description)
-            
-        # Test calculator-based description  
+        # The schedule builders raise if a fixture does not build (no bare
+        # except), so every assertion below always runs (#4180). Only the modes
+        # the schema still has are covered: contribution_mode is
+        # Fixed / Income-Based / Flexible, and the builder has no Tier or
+        # "Custom contribution" branch (Fixed adds nothing to the base text).
         calc_schedule = self.create_test_dues_schedule_calculator_based()
-        if calc_schedule:
-            description = processor.generate_invoice_description(calc_schedule)
-            self.assertIn("Contribution:", description)
-            self.assertIn("%", description)
-            
-        # Test custom amount description
-        custom_schedule = self.create_test_dues_schedule_custom_amount()
-        if custom_schedule:
-            description = processor.generate_invoice_description(custom_schedule)
-            self.assertIn("Custom contribution", description)
+        description = processor.generate_invoice_description(calc_schedule)
+        self.assertIn(f"Contribution: {int(calc_schedule.default_multiplier * 100)}%", description)
+        self.assertIn("Coverage:", description)
+
+        # A member may hold only one Active dues schedule.
+        self._cancel_auto_schedules(self.test_member.name)
+        flexible_schedule = self.create_test_dues_schedule_flexible()
+        description = processor.generate_invoice_description(flexible_schedule)
+        self.assertIn("Flexible contribution", description)
+        self.assertIn("Coverage:", description)
+        self.assertNotIn("Contribution:", description)
 
     def test_invoice_description_uses_upcoming_not_previous_coverage(self):
         """generate_invoice_description (no explicit dates) labels the UPCOMING
@@ -318,21 +316,51 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         self.assertTrue(item.is_sales_item)
         # is_service_item was removed from the ERPNext Item DocType in v16.
         
+    def _scheduled_task_with_creation_days(self, creation_days):
+        """Run the scheduled task with the SEPA settings INPUT controlled.
+
+        Only the settings read is replaced (auto creation on, auto submit off,
+        the given creation days); the timing decision, the batch processor and
+        the batch insert are all real. Nothing is written to the Single, so
+        there is nothing to restore and no stale config cache to leak (#4180).
+        """
+        from unittest.mock import patch
+
+        from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import (
+            create_monthly_dues_collection_batch,
+        )
+        from verenigingen.verenigingen_payments.utils.sepa_config_manager import SEPAConfigManager
+
+        real_config = SEPAConfigManager().get_company_sepa_config()
+        controlled = dict(
+            real_config,
+            batch_creation_days=",".join(str(day) for day in creation_days),
+            enable_auto_batch_creation=1,
+            auto_submit_sepa_batches=0,
+        )
+        with patch.object(SEPAConfigManager, "get_company_sepa_config", return_value=controlled):
+            return create_monthly_dues_collection_batch()
+
     def test_scheduled_collection_task(self):
-        """Test scheduled dues collection task"""
-        from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import create_monthly_dues_collection_batch
-        
-        # Run scheduled task
-        batch_name = create_monthly_dues_collection_batch()
-        
-        # May return None if no eligible schedules, which is valid
-        if batch_name:
-            self.track_doc("Direct Debit Batch", batch_name)
-            
-            batch = frappe.get_doc("Direct Debit Batch", batch_name)
-            self.assertIsNotNone(batch.batch_date)
-            self.assertEqual(batch.currency, "EUR")
-            
+        """The scheduled task creates a batch on a creation day and not on any other day."""
+        today_day = getdate(today()).day
+        other_day = 1 if today_day != 1 else 2
+        dues_schedule = self.create_test_dues_schedule_for_collection()
+        invoice = self._make_batchable_unpaid_invoice(dues_schedule)
+
+        # Control: today is not a creation day, so nothing is created even
+        # though an eligible invoice exists.
+        self.assertIsNone(self._scheduled_task_with_creation_days([other_day]))
+
+        batch_name = self._scheduled_task_with_creation_days([today_day])
+        self.assertIsNotNone(batch_name, "no batch created on a configured creation day")
+        self.track_doc("Direct Debit Batch", batch_name)
+
+        batch = frappe.get_doc("Direct Debit Batch", batch_name)
+        self.assertIn(invoice.name, [row.invoice for row in batch.invoices])
+        self.assertIsNotNone(batch.batch_date)
+        self.assertEqual(batch.currency, "EUR")
+
     def _make_batchable_unpaid_invoice(self, dues_schedule):
         """Give the schedule's member what the monthly selector joins on (#1465).
 
@@ -450,92 +478,59 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         self.track_doc("Membership Dues Schedule", dues_schedule.name)
         return dues_schedule
         
-    def create_test_dues_schedule_tier_based(self):
-        """Create tier-based dues schedule for testing"""
-        try:
-            self._ensure_active_membership()
-            membership_type = self.create_test_membership_type_with_tiers()
-
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = membership_type.name
-            dues_schedule.contribution_mode = "Tier"
-            dues_schedule.selected_tier = membership_type.predefined_tiers[0].name
-            dues_schedule.dues_rate = membership_type.predefined_tiers[0].amount
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.status = "Active"
-            
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
-            
     def create_test_dues_schedule_calculator_based(self):
         """Create calculator-based dues schedule for testing"""
-        try:
-            self._ensure_active_membership()
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = self.test_membership_type.name
-            dues_schedule.contribution_mode = "Income-Based"
-            dues_schedule.base_multiplier = 1.5
-            dues_schedule.dues_rate = 30.0  # 20 * 1.5
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.status = "Active"
+        self._ensure_active_membership()
+        dues_schedule = frappe.new_doc("Membership Dues Schedule")
+        dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
+        dues_schedule.member = self.test_member.name
+        dues_schedule.membership_type = self.test_membership_type.name
+        dues_schedule.contribution_mode = "Income-Based"
+        dues_schedule.default_multiplier = 1.5
+        dues_schedule.dues_rate = 30.0  # 20 * 1.5
+        dues_schedule.billing_frequency = "Monthly"
+        dues_schedule.status = "Active"
             
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
+        dues_schedule.save()
+        self.track_doc("Membership Dues Schedule", dues_schedule.name)
+        return dues_schedule
             
-    def create_test_dues_schedule_custom_amount(self):
-        """Create custom amount dues schedule for testing"""
-        try:
-            self._ensure_active_membership()
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = self.test_membership_type.name
-            dues_schedule.contribution_mode = "Custom"
-            dues_schedule.dues_rate = 15.0
-            dues_schedule.uses_custom_amount = 1
-            dues_schedule.custom_amount_reason = "Financial hardship"
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.status = "Active"
+    def create_test_dues_schedule_flexible(self):
+        """Create flexible-contribution dues schedule for testing"""
+        self._ensure_active_membership()
+        dues_schedule = frappe.new_doc("Membership Dues Schedule")
+        dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
+        dues_schedule.member = self.test_member.name
+        dues_schedule.membership_type = self.test_membership_type.name
+        dues_schedule.contribution_mode = "Flexible"
+        dues_schedule.dues_rate = 25.0  # at/above the type minimum (20.0)
+        dues_schedule.billing_frequency = "Monthly"
+        dues_schedule.status = "Active"
             
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
+        dues_schedule.save()
+        self.track_doc("Membership Dues Schedule", dues_schedule.name)
+        return dues_schedule
             
     def create_test_dues_schedule_with_sepa(self):
         """Create dues schedule with SEPA mandate"""
-        try:
-            self._ensure_active_membership()
-            # Create SEPA mandate first
-            mandate = self._create_local_sepa_mandate()
+        self._ensure_active_membership()
+        # Create SEPA mandate first
+        mandate = self._create_local_sepa_mandate()
 
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = self.test_membership_type.name
-            dues_schedule.contribution_mode = "Income-Based"
-            dues_schedule.dues_rate = 25.0
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.payment_method = "SEPA Direct Debit"
-            dues_schedule.active_mandate = mandate.name
-            dues_schedule.status = "Active"
+        dues_schedule = frappe.new_doc("Membership Dues Schedule")
+        dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
+        dues_schedule.member = self.test_member.name
+        dues_schedule.membership_type = self.test_membership_type.name
+        dues_schedule.contribution_mode = "Income-Based"
+        dues_schedule.dues_rate = 25.0
+        dues_schedule.billing_frequency = "Monthly"
+        dues_schedule.payment_method = "SEPA Direct Debit"
+        dues_schedule.active_mandate = mandate.name
+        dues_schedule.status = "Active"
             
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
+        dues_schedule.save()
+        self.track_doc("Membership Dues Schedule", dues_schedule.name)
+        return dues_schedule
             
     def _create_local_sepa_mandate(self):
         """Create test SEPA mandate.
@@ -576,25 +571,3 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
         return membership_type
-        
-    def create_test_membership_type_with_tiers(self):
-        """Create membership type with tiers for testing"""
-        try:
-            membership_type = frappe.new_doc("Membership Type")
-            membership_type.membership_type_name = f"Test Tier Type {frappe.generate_hash(length=6)}"
-            membership_type.minimum_amount = 25.0
-            membership_type.is_active = 1
-            membership_type.contribution_mode = "Tiers"
-            
-            # Add tier
-            tier = membership_type.append("predefined_tiers", {})
-            tier.tier_name = "Standard"
-            tier.display_name = "Standard"
-            tier.amount = 25.0
-            tier.display_order = 1
-            
-            membership_type.save()
-            self.track_doc("Membership Type", membership_type.name)
-            return membership_type
-        except:
-            return None
