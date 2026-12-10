@@ -32,18 +32,17 @@ from verenigingen.verenigingen.web_form.periodic_donation_agreement_form.periodi
 class TestPeriodicDonationAgreementFormRateLimit(VereningingenTestCase):
     def setUp(self):
         super().setUp()
-        self.cache_key = f"{RATE_LIMIT_CACHE_PREFIX}:{frappe.session.user}"
-        # The code under test stores this key via raw redis .get()/.set()
-        # (no make_key() prefixing), so it must be cleared the same way --
-        # delete_value() prefixes the key and would delete the wrong entry.
-        frappe.cache().delete(self.cache_key)
-        self.addCleanup(lambda: frappe.cache().delete(self.cache_key))
+        # The counter is a raw redis key built through make_key() (site-prefixed, #3492), so
+        # it is cleared with a raw delete on that same key: delete_value() would prefix it twice.
+        self.cache_key = frappe.cache.make_key(f"{RATE_LIMIT_CACHE_PREFIX}:{frappe.session.user}")
+        frappe.cache.delete(self.cache_key)
+        self.addCleanup(lambda: frappe.cache.delete(self.cache_key))
 
     def test_increment_does_not_raise_on_first_call(self):
         """Regression: increment_rate_limit() must not raise TypeError on its
         very first call (the wrong `expires_in_sec` kwarg to raw .set())."""
         increment_rate_limit()  # must not raise
-        stored = frappe.cache().get(self.cache_key)
+        stored = frappe.cache.get(self.cache_key)
         self.assertIsInstance(stored, (bytes, bytearray))
         self.assertEqual(int(stored), 1)
 
@@ -52,7 +51,7 @@ class TestPeriodicDonationAgreementFormRateLimit(VereningingenTestCase):
         previous call and must add to it, not silently reset/break."""
         for _ in range(RATE_LIMIT_SUBMISSIONS_PER_HOUR):
             increment_rate_limit()
-        stored = frappe.cache().get(self.cache_key)
+        stored = frappe.cache.get(self.cache_key)
         self.assertEqual(int(stored), RATE_LIMIT_SUBMISSIONS_PER_HOUR)
 
     def test_check_rate_limit_trips_after_limit_reached(self):
@@ -61,7 +60,7 @@ class TestPeriodicDonationAgreementFormRateLimit(VereningingenTestCase):
         for _ in range(RATE_LIMIT_SUBMISSIONS_PER_HOUR):
             increment_rate_limit()
 
-        stored = frappe.cache().get(self.cache_key)
+        stored = frappe.cache.get(self.cache_key)
         self.assertIsInstance(stored, (bytes, bytearray), "test setup assumption: raw cache stores bytes")
 
         self.expectErrorLog("Agreement Form Rate Limit")
