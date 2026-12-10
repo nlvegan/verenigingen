@@ -572,12 +572,8 @@ class TestTheAutomatedCollectionPathIsPurposeScoped(PurposeScopedChainFixture):
         from verenigingen.verenigingen_payments.utils.sepa_mandate_service import SEPAMandateService
 
         chain, donation = self._chain_with_newer_donation_mandate("AutoPathRows")
-        frappe.db.set_value(
-            "Membership Dues Schedule",
-            chain["schedule"].name,
-            "payment_terms_template",
-            "SEPA Direct Debit",
-        )
+        # The monthly selector keys on the member's payment method (#1465), not the template.
+        frappe.db.set_value("Member", chain["member"].name, "payment_method", "SEPA Direct Debit")
 
         rows = SEPAMandateService().get_sepa_invoices_with_mandates(today(), lookback_days=3650)
         mine = [r for r in rows if r["name"] == chain["invoice"].name]
