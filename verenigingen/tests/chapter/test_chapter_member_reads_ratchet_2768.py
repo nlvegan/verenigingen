@@ -175,6 +175,12 @@ def scan_tree():
     return sorted(hits)
 
 
+def stale_allowlist_keys(hits, allowed):
+    """Allowlist keys no scan hit matches any more."""
+    seen = {(rel, function) for rel, function, _kind in hits}
+    return sorted(key for key in allowed if key not in seen)
+
+
 class TestChapterMemberReadsRatchet2768(unittest.TestCase):
     def test_scanner_flags_each_wrong_shape(self):
         """Control: the scanner finds a real enabled-only / status-only / no-filter read of each kind."""
@@ -211,7 +217,7 @@ class TestChapterMemberReadsRatchet2768(unittest.TestCase):
         self.assertEqual(scan_source(src), [("qb_bad", "enabled-only")])
 
     def test_every_chapter_member_read_states_the_membership_rule(self):
-        unexpected = [h for h in scan_tree() if (h[0], h[1]) not in ALLOWED]
+        unexpected = [h for h in scan_tree() if (h[0], h[1]) not in ALLOWED and (h[0], h[1]) not in PENDING_PR]
         self.assertEqual(
             unexpected,
             [],
@@ -220,37 +226,60 @@ class TestChapterMemberReadsRatchet2768(unittest.TestCase):
         )
 
 
+    def test_every_allowlist_entry_still_matches_a_read(self):
+        """Control for the allowlist: an entry whose function no longer reads Chapter Member (fixed, moved,
+        deleted) is dead weight that would silently exempt a future regression. PENDING_PR entries are exempt."""
+        self.assertEqual(stale_allowlist_keys(scan_tree(), ALLOWED), [])
+
+    def test_a_bogus_allowlist_key_is_reported_stale(self):
+        bogus = {**ALLOWED, ("verenigingen/no_such_file.py", "no_such_function"): "bogus"}
+        self.assertEqual(stale_allowlist_keys(scan_tree(), bogus), [("verenigingen/no_such_file.py", "no_such_function")])
+
+
 ALLOWED = {}
+# Entries that go stale when an open PR (or an unmerged batch) lands: exempt from the stale-entry check, and
+# the whole dict is meant to empty out as they merge.
+PENDING_PR = {}
+
+
+def _register(registry, reason, rel, functions):
+    for function in functions:
+        key = (rel, function)
+        assert key not in ALLOWED and key not in PENDING_PR, f"duplicate allowlist key {key}"
+        registry[key] = reason
 
 
 def _allow(reason, rel, *functions):
-    for function in functions:
-        ALLOWED[(rel, function)] = reason
+    _register(ALLOWED, reason, rel, functions)
 
-_allow("open PR #3563", 'api/chapter_join.py', 'get_chapter_join_context')
-_allow("open PR #3676 #3680", 'api/member_management.py', 'get_members_without_chapter')
-_allow("open PR #3445 #3646 #3668", 'api/membership_application_review.py', '_activate_pending_chapter_memberships', '_create_pending_row_for_reviewer_chapter', '_finish_reviewer_chapter_row')
-_allow("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'email/email_group_sync.py', 'sync_email_groups_manually', 'sync_member_on_change')
-_allow("open PR #3317 #3583 #3707", 'permissions.py', 'can_terminate_member', 'can_view_financial_info', 'check_member_payment_access', 'get_chapter_member_permission_query', 'get_donation_permission_query', 'get_termination_permission_query')
-_allow("open PR #3317", 'services/approval/termination_approval_service.py', 'TerminationApprovalService._add_to_expulsion_report')
-_allow("open PR #3556", 'services/chapter/chapter_assignment_service.py', 'ChapterAssignmentService._cleanup_chapter_memberships', 'ChapterAssignmentService._is_enabled_in_chapter', 'ChapterAssignmentService.assign_with_cleanup')
-_allow("open PR #3668", 'services/member/approval/application_helpers.py', 'create_active_chapter_membership', 'create_pending_chapter_membership')
-_allow("open PR #3250 #3626", 'services/member/lifecycle/member_cleanup_service.py', 'MemberCleanupService.handle_member_deletion')
-_allow("open PR #3250 #3570", 'services/termination/termination_integration.py', 'disable_chapter_memberships_safe')
-_allow("open PR #3625", 'services/volunteer/expense_submission_service.py', 'VolunteerExpenseSubmissionService._validate_chapter_access')
-_allow("open PR #3563", 'templates/pages/chapter_join.py', 'get_context')
-_allow("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'templates/pages/member_portal.py', 'get_member_activity')
-_allow("open PR #3563", 'templates/pages/verenigingen/join_chapter.py', 'get_context')
-_allow("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'templates/pages/volunteer/skills.py', 'get_chapter_member_ids')
-_allow("open PR #3672", 'utils/member_performance_optimizer.py', 'MemberPerformanceOptimizer.bulk_load_members_optimized', 'MemberPerformanceOptimizer.get_member_dashboard_cached')
-_allow("open PR #3677", 'verenigingen/doctype/chapter/chapter.py', 'get_list_context', 'get_user_accessible_chapters_optimized')
-_allow("open PR #3512", 'verenigingen/doctype/chapter/managers/member_manager.py', 'MemberManager.get_member_statistics', 'MemberManager.request_to_join')
-_allow("open PR #3563 #3721", 'verenigingen/doctype/chapter_join_request/chapter_join_request.py', 'ChapterJoinRequest.validate_not_already_member')
-_allow("open PR #3672", 'verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py', 'ExpulsionReportEntry.set_chapter_from_member')
-_allow("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'verenigingen/doctype/membership_goal/membership_goal.py', 'MembershipGoal._chapter_member_names', 'MembershipGoal.calculate_chapter_expansion')
-_allow("open PR #3600", 'verenigingen/doctype/region/region.py', 'Region.get_region_statistics')
-_allow("open PR #3680", 'verenigingen/report/overdue_member_payments/overdue_member_payments.py', 'batch_get_member_chapters')
-_allow("open PR #3620", 'verenigingen_payments/page/sepa_mandate_diagnostics/sepa_mandate_diagnostics.py', '_mandate_diagnostics_member_scope_sql')
+
+def _allow_until_pr_merges_2768(reason, rel, *functions):
+    _register(PENDING_PR, reason, rel, functions)
+
+_allow_until_pr_merges_2768("open PR #3563", 'api/chapter_join.py', 'get_chapter_join_context')
+_allow_until_pr_merges_2768("open PR #3676 #3680", 'api/member_management.py', 'get_members_without_chapter')
+_allow_until_pr_merges_2768("open PR #3445 #3646 #3668", 'api/membership_application_review.py', '_activate_pending_chapter_memberships', '_create_pending_row_for_reviewer_chapter', '_finish_reviewer_chapter_row')
+_allow_until_pr_merges_2768("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'email/email_group_sync.py', 'sync_email_groups_manually', 'sync_member_on_change')
+_allow_until_pr_merges_2768("open PR #3317 #3583 #3707", 'permissions.py', 'can_terminate_member', 'can_view_financial_info', 'check_member_payment_access', 'get_chapter_member_permission_query', 'get_donation_permission_query', 'get_termination_permission_query')
+_allow_until_pr_merges_2768("open PR #3317", 'services/approval/termination_approval_service.py', 'TerminationApprovalService._add_to_expulsion_report')
+_allow_until_pr_merges_2768("open PR #3556", 'services/chapter/chapter_assignment_service.py', 'ChapterAssignmentService._cleanup_chapter_memberships', 'ChapterAssignmentService._is_enabled_in_chapter', 'ChapterAssignmentService.assign_with_cleanup')
+_allow_until_pr_merges_2768("open PR #3668", 'services/member/approval/application_helpers.py', 'create_active_chapter_membership', 'create_pending_chapter_membership')
+_allow_until_pr_merges_2768("open PR #3250 #3626", 'services/member/lifecycle/member_cleanup_service.py', 'MemberCleanupService.handle_member_deletion')
+_allow_until_pr_merges_2768("open PR #3250 #3570", 'services/termination/termination_integration.py', 'disable_chapter_memberships_safe')
+_allow_until_pr_merges_2768("open PR #3625", 'services/volunteer/expense_submission_service.py', 'VolunteerExpenseSubmissionService._validate_chapter_access')
+_allow_until_pr_merges_2768("open PR #3563", 'templates/pages/chapter_join.py', 'get_context')
+_allow_until_pr_merges_2768("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'templates/pages/member_portal.py', 'get_member_activity')
+_allow_until_pr_merges_2768("open PR #3563", 'templates/pages/verenigingen/join_chapter.py', 'get_context')
+_allow_until_pr_merges_2768("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'templates/pages/volunteer/skills.py', 'get_chapter_member_ids')
+_allow_until_pr_merges_2768("open PR #3672", 'utils/member_performance_optimizer.py', 'MemberPerformanceOptimizer.bulk_load_members_optimized', 'MemberPerformanceOptimizer.get_member_dashboard_cached')
+_allow_until_pr_merges_2768("open PR #3677", 'verenigingen/doctype/chapter/chapter.py', 'get_list_context', 'get_user_accessible_chapters_optimized')
+_allow_until_pr_merges_2768("open PR #3512", 'verenigingen/doctype/chapter/managers/member_manager.py', 'MemberManager.get_member_statistics', 'MemberManager.request_to_join')
+_allow_until_pr_merges_2768("open PR #3563 #3721", 'verenigingen/doctype/chapter_join_request/chapter_join_request.py', 'ChapterJoinRequest.validate_not_already_member')
+_allow_until_pr_merges_2768("open PR #3672", 'verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py', 'ExpulsionReportEntry.set_chapter_from_member')
+_allow_until_pr_merges_2768("fixed in batch 1 (branch da21-fix-2768-chapter-member-active-reads, not yet on develop)", 'verenigingen/doctype/membership_goal/membership_goal.py', 'MembershipGoal.calculate_chapter_expansion')
+_allow_until_pr_merges_2768("open PR #3600", 'verenigingen/doctype/region/region.py', 'Region.get_region_statistics')
+_allow_until_pr_merges_2768("open PR #3680", 'verenigingen/report/overdue_member_payments/overdue_member_payments.py', 'batch_get_member_chapters')
+_allow_until_pr_merges_2768("open PR #3620", 'verenigingen_payments/page/sepa_mandate_diagnostics/sepa_mandate_diagnostics.py', '_mandate_diagnostics_member_scope_sql')
 _allow("deliberately reads the member's Pending rows", 'api/chapter_dashboard_api.py', 'quick_approve_join_request')
 _allow('index benchmark query, not a membership read', 'commands/performance_optimization.py', '_test_chapter_member_performance')
 _allow('reads one row by its key, to ask whether it is enabled', 'events/subscribers/chapter_subscribers.py', '_member_row_is_enabled')
@@ -259,20 +288,16 @@ _allow('role bookkeeping: keeps the Chapter Member role while ANY enabled row ex
 _allow('the suspend/reinstate WRITER: must touch every row', 'events/subscribers/member_subscribers.py', '_update_chapter_membership_status')
 _allow('admin notification text listing every chapter the member still has a row in', 'mijnrood_sync/services/event_application/related_records_orchestrator.py', 'MijnRoodRelatedRecordsOrchestrator._send_chapter_move_failed_alert')
 _allow("listing that returns each row's own status/enabled", 'services/chapter/chapter_membership_manager.py', 'ChapterMembershipManager.get_member_chapter_status')
-_allow("NEEDS RULING (#2768): join/leave 'already a member' guard; a Pending row blocking a second request may be intended", 'services/chapter/chapter_membership_manager.py', 'ChapterMembershipManager.validate_chapter_membership_change')
-_allow('NEEDS RULING (#2768): permission gate; may a board member see a Pending applicant of their chapter', 'services/chapter/chapter_permission_service.py', 'ChapterPermissionService._has_shared_chapter_access')
+_allow("ruling 2026-12-03 (#2768): a chapter's board MAY see a Pending applicant of that chapter; enabled=1 keeps Pending, a disabled row does not count", 'services/chapter/chapter_permission_service.py', 'ChapterPermissionService._has_shared_chapter_access')
 _allow("filters on a field Chapter Member does not have ('chapter'); separate defect, see report", 'services/communication/compatibility.py', 'get_segment_recipients')
 _allow("listing that returns each row's own status", 'services/member/chapter/chapter_management_service.py', 'ChapterManagementService.get_member_chapters')
 _allow("listing that returns each row's own status", 'services/member/chapter/chapter_management_service.py', 'ChapterManagementService.get_member_chapters_optimized')
 _allow('counts every row by status in Python', 'templates/pages/chapter_dashboard.py', 'get_chapter_key_metrics')
-_allow("NEEDS RULING (#2768): per-member payment health for the chapter's rows, Pending applicants included", 'templates/pages/chapter_dashboard.py', 'get_dues_payment_status')
+_allow("ruling 2026-12-03 (#2768): INCLUDES Pending applicants along with current members; a disabled row is left out", 'templates/pages/chapter_dashboard.py', 'get_dues_payment_status')
 _allow("board member list showing each row's status column", 'templates/pages/chapter_dashboard.py', 'get_member_overview')
 _allow('deliberately reads the Pending rows', 'templates/pages/chapter_dashboard.py', 'get_pending_join_requests')
 _allow("activity feed that shows each row's status", 'templates/pages/chapter_dashboard.py', 'get_recent_activity')
 _allow('feeds the can_view_member_payments permission gate; changing it widens a finance gate', 'verenigingen/doctype/member/mixins/payment_mixin.py', 'PaymentMixin.get_member_chapters')
 _allow('the reference rule: status != Pending, enabled=0 kept for goal growth history', 'verenigingen/doctype/membership_goal/membership_goal.py', 'MembershipGoal._chapter_member_names')
-_allow('NEEDS RULING (#2768): chapter attribution of a termination request', 'verenigingen/doctype/membership_termination_request/membership_termination_analytics.py', 'analyze_chapter_patterns')
 _allow("report listing that shows each row's enabled/status columns", 'verenigingen/report/chapter_members/chapter_members.py', 'execute')
 _allow('Active gate; the conditions are appended as Python strings, invisible to the scan', 'verenigingen/report/members_without_active_memberships/members_without_active_memberships.py', 'get_data')
-_allow("NEEDS RULING (#2768): is a member with only a Pending row 'without a chapter'", 'verenigingen/report/members_without_chapter/members_without_chapter.py', 'get_data')
-_allow('NEEDS RULING (#2768): chapter attribution of a termination', 'verenigingen/report/termination_compliance_report/termination_compliance_report.py', 'get_data')

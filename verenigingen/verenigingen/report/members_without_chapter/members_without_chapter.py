@@ -119,9 +119,13 @@ def get_data(filters):
         frappe.logger().error("Field validation failed in members_without_chapter report")
         return []  # Return empty data if validation fails
 
-    # Get members who are not in any Chapter Member records
+    # Members with a CURRENT chapter membership. A member whose only row is a Pending applicant
+    # is still "without a chapter" (maintainer ruling 2026-12-03, #2768).
     members_with_chapters = frappe.get_all(
-        "Chapter Member", filters={"enabled": 1}, fields=["member"], distinct=True
+        "Chapter Member",
+        filters={"enabled": 1, "status": ["!=", "Pending"]},
+        fields=["member"],
+        distinct=True,
     )
 
     excluded_members = [m.member for m in members_with_chapters]
