@@ -18,10 +18,12 @@ Usage:
     transactions = client.get_paginated("/accounts/{id}/transactions")
 """
 
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
 import requests
+import urllib3
 
 from verenigingen.utils.error_handling import sanitize_error_for_display
 from verenigingen.verenigingen_payments.core.resilience import (
@@ -301,8 +303,6 @@ class PontoClient:
 
         return response.json()
 
-    @with_circuit_breaker("ponto_api", DEFAULT_CIRCUIT_CONFIG)
-    @with_retry(DEFAULT_RETRY_CONFIG, "ponto_request")
     def post(
         self,
         endpoint: str,
@@ -311,6 +311,13 @@ class PontoClient:
     ) -> Dict[str, Any]:
         """
         Make POST request to Ponto API.
+
+        Retried ONLY when it cannot have been executed: a connect-phase failure (the
+        request never left this host) or a 401 (rejected before the bank acts; the token
+        is refreshed). A POST that may have reached the bank (read timeout, a 5xx/429
+        response, a reset mid-flight) is NOT retried: Ponto Connect documents no
+        idempotency key for its POST endpoints, so a replay could create a second
+        payment (#4080).
 
         Args:
             endpoint: API endpoint
@@ -323,6 +330,38 @@ class PontoClient:
         Raises:
             PontoAPIError: For API errors
         """
+        max_attempts = self.DEFAULT_RETRY_CONFIG.max_attempts
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return self._post_once(endpoint, data, timeout)
+            except (PontoAPIError, PontoAuthenticationError) as e:
+                # A 401 is rejected before the bank acts, and _handle_error_response already
+                # invalidated the token, so the retry re-authenticates.
+                safe_to_replay = getattr(e, "request_never_sent", False) or isinstance(
+                    e, PontoAuthenticationError
+                )
+                if not safe_to_replay or attempt >= max_attempts:
+                    raise
+                time.sleep(self.DEFAULT_RETRY_CONFIG.base_delay * 2 ** (attempt - 1))
+
+    @staticmethod
+    def _request_never_sent(error: requests.RequestException) -> bool:
+        """True only for failures raised while connecting, before any bytes were sent."""
+        if isinstance(error, requests.exceptions.ConnectTimeout):
+            return True
+        if isinstance(error, requests.exceptions.ConnectionError) and not isinstance(
+            error, requests.exceptions.ReadTimeout
+        ):
+            reason = getattr(error.args[0], "reason", None) if error.args else None
+            return isinstance(reason, urllib3.exceptions.NewConnectionError)
+        return False
+
+    def _post_once(
+        self,
+        endpoint: str,
+        data: Optional[Dict[str, Any]],
+        timeout: int,
+    ) -> Dict[str, Any]:
         url = f"{self.BASE_URL}{endpoint}" if endpoint.startswith("/") else endpoint
 
         frappe.logger().debug(f"Ponto POST: {url} (mTLS: {self._use_mtls})")
@@ -345,10 +384,12 @@ class PontoClient:
                 f"Failed to connect to Ponto API: {str(e)}",
                 "Unable to connect to the bank service. Please try again later.",
             )
-            raise PontoAPIError(
+            error = PontoAPIError(
                 user_message,
                 details={"endpoint": endpoint, "error": str(e)},
             )
+            error.request_never_sent = self._request_never_sent(e)
+            raise error
 
         if not response.ok:
             self._handle_error_response(response, endpoint)

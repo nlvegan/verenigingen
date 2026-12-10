@@ -31,7 +31,17 @@ from frappe.utils import getdate
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.verenigingen_payments.clients.balances_client import BalancesClient
+from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import build_reversal_key
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
+
+#: Balance transaction types that reverse a payment, with the context field carrying the
+#: reversal's own id and the id suffix the webhook path appends (``{id}_reversed`` for the
+#: counter-entry of a reversed chargeback, see ``process_chargeback_reversed``).
+_REVERSAL_BALANCE_TYPES = {
+    "refund": ("refund", "refundId", ""),
+    "chargeback": ("chargeback", "chargebackId", ""),
+    "chargeback-reversal": ("chargeback", "chargebackId", "_reversed"),
+}
 
 
 class BalanceTransactionProcessor:
@@ -177,6 +187,12 @@ class BalanceTransactionProcessor:
             settlement_id = context.get("settlementId") or context.get("settlement_id")
             payment_description = context.get("paymentDescription") or context.get("payment_description")
 
+            # A refund/chargeback shares its payment's paymentId but is a different money
+            # movement; keyed by the payment it would be swallowed as that payment (#4009).
+            # `None` for every other type, which keeps the payment id as its key.
+            reversal_key = self._reversal_reference(transaction_type, payment_id, context, transaction_id)
+            payment_key = reversal_key or payment_id
+
             # Detect settlement transactions via settlement_id in context
             # Settlement transactions represent payouts from Mollie virtual balance to real bank
             is_settlement = bool(settlement_id)
@@ -215,8 +231,8 @@ class BalanceTransactionProcessor:
 
             # Strategy 2: Check by payment ID in reference_number (if available)
             # This prevents duplicates when DuesPaymentProcessor already created a Bank Transaction
-            if payment_id:
-                by_payment = creator._find_matching_bank_transaction(payment_id, bank_account, company)
+            if payment_key:
+                by_payment = creator._find_matching_bank_transaction(payment_key, bank_account, company)
                 existing_bt_by_payment = by_payment.name if by_payment else None
 
                 if existing_bt_by_payment:
@@ -224,10 +240,10 @@ class BalanceTransactionProcessor:
                     result["bank_transaction"] = existing_bt_by_payment
                     result[
                         "message"
-                    ] = f"Bank Transaction {existing_bt_by_payment} already exists (payment ID: {payment_id})"
+                    ] = f"Bank Transaction {existing_bt_by_payment} already exists (payment ID: {payment_key})"
                     frappe.logger().info(
                         f"⏭️ Skipping balance transaction {transaction_id} - "
-                        f"Bank Transaction {existing_bt_by_payment} already created from payment {payment_id}"
+                        f"Bank Transaction {existing_bt_by_payment} already created from payment {payment_key}"
                     )
                     return result
 
@@ -236,7 +252,7 @@ class BalanceTransactionProcessor:
             existing_bt_by_txid = frappe.db.get_value(
                 "Bank Transaction",
                 {
-                    "transaction_id": payment_id if payment_id else transaction_id,
+                    "transaction_id": payment_key if payment_key else transaction_id,
                     "docstatus": ["!=", 2],
                     "bank_account": bank_account,
                     "company": company,
@@ -308,10 +324,11 @@ class BalanceTransactionProcessor:
             # Determine transaction_id (unique identifier) for cross-API idempotency
             # Priority: payment_id > settlement_id > balance transaction ID
             # This ensures the same transaction from different Mollie APIs uses the same unique ID
-            if payment_id:
-                # Payment transaction: Use payment ID for compatibility with DuesPaymentProcessor
-                stored_transaction_id = payment_id
-                reference_number = payment_id
+            if payment_key:
+                # Payment transaction: Use payment ID for compatibility with DuesPaymentProcessor.
+                # A refund/chargeback uses its reversal key, the one the webhook path writes (#4009).
+                stored_transaction_id = payment_key
+                reference_number = payment_key
             elif settlement_id:
                 # Settlement transaction: Use settlement ID as primary identifier
                 stored_transaction_id = settlement_id
@@ -381,7 +398,7 @@ class BalanceTransactionProcessor:
                     {
                         "reference_number": [
                             "in",
-                            [transaction_id, payment_id] if payment_id else [transaction_id],
+                            [transaction_id, payment_key] if payment_key else [transaction_id],
                         ],
                         "docstatus": ["!=", 2],
                         "bank_account": bank_account,
@@ -412,6 +429,23 @@ class BalanceTransactionProcessor:
             )
 
         return result
+
+    @staticmethod
+    def _reversal_reference(
+        transaction_type: Optional[str], payment_id: Optional[str], context: Dict, transaction_id: str
+    ) -> Optional[str]:
+        """The webhook reversal key for a refund/chargeback balance transaction, else None.
+
+        Falls back to the balance transaction id when Mollie's context names no reversal id,
+        so such a reversal is still keyed by something that is its own and stable.
+        """
+        spec = _REVERSAL_BALANCE_TYPES.get(transaction_type or "")
+        if not (spec and payment_id):
+            return None
+        reversal_type, id_field, suffix = spec
+        snake_field = "".join(f"_{c.lower()}" if c.isupper() else c for c in id_field)
+        reversal_id = context.get(id_field) or context.get(snake_field) or transaction_id
+        return build_reversal_key(payment_id, reversal_type, f"{reversal_id}{suffix}")
 
     def _build_transaction_description(
         self,
