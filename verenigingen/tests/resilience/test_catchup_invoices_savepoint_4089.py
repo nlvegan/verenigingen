@@ -99,11 +99,10 @@ class TestCatchupInvoicesSavepoint4089(VereningingenTestCase):
         messages_before = len(frappe.local.message_log)
         with self._fail_submit_for_a():
             result = self._run_4089()
-        self.assertEqual(
-            frappe.local.message_log[messages_before:],
-            [],
-            "a failed item must not add a popup to the response's message_log",
-        )
+        # alert=1 entries are ERPNext's own toasts for the SUCCESSFUL item ("Item Price added for ..." the
+        # first time the dues Item is priced on a site), not the failed item's popup.
+        popups = [m for m in frappe.local.message_log[messages_before:] if not m.get("alert")]
+        self.assertEqual(popups, [], "a failed item must not add a popup to the response's message_log")
         self.assertEqual(
             [i for i in self._invoices_4089(self.member_a) if i not in before_a],
             [],
