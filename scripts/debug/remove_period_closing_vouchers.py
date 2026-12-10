@@ -5,7 +5,7 @@ Remove Period Closing Vouchers
 
 import frappe
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def check_period_closing_vouchers():
     """Check existing period closing vouchers"""
     try:

@@ -172,6 +172,13 @@ class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
 
     def test_the_allocator_stamps_the_site_day(self):
         """#4031: the one allocator names the day inside `mandate_id` on the SITE clock."""
+        # The setting is a site-wide Single; without this restore the TZ637 pattern outlives the
+        # test and every later mandate in the shard gets a TZ637-... id (shard 4/12 of run
+        # 48553397378: test_sepa_mandate_real asserted a "MAND" prefix and failed).
+        self.addCleanup(
+            self._restore_naming_pattern,
+            frappe.db.get_single_value("Verenigingen Payments Settings", "sepa_mandate_naming_pattern"),
+        )
         frappe.db.set_value(
             "Verenigingen Payments Settings",
             None,
@@ -188,6 +195,19 @@ class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
                 f"{reference!r}: the day inside mandate_id must be the day the row's own "
                 "creation and sign_date name, and those are site-tz",
             )
+
+
+    @staticmethod
+    def _restore_naming_pattern(original):
+        frappe.db.set_value(
+            "Verenigingen Payments Settings",
+            None,
+            "sepa_mandate_naming_pattern",
+            original,
+            update_modified=False,
+        )
+        frappe.clear_cache(doctype="Verenigingen Payments Settings")
+        sepa_mandate_identity_service.clear_settings_cache()
 
 
 class TestNoNaiveProcessClockCalendarReads(FrappeTestCase):

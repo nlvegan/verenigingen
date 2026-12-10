@@ -42,6 +42,8 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import get_member_name_for_board_access, get_volunteer_for_member
 
 FINANCIAL = "Financial"
+BASIC = "Basic"
+UNRATED = "Unrated"
 
 
 def get_claim_chapter(doc) -> Optional[str]:
@@ -84,11 +86,10 @@ def get_chapter_limits(chapter: str) -> tuple:
     return regular, financial
 
 
-def get_seat_levels(user: str, chapter: str) -> set:
-    """Levels of the user's active seats on ``chapter``: Financial or Regular (empty = no seat).
-
-    Identity is Member.user only (#1546): this is an authorization decision. A seat whose
-    Chapter Role is missing or inactive still counts as a seat, but never as Financial.
+def get_seat_permission_levels(user: str, chapter: str) -> set:
+    """``Chapter Role.permissions_level`` of the user's active seats on ``chapter`` (Basic, Admin or
+    Financial). A seat whose Chapter Role is missing or inactive yields UNRATED: still a seat, never
+    a level. Identity is Member.user only (#1546): this is an authorization decision.
     """
     member = get_member_name_for_board_access(user)
     volunteer = get_volunteer_for_member(member) if member else None
@@ -104,9 +105,30 @@ def get_seat_levels(user: str, chapter: str) -> set:
         role = frappe.db.get_value(
             "Chapter Role", role_name, ["permissions_level", "is_active"], as_dict=True
         )
-        financial = bool(role and role.is_active and role.permissions_level == FINANCIAL)
-        levels.add(FINANCIAL if financial else "Regular")
+        levels.add(role.permissions_level if role and role.is_active else UNRATED)
     return levels
+
+
+def get_seat_levels(user: str, chapter: str) -> set:
+    """Levels of the user's active seats on ``chapter``: Financial or Regular (empty = no seat)."""
+    return {
+        FINANCIAL if level == FINANCIAL else "Regular" for level in get_seat_permission_levels(user, chapter)
+    }
+
+
+def has_national_financial_seat(user: str) -> bool:
+    """A Financial seat on the national board chapter: the seat alone (no wide role) lets its holder
+    act on every chapter's expense claims, without a limit (#1651 ruling, #1715)."""
+    national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+    return bool(national) and FINANCIAL in get_seat_levels(user, national)
+
+
+def is_view_only_seat(user: str, chapter: Optional[str]) -> bool:
+    """True when the user's only seats on ``chapter`` are Basic ones: they may read the chapter's
+    expense claims and nothing else (#1716). A national Financial seat is never view-only."""
+    if not chapter or get_seat_permission_levels(user, chapter) != {BASIC}:
+        return False
+    return not has_national_financial_seat(user)
 
 
 def get_claim_amount(doc) -> float:
@@ -122,8 +144,7 @@ def _is_unlimited(user: str) -> bool:
         return True
     if Roles.SYSTEM_MANAGER in roles and Roles.VERENIGINGEN_ADMIN not in roles:
         return True
-    national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
-    return bool(national) and FINANCIAL in get_seat_levels(user, national)
+    return has_national_financial_seat(user)
 
 
 def get_approval_limit(user: str, chapter: Optional[str]) -> Optional[float]:

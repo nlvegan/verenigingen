@@ -279,6 +279,7 @@ doc_events = {
         # unified_payment_entry_creator's check-then-act into a real constraint.
         "validate": [
             "verenigingen.verenigingen_payments.utils.mollie_idempotency_key.set_payment_entry_idempotency_key",
+            "verenigingen.verenigingen_payments.utils.mollie_idempotency_key.set_payment_entry_mollie_payment_id",
         ],
         "on_submit": [
             "verenigingen.utils.background_jobs.queue_member_payment_history_update_handler",
@@ -400,6 +401,7 @@ doc_events = {
     # FINANCIAL SYSTEM - EXPENSES
     # =========================================================================
     "Expense Claim": {
+        "onload": "verenigingen.utils.account_group_validation_hooks.flag_view_only_expense_claim",
         "validate": "verenigingen.utils.account_group_validation_hooks.validate_expense_claim",
         "on_update_after_submit": "verenigingen.events.delayed_expense_hooks.schedule_member_expense_history_update",
         "on_submit": [

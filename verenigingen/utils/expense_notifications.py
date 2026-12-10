@@ -8,19 +8,16 @@ from frappe import _
 from frappe.utils import add_days, cint, escape_html, flt, fmt_money, formatdate, today
 
 from verenigingen.permissions import _get_board_chapters_for_member
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
 # Mirrors the roles allowed on the Chapter Expense Report (its ref_doctype is
 # Volunteer Expense, so board members run the report without direct Expense
 # Claim permissions — gate on the same roles rather than Expense Claim perms to
 # avoid locking those users out of the report's own action button).
-_REMINDER_ROLES = (
-    "System Manager",
-    "Verenigingen Administrator",
-    "Verenigingen Chapter Board Member",
-)
+_REMINDER_ROLES = Roles.ADMIN_PAIR | {Roles.CHAPTER_BOARD_MEMBER}
 # Staff/admin roles run the reminder org-wide; a board member only for their own chapter(s) (#1809).
-_ORG_WIDE_REMINDER_ROLES = ("System Manager", "Verenigingen Administrator")
+_ORG_WIDE_REMINDER_ROLES = Roles.ADMIN_PAIR
 
 
 @frappe.whitelist()

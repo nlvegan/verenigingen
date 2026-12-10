@@ -2,7 +2,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_months, flt, today
 
-from verenigingen.utils.member_utils import require_login
+from verenigingen.services.volunteer.volunteer_expense_portal_utils import get_volunteer_organizations
+from verenigingen.utils.member_utils import get_volunteer_record_for_user, require_login
 
 
 def get_context(context):
@@ -15,7 +16,7 @@ def get_context(context):
 
     try:
         # Get current user's volunteer record
-        volunteer = get_user_volunteer_record()
+        volunteer = get_volunteer_record_for_user(frappe.session.user)
         if not volunteer:
             context.error_message = _(
                 "No volunteer record found for your account. Please contact your chapter administrator."
@@ -100,34 +101,6 @@ def get_context(context):
     return context
 
 
-def get_user_volunteer_record():
-    """Get volunteer record for current user with caching"""
-    user_email = frappe.session.user
-
-    # #2206 (maintainer ruling 2026-11-11): explicit link only -- Volunteer.member ->
-    # Member.user, or Volunteer.user. No Member.email / Volunteer.email fallback.
-    from verenigingen.utils.member_utils import get_member_name_for_board_access, get_volunteer_for_member
-
-    member = get_member_name_for_board_access(user_email)
-    if member:
-        volunteer_name = get_volunteer_for_member(member)
-        if volunteer_name:
-            volunteer = frappe.get_doc("Volunteer", volunteer_name)
-            return {
-                "name": volunteer.name,
-                "volunteer_name": volunteer.volunteer_name,
-                "member": volunteer.member,
-            }
-
-    volunteer = frappe.db.get_value(
-        "Volunteer", {"user": user_email}, ["name", "volunteer_name", "member"], as_dict=True
-    )
-    if volunteer:
-        return volunteer
-
-    return None
-
-
 def get_volunteer_profile(volunteer_name):
     """Get detailed volunteer profile information"""
     volunteer_doc = frappe.get_doc("Volunteer", volunteer_name)
@@ -171,62 +144,6 @@ def get_volunteer_profile(volunteer_name):
     )
 
     return profile
-
-
-def get_volunteer_organizations(volunteer_name):
-    """Get chapters and teams the volunteer belongs to with optimized queries"""
-    organizations = {"chapters": [], "teams": []}
-
-    # Get volunteer member info in one query
-    volunteer_doc = frappe.get_doc("Volunteer", volunteer_name)
-    if hasattr(volunteer_doc, "member") and volunteer_doc.member:
-        # Use single JOIN query for chapters
-        chapter_data = frappe.db.sql(
-            """
-            SELECT c.name, cm.chapter_join_date
-            FROM `tabChapter Member` cm
-            JOIN `tabChapter` c ON cm.parent = c.name
-            WHERE cm.member = %s AND cm.enabled = 1 AND cm.status = 'Active'
-            ORDER BY cm.chapter_join_date DESC
-        """,
-            [volunteer_doc.member],
-            as_dict=True,
-        )
-
-        for chapter in chapter_data:
-            organizations["chapters"].append(
-                {
-                    "name": chapter.name,
-                    "chapter_name": chapter.name,  # Chapter name is stored in the 'name' field
-                    "city": "",  # Chapters don't have city in this system
-                    "join_date": chapter.chapter_join_date,
-                }
-            )
-
-    # Use single JOIN query for teams
-    team_data = frappe.db.sql(
-        """
-        SELECT t.name, t.team_name, tm.role_type, tm.from_date
-        FROM `tabTeam Member` tm
-        JOIN `tabTeam` t ON tm.parent = t.name
-        WHERE tm.volunteer = %s AND tm.status = 'Active'
-        ORDER BY tm.from_date DESC
-    """,
-        [volunteer_name],
-        as_dict=True,
-    )
-
-    for team in team_data:
-        organizations["teams"].append(
-            {
-                "name": team.name,
-                "team_name": team.team_name or team.name,
-                "role": team.role_type,
-                "joined_date": team.from_date,
-            }
-        )
-
-    return organizations
 
 
 def get_recent_activities(volunteer_name):

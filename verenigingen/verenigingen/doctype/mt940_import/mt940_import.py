@@ -212,7 +212,7 @@ class MT940Import(Document):
             file_content_b64 = base64.b64encode(mt940_content.encode("utf-8")).decode("utf-8")
 
             # Use enhanced import function with Banking app features
-            from verenigingen.utils.mt940_import import import_mt940_file
+            from verenigingen.verenigingen_payments.utils.mt940_import import import_mt940_file
 
             result = import_mt940_file(self.bank_account, file_content_b64, self.company)
 
