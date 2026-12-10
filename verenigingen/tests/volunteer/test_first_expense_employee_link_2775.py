@@ -6,7 +6,7 @@ so ``_create_expense_claim`` filed the claim with ``employee = None`` and the vo
 "Failed to create expense claim" - while an unlinked Employee was left behind, and every retry
 created another one.
 
-Probe shortcuts, stated: the Expense Claim Type and Expense Category are created directly (the
+Probe shortcuts, stated: the Expense Category is created directly and its Expense Claim Type comes from the category hook (the
 portal files the category NAME as the line's type); the claim is filed through the real service
 in the Administrator session, not a portal session.
 """
@@ -25,15 +25,8 @@ class TestFirstExpenseEmployeeLink2775(_ExpenseFixtureMixin, EnhancedTestCase):
         self.volunteer = self.create_test_volunteer(member_name=self.member.name)
         self.chapter = self.ensure_test_chapter("Link2775Chap")
         self._add_chapter_member(self.chapter.name, self.member.name)
+        # Expense Category.after_insert creates the same-named Expense Claim Type (#2529).
         category = self._make_expense_category(name_hint="Link2775")
-        claim_type = frappe.get_doc(
-            {
-                "doctype": "Expense Claim Type",
-                "expense_type": category.name,
-                "accounts": [{"company": self._company(), "default_account": self._expense_account()}],
-            }
-        ).insert()
-        self.factory.track_document("Expense Claim Type", claim_type.name, priority=1)
         self.category = category.name
 
     def _linked_employee(self):
