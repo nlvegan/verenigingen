@@ -18,6 +18,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import reset_rate_limiter
 
 
@@ -76,6 +77,12 @@ def _provider_urls() -> dict:
 
 
 class TestProviderWebhookUrlsGuestReachable(EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        # MollieClient() refuses at test_mode=0 (no live key); pin it rather than rely on an
+        # earlier module leaving 1 (#4107).
+        pin_mollie_test_mode(self, 1)
+
     def test_every_provider_webhook_url_resolves_to_a_guest_method(self):
         for name, url in _provider_urls().items():
             with self.subTest(producer=name):
@@ -111,6 +118,9 @@ class _GuestDispatchMixin:
 
     def setUp(self):
         super().setUp()
+        # MollieClient() refuses at test_mode=0 (no live key); pin it rather than rely on an
+        # earlier module leaving 1 (#4107).
+        pin_mollie_test_mode(self, 1)
         # The webhook limiter is a per-PROCESS singleton keyed on client IP. Requests get a
         # unique REMOTE_ADDR (see _unique_remote_addr), which removes the shared "unknown"
         # bucket; the reset is defence in depth, so one class's posts cannot throttle the

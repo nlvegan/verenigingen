@@ -26,6 +26,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.exceptions import MollieIntegrationError
 from verenigingen.verenigingen_payments.mollie.services.mollie_subscription_sync_service import (
     BILLING_INTERVAL_TO_MOLLIE_FORMAT,
@@ -735,6 +736,9 @@ class TestSubscriptionParametersWithDuesSchedule(EnhancedTestCase):
             convert_frequency_to_mollie_interval,
         )
 
+        # The real gateway builds a MollieClient, which refuses at test_mode=0 (no live key); pin it
+        # rather than rely on an earlier module leaving test_mode=1 (#4107).
+        pin_mollie_test_mode(self, 1)
         member = self._member_for_gateway()
         for frequency in self._concrete_billing_frequencies():
             emitted = convert_frequency_to_mollie_interval(frequency)
