@@ -241,6 +241,13 @@ health = get_sepa_health()
         "recent_uploads": {
             "healthy": true,
             "count_24h": 2
+        },
+        "pain002_inbox": {
+            "healthy": true,
+            "configured": true,
+            "warning": false,
+            "last_processed": "2026-02-01 08:00:00",
+            "message": "pain.002 inbox: last file processed 2026-02-01 08:00:00"
         }
     }
 }
@@ -252,10 +259,10 @@ Set up monitoring to poll health endpoint every 5 minutes:
 
 ```bash
 # Example cron job
-*/5 * * * * curl -s https://site/api/method/verenigingen.api.sepa_health.get_sepa_health | jq '.status'
+*/5 * * * * curl -s https://site/api/method/verenigingen.api.sepa_health.get_sepa_health | jq '.status, .checks.pain002_inbox.warning'
 ```
 
-Alert when status is "degraded".
+Alert when status is "degraded". `pain002_inbox.warning` is visibility only and does not change `status`: it is true when a submitted batch is more than `sepa_pain002_stale_days` old with no pain.002 file processed since. An unconfigured inbox reports "not configured" and is not a failure.
 
 ---
 
@@ -828,6 +835,7 @@ AlertManager().check_reconciliation_status(unreconciled_count=50)
 | `sepa_sandbox_mode` | false | Enable sandbox testing mode |
 | `sepa_pain002_inbox` | /var/sepa/inbox | pain.002 file inbox |
 | `sepa_pain002_archive` | /var/sepa/archive | Processed file archive |
+| `sepa_pain002_stale_days` | 7 | Days after a batch submission without a processed pain.002 file before the health check warns |
 | `sepa_lock_ttl_default` | 300 | Default lock timeout (seconds) |
 | `sepa_lock_ttl_batch` | 1800 | Batch processing timeout |
 

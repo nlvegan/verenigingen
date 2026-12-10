@@ -124,12 +124,13 @@ class Pain002IngestionService(StatelessService):
         reported here instead. "Last processed" is the newest
         bank_acknowledgement_time on a SEPA Batch Upload Log: only a file that
         was parsed AND matched a batch writes it, so a file in the error dir does
-        not count. A warning needs both no file for N days (site config
-        sepa_pain002_stale_days, default 7) and a batch submitted in that window.
+        not count. A warning means a submitted batch is overdue: submitted at least N
+        days ago (site config sepa_pain002_stale_days, default 7) with no file
+        processed since.
 
         Returns:
             Dict with configured, inbox_dir, last_processed, stale_days,
-            submitted_batches_in_window and warning.
+            overdue_batches and warning.
         """
         if not self._is_configured():
             return {"configured": False, "warning": False}
@@ -139,21 +140,25 @@ class Pain002IngestionService(StatelessService):
         last_processed = frappe.db.sql(
             "SELECT MAX(bank_acknowledgement_time) FROM `tabSEPA Batch Upload Log`"
         )[0][0]
-        submitted = frappe.db.sql(
+        # Overdue = submitted at least N days ago and no file processed since. A batch
+        # submitted an hour ago is not overdue (its ack is not due yet); one submitted
+        # 10 days ago with no file since is the "connection stopped delivering" case.
+        overdue = frappe.db.sql(
             f"""
             SELECT COUNT(*) FROM `tabDirect Debit Batch`
-            WHERE submitted_on >= %s AND {batch_submitted_sql_condition("")}
+            WHERE submitted_on <= %s
+              AND submitted_on > COALESCE(%s, '1900-01-01')
+              AND {batch_submitted_sql_condition("")}
             """,
-            (cutoff,),
+            (cutoff, last_processed),
         )[0][0]
-        no_recent_file = last_processed is None or get_datetime(last_processed) < get_datetime(cutoff)
         return {
             "configured": True,
             "inbox_dir": self.inbox_dir,
             "last_processed": last_processed,
             "stale_days": stale_days,
-            "submitted_batches_in_window": submitted,
-            "warning": bool(no_recent_file and submitted),
+            "overdue_batches": overdue,
+            "warning": bool(overdue),
         }
 
     def _get_stale_days(self) -> int:

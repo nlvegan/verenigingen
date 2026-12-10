@@ -5,6 +5,7 @@ Provides a health status endpoint for monitoring SEPA infrastructure.
 This endpoint can be used by external monitoring tools (Zabbix, Prometheus, etc.)
 to track the health of SEPA-related components.
 """
+
 import frappe
 from frappe.query_builder.functions import Count
 from frappe.utils import add_days, now_datetime
@@ -214,7 +215,13 @@ def _check_pain002_inbox() -> dict:
     try:
         status = Pain002IngestionService().get_inbox_status()
     except Exception as e:
-        return {"healthy": False, "configured": None, "warning": False, "error": str(e)}
+        frappe.log_error(title="SEPA health: pain.002 inbox check failed", message=str(e))
+        return {
+            "healthy": False,
+            "configured": None,
+            "warning": False,
+            "error": "pain.002 inbox check failed; see Error Log",
+        }
 
     if not status["configured"]:
         return {
@@ -230,8 +237,8 @@ def _check_pain002_inbox() -> dict:
     )
     if status["warning"]:
         message += (
-            f"; no file for {status['stale_days']} days while "
-            f"{status['submitted_batches_in_window']} batch(es) were submitted"
+            f"; {status['overdue_batches']} batch(es) submitted more than "
+            f"{status['stale_days']} days ago, no file since"
         )
     result = {
         "healthy": True,
