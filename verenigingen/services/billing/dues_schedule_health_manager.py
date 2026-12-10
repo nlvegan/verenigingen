@@ -10,6 +10,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -200,7 +201,9 @@ class DuesScheduleHealthManager:
         """
         # Check if schedule already exists
         existing_schedule = frappe.db.get_value(
-            "Membership Dues Schedule", {"member": member_name, "status": "Active", "is_template": 0}, "name"
+            "Membership Dues Schedule",
+            {"member": member_name, "status": ["in", list(LIVE_SCHEDULE_STATUSES)], "is_template": 0},
+            "name",
         )
         if existing_schedule:
             return existing_schedule
