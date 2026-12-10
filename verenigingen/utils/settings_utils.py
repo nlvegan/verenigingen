@@ -45,21 +45,21 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 def get_verenigingen_settings() -> Optional[Any]:
     """
-    Get Verenigingen Settings with caching and error handling.
-
-    CRITICAL: This function NEVER returns None. If settings don't exist,
-    they are created automatically to ensure system stability.
+    Get Verenigingen Settings with error handling.
 
     Returns:
         Frappe Document object with settings (supports attribute access like
-        settings.company). Returns None only in catastrophic database failures.
+        settings.company). Returns None only when the read FAILED (an Error Log
+        row is written); callers must treat None as "settings unavailable".
 
     Error Handling:
-        Creates settings if missing, logs errors but continues.
-        Only returns None in catastrophic database failures.
-
-    Performance:
-        Uses frappe.get_single() for settings retrieval.
+        A deadlock or lock-wait timeout (NON_RESUMABLE_DB_ERRORS) is re-raised: it has
+        already destroyed the caller's transaction state (#4158). Any other failure is
+        logged and returns None. It never writes: ``frappe.get_single`` returns a default
+        document even for a Single with no stored rows, so no lazy create is needed, and
+        ``create_default_verenigingen_settings`` ends in ``Document.insert``, which on a
+        Single deletes the stored rows first (#1957). Creation belongs to the install and
+        after-migrate steps, which call it directly.
 
     Usage:
         settings = get_verenigingen_settings()
@@ -67,35 +67,15 @@ def get_verenigingen_settings() -> Optional[Any]:
             company = settings.company  # Attribute access
     """
     try:
-        # Try to get existing settings
-        settings = frappe.get_single("Verenigingen Settings")
-        if settings:
-            return settings
-    except Exception as e:
-        frappe.logger().error(f"Error retrieving Verenigingen Settings: {str(e)}")
-
-    # Settings don't exist or failed to load - create them
-    try:
-        # Use direct import to avoid circular imports
-        import importlib
-
-        setup_module = importlib.import_module("verenigingen.setup")
-        create_function = getattr(setup_module, "create_default_verenigingen_settings")
-
-        frappe.logger().info("Creating default Verenigingen Settings")
-        settings = create_function()
-
-        if settings:
-            # Clear cache and get fresh Document (not dict) for consistent return type
-            frappe.cache().delete_key("single:Verenigingen Settings")
-            return frappe.get_single("Verenigingen Settings")
-
-    except Exception as creation_error:
-        frappe.logger().error(f"Failed to create Verenigingen Settings: {str(creation_error)}")
-
-    # Last resort - return None only if everything failed
-    frappe.logger().error("CRITICAL: Unable to load or create Verenigingen Settings")
-    return None
+        return frappe.get_single("Verenigingen Settings")
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:  # swallow-ok: caller-checks (None = read failed, callers guard on falsy)
+        frappe.log_error(
+            title="Failed to load Verenigingen Settings",
+            message=frappe.get_traceback(),
+        )
+        return None
 
 
 def get_payments_settings() -> Optional[Any]:
@@ -158,6 +138,8 @@ def get_e_boekhouden_settings() -> Optional[Dict[str, Any]]:
     try:
         settings = frappe.get_single("E-Boekhouden Settings")
         return settings
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving E-Boekhouden Settings: {str(e)}")
         return None
@@ -187,6 +169,8 @@ def get_mollie_settings(gateway_name: str = "Default") -> Optional[Dict[str, Any
 
         settings = frappe.get_doc("Mollie Settings", gateway_name)
         return settings.as_dict()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving Mollie Settings '{gateway_name}': {str(e)}")
         return None
@@ -209,6 +193,8 @@ def get_system_settings() -> Optional[Dict[str, Any]]:
     try:
         settings = frappe.get_single("System Settings")
         return settings
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving System Settings: {str(e)}")
         return None
@@ -231,6 +217,8 @@ def get_domain_settings() -> Optional[Dict[str, Any]]:
     try:
         settings = frappe.get_single("Domain Settings")
         return settings
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving Domain Settings: {str(e)}")
         return None
@@ -253,6 +241,8 @@ def get_brand_settings() -> Optional[Dict[str, Any]]:
     try:
         settings = frappe.get_single("Brand Settings")
         return settings
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving Brand Settings: {str(e)}")
         return None
@@ -316,6 +306,8 @@ def get_e_boekhouden_api_credentials() -> Optional[Dict[str, str]]:
             ),
             "api_url": settings_doc.get("api_url"),
         }
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving E-Boekhouden API credentials: {str(e)}")
         return None
@@ -342,6 +334,8 @@ def get_mollie_api_key(gateway_name: str = "Default") -> Optional[str]:
         if hasattr(settings.__class__, "get_password"):
             return settings.get_password("api_key")
         return settings.get("api_key")
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrieving Mollie API key for '{gateway_name}': {str(e)}")
         return None
@@ -361,6 +355,8 @@ def is_e_boekhouden_enabled() -> bool:
     try:
         api_token = frappe.db.get_single_value("E-Boekhouden Settings", "api_token")
         return bool(api_token)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error checking E-Boekhouden enabled state: {str(e)}")
         return False
@@ -431,6 +427,8 @@ def is_mollie_enabled(gateway_name: str = "Default") -> bool:
             secret = settings_doc.get(key_field)
 
         return bool(secret)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error checking Mollie enabled state for '{gateway_name}': {str(e)}")
         return False
