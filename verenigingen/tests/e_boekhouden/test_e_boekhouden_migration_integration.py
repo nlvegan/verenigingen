@@ -32,6 +32,7 @@ import frappe
 from frappe.utils import flt, getdate, nowdate, add_days, now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.e_boekhouden.utils.security_helper import (
     migration_context, validate_and_insert, validate_and_save, has_migration_permission,
@@ -1519,31 +1520,16 @@ class TestPerformanceAndScalability(EnhancedTestCase):
         
     @shared_fixture
     def _ensure_test_company(self):
-        """Ensure test company exists (collision-safe).
+        """Return the app's own EUR test company (#394).
 
-        Reuse an existing company by name OR by abbreviation: ERPNext Company
-        creation commits internally, so a sibling test that created a company
-        with abbr "TPC" leaves it persisted past its own rollback. Inserting a new
-        company with the same abbr then fails ("Abbreviation already used for
-        another company"). Reusing whatever company holds the abbr keeps this
-        heavyweight fixture order-independent (the perf tests only need *a*
-        company to hang accounts/data off of).
+        Resolved through ``get_eur_test_company``, which owns its company by NAME,
+        repairs a stale chart and raises rather than returning a chart-less one. It
+        used to reuse "whatever company holds abbr TPC", which on a site carrying
+        ERPNext's test records is the USD ``Test PCV Company`` -- a company belonging
+        to another app, in the wrong currency, that this suite then drained accounts
+        out of. Never resolve a company by abbreviation or currency.
         """
-        company_name = "TEST-Performance-Company"
-
-        existing = frappe.db.get_value("Company", company_name) or frappe.db.get_value(
-            "Company", {"abbr": "TPC"}, "name"
-        )
-        if existing:
-            return existing
-
-        company = frappe.new_doc("Company")
-        company.company_name = company_name
-        company.abbr = "TPC"
-        company.default_currency = "EUR"
-        company.country = "Netherlands"
-        company.insert()
-        return company.name
+        return get_eur_test_company()
 
     def _get_or_create_parent_account(self, company: str, root_type: str = "Asset") -> str:
         """Get or create a parent account for test account creation."""
@@ -1924,6 +1910,52 @@ class TestCompanyFixturesAreDeclaredShared(unittest.TestCase):
                     str(caught.exception),
                     r"^TEST-Company-That-Does-Not-Exist has no is_group Income account",
                 )
+
+
+class TestPerformanceCompanyIsOwnedNotBorrowed(EnhancedTestCase):
+    """#394: ``TestPerformanceAndScalability`` must not run inside a neighbour's company.
+
+    Its fixture used to resolve ``{"abbr": "TPC"}``, which on a site with ERPNext's
+    test records is the USD ``Test PCV Company``. A foreign company holding that abbr
+    is seeded here when the site has none, so the borrow shows on a cold site too.
+    """
+
+    def test_company_is_eur_and_not_the_one_holding_abbr_tpc(self):
+        holder = frappe.db.get_value("Company", {"abbr": "TPC"}, "name")
+        if not holder:
+            foreign = frappe.new_doc("Company")
+            foreign.company_name = "TEST-Foreign-TPC-Company"
+            foreign.abbr = "TPC"
+            foreign.default_currency = "USD"
+            foreign.country = "United States"
+            foreign.insert()
+            holder = foreign.name
+        self.assertNotEqual(
+            frappe.db.get_value("Company", holder, "default_currency"), "EUR", "control: holder is foreign"
+        )
+
+        owned = get_eur_test_company()  # built first, outside capture: the decoy must be NEWER
+        decoy = frappe.new_doc("Company")
+        decoy.company_name = "TEST-Newer-EUR-Decoy-Company"
+        decoy.abbr = "TNED"
+        decoy.default_currency = "EUR"
+        decoy.country = "Netherlands"
+        decoy.insert()
+        # Control: the decoy is the NEWER EUR company, i.e. what a currency scan
+        # (get_value defaults to creation DESC) would return. Compared by creation here
+        # because the currency-scan guard rightly forbids writing that scan in a test.
+        self.assertGreater(
+            frappe.db.get_value("Company", decoy.name, "creation"),
+            frappe.db.get_value("Company", owned, "creation"),
+        )
+
+        company = TestPerformanceAndScalability._ensure_test_company(types.SimpleNamespace())
+
+        self.assertNotEqual(company, holder)
+        self.assertNotEqual(company, decoy.name)
+        self.assertEqual(frappe.db.get_value("Company", company, "default_currency"), "EUR")
+        self.assertEqual(company, owned)
+        self.assertEqual(company, get_eur_test_company())
 
 
 class TestNoGroupAccountRaisesItself(unittest.TestCase):
