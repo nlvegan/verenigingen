@@ -988,11 +988,10 @@ class TestBulkInvoiceGenerationServiceGaps(EnhancedTestCase):
 
     def test_safe_log_error_does_not_raise(self):
         """_safe_log_error must swallow logging failures and never raise."""
+        import verenigingen.services.billing.bulk_invoice_generation_service as mod
         from verenigingen.services.billing.bulk_invoice_generation_service import (
             _safe_log_error,
         )
-
-        import verenigingen.services.billing.bulk_invoice_generation_service as mod
 
         # Happy path: writes an Error Log row (assert the side-effect happened).
         self.expectErrorLog()
