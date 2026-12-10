@@ -14,7 +14,7 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.support.invoice_payments import member_with_customer
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
@@ -53,7 +53,7 @@ class TestPaymentPlanCreatePaymentEntry(EnhancedTestCase):
         member = member_with_customer(self, "PlanPE")
         plan = self._plan(member.name)
 
-        with singleton_backup("Verenigingen Settings"):
+        with committing_singleton_backup("Verenigingen Settings"):
             settings = frappe.get_single("Verenigingen Settings")
             settings.company = self.company
             settings.save()

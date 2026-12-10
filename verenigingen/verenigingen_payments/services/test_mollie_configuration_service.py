@@ -301,7 +301,7 @@ class TestMollieConfigurationService(FrappeTestCase):
         Single was unconfigured -- which was every test site, since nothing
         provisioned it. It now provisions the configuration it is about.
         """
-        with provisioned_mollie_settings():
+        with provisioned_mollie_settings(commits=False):
             result = get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
 
         self.assertTrue(result["valid"], f"a provisioned system must validate: {result['errors']}")
@@ -324,7 +324,7 @@ class TestMollieConfigurationService(FrappeTestCase):
             ("mollie_bank_account", "bank"),
         ):
             with self.subTest(missing=field):
-                with provisioned_mollie_settings(**{field: ""}):
+                with provisioned_mollie_settings(commits=False, **{field: ""}):
                     result = get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
                 self.assertFalse(result["valid"], f"blanking {field} must invalidate the configuration")
                 self.assertIn(expected, " ".join(result["errors"]).lower())
@@ -336,7 +336,7 @@ class TestMollieConfigurationService(FrappeTestCase):
         body ran only when the fees account happened to be unset, and the "optional
         means still valid" half was never asserted at all.
         """
-        with provisioned_mollie_settings(payment_processing_fees_account=""):
+        with provisioned_mollie_settings(commits=False, payment_processing_fees_account=""):
             result = get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
 
         self.assertTrue(result["valid"], "a missing fees account must not invalidate the configuration")
@@ -352,12 +352,12 @@ class TestMollieConfigurationService(FrappeTestCase):
         a configured site the test was a no-op, and the "does not raise" case had no
         coverage anywhere.
         """
-        with provisioned_mollie_settings(mollie_clearing_account=""):
+        with provisioned_mollie_settings(commits=False, mollie_clearing_account=""):
             with self.assertRaises(frappe.ValidationError) as context:
                 get_mollie_config().validate_all_mollie_accounts(raise_on_error=True)
         self.assertIn("validation failed", str(context.exception).lower())
 
-        with provisioned_mollie_settings():
+        with provisioned_mollie_settings(commits=False):
             # Must not raise. Without this half, the assertion above is equally
             # consistent with "raises when incomplete" and "always raises".
             result = get_mollie_config().validate_all_mollie_accounts(raise_on_error=True)
@@ -671,7 +671,7 @@ class TestMollieAccountCoherence(FrappeTestCase):
         self.addCleanup(MollieConfigurationService.clear_cache)
 
     def _validate(self, **overrides):
-        with provisioned_mollie_settings(**overrides):
+        with provisioned_mollie_settings(commits=False, **overrides):
             return get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
 
     def _foreign_account(self, company, account_type="Bank"):
@@ -763,7 +763,7 @@ class TestMollieAccountCoherence(FrappeTestCase):
         accounts = ensure_mollie_gl_accounts()
         foreign = self._foreign_account(accounts["company"])
         self.assertTrue(foreign)
-        with provisioned_mollie_settings(mollie_bank_account=foreign):
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=foreign):
             with self.assertRaises(frappe.ValidationError):
                 get_mollie_config().validate_all_mollie_accounts(raise_on_error=True)
 
@@ -775,13 +775,13 @@ class TestMollieAccountCoherence(FrappeTestCase):
         foreign = self._foreign_account(accounts["company"])
         self.assertTrue(foreign)
 
-        with provisioned_mollie_settings(mollie_bank_account=foreign):
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=foreign):
             skipped = get_mollie_config().validate_all_mollie_accounts(
                 raise_on_error=False, skip_settlement_account=True
             )
         self.assertNotIn("booked into", " ".join(skipped["errors"]).lower())
 
-        with provisioned_mollie_settings(mollie_clearing_account=foreign):
+        with provisioned_mollie_settings(commits=False, mollie_clearing_account=foreign):
             still_caught = get_mollie_config().validate_all_mollie_accounts(
                 raise_on_error=False, skip_settlement_account=True
             )

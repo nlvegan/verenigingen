@@ -139,7 +139,6 @@ verenigingen/services/communication/email_service.py::EmailService._has_active_e
 verenigingen/services/customer_handling_service.py::CustomerHandlingService.update_member_customer_reference::1
 verenigingen/services/customer_handling_service.py::CustomerHandlingService.validate_configuration::1
 verenigingen/services/donation/donor_service.py::DonationDonorService.link_donor_to_customer::1
-verenigingen/services/infrastructure/service_integration.py::ServiceIntegrationManager.register_core_services::1
 verenigingen/services/member/account/base_role_profile_manager.py::safe_hook_execution::1
 verenigingen/services/member/account/member_role_service.py::MemberRoleService.add_member_roles_to_user::1
 verenigingen/services/member/account/user_role_profile_calculator.py::auto_sync_on_role_change::1
