@@ -73,25 +73,29 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         # schedule rather than two for the same member; one is enough to exercise
         # batch creation.)
         dues_schedule1 = self.create_test_dues_schedule_for_collection()
+        invoice = self._make_batchable_unpaid_invoice(dues_schedule1)
 
         processor = SEPAProcessor()
         batch = processor.create_dues_collection_batch(today())
-        
-        if batch:  # Only test if we have eligible schedules
-            self.track_doc("Direct Debit Batch", batch.name)
-            
-            # Validate batch creation
-            self.assertIsNotNone(batch.name)
-            self.assertEqual(batch.sequence_type, "RCUR")  # Should be recurring by default
-            self.assertGreater(len(batch.invoices), 0)
-            self.assertGreater(batch.total_amount, 0)
-            
-            # Validate invoices were created
-            for invoice_item in batch.invoices:
-                self.assertIsNotNone(invoice_item.invoice)
-                self.assertIsNotNone(invoice_item.member)
-                self.assertGreater(invoice_item.amount, 0)
-                
+
+        # Unconditional: a None batch means the fixture is not selectable, which
+        # must fail loudly rather than skip every assertion below (#4180).
+        self.assertIsNotNone(batch, "no batch created for an eligible SEPA member")
+        self.track_doc("Direct Debit Batch", batch.name)
+        self.assertIn(invoice.name, [row.invoice for row in batch.invoices])
+
+        # Validate batch creation
+        self.assertIsNotNone(batch.name)
+        self.assertEqual(batch.sequence_type, "RCUR")  # Should be recurring by default
+        self.assertGreater(len(batch.invoices), 0)
+        self.assertGreater(batch.total_amount, 0)
+
+        # Validate invoices were created
+        for invoice_item in batch.invoices:
+            self.assertIsNotNone(invoice_item.invoice)
+            self.assertIsNotNone(invoice_item.member)
+            self.assertGreater(invoice_item.amount, 0)
+
     def test_dues_invoice_creation(self):
         """Test creating dues invoice for schedule"""
         from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import SEPAProcessor
@@ -101,25 +105,25 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         processor = SEPAProcessor()
         invoice = processor.create_dues_invoice(dues_schedule, today())
         
-        if invoice:  # Only test if invoice was created
-            self.track_doc("Sales Invoice", invoice.name)
-            
-            # Validate invoice details. create_dues_invoice sets
-            # customer = member.customer or member-name, so compare against the
-            # member's linked Customer when present.
-            member_customer = frappe.db.get_value("Member", dues_schedule.member, "customer")
-            self.assertEqual(invoice.customer, member_customer or dues_schedule.member)
-            self.assertEqual(invoice.grand_total, dues_schedule.dues_rate)
-            self.assertIsNotNone(invoice.membership_dues_schedule_display)
-            self.assertIsNotNone(invoice.custom_coverage_start_date)
-            self.assertIsNotNone(invoice.custom_coverage_end_date)
-            
-            # Validate invoice items
-            self.assertEqual(len(invoice.items), 1)
-            item = invoice.items[0]
-            self.assertEqual(item.rate, dues_schedule.dues_rate)
-            self.assertEqual(item.qty, 1)
-            
+        self.assertIsNotNone(invoice, "create_dues_invoice returned no invoice")
+        self.track_doc("Sales Invoice", invoice.name)
+        
+        # Validate invoice details. create_dues_invoice sets
+        # customer = member.customer or member-name, so compare against the
+        # member's linked Customer when present.
+        member_customer = frappe.db.get_value("Member", dues_schedule.member, "customer")
+        self.assertEqual(invoice.customer, member_customer or dues_schedule.member)
+        self.assertEqual(invoice.grand_total, dues_schedule.dues_rate)
+        self.assertIsNotNone(invoice.membership_dues_schedule_display)
+        self.assertIsNotNone(invoice.custom_coverage_start_date)
+        self.assertIsNotNone(invoice.custom_coverage_end_date)
+        
+        # Validate invoice items
+        self.assertEqual(len(invoice.items), 1)
+        item = invoice.items[0]
+        self.assertEqual(item.rate, dues_schedule.dues_rate)
+        self.assertEqual(item.qty, 1)
+        
     def test_invoice_description_generation(self):
         """Test invoice description generation for different contribution modes"""
         from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import SEPAProcessor
@@ -178,10 +182,10 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         processor = SEPAProcessor()
         mandate = processor.get_active_mandate(dues_schedule)
         
-        if mandate:  # Only test if mandate exists
-            self.assertEqual(mandate.member, dues_schedule.member)
-            self.assertEqual(mandate.status, "Active")
-            
+        self.assertIsNotNone(mandate, "no active mandate found for the schedule")
+        self.assertEqual(mandate.member, dues_schedule.member)
+        self.assertEqual(mandate.status, "Active")
+        
     def test_grace_period_handling(self):
         """Test grace period handling for failed payments"""
         dues_schedule = self.create_test_dues_schedule_for_collection()
@@ -329,6 +333,33 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
             self.assertIsNotNone(batch.batch_date)
             self.assertEqual(batch.currency, "EUR")
             
+    def _make_batchable_unpaid_invoice(self, dues_schedule):
+        """Give the schedule's member what the monthly selector joins on (#1465).
+
+        create_dues_collection_batch collects EXISTING unpaid invoices of a member
+        whose payment_method is SEPA Direct Debit and who holds an Active
+        membership mandate; the schedule alone selects nothing. payment_method is
+        written AFTER the member saved: Member.validate demands an IBAN on the
+        member for this method, and here the IBAN sits on the mandate row.
+        """
+        from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+
+        self._create_local_sepa_mandate()
+        frappe.db.set_value("Member", self.test_member.name, "payment_method", "SEPA Direct Debit")
+        factory = SEPATestDataFactory(seed=frappe.generate_hash(length=4).__hash__() & 0xFFFF, use_faker=True)
+        customer = self.test_member.customer
+        if not customer:
+            customer = factory.create_test_customer(customer_name=f"Cust {self.test_member.full_name}").name
+        frappe.db.set_value("Customer", customer, "member", self.test_member.name)
+        return factory.create_test_sales_invoice(
+            customer=customer,
+            member=self.test_member.name,
+            membership=dues_schedule.membership,
+            membership_dues_schedule_display=dues_schedule.name,
+            grand_total=dues_schedule.dues_rate,
+            submit=True,
+        )
+
     # Helper methods
     
     def _ensure_active_membership(self):
