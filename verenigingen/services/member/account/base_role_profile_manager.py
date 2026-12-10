@@ -651,10 +651,32 @@ class BaseRoleProfileManager(ABC):
         return entities_using_profile
 
     # Abstract methods to be implemented by subclasses
-    @abstractmethod
     def _user_still_in_other_entities(self, user: str, other_entities: List[str]) -> bool:
-        """Check if user is still active in other entities"""
-        pass
+        """Check if the user still holds an ACTIVE seat in any of ``other_entities``.
+
+        One Member -> Volunteer -> member-row hop for every entity type. A subclass
+        only supplies the member doctype and its active filter through its EntityConfig
+        (chapter: ``is_active=1``; team: ``status='Active'``).
+        """
+        if not other_entities:
+            return False  # before any query: nothing to be "still in"
+
+        member = frappe.db.get_value("Member", {"user": user}, "name")
+        volunteer = member and frappe.db.get_value("Volunteer", {"member": member}, "name")
+        if not volunteer:
+            return False
+
+        filters = {"volunteer": volunteer, "parent": ["in", other_entities]}
+        filters.update(self._active_member_filter())
+        return bool(frappe.db.exists(self.config.member_doctype, filters))
+
+    def _active_member_filter(self) -> Dict[str, Any]:
+        """The config's own notion of an active member row."""
+        if self.config.member_enabled_field:
+            return {self.config.member_enabled_field: 1}
+        if self.config.member_status_field:
+            return {self.config.member_status_field: self.config.member_status_active_value}
+        return {}
 
     @abstractmethod
     def _get_bulk_members_data(self, entity_name: str) -> List[Dict]:
