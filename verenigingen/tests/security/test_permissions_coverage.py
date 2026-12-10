@@ -317,43 +317,40 @@ class TestDonationPermissions(PermissionsCoverageBase):
         donation = self.create_test_donation(donor=donor.name)
         return donor, donation
 
-    def test_donation_doc_permission_member_and_board_and_deny(self):
+    def test_donation_doc_permission_is_staff_and_admin_only(self):
+        # #1567: Donations are staff/admin-only. The board-member and own-record branches were
+        # dead through the real permission surface (no DocPerm grants either role read) and
+        # are deleted; a direct call must now refuse them too.
         from verenigingen.permissions import has_donation_permission
 
         _donor, donation = self._make_donation(self.regular_member.name)
 
-        # Admin/staff: always.
         self.assertTrue(has_donation_permission(donation.name, self.staff_user.name))
-
-        # Owning member: yes.
-        self.assertTrue(has_donation_permission(donation.name, self.regular_user.name))
-
-        # Board member of the donor's chapter: yes.
-        self.assertTrue(has_donation_permission(donation.name, self.board_user.name))
-
-        # Unrelated bare member: no.
+        self.assertFalse(has_donation_permission(donation.name, self.regular_user.name))
+        self.assertFalse(has_donation_permission(donation.name, self.board_user.name))
         self.assertFalse(has_donation_permission(donation.name, self.bare_user.name))
 
-    def test_donation_doc_permission_missing_record_denied(self):
-        from verenigingen.permissions import has_donation_permission
+    def test_donation_refused_to_board_and_member_through_frappe_read_and_list(self):
+        # Real flow (frappe.has_permission + frappe.get_list), not a direct call.
+        _donor, donation = self._make_donation(self.regular_member.name)
 
-        self.assertFalse(
-            has_donation_permission(f"NONEXISTENT-{self.token}", self.regular_user.name)
+        for user in (self.regular_user.name, self.board_user.name):
+            with self.subTest(user=user):
+                self.assertFalse(frappe.has_permission("Donation", "read", doc=donation.name, user=user))
+                with self.assertRaises(frappe.PermissionError):
+                    frappe.get_list("Donation", filters={"name": donation.name}, user=user)
+        # Control: a real Administrator (base DocPerm role) is still allowed on both channels.
+        admin_user = self.create_test_user(
+            email=f"perm-dn-admin-{self.token}@test.com", roles=[Roles.VERENIGINGEN_ADMIN]
         )
+        self.assertTrue(frappe.has_permission("Donation", "read", doc=donation.name, user=admin_user.name))
+        self.assertTrue(frappe.get_list("Donation", filters={"name": donation.name}, user=admin_user.name))
 
-    def test_donation_query_admin_member_board_deny(self):
-        from verenigingen.permissions import get_donation_permission_query
+    def test_donation_has_no_list_query_condition(self):
+        # #1567: the unregistered, branch-only query function is deleted.
+        from verenigingen import permissions
 
-        self.assertEqual(get_donation_permission_query(self.staff_user.name), "")
-
-        member_cond = get_donation_permission_query(self.regular_user.name)
-        self.assertIn("tabDonation", member_cond)
-        self.assertIn("tabDonor", member_cond)
-
-        board_cond = get_donation_permission_query(self.board_user.name)
-        self.assertIn("Chapter Member", board_cond)
-
-        self.assertEqual(get_donation_permission_query(self.bare_user.name), "1=0")
+        self.assertFalse(hasattr(permissions, "get_donation_permission_query"))
 
 
 class TestAddressPermissions(PermissionsCoverageBase):
@@ -1368,42 +1365,6 @@ class TestQueryExecutionScoping(PermissionsCoverageBase):
             f"SELECT name FROM `tab{table}` WHERE name = %s AND {cond}", name
         )
         return bool(rows)
-
-    def test_donation_query_executes_and_scopes_board(self):
-        """Board member's Donation query selects donations of in-chapter members
-        and excludes donations of other-chapter members when run against the DB."""
-        from verenigingen.permissions import get_donation_permission_query
-
-        in_donor = self.create_test_donor(member=self.regular_member.name)
-        in_donation = self.create_test_donation(donor=in_donor.name)
-        out_donor = self.create_test_donor(member=self.other_member.name)
-        out_donation = self.create_test_donation(donor=out_donor.name)
-
-        cond = get_donation_permission_query(self.board_user.name)
-        self.assertTrue(cond and cond != "1=0")
-        self.assertTrue(
-            self._visible("Donation", in_donation.name, cond),
-            "board sees own-chapter member donation",
-        )
-        self.assertFalse(
-            self._visible("Donation", out_donation.name, cond),
-            "board must not see other-chapter member donation",
-        )
-
-    def test_donation_query_executes_and_scopes_member(self):
-        """A regular member's Donation query returns only their own donor's
-        donations, never another member's."""
-        from verenigingen.permissions import get_donation_permission_query
-
-        own_donor = self.create_test_donor(member=self.regular_member.name)
-        own_donation = self.create_test_donation(donor=own_donor.name)
-        other_donor = self.create_test_donor(member=self.other_member.name)
-        other_donation = self.create_test_donation(donor=other_donor.name)
-
-        cond = get_donation_permission_query(self.regular_user.name)
-        self.assertTrue(cond and cond != "1=0")
-        self.assertTrue(self._visible("Donation", own_donation.name, cond))
-        self.assertFalse(self._visible("Donation", other_donation.name, cond))
 
     def test_address_query_executes_and_scopes_board(self):
         """Board member's Address query selects in-chapter member addresses and

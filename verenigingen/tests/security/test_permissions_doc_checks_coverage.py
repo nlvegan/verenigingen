@@ -503,8 +503,7 @@ class TestChapterBoardRoleMaintenance(PermissionsCoverageBase):
 
 class TestMemberQueryNoAccess(PermissionsCoverageBase):
     """``get_member_permission_query`` no-conditions-matched -> 1=0 branch
-    (permissions.py ~1073-1074) and ``has_donation_permission`` dangling-donor
-    guard (~784-786)."""
+    (permissions.py ~1073-1074)."""
 
     def test_member_query_no_role_denied(self):
         from verenigingen.permissions import get_member_permission_query
@@ -513,18 +512,6 @@ class TestMemberQueryNoAccess(PermissionsCoverageBase):
             email=f"perm-mq-norole-{self.token}@test.com", roles=[_ensure_neutral_role()]
         )
         self.assertEqual(get_member_permission_query(no_role_user.name), "1=0")
-
-    def test_donation_with_donor_missing_member_denied(self):
-        from verenigingen.permissions import has_donation_permission
-
-        donor = self.create_test_donor(member=self.regular_member.name)
-        donation = self.create_test_donation(donor=donor.name)
-        # Null out the donor's member link -> donor_member falsy -> deny.
-        frappe.db.set_value("Donor", donor.name, "member", "")
-        try:
-            self.assertFalse(has_donation_permission(donation.name, self.regular_user.name))
-        finally:
-            frappe.db.set_value("Donor", donor.name, "member", self.regular_member.name)
 
 
 def teardown_module():

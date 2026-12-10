@@ -87,14 +87,12 @@ DOC_CHECK_EXEMPTIONS = {
 LIST_SCOPE_EXEMPTIONS = {
     "Donation": (
         "read DocPerm is limited to the three roles in DONATION_READ_ROLES, so the role "
-        "layer denies everyone else before a list query is reached. NOTE: a fully "
-        "implemented get_donation_permission_query exists at permissions.py:841 and is "
-        "NOT registered -- and it cannot simply be registered, because "
-        "`Verenigingen Webhook User` is not in Roles.ADMIN_ROLES and matches none of its "
-        "branches, so it would fall through to `1=0` and the webhook account would stop "
-        "seeing donations in list queries. That same role layer is also why the "
-        "board-member and member branches of has_donation_permission are dead code: a "
-        "controller hook can only deny, never grant."
+        "layer denies everyone else before a list query is reached. Donations are "
+        "staff/admin-only (#1567): the board-member and own-record branches of "
+        "has_donation_permission, and the unregistered get_donation_permission_query, were "
+        "dead code (a controller hook can only deny, never grant) and are deleted. A list "
+        "query condition cannot simply be added back, because `Verenigingen Webhook User` "
+        "is not in Roles.ADMIN_ROLES and would fall through to `1=0`."
     ),
     # #2562: the has_permission entry on these two is has_unforged_owner, a guard against an owner
     # the client posted through run_doc_method(docs=...). It scopes nothing: list views are governed
@@ -235,9 +233,9 @@ class TestPermissionRegistryConsistency(FrappeTestCase):
             _donation_premise_violation(read_roles),
             "Donation's read DocPerm changed. The LIST_SCOPE_EXEMPTIONS entry assumes the role "
             "layer denies everyone but these roles, so Donation needs no query condition. That "
-            "is no longer true: either register get_donation_permission_query "
-            "(permissions.py:841 -- but read the exemption note first, it denies the webhook "
-            "account) or update DONATION_READ_ROLES and the reasoning.",
+            "is no longer true: either add and register a Donation list query condition "
+            "(read the exemption note first, it must not deny the webhook account) or "
+            "update DONATION_READ_ROLES and the reasoning.",
         )
 
     def test_donation_premise_check_discriminates(self):
