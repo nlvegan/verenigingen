@@ -13,7 +13,7 @@ from verenigingen.api.donor_customer_management import (
     unlink_donor_customer,
     get_donor_sync_dashboard
 )
-from verenigingen.utils.donor_customer_sync import (
+from verenigingen.services.member.donor.donor_customer_sync import (
     bulk_sync_donors_to_customers,
     get_sync_status_summary
 )

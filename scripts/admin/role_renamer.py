@@ -20,7 +20,7 @@ ROLE_MAPPINGS = {
 }
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_current_role_status():
     """Get current status of roles before renaming"""
 
@@ -179,7 +179,7 @@ def rename_all_roles():
     return results
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def verify_rename_success():
     """Verify that all expected renames completed successfully"""
 

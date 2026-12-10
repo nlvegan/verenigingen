@@ -54,6 +54,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _validate_memorial_booking,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.support.non_resumable_errors import deadlock
 
 ABBR = "EBJC"
@@ -93,7 +94,7 @@ class _JournalClusterBase(EnhancedTestCase):
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
         cls._ensure_parties()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
     # ---- bootstrap helpers ----
@@ -238,29 +239,6 @@ class _JournalClusterBase(EnhancedTestCase):
         cls.supplier = frappe.db.get_value(
             "Supplier", {"eboekhouden_relation_code": SUPPLIER_RELATION}, "name"
         )
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        """Ensure a Fiscal Year covering today() lists our test company."""
-        year = getdate().year
-        fy_name = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy_name:
-            fy_name = f"EBJ-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy_name):
-                fy = frappe.new_doc("Fiscal Year")
-                fy.year = fy_name
-                fy.year_start_date = f"{year}-01-01"
-                fy.year_end_date = f"{year}-12-31"
-                fy.insert(ignore_permissions=True)
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
 
     # ---- per-test helpers ----
 
