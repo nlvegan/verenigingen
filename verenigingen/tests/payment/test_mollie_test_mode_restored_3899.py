@@ -19,6 +19,7 @@ from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
     pin_mollie_test_mode,
+    pin_verenigingen_settings,
 )
 
 # Every class that forces test_mode=1 in its Mollie settings setup.
@@ -115,6 +116,17 @@ def _mollie_account_fields():
     return {f: rows.get(f) or None for f in ("mollie_bank_account", "mollie_clearing_account")}
 
 
+def _verenigingen_fields():
+    """Verenigingen Settings fields the gap chain writes, read past the value cache."""
+    rows = dict(
+        frappe.db.sql(
+            "select field, value from `tabSingles` where doctype=%s and field in (%s, %s)",
+            ("Verenigingen Settings", "company", "unrestricted_donation_account"),
+        )
+    )
+    return {f: rows.get(f) or None for f in ("company", "unrestricted_donation_account")}
+
+
 class TestMollieAccountFieldsRestored3899(EnhancedTestCase):
     """The gap chain also repoints ``mollie_bank_account`` / ``mollie_clearing_account`` (#3899 comments).
 
@@ -140,6 +152,12 @@ class TestMollieAccountFieldsRestored3899(EnhancedTestCase):
         frappe.db.value_cache.clear()
         before = _mollie_account_fields()
         self.assertEqual({"mollie_bank_account": None, "mollie_clearing_account": None}, before)
+        # The injected teardown also skips the gap class's Verenigingen Settings restore; hand
+        # those two fields back through addCleanup so this guard does not plant a dangling link.
+        vs_before = _verenigingen_fields()
+        # addCleanup is LIFO: registered BEFORE the pin, this check runs AFTER the pin restores.
+        self.addCleanup(self._assert_verenigingen_fields_back, vs_before)
+        pin_verenigingen_settings(self, **vs_before)
 
         name = "test_donation_journal_entry_link_is_persisted"
         result = unittest.TextTestRunner(verbosity=0, stream=io.StringIO()).run(
@@ -153,6 +171,10 @@ class TestMollieAccountFieldsRestored3899(EnhancedTestCase):
         self.assertIn("tearDownClass", str(result.errors[0][0]))
         self.assertEqual(before, _mollie_account_fields(), "the gap chain leaked Mollie Settings accounts")
         self.assertEqual(0, _test_mode(), "the gap chain leaked test_mode")
+
+    def _assert_verenigingen_fields_back(self, expected):
+        frappe.db.value_cache.clear()
+        self.assertEqual(expected, _verenigingen_fields(), "the guard left Verenigingen Settings dirty")
 
     def test_control_the_nested_run_does_repoint_the_account_fields(self):
         # Without this, "unchanged" would also hold for a class that never wrote them.
