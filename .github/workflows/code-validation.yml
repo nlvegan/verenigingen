@@ -1408,6 +1408,7 @@ jobs:
   production-divergence-census:
     name: 🧭 Production Function Divergence Census (advisory)
     # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Required checks stay hosted.
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 10
 
@@ -2056,6 +2057,7 @@ jobs:
     # merge_group: skipped ON PURPOSE - advisory, non-blocking, and it diffs against the PR base.
     if: github.event_name == 'pull_request'
     # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Required checks stay hosted.
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 5
     continue-on-error: true
