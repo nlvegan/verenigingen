@@ -39,8 +39,8 @@ from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import (
-    _pin_single,
     pin_mollie_clearing_account,
+    pin_mollie_settings,
     pin_mollie_settings_bank_account,
 )
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
@@ -355,7 +355,7 @@ class DuesSweepTestBase(EnhancedTestCase):
         # validation; pin the bank account to the (valid) clearing GL and blank the
         # optional fees account for the duration of the test.
         pin_mollie_settings_bank_account(self, self.clearing_account)
-        _pin_single(self, "Mollie Settings", payment_processing_fees_account=None)
+        pin_mollie_settings(self, payment_processing_fees_account=None)
         # Pin the dues receivable to the EUR company's receivable so the
         # unallocated-PE fallback resolves a valid same-company account
         # (the site default points at a different company and drifts).
