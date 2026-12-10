@@ -20,6 +20,7 @@ membership mandate a member needs.
 
 import frappe
 from frappe.utils import add_days, getdate, today
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 from verenigingen.tests.payment.test_mandate_purpose_scoped_resolution import (
     DONATION_IBAN,
@@ -134,11 +135,7 @@ class TestXMLSignDateIsNotAGuess(PurposeScopedMandateFixture):
         # are on one clock. Asserting the positive contract as well as the negative one:
         # "not the donation mandate's date" alone would also hold if the adapter had
         # borrowed the MEMBERSHIP mandate's date instead.
-        self.assertEqual(
-            getdate(sign_date),
-            getdate(),
-            "an unresolved reference reports today as the missing-date sentinel",
-        )
+        assert_written_today(self, sign_date, "an unresolved reference reports today as the missing-date sentinel")
         for other in (self.donation_mandate, self.membership_mandate):
             self.assertNotEqual(
                 getdate(sign_date),
