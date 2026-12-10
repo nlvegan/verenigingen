@@ -159,9 +159,10 @@ class TestSEPAMandateLifecycle(VereningingenTestCase):
         # 3. Verify member's child table is updated
         member.reload()
         sepa_links = [m for m in member.sepa_mandates if m.sepa_mandate == mandate.name]
-        if sepa_links:
-            self.assertEqual(sepa_links[0].status, "Suspended",
-                           "Member's SEPA mandate link should show updated status")
+        # #4202: unconditional; a missing link row used to skip the status check.
+        self.assertTrue(sepa_links, "Member should have a SEPA mandate link row for this mandate")
+        self.assertEqual(sepa_links[0].status, "Suspended",
+                       "Member's SEPA mandate link should show updated status")
         
         # 4. Reactivate mandate
         mandate.status = "Active"
