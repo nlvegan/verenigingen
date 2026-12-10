@@ -424,6 +424,9 @@ class PaymentPlan(Document):
                 notification_key="payment_success",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Error sending payment confirmation: {str(e)}")
 
@@ -473,6 +476,9 @@ class PaymentPlan(Document):
                 notification_key="payment_reminder_urgent",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(f"Error sending overdue notification: {str(e)}")
 

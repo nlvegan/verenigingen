@@ -16,7 +16,7 @@ Usage:
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import (
     PontoConfigurationService,
     get_ponto_config,
@@ -34,7 +34,7 @@ class TestPontoConfigurationService(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls._singleton_backup = SingletonBackup("Ponto Settings")
+        cls._singleton_backup = CommittingSingletonBackup("Ponto Settings")
         cls._singleton_backup.backup()
         cls._setup_test_settings()
 
@@ -175,9 +175,9 @@ class TestPontoConfigurationService(FrappeTestCase):
         leaking ``changed-in-db`` into the other read tests. singleton_backup
         restores+commits the original value regardless of transaction state.
         """
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             PontoConfigurationService.get_settings()  # warm cache
             # Direct DB change WITHOUT clearing cache.
             frappe.db.set_value(
