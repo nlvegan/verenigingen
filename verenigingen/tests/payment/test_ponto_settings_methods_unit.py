@@ -27,7 +27,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
 TOKEN_MANAGER = "verenigingen.verenigingen_payments.ponto.utils.token_manager.PontoTokenManager"
 ACCOUNTS_CLIENT = "verenigingen.verenigingen_payments.ponto.clients.accounts_client.PontoAccountsClient"
@@ -67,7 +67,7 @@ class TestValidateCredentials(EnhancedTestCase):
 
     def test_valid_credentials_return_true(self):
         """Successful token fetch returns True."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -82,7 +82,7 @@ class TestValidateCredentials(EnhancedTestCase):
 
     def test_token_fetch_failure_throws(self):
         """A token-manager error is surfaced as a ValidationError."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -97,7 +97,7 @@ class TestValidateCredentials(EnhancedTestCase):
 
     def test_get_active_client_secret_production_branch(self):
         """Production mode resolves the production secret (not the sandbox one)."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 0
             settings.production_client_id = "prod-id"
@@ -162,7 +162,7 @@ class TestFetchPontoAccounts(EnhancedTestCase):
 
     def test_new_account_is_added_with_bank_account(self):
         """A Ponto account not yet mapped is appended and counted as added."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = self._prepare_settings()
             real_ba = self._make_real_bank_account()
             accounts = [_ponto_account("NL91ABNA0417164300", "acct-new-1")]
@@ -184,7 +184,7 @@ class TestFetchPontoAccounts(EnhancedTestCase):
 
     def test_existing_account_is_updated(self):
         """An account whose Ponto ID is already mapped is updated, not re-added (#2125: ID is the identity)."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             real_ba = self._make_real_bank_account()
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
@@ -220,7 +220,7 @@ class TestFetchPontoAccounts(EnhancedTestCase):
 
     def test_bank_account_creation_error_is_collected(self):
         """A failed bank-account creation is recorded in bank_account_errors."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = self._prepare_settings()
             accounts = [_ponto_account("NL18RABO0123456789", "acct-err")]
             fake_client = MagicMock()
@@ -236,7 +236,7 @@ class TestFetchPontoAccounts(EnhancedTestCase):
 
     def test_missing_company_throws(self):
         """No company configured in Verenigingen Settings -> ValidationError."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = self._prepare_settings()
             frappe.db.set_single_value("Verenigingen Settings", "company", "")
             fake_client = MagicMock()
@@ -264,7 +264,7 @@ class TestTriggerManualSync(EnhancedTestCase):
 
     def test_no_enabled_mappings_throws(self):
         """No enabled accounts -> ValidationError."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -275,7 +275,7 @@ class TestTriggerManualSync(EnhancedTestCase):
 
     def test_import_counts_aggregated_and_last_sync_set(self):
         """Imports from enabled accounts are summed; last_sync_time is stamped."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -305,7 +305,7 @@ class TestTriggerManualSync(EnhancedTestCase):
 
     def test_per_account_import_error_collected(self):
         """An exception importing one account is caught and reported, not raised."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -328,7 +328,7 @@ class TestTriggerManualSync(EnhancedTestCase):
 
     def test_import_result_errors_are_propagated(self):
         """Per-account import results carrying their own errors are aggregated."""
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -387,7 +387,7 @@ class TestRefreshUserInfoBranches(EnhancedTestCase):
             return userinfo
 
         fake = self._fake_client(use_mtls=False, get_side_effect=get_side_effect)
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -405,7 +405,7 @@ class TestRefreshUserInfoBranches(EnhancedTestCase):
     def test_non_mtls_all_endpoints_fail_raises(self):
         """When every userinfo endpoint fails (non-mTLS), the original error surfaces."""
         fake = self._fake_client(use_mtls=False, get_side_effect=RuntimeError("all down"))
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -425,7 +425,7 @@ class TestRefreshUserInfoBranches(EnhancedTestCase):
             "paymentRequestsActivationRequested": False,
         }
         fake = self._fake_client(use_mtls=True, get_side_effect=lambda ep: userinfo)
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
@@ -447,7 +447,7 @@ class TestRefreshUserInfoBranches(EnhancedTestCase):
             "paymentRequestsActivationRequested": False,
         }
         fake = self._fake_client(use_mtls=True, get_side_effect=lambda ep: userinfo)
-        with singleton_backup("Ponto Settings"):
+        with singleton_snapshot("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"
