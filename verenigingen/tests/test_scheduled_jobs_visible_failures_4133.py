@@ -216,6 +216,60 @@ class TestScheduledJobsVisibleFailures4133(FrappeTestCase):
         service.send_templated_email.assert_not_called()
         self.assertEqual(self._queue_contents_4133(), raws)
 
+    def _config_service_stub_4133(self, **overrides):
+        """Verenigingen Email Configuration boundary: everything permitted unless overridden."""
+        stub = MagicMock()
+        stub.is_email_enabled.return_value = True
+        stub.is_notification_enabled.return_value = True
+        stub.get_frappe_notification_for.return_value = None
+        stub.check_cooldown.return_value = True
+        stub.filter_recipients_by_preferences.side_effect = lambda recipients, **kw: recipients
+        for name, value in overrides.items():
+            getattr(stub, name).side_effect = None  # a set side_effect would win over return_value
+            getattr(stub, name).return_value = value
+        return stub
+
+    def _run_digest_with_config_4133(self, config_stub):
+        """The REAL EmailService, so the skip result is the one the service really returns."""
+        from verenigingen.services.communication.email_service import EmailService
+
+        self._ensure_default_outgoing_account_4133()
+        with patch.object(EmailService, "_get_config_service", return_value=config_stub):
+            return self._run_scheduled_4133(DIGEST_METHOD)
+
+    def test_digest_skipped_for_transient_or_config_reasons_keeps_the_queue(self):
+        # A skipped "success" delivered nothing: cooldown, email globally disabled, recipients opted out.
+        cases = {
+            "cooldown": self._config_service_stub_4133(check_cooldown=False),
+            "email disabled": self._config_service_stub_4133(is_email_enabled=False),
+            "opted out": self._config_service_stub_4133(filter_recipients_by_preferences=[]),
+        }
+        for label, stub in cases.items():
+            with self.subTest(label):
+                raws = self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
+                log = self._run_digest_with_config_4133(stub)
+                self.assertEqual(log.status, "Complete")  # skipped, not failed
+                self.assertEqual(self._queue_contents_4133(), raws)
+
+    def test_digest_for_a_key_staff_disabled_drops_the_changes(self):
+        # Staff chose not to receive this digest: keeping the queue forever would be wrong.
+        self._queue_policy_changes_4133("op-a-4133", "op-b-4133")
+        log = self._run_digest_with_config_4133(self._config_service_stub_4133(is_notification_enabled=False))
+        self.assertEqual(log.status, "Complete")
+        self.assertEqual(self._queue_contents_4133(), [])
+
+    def test_requeued_digest_changes_get_a_ttl(self):
+        # an unconfigured site must not grow the queue forever
+        from verenigingen.verenigingen.doctype.critical_operation_rule.critical_operation_rule import (
+            QUEUE_TTL_SECONDS,
+        )
+
+        self._queue_policy_changes_4133("op-a-4133")
+        frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+        self._run_scheduled_4133(DIGEST_METHOD)
+        ttl = frappe.cache().ttl(frappe.cache().make_key(QUEUE_KEY))
+        self.assertTrue(0 < ttl <= QUEUE_TTL_SECONDS, ttl)
+
     def test_digest_lock_errors_propagate_and_keep_the_queue(self):
         raws = self._queue_policy_changes_4133("op4133")
         self._ensure_default_outgoing_account_4133()

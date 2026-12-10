@@ -220,8 +220,9 @@ class CriticalOperationRule(Document):
 
             frappe.cache().lpush(queue_key, json.dumps(change_record))
 
-            # Set expiry on the queue (24 hours max retention)
-            frappe.cache().expire(queue_key, 86400)
+            # Set expiry on the queue (24 hours max retention). expire_key applies the site key prefix;
+            # the raw expire() addressed a different, nonexistent key and left the queue at ttl -1.
+            frappe.cache().expire_key(queue_key, QUEUE_TTL_SECONDS)
 
             frappe.logger("critical_operation_rule").debug(
                 f"Queued policy change notification for '{self.operation_name}'"
@@ -352,6 +353,9 @@ class CriticalOperationRule(Document):
         return rules or {}
 
 
+QUEUE_TTL_SECONDS = 86400  # max retention of queued policy changes, also after a re-queue
+
+
 def send_security_policy_change_digest():
     """
     Scheduled task to send aggregated security policy change notifications.
@@ -399,13 +403,17 @@ def _requeue_policy_changes(queue_key, raw_items):
     """Put popped items back in their original order (lpush oldest first rebuilds the same list)."""
     for raw in raw_items:
         frappe.cache().lpush(queue_key, raw)
+    if raw_items:
+        # Bounded like the producer, so a site that never gets mail configured does not grow it forever
+        frappe.cache().expire_key(queue_key, QUEUE_TTL_SECONDS)
 
 
 def _deliver_security_policy_digest(changes):
     """Send one digest for the drained changes.
 
-    Returns False when the digest was not attempted (no outgoing account, no recipients) so the caller
-    can keep the changes queued; raises when the send itself fails.
+    Returns False when nothing was delivered (no outgoing account, no recipients, or the send was
+    skipped) so the caller keeps the changes queued; True when delivered or deliberately dropped (the
+    digest key is disabled); raises when the send itself fails.
     """
     from collections import defaultdict
 
@@ -495,9 +503,24 @@ def _deliver_security_policy_digest(changes):
     )
 
     # send_templated_email returns a failed OperationResult instead of raising, so the result is the
-    # only signal. A "skipped" success (notification disabled, in cooldown) is deliberate: not a failure.
+    # only signal.
     if not result.success:
         raise RuntimeError(f"Security policy digest not sent: {result.error_message}")
+
+    # A skipped "success" delivered nothing. Staff turning THIS digest off is a decision, so the changes
+    # are dropped; every other skip (cooldown, email paused, opt-out) is transient or configuration, so
+    # they stay queued.
+    skip = result.data if isinstance(result.data, dict) and result.data.get("skipped") else None
+    if skip:
+        if skip.get("reason_code") == "notification_disabled":
+            frappe.logger("critical_operation_rule").info(
+                f"Security policy digest is disabled by staff; dropping {len(changes)} changes."
+            )
+            return True
+        frappe.logger("critical_operation_rule").info(
+            f"Security policy digest skipped ({skip.get('reason')}); {len(changes)} changes pending."
+        )
+        return False
 
     frappe.logger("critical_operation_rule").info(
         f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
