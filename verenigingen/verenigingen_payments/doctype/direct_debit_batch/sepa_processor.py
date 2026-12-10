@@ -17,6 +17,7 @@ from frappe.utils import add_days, flt, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.sepa_batch_processor import (
     SEPABatchProcessor,
     get_sepa_batch_processor,
@@ -114,6 +115,10 @@ def _create_monthly_dues_collection_batch_impl():
                     batch.submit()
                     batch.generate_sepa_xml()
                     frappe.logger().info(f"Auto-submitted and generated SEPA file for batch: {batch.name}")
+                except NON_RESUMABLE_DB_ERRORS:
+                    # A 1213/1205 must not be logged away so the run reports success
+                    # (#958, uniform rule of #3002).
+                    raise
                 except Exception as e:
                     frappe.log_error(
                         f"Failed to auto-submit batch {batch.name}: {str(e)}", "SEPA Auto-Submit Error"
