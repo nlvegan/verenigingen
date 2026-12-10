@@ -292,19 +292,6 @@ def get_default_company() -> Optional[str]:
     return None
 
 
-def get_support_email() -> Optional[str]:
-    """
-    Get support email from System Settings.
-
-    Returns:
-        Support email if found, None otherwise
-    """
-    settings = get_system_settings()
-    if settings:
-        return settings.get("email_footer_address")
-    return None
-
-
 def get_e_boekhouden_api_credentials() -> Optional[Dict[str, str]]:
     """
     Get E-Boekhouden REST API credentials safely.

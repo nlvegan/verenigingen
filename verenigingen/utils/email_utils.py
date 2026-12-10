@@ -9,11 +9,11 @@ import frappe
 
 from verenigingen.utils.email_addresses import (
     get_placeholder_email,
-    get_support_email,
     get_test_email,
     is_dev_email,
     is_test_email,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def get_member_contact_email() -> str:
@@ -45,25 +45,49 @@ def get_member_contact_email() -> str:
     return get_placeholder_email("support")
 
 
-def get_support_contact_email() -> str:
+def get_support_contact_email(allow_placeholder: bool = True) -> str:
     """
-    Get the support contact email with proper fallback chain.
+    Get the support contact email: the ONE resolver for "who do members write to".
+
+    Source order (#3911 s1_utils-11):
+      1. Verenigingen Settings.support_email, the dedicated field ("Support email
+         address for member inquiries")
+      2. Company.email of the global default company
+      3. the placeholder address, unless allow_placeholder is False (portal pages
+         hide the contact link rather than show support@example.com to a member)
 
     Returns:
-        str: Support contact email address
+        str: Support contact email address ("" when nothing is configured and
+        allow_placeholder is False)
     """
     try:
-        # Try to get from Company settings
+        settings_email = frappe.db.get_single_value("Verenigingen Settings", "support_email")
+        if settings_email and settings_email.strip():
+            return settings_email.strip()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:
+        # Pages must still render without a support link, but leave a trace.
+        frappe.log_error(
+            title="Support email: Verenigingen Settings read failed",
+            message=frappe.get_traceback(),
+        )
+
+    try:
         company = frappe.defaults.get_global_default("company")
         if company:
             company_email = frappe.db.get_value("Company", company, "email")
             if company_email and company_email.strip():
                 return company_email.strip()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
-        pass
+        frappe.log_error(
+            title="Support email: Company email read failed",
+            message=frappe.get_traceback(),
+        )
 
-    # Fallback to placeholder email
-    return get_placeholder_email("support")
+    return get_placeholder_email("support") if allow_placeholder else ""
 
 
 def get_app_contact_email() -> str:
@@ -174,7 +198,7 @@ def validate_email_usage(email: str, context: str = "") -> dict:
         if "production" in context.lower():
             result["warnings"].append("Development email used in production context")
             result["recommendations"].append("Use production email configuration")
-    elif email == get_support_email():
+    elif email == get_support_contact_email(allow_placeholder=False):
         result["email_type"] = "production"
     else:
         result["email_type"] = "unknown"
