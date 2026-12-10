@@ -59,11 +59,28 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 
 # Security framework imports
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+
+# The only caller is the E-Boekhouden Migration form, which grants write to System
+# Manager and this role. The staff set keeps what the MEDIUM tier admitted before.
+_ACCOUNT_TYPE_REVIEW_ROLES = Roles.ADMIN_ROLES | {"E-Boekhouden Administrator"}
+
+
+def _ensure_account_type_review_access():
+    """Refuse before any lookup, so a real and an unknown company are refused alike (#1486).
+
+    The MEDIUM tier this endpoint sits on also admits Chapter Board Member, Volunteer
+    and Auditor, who must not read any company's chart of accounts. The write sibling,
+    fix_account_type_issues, is admin-only. @high_security_api would not do: the HIGH
+    tier is cleared by Chapter Board Member too, hence a role check.
+    """
+    if not set(frappe.get_roles()) & _ACCOUNT_TYPE_REVIEW_ROLES:
+        frappe.throw(_("You are not permitted to review account types"), frappe.PermissionError)
 
 
 @frappe.whitelist()
@@ -127,6 +144,7 @@ def review_account_types(company) -> OperationResult[Dict[str, Any]]:
         Comprehensive error handling with detailed logging for troubleshooting
         database access issues or pattern matching problems during analysis.
     """
+    _ensure_account_type_review_access()
     try:
         # Get all accounts with E-Boekhouden numbers
         accounts = frappe.db.sql(

@@ -577,7 +577,7 @@ Add to `site_config.json`:
 ### Verifying Sandbox Mode
 
 ```python
-from verenigingen.utils.sepa_sandbox import get_sandbox
+from verenigingen.verenigingen_payments.utils.sepa_sandbox import get_sandbox
 
 sandbox = get_sandbox()
 print(f"Sandbox mode: {sandbox.is_sandbox_mode()}")
@@ -803,7 +803,7 @@ from verenigingen.api.sepa_duplicate_prevention import check_redis_health
 check_redis_health()
 
 # Sandbox status
-from verenigingen.utils.sepa_sandbox import get_sandbox
+from verenigingen.verenigingen_payments.utils.sepa_sandbox import get_sandbox
 get_sandbox().is_sandbox_mode()
 
 # Manual pain.002 ingestion

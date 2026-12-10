@@ -43,28 +43,6 @@ class CalculationService(StatelessService):
         return self.execute_operation(operation)
 ```
 
-### Service Factory (`service_factory.py`)
-
-Centralized service instantiation with dependency injection:
-
-- **`ServiceFactory`**: Creates and manages service instances
-- **`ServiceRegistry`**: Registers services with configuration
-- **Dependency Injection**: Automatic resolution of service dependencies
-- **Singleton Management**: Configurable singleton pattern for services
-
-#### Example Usage
-
-```python
-from verenigingen.services.infrastructure.service_factory import get_service_factory
-
-# Register a service
-factory = get_service_factory()
-factory.register_service("my_service", MyServiceClass, config={"setting": "value"})
-
-# Get service instance
-service = factory.get_service("my_service")
-```
-
 ### Configuration Management (`service_config.py`)
 
 Environment-specific configuration with validation:
@@ -183,14 +161,13 @@ test base, `EnhancedTestCase` (mocking business logic is blocked by the
 `test-quality-enforcer` hook):
 
 ```python
-from verenigingen.services.infrastructure.service_factory import get_service
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
 class TestMyService(EnhancedTestCase):
     def setUp(self):
         super().setUp()
-        self.service = get_service("my_service")
+        self.service = MyService()
 
     def test_successful_operation(self):
         result = self.service.my_operation(valid_data)
@@ -204,7 +181,7 @@ Services can be easily exposed as API endpoints:
 ```python
 @frappe.whitelist()
 def my_api_endpoint(param1: str, param2: int) -> Dict:
-    service = get_service("my_service")
+    service = MyService()
     return service.my_operation(param1, param2)
 ```
 
