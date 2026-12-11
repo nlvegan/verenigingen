@@ -324,7 +324,8 @@ class TestMemberDoctypePhase3Security(EnhancedTestCase):
 
         with self.as_user(self.admin_user.email):
             customer_id = self.test_member.create_customer()
-            self.assertTrue(customer_id, "the authorised control must succeed")
+            # after_insert already created the Customer; the call returns that same one.
+            self.assertEqual(customer_id, frappe.db.get_value("Member", self.test_member.name, "customer"))
 
 
 if __name__ == '__main__':

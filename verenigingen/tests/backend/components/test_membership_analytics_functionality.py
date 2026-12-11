@@ -390,11 +390,12 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         label = "Mar 2001"
         before = self._cohort_row_4202e(get_cohort_analysis(), label)
 
-        # (member_since, member_end_date): never ends / ends in May / ends 10 Mar / never ends
+        # (member_since, member_end_date): never ends / ends exactly on 1 May (pins `>` vs `>=`)
+        # / ends 25 Mar, after its own start / never ends
         seeded = [
             ("2001-03-05", None),
-            ("2001-03-12", "2001-05-15"),
-            ("2001-03-20", "2001-03-10"),
+            ("2001-03-12", "2001-05-01"),
+            ("2001-03-20", "2001-03-25"),
             ("2001-03-28", None),
         ]
         for i, (since, end) in enumerate(seeded):
@@ -414,8 +415,10 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         after = self._cohort_row_4202e(get_cohort_analysis(), label)
 
         self.assertEqual(after["initial"] - before["initial"], 4)
-        # offsets 0..4: all four; then C (ended 10 Mar) gone; B (ended 15 May) gone from 1 Jun.
-        expected_deltas = {0: 4, 1: 3, 2: 3, 3: 2, 4: 2}
+        # Retained at offset m = end is empty or strictly after the 1st of month (Mar + m):
+        # 1 Mar: all 4; 1 Apr: A, B, D (C ended 25 Mar); 1 May: A, D (B ended ON 1 May, not after);
+        # 1 Jun and later: A, D.
+        expected_deltas = {0: 4, 1: 3, 2: 2, 3: 2, 4: 2}
         before_counts = {r["month"]: r["count"] for r in before["retention"]}
         after_counts = {r["month"]: r["count"] for r in after["retention"]}
         for offset, expected in expected_deltas.items():

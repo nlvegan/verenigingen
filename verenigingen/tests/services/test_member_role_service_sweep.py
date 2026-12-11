@@ -32,7 +32,6 @@ from verenigingen.services.member.account.member_role_service import (
     MemberRoleService,
     get_member_role_service,
 )
-from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -230,31 +229,20 @@ class TestMemberRoleServiceSweep(VereningingenTestCase):
         self.track_doc("Role Profile", rp.name)
         return rp.name
 
-    def _snapshot_shared_member_role_4202e(self):
-        """Delete the SHARED 'Verenigingen Member' Role row and arrange its exact restoration.
+    def _delete_shared_member_role_4202e(self):
+        """Delete the SHARED 'Verenigingen Member' Role row inside a savepoint that is rolled back.
 
         Role is master data other classes read. Only the `tabRole` row is deleted (Has Role /
-        DocPerm rows that name it are left alone, so they resolve again once it is back), and
-        the cleanup puts the original row back verbatim even if the test body raised.
+        DocPerm rows that name it stay, so they resolve again once it is back). The savepoint
+        rollback registered with addCleanup puts the original row back, even if the test body
+        raised, and needs no commit.
         """
-        rows = frappe.db.sql("select * from `tabRole` where name=%s", "Verenigingen Member", as_dict=True)
-        self.assertTrue(rows, "precondition: the shared role is seeded on this site")
-        original = rows[0]
-
-        def _cleanup_restore_member_role_4202e():
-            current = frappe.db.sql(
-                "select * from `tabRole` where name=%s", "Verenigingen Member", as_dict=True
-            )
-            if current and current[0] == original:
-                return
-            frappe.db.delete("Role", {"name": "Verenigingen Member"})
-            columns = ", ".join(f"`{c}`" for c in original)
-            marks = ", ".join(["%s"] * len(original))
-            frappe.db.sql(f"insert into `tabRole` ({columns}) values ({marks})", tuple(original.values()))
-            frappe.db.commit()  # LIFO cleanup: an uncommitted restore is discarded by _rollback_db
-
-        self.addCleanup(_cleanup_restore_member_role_4202e)
+        self.assertTrue(
+            frappe.db.exists("Role", "Verenigingen Member"), "precondition: the shared role is seeded"
+        )
         self.docperms_before_4202e = frappe.db.count("DocPerm", {"role": "Verenigingen Member"})
+        frappe.db.savepoint("role_4202e")
+        self.addCleanup(frappe.db.rollback, save_point="role_4202e")
         frappe.db.delete("Role", {"name": "Verenigingen Member"})
 
     def test_create_verenigingen_member_role_when_absent(self):
@@ -262,11 +250,10 @@ class TestMemberRoleServiceSweep(VereningingenTestCase):
 
         On a seeded site the role exists, so without removing it first the create path is never
         reached. The role is restored exactly afterwards (see the helper)."""
-        self._snapshot_shared_member_role_4202e()
+        self._delete_shared_member_role_4202e()
         self.assertFalse(frappe.db.exists("Role", "Verenigingen Member"))
 
-        with suspend_insert_capture():
-            self.service.create_verenigingen_member_role()
+        self.service.create_verenigingen_member_role()
 
         created = frappe.db.get_value(
             "Role",
