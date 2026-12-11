@@ -245,8 +245,10 @@ class TestAccountMigrationService(EnhancedTestCase):
 
     def test_find_or_create_parent_group_returns_non_root_group(self):
         """With no name match, the first non-root group under the root_type is used."""
-        root = self._make_account("Opbrengsten", "Income")
-        child_group = self._make_account("Verkoopopbrengsten XYZ", "Income", parent=root)
+        # Names must contain none of the Income mapping labels ("Opbrengsten" was
+        # one: its exact-match root now wins over a superstring child, #1398).
+        root = self._make_account("Baten Test", "Income")
+        child_group = self._make_account("Baten Subgroep XYZ", "Income", parent=root)
         found = self.service.find_or_create_parent_group("Income", self.company)
         # Should prefer a non-root (has parent) group.
         self.assertEqual(found, child_group)

@@ -84,6 +84,16 @@ class TestApprovalWithoutInvoice(ApprovalCase):
             self.assertNotIn(absent, text)
         self.assertNotIn("invoice", text.lower(), "no invoice wording when there is no invoice")
 
+    def _assert_invoiced_mail_has_no_payment_link(self, mail):
+        """#2486 (maintainer ruling 2026-12-04): the approval mail of an INVOICED approval carries no payment
+        link (/payment/membership/... 404s; a just-approved member may have no portal account). The rest of
+        the mail still renders, so a mail that is simply empty fails the control."""
+        text = f"{mail['subject']}\n{mail['content']}"
+        self.assertIn("Congratulations", text, "control: the approval body rendered")
+        self.assertIn("Application Details", text, "control: the details block rendered")
+        for absent in ("/payment/membership/", "Pay Membership Fee", "Payment Required", "href=\"\""):
+            self.assertNotIn(absent, text)
+
     def _assert_no_invoice_claim(self, response):
         self.assertTrue(response["success"], response)
         self.assertIsNone(response["invoice"])
@@ -134,9 +144,9 @@ class TestApprovalWithoutInvoice(ApprovalCase):
         self.assertEqual(mails, [], "no approval mail to the applicant until an invoice exists")
         self.assertEqual(errors, [], "the invoice failure is logged where it happens, not as a mail error")
 
-    def test_invoiced_approval_keeps_the_payment_link_and_the_invoice_message(self):
-        """Control: with an invoice the mail carries the link and the response says so. Without it the
-        no-invoice assertions above would pass on a mail that never has a link."""
+    def test_invoiced_approval_mail_has_no_payment_link_but_the_response_reports_the_invoice(self):
+        """Control: with an invoice the response still says the invoice was sent, while the mail carries no
+        payment link (#2486); the member pays from the invoice mail or the portal."""
         application = self._stage_and_confirm()
         response, mails, outcomes, errors = self._approve_capturing_mail(application, create_invoice=True)
 
@@ -144,10 +154,7 @@ class TestApprovalWithoutInvoice(ApprovalCase):
         self.assertFalse(response["invoice_failed"])
         self.assertIn("Invoice sent to applicant", response["message"])
         self.assertEqual(len(mails), 1)
-        text = f"{mails[0]['subject']}\n{mails[0]['content']}"
-        self.assertIn(f"/payment/membership/{response['member']}/{response['invoice']}", text)
-        self.assertIn("Pay Membership Fee", text)
-        self.assertIn("Payment Required", text)
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertEqual(errors, [])
 
 
@@ -155,14 +162,14 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
     """#1900 round 3: staff retry of the invoice of an application approved while invoicing was broken.
 
     The retry creates the invoice through the approval's own helper and only then sends the held approval
-    mail, with the payment link. Driven through the real flow; the one stand-in is how invoicing is broken
+    mail, without a payment link (#2486). Driven through the real flow; the one stand-in is how invoicing is broken
     (Verenigingen Settings names a company that does not exist, as test_approval_invoice_period does)."""
 
     # The parent's tests are not repeated here.
     test_no_invoice_requested_sends_approval_mail_without_payment_link_as_admin = None
     test_no_invoice_requested_as_least_privileged_board_member = None
     test_failed_invoice_sends_no_approval_mail_and_is_not_a_clean_approval = None
-    test_invoiced_approval_keeps_the_payment_link_and_the_invoice_message = None
+    test_invoiced_approval_mail_has_no_payment_link_but_the_response_reports_the_invoice = None
 
     def _make_invoicing_fail(self):
         self._company = frappe.db.get_single_value("Verenigingen Settings", "company")
@@ -209,7 +216,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         customer = frappe.db.get_value("Member", member, "customer")
         return frappe.get_all("Sales Invoice", {"customer": customer, "docstatus": ["<", 2]}, pluck="name")
 
-    def test_retry_creates_the_invoice_and_sends_the_held_mail_with_the_link(self):
+    def test_retry_creates_the_invoice_and_sends_the_held_mail_without_a_payment_link(self):
         application, member = self._approved_with_failed_invoice()
         self.assertEqual(self._invoices_of(member), [])
         self._fix_invoicing()
@@ -222,9 +229,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(self._invoices_of(member), [invoice], "exactly one invoice")
         self.assertTrue(response["mail_sent"])
         self.assertEqual(len(mails), 1, "exactly one held approval mail")
-        text = f"{mails[0]['subject']}\n{mails[0]['content']}"
-        self.assertIn(f"/payment/membership/{member}/{invoice}", text)
-        self.assertIn("Pay Membership Fee", text)
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
 
     def test_retry_that_fails_again_is_loud_and_sends_no_mail(self):
         application, member = self._approved_with_failed_invoice()  # invoicing stays broken
@@ -694,8 +699,8 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertNotEqual(response["invoice"], stranded[0].name, "a FRESH invoice, not the stranded one")
         self.assertEqual(self._invoices_of(member), [response["invoice"]])
         self.assertEqual(frappe.db.get_value("Sales Invoice", response["invoice"], "docstatus"), 1)
-        self.assertEqual(len(mails), 1, "the held mail goes out once, with the fresh invoice's link")
-        self.assertIn(f"/payment/membership/{member}/{response['invoice']}", mails[0]["content"])
+        self.assertEqual(len(mails), 1, "the held mail goes out once, without a payment link")
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertFalse(self._marker(application), "success clears the marker")
 
     def test_a_cancel_that_fails_after_its_write_leaves_a_live_ledger_and_the_retry_refuses(self):
@@ -799,7 +804,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(response["invoice"], existing.name)
         self.assertEqual(self._invoices_of(member), [existing.name], "nothing new was created")
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{existing.name}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertFalse(self._marker(application))
 
     def test_a_failed_mail_keeps_the_marker_and_the_next_retry_resends_without_a_new_invoice(self):
@@ -904,7 +909,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
             frappe.db.get_value("Member", member, "current_membership_plan"),
         )
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{new_invoice}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertNotIn(old_invoice, mails[0]["content"])
         # The rejoiner was mailed at the first approval, so this mail may be in the recipient's cooldown and
         # skipped: the marker must then stay. Either way it matches whether the mail went out.
@@ -953,7 +958,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(response["invoice"], unlinked)
         self.assertEqual(self._invoices_of(member), [unlinked], "nothing new was created")
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{unlinked}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
 
     def test_an_invoice_linked_to_this_membership_is_found_whatever_its_coverage_start(self):
         """The link is the key; coverage is only the fallback for an unlinked invoice. A linked invoice whose
@@ -992,7 +997,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertTrue(response["invoice"])
         self.assertNotEqual(response["invoice"], unlinked)
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{response['invoice']}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertNotIn(unlinked, mails[0]["content"])
 
     def test_a_skipped_mail_is_not_a_sent_mail_and_keeps_the_marker(self):

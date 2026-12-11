@@ -89,9 +89,8 @@ def _run_requests() -> dict:
         from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import get_webhook_rate_limiter
         limiter = get_webhook_rate_limiter()
         limiter.ip_limit = 1
-        limiter.ip_requests.clear()
-        limiter.ip_penalties.clear()
         frappe.init(site=SITE); frappe.connect()
+        limiter.clear_state()
         mark = frappe.utils.now_datetime()
         frappe.destroy()
         responses = [post("handle_payment_webhook") for _ in range(4)]

@@ -171,7 +171,6 @@ URL_ATTR_BASELINE = {
     ("verenigingen/templates/pages/member_portal.html", "organization_logo|e"): "Brand Settings (staff)",
     ("verenigingen/templates/pages/volunteer/skills.html", "organization_logo|e"): "Brand Settings (staff)",
     ("verenigingen/templates/pages/brand_management.html", "active_settings.logo|e"): "Brand Settings (staff)",
-    ("verenigingen/verenigingen_payments/templates/pages/mollie_checkout.html", "header_image|e"): "Mollie Settings (staff)",
     # Donation Campaign write is Verenigingen Administrator / Accounts User only
     ("verenigingen/templates/pages/campaign.html", "campaign.campaign_image|e"): "Donation Campaign (staff)",
     # server-built or already guarded
