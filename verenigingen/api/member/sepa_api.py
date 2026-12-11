@@ -11,7 +11,7 @@ Functions:
     - refresh_sepa_mandates: Sync SEPA mandates child table with actual records
     - get_active_sepa_mandate: Get active mandate for a member (deprecated)
     - create_and_link_mandate_enhanced: Create and link a new mandate (deprecated)
-    - derive_bic_from_iban: Derive BIC from IBAN (deprecated)
+    - derive_bic_from_iban: Derive BIC from IBAN (the one whitelisted wrapper; returns {"bic": ...})
     - validate_mandate_creation: Validate mandate creation parameters (deprecated)
 """
 
@@ -216,21 +216,14 @@ def create_and_link_mandate_enhanced(
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def derive_bic_from_iban(iban: str):
     """
-    Derive BIC from IBAN for Dutch banks.
+    The one whitelisted IBAN -> BIC endpoint for the Member form. Returns ``{"bic": <str or None>}``.
 
-    .. deprecated:: 2025-10-14
-        Use :func:`verenigingen.utils.validation.iban_validator.derive_bic_from_iban` instead.
-        This function will be removed in a future version.
+    The form script (member.js) calls it through the
+    ``verenigingen.verenigingen.doctype.member.member.derive_bic_from_iban`` re-export and reads
+    ``r.message.bic``. Python callers want the bare ``Optional[str]`` and should call
+    :func:`verenigingen.utils.validation.iban_validator.derive_bic_from_iban` directly (#4091).
     """
-    import warnings
-
     from verenigingen.utils.validation.iban_validator import derive_bic_from_iban as _derive_bic
-
-    warnings.warn(
-        "member.derive_bic_from_iban() is deprecated. Use iban_validator.derive_bic_from_iban() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
 
     # Delegate to canonical implementation
     bic = _derive_bic(iban)

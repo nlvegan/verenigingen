@@ -48,6 +48,7 @@ from verenigingen.tests.utils.force_delete import (
     delete_side_rows,
     release_single_links_to_chapter,
     side_rows_of,
+    vacate_board_rows_naming_3480,
 )
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
 from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
@@ -587,6 +588,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doc_info["doctype"] == "Chapter":
                             release_single_links_to_chapter(doc_info["name"])
+                        vacate_board_rows_naming_3480(doc_info["doctype"], doc_info["name"])
                         side_rows = side_rows_of(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
                         delete_side_rows(side_rows)  # #2209
@@ -1312,6 +1314,17 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
+        # MembershipType.after_insert auto-created this type's dues-schedule template. Once
+        # anything commits (e.g. generate_invoice()) it survives the rollback and nothing
+        # else deletes it, so track it: one orphan template per use otherwise (#4056).
+        for template in frappe.get_all(
+            "Membership Dues Schedule",
+            filters={"is_template": 1, "membership_type": membership_type.name},
+            pluck="name",
+        ):
+            self.track_doc(
+                "Membership Dues Schedule", template, depends_on=("Membership Type", membership_type.name)
+            )
         return membership_type
 
     def ensure_test_membership_type(self, type_name, **kwargs):

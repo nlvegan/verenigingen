@@ -1768,6 +1768,8 @@ class TestDonorPortalRecurringList(EnhancedTestCase):
         donor = frappe.new_doc("Donor")
         donor.donor_name = f"Portal Donor {frappe.generate_hash(length=6)}"
         donor.donor_email = email
+        # The portal keys ownership on the Donor -> Member link (#3288), not the e-mail.
+        donor.member = frappe.db.get_value("Member", {"email": email}, "name")
         donor.donor_type = "Individual"
         donor.preferred_communication_method = "Email"
         donor.flags.ignore_validate = True

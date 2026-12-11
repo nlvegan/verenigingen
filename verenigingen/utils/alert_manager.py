@@ -30,6 +30,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.security_decorators import development_only
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # Who gets which monitoring email (#2000). Each group has its own Role Profile (defined in
 # fixtures/role_profile.json), notification key (so its own enable switch and cooldown) and
@@ -62,6 +63,7 @@ COOLDOWN_BYPASS_SEVERITIES = frozenset({"HIGH", "CRITICAL"})
 NO_RECIPIENTS_LOG_TITLE = "Monitoring alert not sent: no recipients"
 UNSENT_LOG_TITLE = "Monitoring alert not sent: email not queued"
 UNSENT_LOG_CACHE_PREFIX = "alert_manager_unsent_logged"
+JOB_QUEUE_CHECK_FAILED_LOG_TITLE = "Alert check failed: HIGH_JOB_QUEUE"
 
 
 def alert_group_for(alert_type):
@@ -279,7 +281,19 @@ class AlertManager:
 
             # Check background job queue
             try:
-                queued_jobs = frappe.db.count("RQ Job", {"status": "queued"})
+                # RQ Job is a virtual DocType (Redis, no table): a raw frappe.db.count raises 1146 (#3755).
+                # RQJob.get_list slices to 20 rows unless told otherwise, which made `> 20` unreachable;
+                # MAX_MATCHED_JOBS is the most it can ever match.
+                from frappe.core.doctype.rq_job.rq_job import MAX_MATCHED_JOBS
+
+                queued_jobs = len(
+                    frappe.get_all(
+                        "RQ Job",
+                        filters={"status": "queued"},
+                        fields=["name"],
+                        limit_page_length=MAX_MATCHED_JOBS,
+                    )
+                )
                 if queued_jobs > 20:
                     self.send_alert(
                         alert_type="HIGH_JOB_QUEUE",
@@ -287,10 +301,18 @@ class AlertManager:
                         message=f"High background job queue: {queued_jobs} jobs pending",
                         details={"queued_jobs": queued_jobs},
                     )
-            except:
-                # RQ Job table may not exist
-                pass
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception as e:
+                # Record the failure instead of hiding it (#2004); the next check still runs.
+                frappe.log_error(
+                    title=JOB_QUEUE_CHECK_FAILED_LOG_TITLE,
+                    message=f"{e}\n{traceback.format_exc()}",
+                )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # The inner handler re-raises these; this one must not swallow them (#3002).
+            raise
         except Exception as e:
             frappe.log_error(f"Error checking performance alerts: {str(e)}")
 
@@ -396,54 +418,6 @@ class AlertManager:
 
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
-def check_critical_errors() -> OperationResult[Dict[str, Any]]:
-    """Send immediate alerts for critical errors
-
-    Returns:
-        OperationResult[Dict[str, Any]]: Result with critical error count and alert status
-    """
-    try:
-        critical_errors = frappe.db.count(
-            "Error Log", {"creation": (">=", add_to_date(now(), hours=-1)), "error": ("like", "%Critical%")}
-        )
-
-        if critical_errors > 0:
-            alert_manager = AlertManager()
-            alert_doc = alert_manager.send_alert(
-                alert_type="CRITICAL_ERRORS",
-                severity="CRITICAL",
-                message=f"Found {critical_errors} critical errors in the last hour",
-                details={"critical_error_count": critical_errors},
-            )
-
-            return OperationResult.ok(
-                {
-                    "critical_error_count": critical_errors,
-                    "alert_sent": True,
-                    "alert_name": alert_doc.name if alert_doc else None,
-                },
-                message=f"Critical error alert sent: {critical_errors} errors detected",
-            )
-        else:
-            return OperationResult.ok(
-                {"critical_error_count": 0, "alert_sent": False},
-                message="No critical errors detected in the last hour",
-            )
-
-    except Exception as e:
-        frappe.log_error(
-            f"Failed to check critical errors: {str(e)}\n{traceback.format_exc()}",
-            "Check Critical Errors Error",
-        )
-        return OperationResult.fail(
-            _("Unable to check critical errors. Please contact support."),
-            errors=[str(e)],
-            context={"operation": "check_critical_errors", "params": {}},
-        )
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.ADMIN)
 def run_hourly_checks() -> OperationResult[Dict[str, Any]]:
     """Run hourly alert checks
 
@@ -467,6 +441,9 @@ def run_hourly_checks() -> OperationResult[Dict[str, Any]]:
             message="Hourly alert checks completed successfully",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Abandon the cycle; a logged-and-swallowed deadlock would resume on a dead transaction (#3002)
+        raise
     except Exception as e:
         frappe.log_error(
             f"Hourly alert check failed: {str(e)}\n{traceback.format_exc()}", "Hourly Alert Check Error"
