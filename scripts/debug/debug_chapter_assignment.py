@@ -3,7 +3,7 @@ import frappe
 from verenigingen.utils.settings_utils import is_chapter_management_enabled
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def debug_jantje_chapter_assignment():
     """Debug Jantje's chapter assignment"""
     member_name = "Assoc-Member-2025-06-0005"

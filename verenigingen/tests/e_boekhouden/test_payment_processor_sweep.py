@@ -32,11 +32,12 @@ Run with::
 """
 
 import frappe
-from frappe.utils import flt, getdate, nowdate
+from frappe.utils import flt, nowdate
 
 from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.e_boekhouden.utils.processors.payment_processor import PaymentProcessor
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
 ABBR = "EBPS"
 COMPANY = "TEST-EB-PayProc-Sweep-Company"
@@ -61,7 +62,7 @@ class _PayProcBase(EnhancedTestCase):
         cls._ensure_cost_center()
         cls._ensure_bank_account()
         cls._ensure_ledger_mappings()
-        cls._ensure_fiscal_year()
+        ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
     # ---- bootstrap ----
@@ -154,9 +155,18 @@ class _PayProcBase(EnhancedTestCase):
 
         # Bank Account linked to the bank GL account; convert_gl_account_to_bank_account
         # resolves this from {account, company}.
-        existing = frappe.db.get_value("Bank Account", {"account": cls.bank, "company": COMPANY}, "name")
-        if existing:
-            cls.bank_account = existing
+        # Guard on the key the insert autonames to (account_name + " - " + bank, no company
+        # component), not on {account, company}: a row of that name on another GL account
+        # passed the old guard and then died on insert (#875, #308). A same-named row that
+        # is not on OUR bank GL account is refused, never adopted.
+        own_name = f"EBPS Main - {bank_name}"
+        if frappe.db.exists("Bank Account", own_name):
+            foreign_gl = frappe.db.get_value("Bank Account", own_name, "account")
+            if foreign_gl != cls.bank:
+                raise AssertionError(
+                    f"Bank Account {own_name} exists on {foreign_gl}, not on this class's {cls.bank}"
+                )
+            cls.bank_account = own_name
             return
         ba = frappe.new_doc("Bank Account")
         ba.account_name = "EBPS Main"
@@ -185,28 +195,6 @@ class _PayProcBase(EnhancedTestCase):
         cls._make_ledger_map(BANK_LEDGER, cls.bank, "EBPS Bank")
         cls._make_ledger_map(INCOME_LEDGER, cls.income, "EBPS Income")
         cls._make_ledger_map(EXPENSE_LEDGER, cls.expense, "EBPS Expense")
-
-    @classmethod
-    def _ensure_fiscal_year(cls):
-        year = getdate().year
-        fy_name = frappe.db.get_value(
-            "Fiscal Year",
-            {"year_start_date": ["<=", nowdate()], "year_end_date": [">=", nowdate()]},
-            "name",
-            order_by="creation desc",
-        )
-        if not fy_name:
-            fy_name = f"EBPS-FY-{year}"
-            if not frappe.db.exists("Fiscal Year", fy_name):
-                fy = frappe.new_doc("Fiscal Year")
-                fy.year = fy_name
-                fy.year_start_date = f"{year}-01-01"
-                fy.year_end_date = f"{year}-12-31"
-                fy.insert(ignore_permissions=True)
-        fy = frappe.get_doc("Fiscal Year", fy_name)
-        if not any(c.company == COMPANY for c in fy.companies):
-            fy.append("companies", {"company": COMPANY})
-            fy.save(ignore_permissions=True)
 
     # ---- helpers ----
 
@@ -238,6 +226,28 @@ class _PayProcBase(EnhancedTestCase):
 # ---------------------------------------------------------------------------
 # _process_money_transfer  (end-to-end, real JE + real Bank Transaction)
 # ---------------------------------------------------------------------------
+class TestBankAccountBootstrapOwnsItsRow(_PayProcBase):
+    """`_ensure_bank_account` keys on the autoname of the row it owns (#875, #308)."""
+
+    def test_second_call_reuses_the_row_it_created(self):
+        before = frappe.db.count("Bank Account", {"account_name": "EBPS Main"})
+        self._ensure_bank_account()
+        self.assertEqual(self.bank_account, "EBPS Main - EBPS Test Bank")
+        self.assertEqual(frappe.db.count("Bank Account", {"account_name": "EBPS Main"}), before)
+        self.assertEqual(frappe.db.get_value("Bank Account", self.bank_account, "account"), self.bank)
+
+    def test_same_named_row_on_a_foreign_gl_account_is_refused_not_adopted(self):
+        """PROBE SHORTCUT: the foreign state is made by repointing the existing row's
+        `account` with db.set_value (uncommitted; rolled back by tearDown), standing in
+        for a leftover row of this name on another GL account."""
+        foreign_gl = self._make_account(f"EBPS Foreign Bank {self.uid}", "Bank", "Asset")
+        self.created_records.append(("Account", foreign_gl))
+        frappe.db.set_value("Bank Account", "EBPS Main - EBPS Test Bank", "account", foreign_gl)
+        with self.assertRaises(AssertionError) as ctx:
+            self._ensure_bank_account()
+        self.assertIn(foreign_gl, str(ctx.exception))
+
+
 class TestProcessMoneyTransfer(_PayProcBase):
     def _bt_for(self, mutation_id):
         return frappe.db.get_value(

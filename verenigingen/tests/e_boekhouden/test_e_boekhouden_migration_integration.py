@@ -32,6 +32,7 @@ import frappe
 from frappe.utils import flt, getdate, nowdate, add_days, now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.e_boekhouden.utils.security_helper import (
     migration_context, validate_and_insert, validate_and_save, has_migration_permission,
     batch_insert, cleanup_context, log_migration_activity
@@ -445,29 +446,9 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
             company.save()
 
         # Ensure Fiscal Year exists for the company
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
 
         return company_name
-
-    def _ensure_fiscal_year(self, company_name: str):
-        """Ensure a Fiscal Year exists for the current year"""
-        current_year = getdate().year
-        fy_name = f"FY-{current_year}"
-
-        if not frappe.db.exists("Fiscal Year", fy_name):
-            fy = frappe.new_doc("Fiscal Year")
-            fy.year = fy_name
-            fy.year_start_date = f"{current_year}-01-01"
-            fy.year_end_date = f"{current_year}-12-31"
-            fy.append("companies", {"company": company_name})
-            fy.insert()
-        else:
-            # Check if company is in the fiscal year
-            fy = frappe.get_doc("Fiscal Year", fy_name)
-            has_company = any(c.company == company_name for c in fy.companies)
-            if not has_company:
-                fy.append("companies", {"company": company_name})
-                fy.save()
 
     def _create_test_account(self, account_name: str, account_type: str, company: str = None,
                               root_type: str = None) -> str:
@@ -707,13 +688,17 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
         """
         if frappe.db.exists("Bank Account", {"account": gl_account, "company": company}):
             return
+        # `gl_account` is a fresh per-test account, but Bank Account autonames to
+        # account_name + " - " + bank (no GL component). A fixed account_name collided on
+        # insert with any same-named row left on an earlier test's GL account (#875), so
+        # the name carries the GL account that makes it unique.
         bank_name = "TEST-Migration-Integration Bank"
         if not frappe.db.exists("Bank", bank_name):
             frappe.get_doc({"doctype": "Bank", "bank_name": bank_name}).insert(ignore_permissions=True)
         frappe.get_doc(
             {
                 "doctype": "Bank Account",
-                "account_name": "TEST Triodos Bank Account",
+                "account_name": f"TEST Triodos Bank Account {gl_account}",
                 "bank": bank_name,
                 "account": gl_account,
                 "company": company,
@@ -745,6 +730,26 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
             mapping.erpnext_account = frappe.db.get_value("Company", self.test_company, "default_receivable_account")
             mapping.insert()
             
+    def test_bank_account_master_for_a_second_gl_account_does_not_collide(self):
+        """setUp already built the Bank Account master for `self.triodos_account`. Building
+        one for ANOTHER GL account (what a later test does when an earlier test's row
+        survived) used to die on insert: the fixed account_name autonamed to the same
+        Bank Account name regardless of GL account (#875)."""
+        first = frappe.db.get_value(
+            "Bank Account", {"account": self.triodos_account, "company": self.test_company}, "name"
+        )
+        self.assertTrue(first, "setUp built no Bank Account master; the control would prove nothing")
+        second_gl = self._create_test_account(f"10441 - Second Bank {self.uid}", "Bank")
+
+        self._ensure_bank_account_master(self.test_company, second_gl)
+
+        second = frappe.db.get_value("Bank Account", {"account": second_gl, "company": self.test_company})
+        self.assertTrue(second)
+        self.assertNotEqual(second, first)
+        # control: calling again for the same GL account reuses the row, no duplicate
+        self._ensure_bank_account_master(self.test_company, second_gl)
+        self.assertEqual(frappe.db.count("Bank Account", {"account": second_gl}), 1)
+
     def test_customer_payment_processing_single_invoice(self):
         """Test processing customer payment for single invoice"""
         # Use unique mutation ID to avoid duplicate detection
@@ -1057,29 +1062,9 @@ class TestMigrationPipelineIntegration(EnhancedTestCase):
             company.insert()
 
         # Ensure Fiscal Year exists for the company
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
 
         return company_name
-
-    def _ensure_fiscal_year(self, company_name: str):
-        """Ensure a Fiscal Year exists for the current year"""
-        current_year = getdate().year
-        fy_name = f"FY-{current_year}"
-
-        if not frappe.db.exists("Fiscal Year", fy_name):
-            fy = frappe.new_doc("Fiscal Year")
-            fy.year = fy_name
-            fy.year_start_date = f"{current_year}-01-01"
-            fy.year_end_date = f"{current_year}-12-31"
-            fy.append("companies", {"company": company_name})
-            fy.insert()
-        else:
-            # Check if company is in the fiscal year
-            fy = frappe.get_doc("Fiscal Year", fy_name)
-            has_company = any(c.company == company_name for c in fy.companies)
-            if not has_company:
-                fy.append("companies", {"company": company_name})
-                fy.save()
 
     def _setup_migration_prerequisites(self):
         """Setup prerequisites for migration testing"""

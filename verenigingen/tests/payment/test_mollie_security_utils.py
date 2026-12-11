@@ -167,6 +167,13 @@ class TestCalculateSignature(unittest.TestCase):
 
 
 class TestWebhookOriginValidation(unittest.TestCase):
+    """Allowlist logic only: the client address is fed in at the resolver seam.
+
+    Mock justified: ``get_client_ip_or_none`` is the central trusted-proxy resolver, covered
+    with real requests in test_mollie_one_webhook_authenticator_3903; here only what the
+    manager does with the address is under test.
+    """
+
     def _settings(self, allowed_ips):
         return {
             "webhook_secret": "x",
@@ -175,59 +182,30 @@ class TestWebhookOriginValidation(unittest.TestCase):
             "signature_validation": True,
         }
 
+    def _origin_ok(self, allowed_ips, client_ip):
+        mgr = _make_manager(self._settings(allowed_ips))
+        with patch(f"{SECURITY_MODULE}.get_client_ip_or_none", return_value=client_ip), patch(
+            f"{SECURITY_MODULE}.frappe.log_error"
+        ):
+            return mgr.validate_webhook_origin()
+
     def test_no_allowed_ips_returns_true(self):
-        mgr = _make_manager(self._settings([]))
-        self.assertTrue(mgr.validate_webhook_origin({"X-Forwarded-For": "1.2.3.4"}))
+        self.assertTrue(self._origin_ok([], "1.2.3.4"))
 
     def test_client_ip_in_list_returns_true(self):
-        mgr = _make_manager(self._settings(["1.2.3.4", "5.6.7.8"]))
-        self.assertTrue(mgr.validate_webhook_origin({"X-Forwarded-For": "5.6.7.8"}))
+        self.assertTrue(self._origin_ok(["1.2.3.4", "5.6.7.8"], "5.6.7.8"))
 
     def test_client_ip_not_in_list_returns_false(self):
-        mgr = _make_manager(self._settings(["1.2.3.4"]))
-        self.assertFalse(mgr.validate_webhook_origin({"X-Forwarded-For": "9.9.9.9"}))
+        self.assertFalse(self._origin_ok(["1.2.3.4"], "9.9.9.9"))
 
     def test_cidr_match_returns_true(self):
-        mgr = _make_manager(self._settings(["10.0.0.0/8"]))
-        self.assertTrue(mgr.validate_webhook_origin({"X-Forwarded-For": "10.1.2.3"}))
+        self.assertTrue(self._origin_ok(["10.0.0.0/8"], "10.1.2.3"))
 
     def test_cidr_no_match_returns_false(self):
-        mgr = _make_manager(self._settings(["10.0.0.0/8"]))
-        self.assertFalse(mgr.validate_webhook_origin({"X-Forwarded-For": "192.168.1.1"}))
+        self.assertFalse(self._origin_ok(["10.0.0.0/8"], "192.168.1.1"))
 
     def test_could_not_determine_ip_returns_false(self):
-        mgr = _make_manager(self._settings(["1.2.3.4"]))
-        with patch(f"{SECURITY_MODULE}.frappe.log_error"):
-            self.assertFalse(mgr.validate_webhook_origin({}))
-
-
-class TestGetClientIP(unittest.TestCase):
-    def setUp(self):
-        self.mgr = _make_manager({})
-
-    def test_first_of_comma_separated_xff(self):
-        ip = self.mgr._get_client_ip({"X-Forwarded-For": "203.0.113.1, 10.0.0.1, 10.0.0.2"})
-        self.assertEqual(ip, "203.0.113.1")
-
-    def test_falls_through_header_list(self):
-        # No X-Forwarded-For; should pick X-Real-IP
-        ip = self.mgr._get_client_ip({"X-Real-IP": "198.51.100.7"})
-        self.assertEqual(ip, "198.51.100.7")
-
-    def test_cloudflare_header(self):
-        ip = self.mgr._get_client_ip({"CF-Connecting-IP": "198.51.100.9"})
-        self.assertEqual(ip, "198.51.100.9")
-
-    def test_remote_addr_fallback(self):
-        ip = self.mgr._get_client_ip({"REMOTE_ADDR": "127.0.0.1"})
-        self.assertEqual(ip, "127.0.0.1")
-
-    def test_lowercase_header_lookup(self):
-        ip = self.mgr._get_client_ip({"x-real-ip": "203.0.113.5"})
-        self.assertEqual(ip, "203.0.113.5")
-
-    def test_no_ip_returns_none(self):
-        self.assertIsNone(self.mgr._get_client_ip({"User-Agent": "x"}))
+        self.assertFalse(self._origin_ok(["1.2.3.4"], None))
 
 
 class TestIPMatches(unittest.TestCase):
@@ -401,11 +379,10 @@ class TestValidateMollieWebhookRequest(unittest.TestCase):
             "enable_signature_validation": True,
         }.get(field, default)
         with patch(f"{SECURITY_MODULE}.frappe.get_single", return_value=fake), \
+             patch(f"{SECURITY_MODULE}.get_client_ip_or_none", return_value="9.9.9.9"), \
              patch(f"{SECURITY_MODULE}.frappe.log_error"):
             with self.assertRaises(MollieSecurityError) as ctx:
-                validate_mollie_webhook_request(
-                    data, {"X-Mollie-Signature": sig, "X-Forwarded-For": "9.9.9.9"}
-                )
+                validate_mollie_webhook_request(data, {"X-Mollie-Signature": sig})
         self.assertIn("origin not allowed", str(ctx.exception))
 
 

@@ -15,6 +15,7 @@ from verenigingen.verenigingen_payments.mollie.utils.amount_helpers import (
     extract_amount_float,
     extract_amount_value,
 )
+from verenigingen.verenigingen_payments.utils.exact_mollie_id_lookup import get_name_by_exact_mollie_id
 from verenigingen.verenigingen_payments.utils.timezone_utils import mollie_timestamp_to_local_date
 
 
@@ -181,7 +182,9 @@ class RefundHandler:
             return None
 
         # Check if this refund has already been processed (idempotency)
-        existing_pe = frappe.db.exists("Payment Entry", {"reference_no": refund.id, "payment_type": "Pay"})
+        existing_pe = get_name_by_exact_mollie_id(
+            "Payment Entry", "reference_no", refund.id, {"payment_type": "Pay"}
+        )
 
         if existing_pe:
             frappe.logger().info(f"Refund {refund.id} already processed (Payment Entry: {existing_pe})")
