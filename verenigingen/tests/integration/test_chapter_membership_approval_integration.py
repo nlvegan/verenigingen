@@ -36,10 +36,16 @@ class TestChapterMembershipApprovalIntegration(EnhancedTestCase):
 
         # Create test chapter manually (Chapter uses autoname='prompt')
         chapter_name = f"Test Chapter {int(now_datetime().timestamp())}"
+        # Chapter.region is mandatory. Without one, the chapter validation service falls back
+        # to the literal "test-region", which does not exist on a fresh site (CI runs this
+        # module standalone on one), so every later Chapter save died on the missing Region.
+        from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
+
         self.test_chapter = frappe.get_doc({
             "doctype": "Chapter",
             "name": chapter_name,
             "status": "Active",
+            "region": ensure_test_region(),
         })
         self.test_chapter.insert(ignore_permissions=True)
         frappe.db.commit()
@@ -96,6 +102,7 @@ class TestChapterMembershipApprovalIntegration(EnhancedTestCase):
             "doctype": "Chapter",
             "name": name,
             "status": "Active",
+            "region": self.test_chapter.region,
         })
         chapter.insert(ignore_permissions=True)
         frappe.db.commit()
