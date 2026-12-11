@@ -123,7 +123,9 @@ class TestMemberIBANHistory(EnhancedTestCase):
 
     def _change_iban_from_stored_form_4230(self, stored):
         """Real save flow. Probe shortcut: `db.set_value` plants the legacy stored form of the IBAN
-        (unspaced / lowercase), which the app itself no longer writes; the history row stays spaced."""
+        (unspaced / lowercase). That STORED-side form is legacy only (every live writer formats it); the
+        reverse direction, a compact HISTORY row under a spaced stored IBAN, is covered by
+        `_change_iban_from_compact_history_4230` and is reachable through the real flow."""
         member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Legacy")
         frappe.db.set_value("Member", member.name, "iban", stored, update_modified=False)
         member = frappe.get_doc("Member", member.name)
@@ -142,6 +144,45 @@ class TestMemberIBANHistory(EnhancedTestCase):
     def test_changing_a_legacy_lowercase_stored_iban_leaves_one_active_row(self):
         rows = self._change_iban_from_stored_form_4230("nl82mock0123456789")
         self.assertEqual(rows, [("NL82MOCK0123456789", 0), ("NL69INGB0123456789", 1)])
+
+    def _change_iban_from_compact_history_4230(self, history_form=None):
+        """Reverse direction. Real flow: create_member_optimized seeds a COMPACT history row, a plain
+        save re-spaces Member.iban, then a real IBAN change. `history_form`, when given, is a
+        probe shortcut (`db.set_value` on the history row) to plant e.g. a lowercase form."""
+        from verenigingen.utils.member_performance_optimizer import member_optimizer
+
+        suffix = frappe.generate_hash(length=6)
+        name = member_optimizer.create_member_optimized(
+            {
+                "first_name": "Rev",
+                "last_name": "T" + suffix,
+                "email": f"rev.{suffix}@example.invalid",
+                "iban": "NL91ABNA0417164300",
+                "bank_account_name": "Rev Holder",
+            }
+        )
+        member = frappe.get_doc("Member", name)
+        if history_form:
+            frappe.db.set_value("Member IBAN History", member.iban_history[0].name, "iban", history_form)
+            member = frappe.get_doc("Member", name)
+        self.assertNotIn(" ", member.iban_history[0].iban)
+        member.first_name = "Touched"
+        member.save()
+        member.reload()
+        self.assertIn(" ", member.iban)
+        self.assertNotIn(" ", member.iban_history[0].iban)
+        member.iban = "NL69INGB0123456789"
+        member.save()
+        member.reload()
+        return [(r.iban.replace(" ", "").upper(), r.is_active) for r in member.iban_history]
+
+    def test_changing_iban_after_a_save_respaced_it_closes_the_compact_history_row(self):
+        rows = self._change_iban_from_compact_history_4230()
+        self.assertEqual(rows, [("NL91ABNA0417164300", 0), ("NL69INGB0123456789", 1)])
+
+    def test_changing_iban_closes_a_lowercase_compact_history_row(self):
+        rows = self._change_iban_from_compact_history_4230("nl91abna0417164300")
+        self.assertEqual(rows, [("NL91ABNA0417164300", 0), ("NL69INGB0123456789", 1)])
 
     def test_legacy_member_with_empty_history_is_seeded_on_next_save(self):
         member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Legacy")
