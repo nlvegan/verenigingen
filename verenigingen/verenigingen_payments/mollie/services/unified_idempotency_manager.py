@@ -52,10 +52,19 @@ class PaymentIdempotencyCheckResult:
         # earlier and have no counter-entry yet.
         self.pending_chargeback_reversals = []
         self.chargeback_check_failed = False  # True if Mollie API call failed
+        # Refunds/chargebacks refused for a missing or unusable amount (#4224): never booked, and
+        # reported so the rediscovery sweep counts them in its error summary.
+        self.refused_reversals = []
 
         # True when Mollie answered 404 for the payment id (#1805). NOT a failed check: a 404 is
         # permanent, so the webhook acks it instead of asking Mollie to retry.
         self.payment_not_found = False
+
+    def record_refused_reversal(self, kind: str, reversal_id, error: str):
+        """Note a refund/chargeback refused for its amount; once per id however often it is seen."""
+        if any(r["reversal_id"] == reversal_id and r["kind"] == kind for r in self.refused_reversals):
+            return
+        self.refused_reversals.append({"kind": kind, "reversal_id": reversal_id, "error": error})
 
     def is_fully_processed(self) -> bool:
         """Check if payment is completely processed (all components updated)."""
@@ -352,6 +361,7 @@ class UnifiedIdempotencyManager:
                     title="Mollie refund refused: unusable amount",
                     message=f"Refund {refund_id} of {payment_id}: {e}",
                 )
+                result.record_refused_reversal("refund", refund_id, str(e))
                 continue
 
             # #2355: ask the booker's own arbiter, not a Payment-Entry-only query. A
@@ -475,10 +485,12 @@ class UnifiedIdempotencyManager:
                             )
                     except ValueError as e:
                         # #4224: an amount-less (or non-numeric) chargeback must not be booked as 0.00.
+                        refused_id = read_payment_field(chargeback, "id")
                         frappe.log_error(
-                            title="Mollie chargeback refused: invalid data",
-                            message=f"Chargeback of {payment_id}: {e}",
+                            title="Mollie chargeback refused: unusable amount",
+                            message=f"Chargeback {refused_id} of {payment_id}: {e}",
                         )
+                        result.record_refused_reversal("chargeback", refused_id, str(e))
                     except Exception as e:
                         self.logger.error(f"Failed to process chargeback data: {e}, chargeback: {chargeback}")
 

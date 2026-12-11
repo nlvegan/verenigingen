@@ -921,6 +921,46 @@ class TestMollieBulkTransactionConsumerDataQA(EnhancedTestCase):
         self.assertIsNotNone(result)
         self.assertEqual(len(rows), 1)
 
+    def _settlement_probe(self, settlement):
+        """Real settlement creation path; return (result, Bank Transactions for the id, Error Log rows)."""
+        self.expectErrorLog("Bulk Settlement Import")
+        start = frappe.utils.now_datetime()
+        result = self.bulk_importer._create_bank_transaction_from_settlement(
+            settlement,
+            datetime.fromisoformat("2024-01-15T19:00:00+00:00"),
+            self.test_company.name,
+            self.test_bank_account.name,
+        )
+        rows = frappe.get_all(
+            "Bank Transaction",
+            filters={"custom_mollie_settlement_id": settlement["id"]},
+            fields=["name", "docstatus"],
+        )
+        logs = frappe.get_all(
+            "Error Log", filters={"method": "Bulk Settlement Import", "creation": [">=", start]}, pluck="name"
+        )
+        return result, rows, logs
+
+    def test_settlement_without_amount_is_refused_with_error_log_and_no_bank_transaction(self):
+        for label, extra in {"no_key": {}, "none": {"amount": None}, "value_empty": {"amount": {"value": ""}}}.items():
+            with self.subTest(case=label):
+                settlement = {"id": f"stl_TEST_noamt_{label}_{random_string(6)}", "reference": "ref", **extra}
+                result, rows, logs = self._settlement_probe(settlement)
+                self.assertIsNone(result)
+                self.assertEqual(rows, [])
+                self.assertTrue(logs, "the refusal must be traceable in the Error Log")
+
+    def test_valid_settlement_is_still_imported(self):
+        """Control: the settlement refusal must not catch a real settlement."""
+        settlement = {
+            "id": f"stl_TEST_ok_{random_string(6)}",
+            "reference": "ref",
+            "amount": {"value": "100.00", "currency": "EUR"},
+        }
+        result, rows, _logs = self._settlement_probe(settlement)
+        self.assertIsNotNone(result)
+        self.assertEqual([r.name for r in rows], [result.name])
+
     def test_bulk_payment_run_reports_missing_amount_as_error_and_imports_the_rest(self):
         """Through _import_payment_data (deposit/withdrawal split at the duplicate check)."""
         from unittest.mock import patch
@@ -940,6 +980,9 @@ class TestMollieBulkTransactionConsumerDataQA(EnhancedTestCase):
         self.assertEqual(results["imported"], 1)
         self.assertEqual(len(results["errors"]), 1)
         self.assertIn(bad_id, results["errors"][0])
+        # The pre-check in _import_payment_data refuses it (a default-0 there would let it reach
+        # the creation path instead, whose refusal is reported differently).
+        self.assertIn("Data validation error", results["errors"][0])
         self.assertFalse(frappe.db.exists("Bank Transaction", {"custom_mollie_payment_id": bad_id}))
         self.assertTrue(frappe.db.exists("Bank Transaction", {"custom_mollie_payment_id": good_id}))
 

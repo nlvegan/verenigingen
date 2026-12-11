@@ -324,7 +324,7 @@ class BulkTransactionImporter(MollieBaseClient):
                             f"Data validation error for payment {payment.get('id', 'unknown')}: {str(e)}"
                         )
                         results["errors"].append(error_msg)
-                        frappe.log_error(error_msg, "Payment Data Validation")
+                        frappe.log_error(title="Payment Data Validation", message=error_msg)
                     except frappe.PermissionError as e:
                         error_msg = (
                             f"Permission error processing payment {payment.get('id', 'unknown')}: {str(e)}"

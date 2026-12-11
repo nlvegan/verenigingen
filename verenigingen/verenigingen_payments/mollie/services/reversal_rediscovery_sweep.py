@@ -288,6 +288,18 @@ def _book_for_payment(
         summary["errors"].append({"payment_id": payment_id, "error": "Mollie answered 404 for the payment"})
         return
 
+    # A refund/chargeback refused for its amount (#4224) is never booked, so it is not in the
+    # pending lists; count it here so the staff alert (the "problem(s)" Error Log) names it.
+    for refused in state.refused_reversals:
+        if refused["reversal_id"] in reversal_ids:
+            summary["errors"].append(
+                {
+                    "payment_id": payment_id,
+                    "reversal_id": refused["reversal_id"],
+                    "error": f"{refused['kind']} refused, unusable amount: {refused['error']}",
+                }
+            )
+
     # The manager reports EVERY unbooked reversal of the payment, including ones older than
     # the lookback (possibly settled by hand). Book only what the lookback selected.
     state.pending_refunds = [r for r in state.pending_refunds if r["refund_id"] in reversal_ids]
