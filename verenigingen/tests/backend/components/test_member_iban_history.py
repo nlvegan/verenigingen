@@ -28,19 +28,8 @@ class TestMemberIBANHistory(EnhancedTestCase):
             payment_method="SEPA Direct Debit",
         )
 
-        # Manually create initial IBAN history (since automatic creation is not working yet)
-        # This is what should happen automatically
-        if member.iban and not member.is_application_member():
-            member.append("iban_history", {
-                "iban": member.iban,
-                "bic": member.bic,
-                "bank_account_name": member.bank_account_name,
-                "from_date": today(),
-                "is_active": 1,
-                "changed_by": frappe.session.user,
-                "change_reason": "Other"
-            })
-            member.save()
+        # No manual append: the first IBAN must be recorded by the Member itself (#4222).
+        member.reload()
 
         # Check IBAN history via direct database query
         history_records = frappe.get_all("Member IBAN History", filters={"parent": member.name}, fields=["*"])
@@ -58,6 +47,66 @@ class TestMemberIBANHistory(EnhancedTestCase):
         self.assertIsNone(history.to_date)
         self.assertTrue(history.is_active)
         self.assertEqual(history.change_reason, "Other")
+
+    def test_direct_insert_with_iban_then_change_gives_two_rows_old_inactive(self):
+        """#4222: no seeding by hand; insert -> 1 active row, change -> 2 rows, old one closed."""
+        member = self.create_test_member(
+            iban="NL82MOCK0123456789", bank_account_name="Seed Test", payment_method="SEPA Direct Debit"
+        )
+        member.reload()
+        first_iban = member.iban
+        self.assertEqual([(r.iban, r.is_active) for r in member.iban_history], [(first_iban, 1)])
+
+        member.iban = "NL69INGB0123456789"
+        member.save()
+        member.reload()
+        rows = {r.iban: r for r in member.iban_history}
+        self.assertEqual(len(member.iban_history), 2)
+        self.assertEqual(rows[first_iban].is_active, 0)
+        self.assertTrue(rows[first_iban].to_date)
+        self.assertEqual(rows[member.iban].is_active, 1)
+
+    def test_member_without_iban_gets_no_history_row(self):
+        """Control: nothing to record when there is no IBAN."""
+        member = self.create_test_member()
+        member.reload()
+        self.assertFalse(member.iban)
+        self.assertEqual(len(member.iban_history), 0)
+
+    def test_resaving_with_same_iban_adds_no_row(self):
+        """Control: only a missing history is seeded; an unchanged IBAN never adds a row."""
+        member = self.create_test_member(
+            iban="NL82MOCK0123456789", bank_account_name="Resave", payment_method="SEPA Direct Debit"
+        )
+        for _ in range(3):
+            member.reload()
+            member.first_name = "Resaved" + frappe.generate_hash(length=3)
+            member.save()
+        member.reload()
+        self.assertEqual(len(member.iban_history), 1)
+
+    def test_first_iban_set_later_on_existing_member_is_recorded(self):
+        member = self.create_test_member()
+        member.iban = "NL69INGB0123456789"
+        member.bank_account_name = "Late Setter"
+        member.save()
+        member.reload()
+        self.assertEqual([(r.iban.replace(" ", ""), r.is_active) for r in member.iban_history],
+                         [("NL69INGB0123456789", 1)])
+
+    def test_approval_after_seeded_insert_leaves_exactly_one_row(self):
+        """The approval path dedups on the stored row, so it must not add a second one."""
+        from verenigingen.services.member.approval.member_approval_service import (
+            create_member_iban_history,
+        )
+
+        member = self.create_test_member(
+            iban="NL82MOCK0123456789", bank_account_name="Approval", payment_method="SEPA Direct Debit"
+        )
+        member.reload()
+        create_member_iban_history(member)
+        member.reload()
+        self.assertEqual(len(member.iban_history), 1)
 
     def test_iban_change_tracking(self):
         """Test that IBAN changes are tracked correctly"""
@@ -163,17 +212,8 @@ class TestMemberIBANHistory(EnhancedTestCase):
             payment_method="SEPA Direct Debit",
         )
 
-        # Manually create initial IBAN history
-        member.append("iban_history", {
-            "iban": member.iban,
-            "bic": member.bic,
-            "bank_account_name": member.bank_account_name,
-            "from_date": today(),
-            "is_active": 1,
-            "changed_by": frappe.session.user,
-            "change_reason": "Other"
-        })
-        member.save()
+        # No manual append: the Member records its own first IBAN (#4222).
+        member.reload()
 
         # Get the history record
         history_records = frappe.get_all("Member IBAN History", filters={"parent": member.name}, fields=["*"])
@@ -428,7 +468,8 @@ class TestMemberIBANHistoryParentValidation(EnhancedTestCase):
         with self.assertRaises(frappe.ValidationError) as ctx:
             member.track_iban_change()
         self.assertIn("account holder", str(ctx.exception).lower())
-        self.assertEqual(len(member.iban_history), 0)
+        # The holderless member's first IBAN was seeded at insert (#4222); the refused change added no row.
+        self.assertNotIn("INGB", " ".join(r.iban for r in member.iban_history))
 
     def test_iban_change_with_holder_still_succeeds(self):
         """Control: the same change with a holder filled in records history as before."""
@@ -488,7 +529,9 @@ class TestMemberIBANHistoryParentValidation(EnhancedTestCase):
         self.assertTrue(member.bank_account_name)
         self.assertEqual(member.bank_account_name, member.full_name)
         self.assertTrue(member.last_name.startswith("Renamed"))
-        self.assertEqual(len(member.iban_history), 1)
+        # Initial IBAN (seeded at insert, #4222) closed + the changed one active.
+        self.assertEqual(len(member.iban_history), 2)
+        self.assertEqual(len([r for r in member.iban_history if r.is_active]), 1)
 
     def test_import_create_with_iban_and_no_holder_stores_the_full_name(self):
         suffix = frappe.generate_hash(length=6)

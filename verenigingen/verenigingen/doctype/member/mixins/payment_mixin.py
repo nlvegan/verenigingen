@@ -231,6 +231,7 @@ class PaymentMixin:
             # Check if IBAN has changed on existing records
             if not self.is_new() and self.has_value_changed("iban"):
                 self.track_iban_change()
+            self.ensure_initial_iban_history()
 
         # Additional validation for SEPA Direct Debit
         if getattr(self, "payment_method", None) == "SEPA Direct Debit":
@@ -334,6 +335,34 @@ class PaymentMixin:
                 derived_bic = derive_bic_from_iban(row.iban)
                 if derived_bic:
                     row.bic = derived_bic
+
+    def ensure_initial_iban_history(self):
+        """Guarantee a member's first IBAN is recorded in `iban_history` on every path (#4222).
+
+        Direct inserts, imports, MijnRood sync and desk edits all reach `validate_bank_details`,
+        so seeding here covers them without patching each caller. Only an EMPTY history is
+        seeded: `track_iban_change` already appends on a change, and the approval service
+        dedups on the stored row, so neither adds a second one.
+        """
+        if not self.iban or self.iban_history:
+            return
+        holder = (self.bank_account_name or "").strip() or (self.get("full_name") or "").strip()
+        if not holder:
+            # `bank_account_name` is mandatory on the child row; no name, no row.
+            return
+        self.append(
+            "iban_history",
+            {
+                "iban": self.iban,
+                "bic": self.bic,
+                "bank_account_name": holder,
+                "from_date": today(),
+                "is_active": 1,
+                "changed_by": frappe.session.user,
+                "change_reason": "Other",
+                "notes": "Initial IBAN",
+            },
+        )
 
     def track_iban_change(self):
         """
