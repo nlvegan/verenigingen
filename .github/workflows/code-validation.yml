@@ -892,8 +892,12 @@ jobs:
           $BASE_SHA_ARG
 
     # Regenerating the baseline to record a NEW site (instead of fixing it) leaves baseline
-    # and tree in sync and the ratchet green; the only signal is that the baseline GREW,
-    # legitimate solely when the validator's own detection rules changed in the same PR.
+    # and tree in sync and the ratchet green. So the committed baseline is compared PER KEY
+    # against a census of the BASE tree taken with the HEAD validator (#950 shape): a PR that
+    # widens detection sees the same widening on both sides and passes, while one that records
+    # a new site, or edits the validator to hide the evidence, still fails. There is no
+    # "validator changed, skip" escape. The validator is copied INTO the base tree because
+    # keys are repo-relative to the file's own location. File renames are followed.
     - name: Baseline did not grow
       if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
       env:
@@ -901,23 +905,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/guarded_assert_baseline.txt
         VALIDATOR=scripts/validation/guarded_assert_validator.py
-
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        # Per KEY, not totals (#4202 review): a total lets one new site hide behind a fix
-        # elsewhere. A new key or a higher count fails; moving a site within the same test
-        # function keeps its key and count, so it passes.
-        git show "$BASE_SHA:$BASELINE" > "$RUNNER_TEMP/base_guarded_assert_baseline.txt"
-        if ! python scripts/validation/guarded_assert_validator.py --check-growth "$RUNNER_TEMP/base_guarded_assert_baseline.txt"; then
-          echo "::error file=$BASELINE::A new guarded-assert test site was recorded into the baseline instead of fixed."
+        git worktree add --detach "$RUNNER_TEMP/base_ga" "$BASE_SHA" >/dev/null
+        cp "$VALIDATOR" "$RUNNER_TEMP/base_ga/$VALIDATOR"
+        (cd "$RUNNER_TEMP/base_ga" && python "$VALIDATOR" --update-baseline --baseline "$RUNNER_TEMP/base_census.txt")
+        git diff -M --name-status "$BASE_SHA" HEAD -- verenigingen/tests > "$RUNNER_TEMP/ga_renames.txt"
+        if ! python "$VALIDATOR" --check-growth "$RUNNER_TEMP/base_census.txt" --renames "$RUNNER_TEMP/ga_renames.txt"; then
+          echo "::error file=$BASELINE::A guarded-assert test site is new, or a baselined one was moved or renamed."
           echo "Assert the guarded value first, or mark a deliberate guard:"
           echo "    if rows:  # 4202-ok: <reason>"
           exit 1

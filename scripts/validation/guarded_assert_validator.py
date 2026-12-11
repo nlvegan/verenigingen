@@ -254,6 +254,11 @@ def _test_functions(tree: ast.AST):
     yield from walk(tree, "")
 
 
+def _reason_is_substantive(reason: str) -> bool:
+    """Two or more words of letters: rejects '-', 'n/a', 'todo', '...'."""
+    return len(re.findall(r"[A-Za-z]{2,}", reason)) >= 2
+
+
 def _find_marker(node: ast.AST, lines: list[str]):
     """The marker may sit on any line of a multi-line `if (` condition, or on the `try:` line."""
     last = node.test.end_lineno if isinstance(node, ast.If) else node.lineno
@@ -278,7 +283,7 @@ def scan_source(src: str) -> tuple[list[Finding], list[BadMarker]]:
             marker_line, m = _find_marker(node, lines)
             if m is None:
                 findings.append(Finding(qualname, node.lineno, shape))
-            elif not (m.group(1) or "").strip():
+            elif not _reason_is_substantive(m.group(1) or ""):
                 bad.append(BadMarker(qualname, marker_line))
     findings.sort(key=lambda f: f.lineno)
     return findings, bad
@@ -338,12 +343,27 @@ def growth_problems(base: dict[str, int], head: dict[str, int]) -> list[str]:
     ]
 
 
+def parse_renames(name_status: str) -> dict[str, str]:
+    """`git diff -M --name-status` text -> {old path: new path} for renames only."""
+    out: dict[str, str] = {}
+    for line in name_status.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            out[parts[1]] = parts[2]
+    return out
+
+
+def apply_renames(base: dict[str, int], renames: dict[str, str]) -> dict[str, int]:
+    """Re-key base entries whose FILE was renamed, so a pure move is not growth."""
+    out: dict[str, int] = {}
+    for key, count in base.items():
+        path, sep, rest = key.partition("::")
+        out_key = f"{renames.get(path, path)}{sep}{rest}"
+        out[out_key] = out.get(out_key, 0) + count
+    return out
+
+
 _ADDED_MARKER = re.compile(r"#\s*4202-ok\b\s*:?\s*(.*?)\s*$")
-
-
-def _reason_is_substantive(reason: str) -> bool:
-    """Two or more words of letters: rejects '-', 'n/a', 'todo', '...'."""
-    return len(re.findall(r"[A-Za-z]{2,}", reason)) >= 2
 
 
 def added_marker_problems(diff: str) -> list[str]:
@@ -390,15 +410,26 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--root", action="append", help="roots to scan with --update-baseline")
     ap.add_argument("--check-growth", type=Path, metavar="BASE_BASELINE",
                     help="fail if --baseline has a key the base lacks or a higher count (per key)")
+    ap.add_argument("--renames", type=Path, metavar="NAME_STATUS_FILE",
+                    help="`git diff -M --name-status BASE HEAD` output; --check-growth follows file renames")
     ap.add_argument("--check-markers", action="store_true",
                     help="read a unified diff on stdin; fail on added `# 4202-ok:` with a trivial reason")
     ap.add_argument("--stats", action="store_true", help="print totals by shape and exit 0")
     args = ap.parse_args(argv[1:])
 
     if args.check_growth:
-        grew = growth_problems(load_baseline(args.check_growth), load_baseline(args.baseline))
+        base = load_baseline(args.check_growth)
+        if args.renames:
+            base = apply_renames(base, parse_renames(args.renames.read_text(encoding="utf-8")))
+        grew = growth_problems(base, load_baseline(args.baseline))
         for msg in grew:
             print(f"  baseline grew: {msg}")
+        if grew:
+            print(
+                "  A key above is a NEW site, or a baselined site whose test, class or file was\n"
+                "  moved or renamed (a file rename is followed; a test or class rename is not).\n"
+                "  Fix the test, or mark it `# 4202-ok: <reason>`; do not just regenerate."
+            )
         return 1 if grew else 0
 
     if args.check_markers:

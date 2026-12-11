@@ -360,5 +360,91 @@ class GrowthAndMarkerGateTests(unittest.TestCase):
         self.assertEqual(gav.added_marker_problems(other), [])
 
 
+class TrivialReasonEverywhereTests(unittest.TestCase):
+    """N1: the real-reason rule applies in the scan itself, so the pre-commit hook enforces it too."""
+
+    def test_trivial_reasons_are_violations(self):
+        for reason in ("ok", "-", "todo", "n/a", "..."):
+            src = SHAPE1.replace("if rows:", f"if rows:  # 4202-ok: {reason}")
+            with self.subTest(reason=reason):
+                findings, bad = scan_source_ga4202(src)
+                self.assertEqual(findings, [])
+                self.assertEqual([b.lineno for b in bad], [7])
+
+    def test_two_word_reason_is_exempt(self):
+        src = SHAPE1.replace("if rows:", "if rows:  # 4202-ok: optional seed")
+        self.assertEqual(scan_source_ga4202(src), ([], []))
+
+    def test_hook_invocation_on_a_file_exits_1_for_a_trivial_reason(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "test_x.py"
+            f.write_text(SHAPE1.replace("if rows:", "if rows:  # 4202-ok: ok"))
+            base = Path(d) / "baseline.txt"
+            rc = RatchetTests._run_main_ga4202(["--baseline", str(base), str(f)])
+        self.assertEqual(rc, 1)
+
+
+class RenameFollowingTests(unittest.TestCase):
+    """N2: a file rename keeps its baselined sites; the growth check maps old keys to new."""
+
+    def test_renamed_file_is_not_growth(self):
+        base = {"old/test_a.py::T.f": 2, "keep/test_b.py::T.g": 1}
+        head = {"new/test_a.py::T.f": 2, "keep/test_b.py::T.g": 1}
+        self.assertEqual(len(gav.growth_problems(base, head)), 1)
+        mapped = gav.apply_renames(base, {"old/test_a.py": "new/test_a.py"})
+        self.assertEqual(gav.growth_problems(mapped, head), [])
+
+    def test_rename_does_not_hide_real_growth(self):
+        mapped = gav.apply_renames({"old/test_a.py::T.f": 1}, {"old/test_a.py": "new/test_a.py"})
+        self.assertEqual(len(gav.growth_problems(mapped, {"new/test_a.py::T.f": 2})), 1)
+
+    def test_parse_name_status_keeps_only_renames(self):
+        text = "R100\told/a.py\tnew/a.py\nM\tx.py\nR087\tp/b.py\tq/b.py\n"
+        self.assertEqual(gav.parse_renames(text), {"old/a.py": "new/a.py", "p/b.py": "q/b.py"})
+
+    def test_cli_check_growth_honours_a_renames_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "base.txt").write_text("old/test_a.py::T.f::1\n")
+            (d / "head.txt").write_text("new/test_a.py::T.f::1\n")
+            (d / "ren.txt").write_text("R100\told/test_a.py\tnew/test_a.py\n")
+            args = ["--baseline", str(d / "head.txt"), "--check-growth", str(d / "base.txt")]
+            self.assertEqual(RatchetTests._run_main_ga4202(args), 1)
+            self.assertEqual(RatchetTests._run_main_ga4202([*args, "--renames", str(d / "ren.txt")]), 0)
+
+    def test_growth_message_does_not_claim_a_move_is_a_new_site(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            gav.main(["x", "--check-growth", "/nonexistent"])
+        self.assertIn("moved or renamed", buf.getvalue())
+
+
+class WorkflowShapeTests(unittest.TestCase):
+    """R1: the growth step must re-scan the BASE tree with the HEAD validator (#950 shape)."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = (Path(__file__).resolve().parents[3] / ".github/workflows/code-validation.yml").read_text()
+        start = text.index("  guarded-assert-ratchet:")
+        end = text.index("\n  # #1042", start)
+        cls.job = text[start:end]
+        cls.step = cls.job[cls.job.index("- name: Baseline did not grow"):cls.job.index("- name: New 4202-ok markers")]
+
+    def test_growth_step_has_no_validator_changed_skip(self):
+        self.assertNotIn('git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"', self.step)
+        self.assertNotIn("Validator changed", self.step)
+
+    def test_growth_step_rescans_base_tree_with_head_validator(self):
+        for needle in (
+            'git worktree add --detach "$RUNNER_TEMP/base_ga" "$BASE_SHA"',
+            'cp "$VALIDATOR" "$RUNNER_TEMP/base_ga/$VALIDATOR"',
+            "--update-baseline --baseline",
+            "--check-growth",
+            "git diff -M --name-status",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.step)
+
+
 if __name__ == "__main__":
     unittest.main()
