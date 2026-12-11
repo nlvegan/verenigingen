@@ -34,13 +34,20 @@ class TestPaymentHistoryAlertTransaction4218(FrappeTestCase):
 
     def test_alert_is_created_inside_the_callers_transaction(self):
         """Control: the alert row exists after the call (fails if creation is removed)."""
-        self.assertEqual(_alert_rows_4218(), [])
+        before = len(_alert_rows_4218())
         _create_payment_history_alert(UNIQUE_MISSING_COUNT, 0, 0)
-        self.assertEqual(len(_alert_rows_4218()), 1)
+        self.assertEqual(len(_alert_rows_4218()), before + 1)
 
     def test_alert_is_not_made_durable_by_the_helper_itself(self):
-        """A rollback by the caller removes the alert: the helper committed nothing."""
+        """A rollback by the caller removes the alert: the helper committed nothing.
+
+        Counts are a delta against a snapshot, so a marker row an earlier run left
+        committed does not fail this test on fixed code.
+        """
+        before = len(_alert_rows_4218())
         _create_payment_history_alert(UNIQUE_MISSING_COUNT, 0, 0)
-        self.assertEqual(len(_alert_rows_4218()), 1)
+        self.assertEqual(len(_alert_rows_4218()), before + 1)
         frappe.db.rollback()
-        self.assertEqual(_alert_rows_4218(), [], "the helper committed the caller's transaction (#4218)")
+        self.assertEqual(
+            len(_alert_rows_4218()), before, "the helper committed the caller's transaction (#4218)"
+        )
