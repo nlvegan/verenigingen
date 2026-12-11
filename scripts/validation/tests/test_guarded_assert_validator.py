@@ -434,6 +434,16 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn('git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"', self.step)
         self.assertNotIn("Validator changed", self.step)
 
+    def test_growth_step_has_no_early_exit_0_and_starts_with_the_base_worktree(self):
+        # Any `exit 0` in this step is a skip, whatever its wording (a reworded
+        # `git diff --quiet ... || exit 0` passed the text match above). The first
+        # command after the two path assignments must be the base worktree.
+        self.assertNotRegex(self.step, r"\bexit\s+0\b")
+        body = self.step[self.step.index("run: |") + len("run: |"):]
+        commands = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        commands = [c for c in commands if not c.startswith(("BASELINE=", "VALIDATOR="))]
+        self.assertTrue(commands[0].startswith("git worktree add --detach"), commands[0])
+
     def test_growth_step_rescans_base_tree_with_head_validator(self):
         for needle in (
             'git worktree add --detach "$RUNNER_TEMP/base_ga" "$BASE_SHA"',

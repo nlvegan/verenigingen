@@ -852,7 +852,7 @@ jobs:
   guarded-assert-ratchet:
     name: 🚧 Guarded-Assert Test Guard (ratchet)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10  # 3-4 whole-tree scans; ~306 s measured on a loaded box
 
     steps:
     - name: Checkout code

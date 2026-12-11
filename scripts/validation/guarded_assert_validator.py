@@ -310,7 +310,7 @@ def scan_tree(paths: list[str]):
             counts[f"{_repo_relative_guarded(path)}::{f.qualname}"] += 1
             shapes[f.shape] += 1
         problems += [
-            f"{_repo_relative_guarded(path)}:{b.lineno}: `# 4202-ok:` needs a reason ({b.qualname})" for b in bad
+            f"{_repo_relative_guarded(path)}:{b.lineno}: `# 4202-ok:` needs a real reason (two or more words) ({b.qualname})" for b in bad
         ]
     return counts, shapes, problems
 
