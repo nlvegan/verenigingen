@@ -243,6 +243,7 @@ class _QueryCounter_1090:
 
     def __enter__(self):
         self.count = None
+        self._had_own_sql = "sql" in frappe.db.__dict__
         self._orig = frappe.db.sql
         self.n = 0
         counter = self
@@ -255,6 +256,14 @@ class _QueryCounter_1090:
         return self
 
     def __exit__(self, *exc):
-        frappe.db.sql = self._orig  # Mock justified: restores the query-count wrapper
+        # Delete the instance attribute rather than re-assigning it: `frappe.db.sql` is a CLASS
+        # attribute, and assigning the bound original back leaves a permanent instance attribute
+        # that shadows the class for the rest of the process. A later class-level counter (the
+        # SEPA performance monitor) then counts zero queries -- red only in a shard that runs this
+        # module first. Same trap as tests/utils/query_counter.py.
+        if self._had_own_sql:
+            frappe.db.sql = self._orig  # Mock justified: restores a pre-existing instance override
+        else:
+            del frappe.db.sql
         self.count = self.n
         return False
