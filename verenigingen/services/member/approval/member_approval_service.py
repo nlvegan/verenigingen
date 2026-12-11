@@ -81,6 +81,23 @@ def resolve_membership_type(member, membership_type=None):
         )
 
 
+def _relabel_as_application_approval(member, history_row):
+    """The first row is seeded by Member validation as "Other"; approval is what really established it
+    (maintainer ruling, #4222), so relabel it rather than add a second row."""
+    if history_row.change_reason == "Application Approval":
+        return
+    frappe.db.set_value(
+        "Member IBAN History",
+        history_row.name,
+        "change_reason",
+        "Application Approval",
+        update_modified=False,
+    )
+    for row in member.get("iban_history") or []:
+        if row.name == history_row.name:
+            row.change_reason = "Application Approval"
+
+
 def create_member_iban_history(member):
     """Create initial IBAN history tracking for approved member.
 
@@ -101,15 +118,18 @@ def create_member_iban_history(member):
         # via `parent` (== member.name); it has NO `member` column. Filtering on
         # a phantom `member` key is silently dropped by Frappe, so the dedup
         # check always returned None and every approval appended a duplicate row.
-        existing_history = frappe.db.exists(
+        existing_history = frappe.db.get_value(
             "Member IBAN History",
             {"parent": member.name, "parenttype": "Member", "iban": member.iban},
+            ["name", "change_reason"],
+            as_dict=True,
         )
 
         if existing_history:
             logger.info(f"IBAN history already exists for member {member.name}")
+            _relabel_as_application_approval(member, existing_history)
             return OperationResult.ok(
-                {"existing_record": existing_history, "message": "IBAN history already exists"}
+                {"existing_record": existing_history.name, "message": "IBAN history already exists"}
             )
 
         # Create IBAN history record using proper child table pattern

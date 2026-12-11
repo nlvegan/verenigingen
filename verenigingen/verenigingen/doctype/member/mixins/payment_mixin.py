@@ -337,19 +337,35 @@ class PaymentMixin:
                     row.bic = derived_bic
 
     def ensure_initial_iban_history(self):
-        """Guarantee a member's first IBAN is recorded in `iban_history` on every path (#4222).
+        """Guarantee `iban_history` has an ACTIVE row for the member's current IBAN (#4222).
 
         Direct inserts, imports, MijnRood sync and desk edits all reach `validate_bank_details`,
-        so seeding here covers them without patching each caller. Only an EMPTY history is
-        seeded: `track_iban_change` already appends on a change, and the approval service
-        dedups on the stored row, so neither adds a second one.
+        so one guard here covers them without patching each caller. It must run AFTER
+        `track_iban_change`, which owns the appended row of a normal change; running first
+        would append the new IBAN twice.
+
+        - an active row for the normalised current IBAN exists: only keep its holder in sync
+          with a non-blank `bank_account_name` (never invent or auto-fill the Member's holder);
+        - otherwise (empty history, legacy member, or X -> blank -> Y): close any stale active
+          rows and append the current IBAN. The holder falls back to `full_name` because
+          `bank_account_name` is mandatory on the child row; with neither, no row.
         """
-        if not self.iban or self.iban_history:
+        if not self.iban:
             return
-        holder = (self.bank_account_name or "").strip() or (self.get("full_name") or "").strip()
+        current = _normalise_iban(self.iban)
+        holder = (self.bank_account_name or "").strip()
+        for row in self.iban_history:
+            if row.is_active and _normalise_iban(row.iban) == current:
+                if holder and row.bank_account_name != self.bank_account_name:
+                    row.bank_account_name = self.bank_account_name
+                return
+        holder = holder or (self.get("full_name") or "").strip()
         if not holder:
-            # `bank_account_name` is mandatory on the child row; no name, no row.
             return
+        for row in self.iban_history:
+            if row.is_active:
+                row.is_active = 0
+                row.to_date = today()
         self.append(
             "iban_history",
             {

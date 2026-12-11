@@ -94,6 +94,75 @@ class TestMemberIBANHistory(EnhancedTestCase):
         self.assertEqual([(r.iban.replace(" ", ""), r.is_active) for r in member.iban_history],
                          [("NL69INGB0123456789", 1)])
 
+    def test_iban_cleared_then_a_different_iban_set_leaves_only_the_new_one_active(self):
+        """S2: X -> blank -> Y must not leave [X active] while the member's IBAN is Y."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Xyz")
+        first = member.iban.replace(" ", "")
+        member.iban = ""
+        member.save()
+        member.reload()
+        member.iban = "NL69INGB0123456789"
+        member.save()
+        member.reload()
+        active = [r.iban.replace(" ", "") for r in member.iban_history if r.is_active]
+        self.assertEqual(active, ["NL69INGB0123456789"])
+        self.assertEqual(sorted(r.iban.replace(" ", "") for r in member.iban_history),
+                         sorted([first, "NL69INGB0123456789"]))
+
+    def test_legacy_member_with_iban_and_empty_history_changes_iban(self):
+        """S3 (pins the order: seeding BEFORE track_iban_change appends the new IBAN twice)."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Legacy")
+        frappe.db.delete("Member IBAN History", {"parent": member.name})
+        member.reload()
+        self.assertEqual(len(member.iban_history), 0)
+        member.iban = "NL69INGB0123456789"
+        member.save()
+        member.reload()
+        rows = [(r.iban.replace(" ", ""), r.is_active) for r in member.iban_history]
+        self.assertEqual(rows, [("NL69INGB0123456789", 1)])
+
+    def test_legacy_member_with_empty_history_is_seeded_on_next_save(self):
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Legacy")
+        frappe.db.delete("Member IBAN History", {"parent": member.name})
+        member.reload()
+        member.first_name = "Touched"
+        member.save()
+        member.reload()
+        self.assertEqual([r.is_active for r in member.iban_history], [1])
+
+    def test_holder_change_is_kept_in_sync_on_the_active_row(self):
+        """B2 ruling: the active row follows the member's holder; a blank holder is never auto-filled."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Old Name")
+        member.bank_account_name = "New Name"
+        member.save()
+        member.reload()
+        self.assertEqual([(r.bank_account_name, r.is_active) for r in member.iban_history], [("New Name", 1)])
+        frappe.db.set_value("Member", member.name, "bank_account_name", "")
+        member.reload()
+        member.first_name = "Blank"
+        member.save()
+        member.reload()
+        self.assertFalse(member.bank_account_name)
+        self.assertEqual([r.bank_account_name for r in member.iban_history], ["New Name"])
+
+    def test_optimized_create_path_records_the_first_iban(self):
+        """S1: create_member_optimized runs with ignore_validate, so the guard is called directly."""
+        from verenigingen.utils.member_performance_optimizer import member_optimizer
+
+        suffix = frappe.generate_hash(length=6)
+        name = member_optimizer.create_member_optimized(
+            {
+                "first_name": "Opt",
+                "last_name": "T" + suffix,
+                "email": f"opt.{suffix}@example.invalid",
+                "iban": "NL91ABNA0417164300",
+                "bank_account_name": "Opt Holder",
+            }
+        )
+        member = frappe.get_doc("Member", name)
+        self.assertEqual([(r.iban, r.bank_account_name, r.is_active) for r in member.iban_history],
+                         [("NL91ABNA0417164300", "Opt Holder", 1)])
+
     def test_approval_after_seeded_insert_leaves_exactly_one_row(self):
         """The approval path dedups on the stored row, so it must not add a second one."""
         from verenigingen.services.member.approval.member_approval_service import (
@@ -469,7 +538,8 @@ class TestMemberIBANHistoryParentValidation(EnhancedTestCase):
             member.track_iban_change()
         self.assertIn("account holder", str(ctx.exception).lower())
         # The holderless member's first IBAN was seeded at insert (#4222); the refused change added no row.
-        self.assertNotIn("INGB", " ".join(r.iban for r in member.iban_history))
+        self.assertEqual([(r.iban.replace(" ", ""), r.is_active) for r in member.iban_history],
+                         [("NL91ABNA0417164300", 1)])
 
     def test_iban_change_with_holder_still_succeeds(self):
         """Control: the same change with a holder filled in records history as before."""
