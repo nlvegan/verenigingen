@@ -557,19 +557,16 @@ class TestAccountCreationService(EnhancedTestCase):
     def test_link_user_skip_name_validation(self):
         """link_existing_user succeeds when name validation is skipped."""
         svc = self._get_service()
-        # Administrator exists but name won't match - skip validation
-        admin_email = frappe.db.get_value("User", "Administrator", "email")
-        self.assertTrue(admin_email, "Administrator has no email: the link below would be vacuous")
-        # A Member already linked to Administrator would make the link legitimately refuse; fail loudly
-        # instead of skipping every assertion (#4202).
-        existing = frappe.db.get_value("Member", {"user": "Administrator"}, "name")
-        self.assertFalse(existing, f"Administrator is already linked to Member {existing}")
-        success, error = svc.link_existing_user(self.member, "Administrator", validate_names=False)
-        self.assertTrue(success)
+        # A dedicated user (not Administrator, which other tests link to Members) whose name
+        # will not match the member's - skip validation. Nothing is skipped silently (#4202).
+        linked_user = f"link-skip-4202-{self.uid}@example.org"
+        self.create_test_user(linked_user)
+        success, error = svc.link_existing_user(self.member, linked_user, validate_names=False)
+        self.assertTrue(success, error)
         self.assertIsNone(error)
         # Verify the link was set
         self.member.reload()
-        self.assertEqual(self.member.user, "Administrator")
+        self.assertEqual(self.member.user, linked_user)
 
     # --- queue_bulk_requests ---
     def test_queue_bulk_requests_empty_list(self):

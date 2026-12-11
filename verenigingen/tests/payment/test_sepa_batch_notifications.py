@@ -101,17 +101,15 @@ class TestGetFinancialAdminEmails(EnhancedTestCase):
             self.assertTrue(isinstance(r, str) and r)
 
     def test_resolves_role_holder_emails(self):
-        # Administrator carries System Manager, which is one of the financial
-        # admin roles, so a real Has Role lookup should surface a real email.
+        # Control: a live holder of an admin role must be resolved.
+        live = f"va-live-4202-{self.uid}@example.org"
+        self.create_test_user(live, roles=["Verenigingen Administrator"])
         recipients = notif.get_financial_admin_emails()
         admin_email = frappe.db.get_value("User", "Administrator", "email")
-        # The function may return config recipients first; if it falls through
-        # to role holders, Administrator's email should be present.
-        self.assertTrue(len(recipients) >= 1)
-        self.assertTrue(admin_email, "Administrator has no email: the exclusion check below would be vacuous")
-        # The resolver never returns Administrator (not in active use, #2002), so the role-holder
-        # lookup must surface somebody else.
+        self.assertIn(live, recipients)
         self.assertTrue(all(isinstance(r, str) for r in recipients))
+        # Administrator is never a recipient (not in active use, maintainer ruling #1960).
+        self.assertTrue(admin_email, "Administrator has no email: the exclusion check would be vacuous")
         self.assertNotIn(admin_email, recipients)
 
 

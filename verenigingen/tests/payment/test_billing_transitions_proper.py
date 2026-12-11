@@ -82,6 +82,22 @@ class TestBillingTransitionProper(BaseTestCase):
                 membership_type.dues_schedule_template = template.name
                 membership_type.save()
     
+    def _seed_submitted_membership_4202c(self, member):
+        """create_test_member builds NO membership; the amendment validator needs an
+        Active/Inactive one, so seed and submit one (the old `if membership:` guards
+        skipped every assertion instead, #4202)."""
+        membership = self.create_test_membership(member=member, membership_type="Monthly Test Type")
+        membership.submit()
+        return membership
+
+    def _active_schedule_4202c(self, member):
+        from verenigingen.repositories.dues_schedule_repository import (
+            DuesScheduleRepository,
+        )
+        schedule = DuesScheduleRepository().get_active_schedule(member.name)
+        self.assertTrue(schedule, "submitting the membership created no active dues schedule")
+        return schedule
+
     def test_member_with_monthly_billing_creation(self):
         """Test creating a member with proper monthly billing workflow"""
         # Use existing BaseTestCase method
@@ -112,47 +128,39 @@ class TestBillingTransitionProper(BaseTestCase):
             iban=generate_test_iban("MOCK")
         )
         
-        # Create a membership using BaseTestCase approach
-        # Note: BaseTestCase.create_test_member already creates a membership
-        # Get the existing membership
-        membership = frappe.get_all(
-            "Membership",
-            filters={"member": member.name},
-            fields=["name", "membership_type"],
-            limit=1
-        )
+        membership_doc = self._seed_submitted_membership_4202c(member)
+        active_schedule = self._active_schedule_4202c(member)
+
+        # Create amendment request with correct field values from JSON
+        amendment = frappe.get_doc({
+            "doctype": "Contribution Amendment Request",
+            "membership": membership_doc.name,
+            "member": member.name,
+            "amendment_type": "Billing Interval Change",  # From DocType options
+            "current_billing_interval": "Monthly",
+            "new_billing_interval": "Quarterly",  # From DocType options
+            "reason": "Member requested quarterly billing for convenience",
+            "status": "Draft",
+            "requested_by_member": 1,
+            "effective_date": today()
+        })
         
-        if membership:
-            membership_doc = frappe.get_doc("Membership", membership[0].name)
-            
-            # Create amendment request with correct field values from JSON
-            amendment = frappe.get_doc({
-                "doctype": "Contribution Amendment Request",
-                "membership": membership_doc.name,
-                "member": member.name,
-                "amendment_type": "Billing Interval Change",  # From DocType options
-                "current_billing_interval": "Monthly",
-                "new_billing_interval": "Quarterly",  # From DocType options
-                "reason": "Member requested quarterly billing for convenience",
-                "status": "Draft",
-                "requested_by_member": 1,
-                "effective_date": today()
-            })
-            
-            # Insert using proper Frappe validation
-            amendment.insert()
-            self.track_doc("Contribution Amendment Request", amendment.name)
-            
-            # Verify amendment was created with proper validation
-            self.assertEqual(amendment.amendment_type, "Billing Interval Change")
-            self.assertEqual(amendment.new_billing_interval, "Quarterly")
-            self.assertEqual(amendment.member, member.name)
-            
-            print(f"✅ Created amendment request: {amendment.name}")
-        else:
-            # If no membership exists, skip this part of the test
-            print("⚠️  No membership found, skipping amendment request creation")
-    
+        # Insert using proper Frappe validation
+        amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)
+        
+        # Verify amendment was created with proper validation
+        self.assertEqual(amendment.amendment_type, "Billing Interval Change")
+        self.assertEqual(amendment.new_billing_interval, "Quarterly")
+        self.assertEqual(amendment.member, member.name)
+        
+        # before_insert fills these from the member's active dues schedule (#4202)
+        self.assertEqual(amendment.current_dues_schedule, active_schedule.name)
+        self.assertEqual(flt(amendment.current_amount), flt(active_schedule.dues_rate))
+        self.assertEqual(amendment.current_membership_type, membership_doc.membership_type)
+
+        print(f"✅ Created amendment request: {amendment.name}")
+
     def test_membership_type_change_request(self):
         """Test membership type change using proper field values"""
         # Create member with existing method
@@ -163,21 +171,8 @@ class TestBillingTransitionProper(BaseTestCase):
             iban=generate_test_iban("DEMO")
         )
         
-        # Get existing membership created by BaseTestCase
-        membership = frappe.get_all(
-            "Membership",
-            filters={"member": member.name},
-            fields=["name", "membership_type"],
-            limit=1
-        )
-        
-        # create_test_member does NOT build a membership (the old `if membership:` guard skipped
-        # every assertion below, #4202), so seed one and assert it exists.
-        if not membership:
-            self.create_test_membership(member=member, membership_type="Monthly Test Type").submit()
-            membership = frappe.get_all("Membership", filters={"member": member.name}, fields=["name", "membership_type"], limit=1)
-        self.assertTrue(membership, "no Membership exists for the test member")
-        membership_doc = frappe.get_doc("Membership", membership[0].name)
+        membership_doc = self._seed_submitted_membership_4202c(member)
+        active_schedule = self._active_schedule_4202c(member)
         
         # Create proper membership type change request
         amendment = frappe.get_doc({
@@ -199,6 +194,12 @@ class TestBillingTransitionProper(BaseTestCase):
         # Verify proper creation
         self.assertEqual(amendment.amendment_type, "Membership Type Change")
         self.assertEqual(amendment.requested_membership_type, "Annual Test Type")
+        # Membership type changes always need manual review (approval service rule)
+        self.assertEqual(amendment.status, "Pending Approval")
+        # before_insert derives these from the member's active dues schedule (#4202)
+        self.assertEqual(amendment.current_dues_schedule, active_schedule.name)
+        self.assertEqual(flt(amendment.current_amount), flt(active_schedule.dues_rate))
+        self.assertEqual(amendment.current_membership_type, membership_doc.membership_type)
         
         print(f"✅ Created membership type change request: {amendment.name}")
 
@@ -212,21 +213,8 @@ class TestBillingTransitionProper(BaseTestCase):
             iban=generate_test_iban("TEST")
         )
         
-        # Get membership 
-        membership = frappe.get_all(
-            "Membership", 
-            filters={"member": member.name},
-            fields=["name", "membership_type"],
-            limit=1
-        )
-        
-        # create_test_member does NOT build a membership (the old `if membership:` guard skipped
-        # every assertion below, #4202), so seed one and assert it exists.
-        if not membership:
-            self.create_test_membership(member=member, membership_type="Monthly Test Type").submit()
-            membership = frappe.get_all("Membership", filters={"member": member.name}, fields=["name", "membership_type"], limit=1)
-        self.assertTrue(membership, "no Membership exists for the test member")
-        membership_doc = frappe.get_doc("Membership", membership[0].name)
+        membership_doc = self._seed_submitted_membership_4202c(member)
+        active_schedule = self._active_schedule_4202c(member)
         
         # Create fee change request with proper validation
         amendment = frappe.get_doc({
@@ -248,6 +236,13 @@ class TestBillingTransitionProper(BaseTestCase):
         # Verify proper fee change request
         self.assertEqual(amendment.amendment_type, "Fee Change")
         self.assertEqual(flt(amendment.requested_amount), 20.00)
+        # 20.00 is below the minimum fee, so the approval service holds it for review
+        self.assertEqual(amendment.status, "Pending Approval")
+        self.assertIn("below minimum fee", amendment.internal_notes)
+        # current_amount is overwritten from the active schedule, not the 25.00 passed in
+        self.assertEqual(amendment.current_dues_schedule, active_schedule.name)
+        self.assertEqual(flt(amendment.current_amount), flt(active_schedule.dues_rate))
+        self.assertEqual(amendment.current_membership_type, membership_doc.membership_type)
         
         print(f"✅ Created fee change request: {amendment.name}")
 

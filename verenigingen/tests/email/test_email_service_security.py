@@ -149,8 +149,9 @@ class TestEmailServiceSecurity(EnhancedTestCase):
         final_size = self.email_service.template_cache.size()
         self.assertLessEqual(final_size, 50)
 
-        # Verify at least some templates were cached
-        self.assertGreater(len(loaded_templates), 0)
+        # Every template was inserted above, so every lookup must resolve (a partial failure
+        # must not pass as "some loaded", #4202)
+        self.assertEqual(len(loaded_templates), len(template_names))
 
     def test_template_cache_ttl(self):
         """Test template cache TTL expiration."""
