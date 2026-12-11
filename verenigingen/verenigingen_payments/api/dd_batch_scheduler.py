@@ -20,7 +20,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import (
     DEFAULT_CONFIG,
@@ -571,6 +571,8 @@ def toggle_auto_batch_creation(enabled):
 
         # Get and update settings
         payments_settings = get_payments_settings()
+        if not payments_settings:
+            frappe.throw(payments_settings_unavailable_message())
         payments_settings.enable_auto_batch_creation = enabled_bool
         payments_settings.save()
 
@@ -579,6 +581,10 @@ def toggle_auto_batch_creation(enabled):
 
         return {"success": True, "message": f"Auto batch creation {action}", "enabled": bool(enabled_bool)}
 
+    except frappe.ValidationError:
+        # A deliberate refusal (bad input, unreadable settings #4165) already carries its
+        # own message; the generic handler below would replace it.
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to toggle auto batch creation: {str(e)}")
         if hasattr(e, "message"):
@@ -649,18 +655,25 @@ def run_batch_creation_now():
         if result["success"]:
             # Update last run timestamp
             payments_settings = get_payments_settings()
-            payments_settings.last_batch_creation_run = now_datetime()
-            payments_settings.save()
+            stamp_skipped = not payments_settings
+            if payments_settings:
+                payments_settings.last_batch_creation_run = now_datetime()
+                payments_settings.save()
+            # else: the batches are already created; the stamp is informational and the
+            # getter has logged the failed read (#4165). Do not report the run as failed.
 
             # Send notification. The batches are already committed here; a 1213 in the
             # notification now surfaces as an error rather than a quiet success (#2996).
             send_batch_creation_notification(result)
 
-            return {
+            response = {
                 "success": True,
                 "message": f"Created {result['batches_created']} batches",
                 "result": result,
             }
+            if stamp_skipped:
+                response["stamp_skipped"] = True
+            return response
         else:
             return {"success": False, "message": result.get("error", "Unknown error"), "result": result}
 

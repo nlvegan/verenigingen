@@ -9,7 +9,7 @@ from frappe import _
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 
 
@@ -50,8 +50,11 @@ def get_context(context):
 
         # Get default creditor info from Verenigingen Payments Settings
         payments_settings = get_payments_settings()
-        context.default_creditor_name = payments_settings.company_account_holder or ""
-        context.default_creditor_iban = payments_settings.company_iban or ""
+        # Display-only defaults for a debug form: blank when the read failed (#4165)
+        context.default_creditor_name = (
+            payments_settings.company_account_holder if payments_settings else None
+        ) or ""
+        context.default_creditor_iban = (payments_settings.company_iban if payments_settings else None) or ""
         # ponto_payment_description_template now in Verenigingen Payments Settings
         context.description_template = (
             payments_settings.ponto_payment_description_template if payments_settings else None
@@ -135,6 +138,8 @@ def create_payment_link(
         # Get defaults if not provided
         if not creditor_name or not creditor_iban:
             payments_settings = get_payments_settings()
+            if not payments_settings:
+                frappe.throw(payments_settings_unavailable_message())
             if not creditor_name:
                 creditor_name = payments_settings.company_account_holder
             if not creditor_iban:

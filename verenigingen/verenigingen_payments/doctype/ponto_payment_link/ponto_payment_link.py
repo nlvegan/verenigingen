@@ -37,7 +37,7 @@ from frappe.query_builder.functions import Coalesce
 from frappe.utils import get_url
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.transaction_errors import atomic_status_transition
 from verenigingen.verenigingen_payments.ponto.core.status_maps import is_refused_move, map_link_status
 from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
@@ -149,6 +149,10 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
         """Set default values from Verenigingen Payments Settings."""
         if not self.creditor_name or not self.creditor_iban:
             payments_settings = get_payments_settings()
+            if not payments_settings:
+                # A creditor can only be defaulted from settings; refuse rather than
+                # submit a payment link with no creditor (#4165).
+                frappe.throw(payments_settings_unavailable_message())
 
             if not self.creditor_name and payments_settings.company_account_holder:
                 self.creditor_name = payments_settings.company_account_holder
