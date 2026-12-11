@@ -116,7 +116,6 @@ class TestSEPANotificationBusinessLogic(EnhancedTestCase):
         # Mock settings
         mock_settings = MagicMock()
         mock_settings.company_name = "Test Company"
-        mock_settings.support_email = "support@test.com"
         self.notification_manager._get_settings = MagicMock(return_value=mock_settings)
         
         # Mock mandate and member data
