@@ -23,8 +23,8 @@ from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase
-from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 from verenigingen.tests.security.test_authorization_coverage import AuthorizationTestBase
+from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 
 API = "verenigingen.verenigingen_payments.api.sepa_batch_ui"
 INFO = f"{API}.get_invoice_mandate_info"
