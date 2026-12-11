@@ -234,6 +234,52 @@ class TestUnifiedIdempotencyManagerDB(FrappeTestCase):
         self.assertEqual(result.pending_chargebacks[0]["chargeback_id"], "chb_obj1")
         self.assertEqual(result.pending_chargebacks[0]["amount"], 5.0)
 
+    # --------------------------------- #4224: no amount is refused, never booked as 0.00
+    def _refusal_run(self, check_name, payment, title):
+        """Run a Mollie-SSOT check against a fake client; return (result, Error Log rows it wrote)."""
+        start = frappe.utils.now_datetime()
+        result = PaymentIdempotencyCheckResult(self.payment_id)
+        with patch(
+            "verenigingen.verenigingen_payments.mollie.core.client.MollieClient",
+            return_value=_FakeMollieClient(payment=payment),
+        ):
+            getattr(self.mgr, check_name)(self.payment_id, result, include_mollie_api=True)
+        logs = frappe.get_all(
+            "Error Log", filters={"method": title, "creation": [">=", start]}, pluck="name"
+        )
+        if logs:
+            frappe.db.delete("Error Log", {"name": ["in", logs]})  # MyISAM: the rollback keeps them
+        return result, logs
+
+    def test_refund_without_amount_is_refused_not_booked_as_zero(self):
+        refunds = [
+            {"id": "re_noamt1", "createdAt": "2026-01-01", "status": "refunded"},
+            {"id": "re_noamt2", "amount": {"currency": "EUR"}, "createdAt": "2026-01-01", "status": "refunded"},
+            {"id": "re_ok", "amount": {"value": "10.00"}, "createdAt": "2026-01-01", "status": "refunded"},
+        ]
+        result, logs = self._refusal_run(
+            "_check_refund_processing_state",
+            _FakePayment(refunds=refunds),
+            "Mollie refund refused: unusable amount",
+        )
+        self.assertEqual([r["refund_id"] for r in result.pending_refunds], ["re_ok"])
+        self.assertEqual(len(logs), 2)
+
+    def test_chargeback_without_amount_is_refused_not_booked_as_zero(self):
+        chargebacks = [
+            {"id": "chb_noamt_dict", "reason": {"code": "AC01"}},
+            SimpleNamespace(id="chb_noamt_obj", amount=None, reason={"code": "AC01"}),
+            SimpleNamespace(id="chb_empty_obj", amount=SimpleNamespace(value=""), reason={"code": "AC01"}),
+            {"id": "chb_ok", "amount": {"value": "20.00"}, "reason": {"code": "AC01"}},
+        ]
+        result, logs = self._refusal_run(
+            "_check_chargeback_processing_state",
+            _FakePayment(chargebacks=chargebacks),
+            "Mollie chargeback refused: invalid data",
+        )
+        self.assertEqual([c["chargeback_id"] for c in result.pending_chargebacks], ["chb_ok"])
+        self.assertEqual(len(logs), 3)
+
     # ------------------------------------------------------------- mark_* no-ops
     def test_mark_refund_processed_does_not_raise(self):
         # Currently a logging no-op; assert it is callable and side-effect-free.

@@ -21,6 +21,7 @@ from verenigingen.verenigingen_payments.utils.exact_mollie_id_lookup import (
 )
 
 from ..exceptions import is_payment_not_found
+from ..utils.amount_helpers import required_amount_float
 from ..utils.common_helpers import read_payment_field
 from ..utils.logging import MollieLogger
 from ..utils.reversal_idempotency import build_reversal_key, find_booked_reversal
@@ -342,7 +343,16 @@ class UnifiedIdempotencyManager:
                     f"{mollie_refund.get('status')!r} is not paid out"
                 )
                 continue
-            refund_amount = float(mollie_refund.get("amount", {}).get("value", 0))
+            try:
+                refund_amount = required_amount_float(mollie_refund, f"Refund {refund_id}")
+            except ValueError as e:
+                # #4224: an amount-less refund must not be booked as 0.00. It stays unbooked
+                # and unreported as pending; the Error Log row is the trace.
+                frappe.log_error(
+                    title="Mollie refund refused: unusable amount",
+                    message=f"Refund {refund_id} of {payment_id}: {e}",
+                )
+                continue
 
             # #2355: ask the booker's own arbiter, not a Payment-Entry-only query. A
             # reversal is booked as a Journal Entry (donation/dues sweep) OR a Payment
@@ -412,14 +422,13 @@ class UnifiedIdempotencyManager:
                     if isinstance(chargeback, dict):
                         # Handle dictionary format
                         chargeback_id = chargeback.get("id")
-                        amount = float(chargeback.get("amount", {}).get("value", 0))
+                        amount = required_amount_float(chargeback, f"Chargeback {chargeback_id}")
                         reason = chargeback.get("reason", {})
                         created_at = chargeback.get("createdAt")
                     else:
                         # Handle object format
                         chargeback_id = getattr(chargeback, "id", None)
-                        amount_obj = getattr(chargeback, "amount", None)
-                        amount = float(getattr(amount_obj, "value", 0)) if amount_obj else 0
+                        amount = required_amount_float(chargeback, f"Chargeback {chargeback_id}")
                         reason = getattr(chargeback, "reason", {})
                         created_at = getattr(chargeback, "createdAt", None) or getattr(
                             chargeback, "created_at", None
@@ -464,6 +473,12 @@ class UnifiedIdempotencyManager:
                                     "chargeback_date": created_at,
                                 }
                             )
+                    except ValueError as e:
+                        # #4224: an amount-less (or non-numeric) chargeback must not be booked as 0.00.
+                        frappe.log_error(
+                            title="Mollie chargeback refused: invalid data",
+                            message=f"Chargeback of {payment_id}: {e}",
+                        )
                     except Exception as e:
                         self.logger.error(f"Failed to process chargeback data: {e}, chargeback: {chargeback}")
 

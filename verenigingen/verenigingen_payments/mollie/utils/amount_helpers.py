@@ -100,6 +100,29 @@ def extract_amount_float(amount_obj: Any) -> float:
         return 0.0
 
 
+class MollieAmountError(ValueError):
+    """A Mollie payment, refund, chargeback or settlement carries no usable amount."""
+
+
+def required_amount_float(holder: Any, label: str) -> float:
+    """The amount of ``holder`` (a Mollie payment/refund/chargeback/settlement) as a float.
+
+    Unlike ``extract_amount_float`` this never defaults to 0: money must not be booked from an
+    amount that was never there (#4224, maintainer ruling 2026-12-11). A missing ``amount``, a
+    missing or empty ``value`` raises ``MollieAmountError``; a non-numeric value raises the plain
+    ``ValueError`` from ``float()``. An explicit ``"0.00"`` is a real value and is returned.
+    ``holder`` may be a dict or an object (the Mollie SDK returns both).
+    """
+    amount_obj = holder.get("amount") if isinstance(holder, dict) else getattr(holder, "amount", None)
+    if isinstance(amount_obj, dict):
+        value = amount_obj.get("value")
+    else:
+        value = getattr(amount_obj, "value", None)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise MollieAmountError(f"{label} has no amount")
+    return float(value)
+
+
 def format_amount_display(amount_obj: Any) -> str:
     """
     Format amount for display (value + currency).

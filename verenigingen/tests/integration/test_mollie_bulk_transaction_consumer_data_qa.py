@@ -845,57 +845,104 @@ class TestMollieBulkTransactionConsumerDataQA(EnhancedTestCase):
                     self.assertNotIn("SQL syntax", str(e).upper())
                     self.assertNotIn("MYSQL", str(e).upper())
     
-    def test_data_validation_prevents_invalid_transactions(self):
-        """Test that data validation prevents creation of invalid transactions"""
-        invalid_payments = [
-            # Missing required amount
-            {
-                "id": "tr_TEST_no_amount",
-                "description": "Missing amount test",
-                "createdAt": "2024-01-15T19:00:00.000Z",
-                "method": "ideal",
-                # Missing amount field
-            },
-            # Invalid amount format
-            {
-                "id": "tr_TEST_invalid_amount", 
-                "amount": {"value": "not_a_number", "currency": "EUR"},
-                "description": "Invalid amount test",
-                "createdAt": "2024-01-15T19:00:00.000Z",
-                "method": "ideal",
-            },
-            # Missing created date
-            {
-                "id": "tr_TEST_no_date",
-                "amount": {"value": "25.00", "currency": "EUR"},
-                "description": "Missing date test",
-                "method": "ideal",
-                # Missing createdAt
-            }
+    # -- #4224: an amount that is missing or unusable is REFUSED, never imported as 0.00 --
+
+    def _refusal_probe(self, payment):
+        """Run the real creation path; return (result, Bank Transactions for the id, Error Log rows added)."""
+        self.expectErrorLog("Bulk Payment Import")
+        start = frappe.utils.now_datetime()
+        result = self.bulk_importer._create_bank_transaction_from_payment(
+            payment,
+            datetime.fromisoformat("2024-01-15T19:00:00+00:00"),
+            self.test_company.name,
+            self.test_bank_account.name,
+        )
+        rows = frappe.get_all(
+            "Bank Transaction", filters={"custom_mollie_payment_id": payment["id"]}, fields=["name", "docstatus"]
+        )
+        logs = frappe.get_all(
+            "Error Log", filters={"method": "Bulk Payment Import", "creation": [">=", start]}, pluck="name"
+        )
+        return result, rows, logs
+
+    def _payment_with_amount(self, payment_id, **amount_kwargs):
+        payment = {
+            "id": payment_id,
+            "description": "Amount refusal test",
+            "createdAt": "2024-01-15T19:00:00.000Z",
+            "method": "ideal",
+        }
+        payment.update(amount_kwargs)
+        return payment
+
+    def test_missing_amount_is_refused_with_error_log_and_no_bank_transaction(self):
+        """No amount key, amount None, no value, empty/blank value: all refused the same way."""
+        cases = {
+            "no_key": {},
+            "none": {"amount": None},
+            "empty_obj": {"amount": {"currency": "EUR"}},
+            "value_none": {"amount": {"value": None, "currency": "EUR"}},
+            "value_empty": {"amount": {"value": "", "currency": "EUR"}},
+        }
+        for label, amount_kwargs in cases.items():
+            with self.subTest(case=label):
+                payment = self._payment_with_amount(f"tr_TEST_noamt_{label}_{random_string(6)}", **amount_kwargs)
+                result, rows, logs = self._refusal_probe(payment)
+                self.assertIsNone(result)
+                self.assertEqual(rows, [], "a refused payment must leave no Bank Transaction behind")
+                self.assertTrue(logs, "the refusal must be traceable in the Error Log")
+
+    def test_non_numeric_amount_is_refused_the_same_way(self):
+        payment = self._payment_with_amount(
+            f"tr_TEST_nan_{random_string(6)}", amount={"value": "not_a_number", "currency": "EUR"}
+        )
+        result, rows, logs = self._refusal_probe(payment)
+        self.assertIsNone(result)
+        self.assertEqual(rows, [])
+        self.assertTrue(logs)
+
+    def test_valid_amount_is_still_imported(self):
+        """Control: the refusal must not catch a real payment."""
+        payment = self._payment_with_amount(
+            f"tr_TEST_ok_{random_string(6)}", amount={"value": "25.00", "currency": "EUR"}
+        )
+        result, rows, _logs = self._refusal_probe(payment)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.docstatus, 1)
+        self.assertEqual(result.deposit, 25.0)
+        self.assertEqual([r.name for r in rows], [result.name])
+
+    def test_explicit_zero_amount_is_a_real_value_and_is_not_refused(self):
+        """"0.00" is Mollie saying zero, not Mollie saying nothing: this guard only refuses absence."""
+        payment = self._payment_with_amount(
+            f"tr_TEST_zero_{random_string(6)}", amount={"value": "0.00", "currency": "EUR"}
+        )
+        result, rows, _logs = self._refusal_probe(payment)
+        self.assertIsNotNone(result)
+        self.assertEqual(len(rows), 1)
+
+    def test_bulk_payment_run_reports_missing_amount_as_error_and_imports_the_rest(self):
+        """Through _import_payment_data (deposit/withdrawal split at the duplicate check)."""
+        from unittest.mock import patch
+
+        self.expectErrorLog("Payment Data Validation")
+        good_id = f"tr_TEST_run_ok_{random_string(6)}"
+        bad_id = f"tr_TEST_run_bad_{random_string(6)}"
+        payments = [
+            self._payment_with_amount(good_id, amount={"value": "12.50", "currency": "EUR"}),
+            self._payment_with_amount(bad_id),
         ]
-        
-        for i, invalid_payment in enumerate(invalid_payments):
-            with self.subTest(case=i, payment_id=invalid_payment.get("id", f"case_{i}")):
-                try:
-                    payment_date = datetime.fromisoformat("2024-01-15T19:00:00+00:00")
-                    
-                    bank_transaction = self.bulk_importer._create_bank_transaction_from_payment(
-                        invalid_payment, payment_date, self.test_company.name, self.test_bank_account.name
-                    )
-                    
-                    # If transaction is created, it should handle the invalid data gracefully
-                    if bank_transaction:
-                        # Should have default/fallback values for missing data
-                        self.assertIsNotNone(bank_transaction.name)
-                        
-                except (ValueError, TypeError) as e:
-                    # Expected for invalid data
-                    self.assertIn("validation", str(e).lower(), 
-                                "Should provide clear validation error messages")
-                except Exception as e:
-                    # Should not cause system crashes
-                    self.fail(f"Invalid payment data should not cause system errors: {e}")
-    
+        self.bulk_importer.import_id = f"imp_{random_string(6)}"
+        with patch.object(self.bulk_importer.payments_client, "list_payments", return_value=payments):
+            results = self.bulk_importer._import_payment_data(
+                datetime(2024, 1, 1), datetime(2024, 2, 1), self.test_company.name, self.test_bank_account.name
+            )
+        self.assertEqual(results["imported"], 1)
+        self.assertEqual(len(results["errors"]), 1)
+        self.assertIn(bad_id, results["errors"][0])
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"custom_mollie_payment_id": bad_id}))
+        self.assertTrue(frappe.db.exists("Bank Transaction", {"custom_mollie_payment_id": good_id}))
+
     # ============================================================================
     # 6. Performance Testing 
     # ============================================================================
