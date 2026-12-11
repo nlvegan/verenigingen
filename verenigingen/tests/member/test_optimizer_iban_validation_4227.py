@@ -86,3 +86,15 @@ class TestOptimizerIbanValidation4227(VereningingenTestCase):
 
     def test_sepa_direct_debit_without_holder_is_refused(self):
         self._assert_sepa_refused_like_normal_path(iban=VALID_UNSPACED, bank_account_name="")
+
+    def test_active_mandate_refuses_the_same_iban_compact_or_lowercase(self):
+        """The duplicate-mandate pre-check must not be bypassed by spacing or case."""
+        self.expectErrorLog("Optimized member creation failed")
+        mandate = self.create_test_sepa_mandate(iban=VALID_SPACED, status="Active")
+        stored = frappe.db.get_value("SEPA Mandate", mandate.name, ["iban", "status"], as_dict=True)
+        self.assertEqual((stored.iban, stored.status), (VALID_SPACED, "Active"))  # a real spaced row
+        for variant in (VALID_UNSPACED, VALID_UNSPACED.lower(), VALID_SPACED.lower()):
+            data = self._member_data_4227(iban=variant)
+            with self.assertRaisesRegex(frappe.ValidationError, "IBAN already has active mandate"):
+                create_member_optimized(**data)
+            self.assertFalse(frappe.db.exists("Member", {"email": data["email"]}), variant)

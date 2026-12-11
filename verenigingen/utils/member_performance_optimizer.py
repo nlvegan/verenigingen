@@ -165,10 +165,11 @@ class MemberPerformanceOptimizer:
                 """
                 SELECT 'iban_exists' as check_type, COUNT(*) as count
                 FROM `tabSEPA Mandate`
-                WHERE iban = %s AND status = 'Active'
+                WHERE REPLACE(UPPER(iban), ' ', '') = %s AND status = 'Active'
             """
             )
-            params.append(member_data["iban"])
+            # Mandates store the spaced form; spacing and case do not make a different IBAN (#4227).
+            params.append(member_data["iban"].replace(" ", "").upper())
 
         # Check for required field data validity
         if member_data.get("birth_date"):
