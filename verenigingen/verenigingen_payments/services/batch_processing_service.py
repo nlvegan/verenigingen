@@ -225,7 +225,10 @@ class BatchProcessingService:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         # Not silent: rolled back to the savepoint, logged to the Error Log, and reported to
-        # the caller as RETURN_RECORD_FAILED so staff are told.
+        # the caller as RETURN_RECORD_FAILED so staff are told. The failed-write validator cannot
+        # see that route (a string constant the caller compares, sepa_reconciliation sets
+        # `row_update_failed`), hence the marker below.
+        # failed-write-ok: reported-elsewhere
         except Exception:  # swallow-ok: logged + outcome returned to the caller
             rollback_to_savepoint(savepoint)
             frappe.log_error(
