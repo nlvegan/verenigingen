@@ -21,6 +21,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings import MollieSettings
 from verenigingen.verenigingen_payments.mollie.tests.fixtures.webhook_fixtures import sign_payload
@@ -188,6 +189,7 @@ class TestSubscriptionRefusalChannels(_Webhook3903Case):
 
     def setUp(self):
         super().setUp()
+        ensure_webhook_service_user()
         frappe.db.set_single_value("Mollie Settings", "test_mode", 0)
         frappe.clear_document_cache("Mollie Settings", "Mollie Settings")
         patcher = patch.object(MollieSettings, "get_webhook_secret", return_value=SECRET_3903)

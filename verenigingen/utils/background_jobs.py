@@ -433,7 +433,7 @@ def execute_donor_auto_creation(payment_doc_name: str, tracking_job_name: str = 
             return result
 
         # Import the donor auto creation module
-        from verenigingen.utils import donor_auto_creation
+        from verenigingen.services.member.donor import donor_auto_creation
 
         payment_doc = frappe.get_doc("Payment Entry", payment_doc_name)
         result = donor_auto_creation.process_payment_for_donor_creation(payment_doc, method=None)

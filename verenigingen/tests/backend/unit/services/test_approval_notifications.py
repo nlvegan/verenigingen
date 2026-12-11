@@ -14,7 +14,7 @@ import re
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackupMixin
+from verenigingen.tests.fixtures.singleton_backup import SingletonSnapshotMixin
 
 
 class TestEmailServiceResultFormat(FrappeTestCase):
@@ -72,10 +72,10 @@ class TestApprovalTemplatesExist(FrappeTestCase):
         self.assertTrue(exists, "Email template 'termination_rejected' must exist")
 
 
-class TestMemberIDGenerationNoExplicitTransaction(SingletonBackupMixin, FrappeTestCase):
+class TestMemberIDGenerationNoExplicitTransaction(SingletonSnapshotMixin, FrappeTestCase):
     """Verify member ID generation doesn't cause transaction errors.
 
-    Uses SingletonBackupMixin to ensure Verenigingen Settings exists and is
+    Uses SingletonSnapshotMixin to ensure Verenigingen Settings exists and is
     restored after tests. This allows testing the real code path rather than
     the fallback path that activates when the singleton is missing.
     """

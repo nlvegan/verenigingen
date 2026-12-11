@@ -26,7 +26,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_coa_import import (
     create_missing_bank_accounts,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.verenigingen_payments.ponto.exceptions import PontoIntegrationError
 from verenigingen.verenigingen_payments.ponto.utils.bank_account_creator import (
@@ -119,7 +119,7 @@ class TestCoaCallerContracts2126(_CoaBankBase):
         )
 
     def test_create_bank_accounts_for_existing_coa_continues_past_a_failure(self):
-        with singleton_backup("E-Boekhouden Settings"):
+        with committing_singleton_backup("E-Boekhouden Settings"):
             frappe.db.set_single_value("E-Boekhouden Settings", "default_company", self.company)
             self._assert_loop_continues_past_a_failing_account(create_bank_accounts_for_existing_coa)
 
@@ -128,7 +128,7 @@ class TestCoaCallerContracts2126(_CoaBankBase):
         self._assert_loop_continues_past_a_failing_account(
             lambda: create_bank_accounts_from_coa(frappe._dict(company=self.company)), reason_reported=True
         )
-        with singleton_backup("E-Boekhouden Settings"):
+        with committing_singleton_backup("E-Boekhouden Settings"):
             frappe.db.set_single_value("E-Boekhouden Settings", "default_company", self.company)
             self._assert_loop_continues_past_a_failing_account(
                 create_bank_accounts_for_existing_coa, reason_reported=True

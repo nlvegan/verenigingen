@@ -99,7 +99,7 @@ def get_financial_overview(member):
         next_payment["amount"] = next_payment["outstanding_amount"]
 
     # Calculate total paid this year
-    from verenigingen.utils.payment_utils import get_total_payments_for_year
+    from verenigingen.verenigingen_payments.utils.payment_utils import get_total_payments_for_year
 
     # Site-tz year: the totals below are bounded by site-clock posting dates (#637).
     total_paid_year = get_total_payments_for_year(customer, getdate().year)
