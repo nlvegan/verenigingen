@@ -317,7 +317,7 @@ COMMIT_EXEMPT services/billing/test_dues_schedule_permission_service.py::1  # or
 COMMIT_EXEMPT services/billing/test_dues_schedule_validation_service.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_eligibility_checker.py::2  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_fee_change_tracking_service.py::1  # order-dep-exempt
-COMMIT_EXEMPT services/billing/test_invoice_management.py::2  # order-dep-exempt
+COMMIT_EXEMPT services/billing/test_invoice_management.py::3  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_sales_invoice_account_handler.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_sales_invoice_hooks.py::1  # order-dep-exempt
 COMMIT_EXEMPT services/billing/test_template_services.py::1  # order-dep-exempt
