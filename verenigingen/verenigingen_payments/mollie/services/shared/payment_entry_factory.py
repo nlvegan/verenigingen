@@ -28,6 +28,7 @@ from verenigingen.services.customer_group_resolver import resolve_non_group_cust
 from verenigingen.utils.transaction_errors import submit_atomically
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+from verenigingen.verenigingen_payments.utils.exact_mollie_id_lookup import get_name_by_exact_mollie_id
 from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     refuse_staff_cancelled_forward_payment,
 )
@@ -277,7 +278,9 @@ class PaymentEntryFactory:
         Returns:
             True if a Payment Entry exists with this reference_no
         """
-        return bool(frappe.db.exists("Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]}))
+        return bool(
+            get_name_by_exact_mollie_id("Payment Entry", "reference_no", payment_id, {"docstatus": ["!=", 2]})
+        )
 
     def _acquire_idempotency_lock(self, payment_id: str) -> bool:
         """

@@ -335,7 +335,6 @@ verenigingen/utils/address_matching/dutch_address_normalizer.py::AddressFingerpr
 verenigingen/utils/address_matching/dutch_address_normalizer.py::AddressFingerprintCollisionHandler.resolve_collision::1
 verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._track_performance::1
 verenigingen/utils/admin_utilities/mandate_sync_utility.py::MandateSyncUtility._process_member::1
-verenigingen/utils/alert_manager.py::check_critical_errors::1
 verenigingen/utils/alert_manager.py::get_alert_statistics::1
 verenigingen/utils/alert_manager.py::run_daily_checks::1
 verenigingen/utils/alert_manager.py::run_hourly_checks::1
