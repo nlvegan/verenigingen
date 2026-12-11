@@ -222,7 +222,7 @@ class TestBillingTransitionProper(BaseTestCase):
             "membership": membership_doc.name,
             "member": member.name, 
             "amendment_type": "Fee Change",  # Correct option from JSON
-            "current_amount": 25.00,
+            "current_amount": 30.00,  # differs from the template dues_rate (25.00), so the overwrite is observable
             "requested_amount": 20.00,  # Reduced fee
             "reason": "Member requested fee reduction due to financial hardship",
             "status": "Draft",
@@ -239,7 +239,7 @@ class TestBillingTransitionProper(BaseTestCase):
         # 20.00 is below the minimum fee, so the approval service holds it for review
         self.assertEqual(amendment.status, "Pending Approval")
         self.assertIn("below minimum fee", amendment.internal_notes)
-        # current_amount is overwritten from the active schedule, not the 25.00 passed in
+        # current_amount is overwritten from the active schedule, not the 30.00 passed in
         self.assertEqual(amendment.current_dues_schedule, active_schedule.name)
         self.assertEqual(flt(amendment.current_amount), flt(active_schedule.dues_rate))
         self.assertEqual(amendment.current_membership_type, membership_doc.membership_type)
