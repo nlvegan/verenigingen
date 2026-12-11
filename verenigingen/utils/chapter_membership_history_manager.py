@@ -27,6 +27,7 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
     CHILD_TABLE = "chapter_membership_history"
     PERMISSION = "Member:write"
     RECURSION_FLAG = "_updating_chapter_membership_history"
+    CHILD_TABLE_ONLY = True  # all five callbacks use only member.chapter_membership_history
     CACHE_NAME = "chapter_history_cache"
 
     @staticmethod
