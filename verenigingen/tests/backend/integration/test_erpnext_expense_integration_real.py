@@ -535,7 +535,7 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
         self.assertFalse(getattr(cost_center_doc, "disabled", False))
 
         # Test organization-specific cost center resolution
-        organization_cost_center = get_organization_cost_center()
+        organization_cost_center = get_organization_cost_center(self.test_company)
         self.assertIsNotNone(organization_cost_center, "no organization cost center resolved")
         self.assertTrue(frappe.db.exists("Cost Center", organization_cost_center))
 
