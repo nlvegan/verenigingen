@@ -293,23 +293,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/submittability_drift_baseline.txt
         VALIDATOR=scripts/validation/submittability_drift_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a larger baseline is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new submittability-drift site was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -345,23 +334,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/field_reference_baseline.txt
         VALIDATOR=scripts/validation/enhanced_field_reference_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a larger baseline is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline findings: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new field-reference finding was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -406,23 +384,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/failed_write_baseline.txt
         VALIDATOR=scripts/validation/failed_write_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a larger baseline is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new failed-write site was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -521,23 +488,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/error_swallow_baseline.txt
         VALIDATOR=scripts/validation/error_swallow_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a larger baseline is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new log-and-swallow site was recorded into the baseline instead of fixed."
           echo "Either fix the handler, or mark it deliberately:"
           echo "    except Exception:  # swallow-ok: best-effort"
@@ -793,23 +749,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/log_error_arg_order_baseline.txt
         VALIDATOR=scripts/validation/log_error_arg_order_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new swapped log_error site was recorded into the baseline instead of fixed."
           echo "Either fix the call, or mark it deliberately:"
           echo "    frappe.log_error(f\"...\", \"Title\")  # log-error-args-ok: false-positive"
@@ -911,23 +856,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/db_clock_date_window_baseline.txt
         VALIDATOR=scripts/validation/db_clock_date_window_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new database-clock date-window site was recorded into the baseline instead of fixed."
           echo "Either fix the predicate, or mark it deliberately:"
           echo "    WHERE creation > DATE_SUB(NOW(), INTERVAL 1 HOUR)  # db-clock-window-ok: false-positive"
@@ -1112,23 +1046,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/harness_super_skip_baseline.txt
         VALIDATOR=scripts/validation/harness_super_skip_validator.py
-        count() { grep -v -e '^#' -e '^$' | wc -l; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet -- nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand -- they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | count)
-        after=$(count < "$BASELINE")
-        echo "baseline entries: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after entries without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new harness-super-skip violation was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -1245,23 +1168,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/admin_label_tier_baseline.txt
         VALIDATOR=scripts/validation/admin_label_tier_validator.py
-        count() { grep -v -e '^#' -e '^$' | wc -l; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet -- nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand -- they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | count)
-        after=$(count < "$BASELINE")
-        echo "baseline entries: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after entries without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new ADMIN-labelled HIGH-tier site was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -1376,23 +1288,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/teardown_delete_loop_baseline.txt
         VALIDATOR=scripts/validation/teardown_delete_loop_validator.py
-        count() { grep -v -e '^#' -e '^$' | wc -l; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet -- nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand -- they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | count)
-        after=$(count < "$BASELINE")
-        echo "baseline entries: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after entries without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new teardown-delete-loop violation was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -1498,23 +1399,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/harness_factory_shadow_baseline.txt
         VALIDATOR=scripts/validation/harness_factory_shadow_validator.py
-        count() { grep -v -e '^#' -e '^$' | wc -l; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet -- nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand -- they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | count)
-        after=$(count < "$BASELINE")
-        echo "baseline entries: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after entries without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new harness-factory-shadow violation was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -1656,23 +1546,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/critical_operation_rule_orphan_baseline.txt
         VALIDATOR=scripts/validation/critical_operation_rule_orphan_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline count is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new orphaned Critical Operation Rule entry was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -1751,23 +1630,12 @@ jobs:
       run: |
         BASELINE=scripts/validation/test_quality_baseline.txt
         VALIDATOR=scripts/validation/test_quality_enforcer.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Enforcer changed in this PR, so a larger baseline is expected."
-          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline violations: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without an enforcer change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new test-quality violation was recorded into the baseline instead of fixed."
           exit 1
         fi
@@ -1873,26 +1741,16 @@ jobs:
       run: |
         BASELINE=scripts/validation/duplicate_helper_baseline.txt
         VALIDATOR=scripts/validation/duplicate_helper_validator.py
-        total() { grep -e '# clone family' | awk -F'::' '{s+=$2+0} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline is expected."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "clone-family copies: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Clone-family copies grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --marker "# clone family"; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A near-identical helper was recorded into the baseline instead of consolidated."
           exit 1
         fi
-        echo "Clone-family copies did not grow."
+        echo "Baseline did not grow."
 
     # scripts/ is a SECOND population (#1044/#1100): every validator and gate this repo runs,
     # kept in its OWN baseline so it does not fold into the verenigingen one above. Nothing
@@ -1926,26 +1784,16 @@ jobs:
       run: |
         BASELINE=scripts/validation/duplicate_helper_scripts_baseline.txt
         VALIDATOR=scripts/validation/duplicate_helper_validator.py
-        total() { grep -e '# clone family' | awk -F'::' '{s+=$2+0} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet — nothing to compare."
-          exit 0
-        fi
-        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
-          echo "Validator changed in this PR, so a different baseline is expected."
-          exit 0
-        fi
-
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "scripts clone-family copies: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Clone-family copies grew from $before to $after without a validator change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --marker "# clone family" -- --root scripts --baseline scripts/validation/duplicate_helper_scripts_baseline.txt --update-baseline; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A near-identical scripts/ helper was recorded into the baseline instead of consolidated."
           exit 1
         fi
-        echo "Clone-family copies did not grow."
+        echo "Baseline did not grow."
 
   order-dependence-ratchet:
     name: 🔀 Order-Dependence Ratchet
@@ -2017,12 +1865,7 @@ jobs:
       run: |
         BASELINE=scripts/validation/order_dependence_baseline.txt
         SCANNER=scripts/testing/scan_order_dependence.py
-        total() { grep -e '# order-dependence' | awk -F'::' '{s+=$2+0} END {print s+0}'; }
 
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
-          echo "No baseline on the base branch yet - nothing to compare."
-          exit 0
-        fi
         if ! git diff --quiet "$BASE_SHA" HEAD -- "$SCANNER"; then
           # #950: a census from scanner A and one from scanner B are not comparable, but
           # "not comparable" is not "not gated". Re-scan the BASE tree and the HEAD tree with
@@ -2032,16 +1875,17 @@ jobs:
           exit $?
         fi
 
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "order-dependence findings: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Order-dependence findings grew from $before to $after without a scanner change."
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the scanner changed, the base tree is re-scanned with the PR's.
+        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$SCANNER" --marker "# order-dependence" --path-prefix verenigingen/; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new order-dependence site was recorded into the baseline instead of avoided."
           echo "See #815: a bare frappe.db.commit() in test setup made another module's rows"
           echo "permanent and broke a test three modules later."
           exit 1
         fi
+        echo "Baseline did not grow."
 
   fast-validation:
     runs-on: ubuntu-latest
