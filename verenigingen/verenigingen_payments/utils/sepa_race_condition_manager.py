@@ -82,7 +82,7 @@ class SEPADistributedLock:
         random_part = str(random.randint(1000, 9999))
 
         session_data = f"{user}:{site}:{timestamp}:{random_part}"
-        return hashlib.md5(session_data.encode(), usedforsecurity=False).hexdigest()[:16]
+        return hashlib.sha256(session_data.encode()).hexdigest()[:16]
 
     @contextmanager
     def acquire_lock(
@@ -418,7 +418,9 @@ class SEPABatchRaceConditionManager:
             raise SEPAError(_("No valid invoice names found"))
 
         # Create resource identifier for this batch operation
-        batch_resource = f"batch_creation_{hashlib.md5(str(sorted(invoice_names)).encode(), usedforsecurity=False).hexdigest()[:16]}"
+        batch_resource = (
+            f"batch_creation_{hashlib.sha256(str(sorted(invoice_names)).encode()).hexdigest()[:16]}"
+        )
 
         # Metadata for lock
         lock_metadata = {

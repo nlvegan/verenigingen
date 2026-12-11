@@ -72,14 +72,22 @@ class ResponseCache:
             >>> cache._generate_cache_key("settlements", {"limit": 10}, "Settlement")
             'settlements:a3f2b1:Settlement'
         """
-        # Sort params for consistent hashing
-        if params:
-            params_str = json.dumps(params, sort_keys=True)
-            params_hash = hashlib.md5(params_str.encode()).hexdigest()[:8]
-        else:
-            params_hash = "none"
+        return f"{endpoint}:{self._params_hash(params)}:{model_class_name}"
 
-        return f"{endpoint}:{params_hash}:{model_class_name}"
+    @staticmethod
+    def _params_hash(params: Optional[Dict[str, Any]]) -> str:
+        """
+        The single definition of the params segment of a cache key.
+
+        Used by both _generate_cache_key and invalidate so they cannot diverge (#4216:
+        invalidate hashed "{}" while the key said "none", so invalidate(ep, {}) removed nothing).
+        None and {} are the same "no params" request to get/set, so they share the "none" segment.
+        """
+        if not params:
+            return "none"
+        # Sort params for consistent hashing
+        params_str = json.dumps(params, sort_keys=True)
+        return hashlib.sha256(params_str.encode()).hexdigest()[:8]
 
     def get(self, endpoint: str, params: Optional[Dict[str, Any]], model_class_name: str) -> Optional[Any]:
         """
@@ -154,7 +162,8 @@ class ResponseCache:
 
         Args:
             endpoint: API endpoint to invalidate
-            params: If provided, only invalidate exact match. If None, invalidate all matching endpoint.
+            params: If not None (an empty dict included, which matches the no-params entry), only
+                invalidate that params variant. If None, invalidate all matching endpoint.
 
         Returns:
             Number of entries invalidated
@@ -163,8 +172,7 @@ class ResponseCache:
             # Invalidate specific entry
             keys_to_remove = [key for key in self._cache.keys() if key.startswith(f"{endpoint}:")]
             # Filter by params hash
-            params_str = json.dumps(params, sort_keys=True)
-            params_hash = hashlib.md5(params_str.encode()).hexdigest()[:8]
+            params_hash = self._params_hash(params)
             keys_to_remove = [key for key in keys_to_remove if f":{params_hash}:" in key]
         else:
             # Invalidate all entries for endpoint
