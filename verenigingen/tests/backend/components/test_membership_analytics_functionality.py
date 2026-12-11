@@ -371,33 +371,60 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         age_groups = segmentation["by_age"]
         self.assertGreater(len(age_groups), 0)
     
+    def _cohort_row_4202e(self, cohorts, label):
+        """The row of get_cohort_analysis for `label`, or an all-zero stand-in when absent."""
+        rows = [c for c in cohorts if c["cohort"] == label]
+        self.assertLessEqual(len(rows), 1)
+        return rows[0] if rows else {"initial": 0, "retention": []}
+
     def test_cohort_analysis(self):
-        """Test cohort retention analysis"""
+        """Exact cohort and retention counts for a seeded cohort.
+
+        get_cohort_analysis cannot be scoped (it reads every Member on the site), so the seeded
+        cohort sits in a month nobody else uses (Mar 2001) and the assertions are DELTAS against a
+        before-snapshot of that month. Retention at offset m counts cohort members whose
+        member_end_date is empty or later than the 1st of month (cohort + m).
+        """
         from verenigingen.verenigingen.page.membership_analytics.membership_analytics import get_cohort_analysis
-        
-        current_year = datetime.now().year
-        cohorts = get_cohort_analysis(current_year)
-        
-        # Should have cohort data
-        self.assertIsInstance(cohorts, list)
-        
-        if cohorts:  # If we have cohort data
-            for cohort in cohorts:
-                self.assertIn("cohort", cohort)
-                self.assertIn("initial", cohort)
-                self.assertIn("retention", cohort)
-                
-                # Initial count should be positive
-                self.assertGreater(cohort["initial"], 0)
-                
-                # Retention should be a list
-                self.assertIsInstance(cohort["retention"], list)
-                
-                # First month retention should be 100% or close
-                if cohort["retention"]:
-                    first_retention = cohort["retention"][0]
-                    self.assertGreaterEqual(first_retention["rate"], 90)
-    
+
+        label = "Mar 2001"
+        before = self._cohort_row_4202e(get_cohort_analysis(), label)
+
+        # (member_since, member_end_date): never ends / ends in May / ends 10 Mar / never ends
+        seeded = [
+            ("2001-03-05", None),
+            ("2001-03-12", "2001-05-15"),
+            ("2001-03-20", "2001-03-10"),
+            ("2001-03-28", None),
+        ]
+        for i, (since, end) in enumerate(seeded):
+            member = frappe.get_doc({
+                "doctype": "Member",
+                "first_name": "CohortSeed",
+                "last_name": f"M{i}-{self._tok}",
+                "email": f"cohortseed{i}-{self._tok}@test.com",
+                "status": "Active",
+            })
+            member.insert()
+            self.track_test_record("Member", member.name)
+            frappe.db.set_value(
+                "Member", member.name, {"member_since": since, "member_end_date": end}, update_modified=False
+            )
+
+        after = self._cohort_row_4202e(get_cohort_analysis(), label)
+
+        self.assertEqual(after["initial"] - before["initial"], 4)
+        # offsets 0..4: all four; then C (ended 10 Mar) gone; B (ended 15 May) gone from 1 Jun.
+        expected_deltas = {0: 4, 1: 3, 2: 3, 3: 2, 4: 2}
+        before_counts = {r["month"]: r["count"] for r in before["retention"]}
+        after_counts = {r["month"]: r["count"] for r in after["retention"]}
+        for offset, expected in expected_deltas.items():
+            self.assertEqual(
+                after_counts[offset] - before_counts.get(offset, 0), expected, f"retention offset {offset}"
+            )
+        # The month list is capped at 36 entries and never shrinks.
+        self.assertEqual(len(after["retention"]), 36)
+
     def test_export_functionality(self):
         """Test data export functions"""
         from verenigingen.verenigingen.page.membership_analytics.membership_analytics import (

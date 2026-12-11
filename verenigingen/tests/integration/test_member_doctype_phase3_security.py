@@ -307,31 +307,24 @@ class TestMemberDoctypePhase3Security(EnhancedTestCase):
             self.assertEqual(invalid_member.first_name, "Invalid")
 
     def test_permission_validation_works(self):
-        """Test that permission validation actually works (users without permissions fail)"""
-        
-        # Create limited user without required permissions
+        """create_customer is critical_api(FINANCIAL): a plain member user is REFUSED, an admin is not.
+
+        The refusal must be a frappe.PermissionError raised outright (no try/except that would
+        also accept a success or any other exception), and the admin control proves the same
+        call succeeds when the caller is authorised, so the refusal is about the caller.
+        """
         limited_user = self.create_test_user_with_roles(
             email="limited.phase3@example.com",
-            roles=["Verenigingen Member"]  # Limited permissions
+            roles=["Verenigingen Member"],  # not an admin role profile
         )
-        
+
         with self.as_user(limited_user.email):
-            # These operations should either fail with permission errors 
-            # or use secure fallback mechanisms
-            
-            # Customer creation should be handled securely
-            # (May succeed via secure context or fail gracefully)
-            try:
-                result = self.test_member.create_customer()
-                # If it succeeds, it should be via secure context manager
-                if result:
-                    self.assertIsNotNone(result)
-            except frappe.PermissionError:
-                # Permission error is acceptable - shows security is working
-                pass
-            except Exception as e:
-                # Other exceptions should be handled gracefully
-                self.assertNotIn("ignore_permissions", str(e).lower())
+            with self.assertRaises(frappe.PermissionError):
+                self.test_member.create_customer()
+
+        with self.as_user(self.admin_user.email):
+            customer_id = self.test_member.create_customer()
+            self.assertTrue(customer_id, "the authorised control must succeed")
 
 
 if __name__ == '__main__':

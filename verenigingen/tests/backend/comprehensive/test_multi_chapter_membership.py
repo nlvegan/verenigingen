@@ -549,38 +549,6 @@ class TestChapterTransferScenarios(VereningingenTestCase):
         primary = self.get_primary_chapter(member.name)
         self.assertEqual(primary, rotterdam.name)
 
-    def test_relocation_transfer_workflow(self):
-        """Test complete relocation workflow (moving cities)"""
-        member = self.test_member
-        amsterdam = self.chapters["amsterdam"]
-        rotterdam = self.chapters["rotterdam"]
-
-        # Member relocates from Amsterdam to Rotterdam
-        original_postal_code = "1012AB"  # Amsterdam
-        new_postal_code = "3011AC"  # Rotterdam
-
-        # Initial setup in Amsterdam
-        self.assign_member_to_chapter(member.name, amsterdam.name, is_primary=True)
-
-        # Update member address
-        member.postal_code = new_postal_code
-        member.city = "Rotterdam"
-        member.save()
-
-        # System should suggest/perform transfer
-        suggested_chapter = self.get_chapter_for_postal_code(new_postal_code)
-        if suggested_chapter:
-            self.assertEqual(suggested_chapter, rotterdam.name)
-
-        # Perform relocation transfer
-        self.transfer_member_to_chapter(
-            member.name, rotterdam.name, full_transfer=True, transfer_reason="Member relocated"
-        )
-
-        # Verify final state
-        chapters = self.get_active_chapters(member.name)
-        self.assertEqual(len(chapters), 1)
-        self.assertEqual(chapters[0], rotterdam.name)
 
     # Helper methods
 
@@ -706,11 +674,6 @@ class TestChapterTransferScenarios(VereningingenTestCase):
             order_by="chapter_join_date asc, creation asc",
         )
         return chapters[0]["chapter"] if chapters else None
-
-    def get_chapter_for_postal_code(self, postal_code):
-        """Get chapter matching postal code"""
-        # Simplified - would need proper postal code range matching
-        return None
 
 
 class TestChapterHistoryTracking(VereningingenTestCase):

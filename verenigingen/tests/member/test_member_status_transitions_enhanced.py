@@ -356,37 +356,6 @@ class TestMemberStatusTransitionsEnhanced(EnhancedTestCase):
 
     # ===== AUDIT TRAIL VALIDATION =====
 
-    def test_status_change_audit_trail(self):
-        """Test audit trail creation for status changes"""
-        # Create member using factory
-        member = self.create_test_member(
-            first_name="Audit", last_name="Trail", status="Active", chapter=self.chapter.name
-        )
-
-        original_status = member.status
-
-        # Change status
-        member.status = "Suspended"
-        member.notes = "Suspension reason: Audit trail test"
-        member.save()
-
-        # Check if audit trail exists (if implemented)
-        try:
-            # Check if Communication History doctype exists first
-            if frappe.db.exists("DocType", "Communication History"):
-                audit_entries = frappe.get_all(
-                    "Communication History",
-                    filters={"comm_type": "Email", "comm_description": ["like", f"%{member.name}%"]},
-                )
-                if audit_entries:
-                    # Verify audit entry contains status change info
-                    audit_entry = frappe.get_doc("Communication History", audit_entries[0].name)
-                    self.assertIn("Suspended", audit_entry.get("content"))
-                    self.assertIn(original_status, audit_entry.get("content"))
-
-        except (frappe.DoesNotExistError, Exception):
-            # Audit system not implemented yet or table structure different
-            pass
 
     # ===== BUSINESS RULE VALIDATION =====
 

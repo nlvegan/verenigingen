@@ -32,6 +32,7 @@ from verenigingen.services.member.account.member_role_service import (
     MemberRoleService,
     get_member_role_service,
 )
+from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -229,23 +230,60 @@ class TestMemberRoleServiceSweep(VereningingenTestCase):
         self.track_doc("Role Profile", rp.name)
         return rp.name
 
+    def _snapshot_shared_member_role_4202e(self):
+        """Delete the SHARED 'Verenigingen Member' Role row and arrange its exact restoration.
+
+        Role is master data other classes read. Only the `tabRole` row is deleted (Has Role /
+        DocPerm rows that name it are left alone, so they resolve again once it is back), and
+        the cleanup puts the original row back verbatim even if the test body raised.
+        """
+        rows = frappe.db.sql("select * from `tabRole` where name=%s", "Verenigingen Member", as_dict=True)
+        self.assertTrue(rows, "precondition: the shared role is seeded on this site")
+        original = rows[0]
+
+        def _cleanup_restore_member_role_4202e():
+            current = frappe.db.sql(
+                "select * from `tabRole` where name=%s", "Verenigingen Member", as_dict=True
+            )
+            if current and current[0] == original:
+                return
+            frappe.db.delete("Role", {"name": "Verenigingen Member"})
+            columns = ", ".join(f"`{c}`" for c in original)
+            marks = ", ".join(["%s"] * len(original))
+            frappe.db.sql(f"insert into `tabRole` ({columns}) values ({marks})", tuple(original.values()))
+            frappe.db.commit()  # LIFO cleanup: an uncommitted restore is discarded by _rollback_db
+
+        self.addCleanup(_cleanup_restore_member_role_4202e)
+        self.docperms_before_4202e = frappe.db.count("DocPerm", {"role": "Verenigingen Member"})
+        frappe.db.delete("Role", {"name": "Verenigingen Member"})
+
     def test_create_verenigingen_member_role_when_absent(self):
-        # On a seeded site the role already exists, so create_verenigingen_member_role
-        # is exercised via the _assign_individual_member_roles fallback only when the
-        # role is missing. Drive it directly and assert the resulting Role has the
-        # expected portal-only attributes (desk_access=0, is_custom=1) when it had to
-        # be created. If it already exists, the call is a structural no-op and we just
-        # confirm the role is present and portal-scoped.
-        existed = frappe.db.exists("Role", "Verenigingen Member")
-        if existed:
-            # Already seeded — assert the existing role is portal-scoped and skip
-            # re-creating it (insert would raise DuplicateEntryError).
-            self.assertTrue(frappe.db.exists("Role", "Verenigingen Member"))
-            return
-        with self.assertNoErrorLog():
+        """The create path really runs: delete the shared role, call create, assert what it made.
+
+        On a seeded site the role exists, so without removing it first the create path is never
+        reached. The role is restored exactly afterwards (see the helper)."""
+        self._snapshot_shared_member_role_4202e()
+        self.assertFalse(frappe.db.exists("Role", "Verenigingen Member"))
+
+        with suspend_insert_capture():
             self.service.create_verenigingen_member_role()
-        self.assertTrue(frappe.db.exists("Role", "Verenigingen Member"))
-        self.assertEqual(frappe.db.get_value("Role", "Verenigingen Member", "desk_access"), 0)
+
+        created = frappe.db.get_value(
+            "Role",
+            "Verenigingen Member",
+            ["desk_access", "is_custom", "disabled", "role_name"],
+            as_dict=True,
+        )
+        self.assertIsNotNone(created, "create_verenigingen_member_role must create the role")
+        self.assertEqual(created.desk_access, 0)
+        self.assertEqual(created.is_custom, 1)
+        self.assertEqual(created.disabled, 0)
+        self.assertEqual(created.role_name, "Verenigingen Member")
+        # The role's permission rows are keyed on the role NAME, so they resolve again.
+        self.assertEqual(
+            frappe.db.count("DocPerm", {"role": "Verenigingen Member"}),
+            self.docperms_before_4202e,
+        )
 
     # =============================================== singleton / construction
 
