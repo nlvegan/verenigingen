@@ -164,18 +164,20 @@ class TestValidationRegression(EnhancedTestCase):
 
         volunteer = create_volunteer_record(member)
 
-        if volunteer:
-            self.add_cleanup("Volunteer", volunteer.name)
+        self.assertIsNotNone(
+            volunteer, "create_volunteer_record returned None for a member interested in volunteering"
+        )
+        self.add_cleanup("Volunteer", volunteer.name)
 
-            # Check that all fields use valid values. (The legacy "available"
-            # field was removed from the Volunteer doctype, so it is no longer
-            # asserted on here.)
-            self.assertIn(
-                volunteer.status,
-                ["New", "Onboarding", "Active", "Inactive", "Retired"],
-                "create_volunteer_record should use valid status values",
-            )
-            assert_written_today(self, volunteer.start_date, "start_date should be today")
+        # Check that all fields use valid values. (The legacy "available"
+        # field was removed from the Volunteer doctype, so it is no longer
+        # asserted on here.)
+        self.assertIn(
+            volunteer.status,
+            ["New", "Onboarding", "Active", "Inactive", "Retired"],
+            "create_volunteer_record should use valid status values",
+        )
+        assert_written_today(self, volunteer.start_date, "start_date should be today")
 
     def test_api_error_handling(self):
         """Test that API functions handle validation errors gracefully"""

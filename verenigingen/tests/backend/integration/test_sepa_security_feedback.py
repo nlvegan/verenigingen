@@ -528,8 +528,10 @@ class TestSecureXMLParsing(EnhancedTestCase):
         result = parse_sepa_return_file(valid_pain002)
 
         self.assertIsInstance(result, list)
-        if result:  # May be empty depending on parser implementation
-            self.assertTrue(any(r.get("end_to_end_id") == "E2E001" for r in result))
+        self.assertTrue(
+            any(r.get("end_to_end_id") == "E2E001" for r in result),
+            f"parser returned no E2E001 item for a valid pain.002 RJCT: {result}",
+        )
 
 
 # =============================================================================
