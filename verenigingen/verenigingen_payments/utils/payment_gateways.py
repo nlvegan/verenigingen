@@ -1988,7 +1988,7 @@ def _create_webhook_processing_log(
 
         # Generate unique hash for deduplication
         payload_str = str(payload) if payload else ""
-        webhook_hash = hashlib.md5(
+        webhook_hash = hashlib.sha256(
             f"{webhook_id}_{payload_str}_{frappe.utils.now_datetime()}".encode()
         ).hexdigest()
 
