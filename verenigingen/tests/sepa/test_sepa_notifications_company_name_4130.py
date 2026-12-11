@@ -43,7 +43,7 @@ class TestSepaNotificationsCompanyName4130(EnhancedTestCase):
         self.mandate.expiry_date = add_days(today(), 10)
 
     def tearDown(self):
-        frappe.db.delete("Singles", {"doctype": SETTINGS, "field": "company_name"})
+        # No Singles delete here: EnhancedTestCase.tearDown rolls the test's writes back (#1276).
         if self._orig_name is not None:
             frappe.db.set_single_value(SETTINGS, "company_name", self._orig_name, update_modified=False)
         frappe.db.set_single_value(SETTINGS, "company", self._orig_company or "", update_modified=False)
