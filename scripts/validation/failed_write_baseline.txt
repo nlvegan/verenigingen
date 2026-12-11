@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 128 sites across 106 functions -- LOOP_CONTINUES 4, RETURNS_TRUTHY 14, FALLS_THROUGH 110
+# Totals at generation: 127 sites across 105 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 14, FALLS_THROUGH 110
 
 scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
@@ -49,7 +49,6 @@ scripts/setup/migrate_role_profile_configuration.py::setup_example_team::1
 scripts/setup/setup_department_hierarchy.py::rollback_departments::1
 scripts/setup/setup_policy_expenses.py::setup_policy_covered_expenses::1
 scripts/validate_secure_account_creation.py::validate_account_creation_integration::1
-verenigingen/api/admin_membership_operations.py::migrate_active_application_status::1
 verenigingen/api/mollie_payment.py::update_mollie_bank_account::2
 verenigingen/api/payment_plan_management.py::initiate_installment_payment::1
 verenigingen/api/sepa_phantom_hash_admin.py::retry_phantom_attachment::1

@@ -23,6 +23,7 @@ from frappe.utils import now_datetime, today
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
@@ -125,6 +126,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             # AUTO-APPROVE ALL DUES RATE CHANGES that respect minimums
             if respects_minimum:
+                mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
                 self.request.status = "Approved"
                 self.request.approved_by = frappe.session.user
                 self.request.approved_date = now_datetime()
@@ -157,6 +159,7 @@ class ContributionAmendmentApprovalService(StatefulService):
         # Cancel any other pending or approved amendments for the same member
         self.cancel_conflicting_amendments()
 
+        mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
         self.request.status = "Approved"
         self.request.approved_by = frappe.session.user
         self.request.approved_date = now_datetime()
@@ -233,6 +236,7 @@ class ContributionAmendmentApprovalService(StatefulService):
             elif self.request.amendment_type == "Membership Type Change":
                 self.apply_membership_type_change(membership)
 
+            mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
             self.request.status = "Applied"
             self.request.applied_date = now_datetime()
             self.request.applied_by = frappe.session.user
@@ -639,6 +643,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                     amendment.internal_notes = (
                         amendment.internal_notes or ""
                     ) + f"\nCancelled due to approval of newer amendment {self.request.name}"
+                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
                     amendment.status = "Cancelled"
                     amendment.flags.ignore_validate_update_after_submit = True
                     # Cancelling a conflicting amendment is system bookkeeping in

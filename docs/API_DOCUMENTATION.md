@@ -142,9 +142,6 @@ Admin-only endpoints for reviewing and processing membership applications.
 
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
-| `sync_member_statuses()` | Login | -- | Synchronizes member statuses with their membership records |
-| `fix_backend_member_statuses()` | Login | -- | Fixes inconsistent backend member statuses |
-| `migrate_active_application_status()` | Login | -- | Migrates legacy "Active Application" statuses |
 | `get_application_stats()` | Login | `@standard_api()` | Returns application statistics by status |
 
 ---

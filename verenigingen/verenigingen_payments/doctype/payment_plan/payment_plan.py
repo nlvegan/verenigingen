@@ -10,6 +10,10 @@ from frappe.utils import add_days, add_months, flt, getdate, today
 
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.status_transition_guard import (
+    mark_doc_in_status_flow,
+    refuse_unowned_status_change,
+)
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     insert_and_submit_atomically,
@@ -18,14 +22,110 @@ from verenigingen.utils.transaction_errors import (
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
+# Roles that may set Paid / re-assign a plan by hand; the booking path uses a flag instead.
+PRIVILEGED_PAYMENT_PLAN_ROLES = ("System Manager", "Verenigingen Administrator", "Verenigingen Staff")
+
+# Initial statuses the two request flows write. Anything else is reached only through a lifecycle flow.
+PAYMENT_PLAN_INITIAL_STATUSES = ("Draft", "Pending Approval")
+PAYMENT_PLAN_LIFECYCLE_FLOW = "payment_plan_lifecycle"
+# Amounts and schedule come from the request flow; a non-privileged user cannot edit them afterwards.
+PAYMENT_PLAN_REQUEST_FIELDS = (
+    "plan_type",
+    "total_amount",
+    "installment_amount",
+    "number_of_installments",
+    "frequency",
+    "start_date",
+    "approved_by",
+)
+
 
 class PaymentPlan(Document):
     def validate(self):
+        self.validate_no_forged_payment_state()
+        self.validate_owned_status_and_amounts()
         self.validate_plan_details()
         self.validate_member_and_schedule()
         self.calculate_end_date()
         self.generate_installments()
         self.update_tracking_fields()
+
+    def validate_owned_status_and_amounts(self):
+        """A plan starts in the request flow's initial status and only its owning flows move it on.
+
+        The request flows (request_payment_plan, create_payment_plan_from_application) set
+        flags.payment_plan_request; approve/cancel/activate/booking mark the lifecycle flow. A member
+        (create + write on the doctype) therefore cannot insert an arbitrary plan, edit the amounts
+        or schedule the request flow computed, or self-activate. Administrator is exempt; the
+        privileged roles are exempt from the amount/insert checks only (status still needs its flow).
+        """
+        if frappe.session.user == "Administrator":
+            return
+        if self.is_new():
+            self._refuse_insert_outside_request_flow()
+            return
+        status_values = {value: PAYMENT_PLAN_LIFECYCLE_FLOW for value in self._all_status_values()}
+        if self.flags.get("payment_booking_path"):
+            mark_doc_in_status_flow(self, PAYMENT_PLAN_LIFECYCLE_FLOW)
+        refuse_unowned_status_change(self, "status", status_values, None)
+        self._refuse_request_field_edits()
+
+    def _all_status_values(self):
+        return ("Draft", "Pending Approval", "Active", "Completed", "Cancelled", "Suspended")
+
+    def _is_privileged_for_payment_plan(self):
+        return bool(set(frappe.get_roles()) & set(PRIVILEGED_PAYMENT_PLAN_ROLES))
+
+    def _refuse_insert_outside_request_flow(self):
+        if self._is_privileged_for_payment_plan() and not self.flags.get("payment_plan_request"):
+            return
+        if not self.flags.get("payment_plan_request") or self.status not in PAYMENT_PLAN_INITIAL_STATUSES:
+            frappe.throw(
+                _("A payment plan can only be created through a payment plan request"), frappe.PermissionError
+            )
+
+    def _refuse_request_field_edits(self):
+        if self._is_privileged_for_payment_plan() or self.flags.get("payment_booking_path"):
+            return
+        before = self.get_doc_before_save()
+        if not before:
+            return
+        changed = any(before.get(f) != self.get(f) for f in PAYMENT_PLAN_REQUEST_FIELDS)
+        old_rows = {r.name: (flt(r.amount), str(r.due_date)) for r in before.installments}
+        changed = changed or {r.name for r in self.installments} != set(old_rows)
+        changed = changed or len(self.installments) != len(old_rows)
+        changed = changed or any(
+            r.name in old_rows and old_rows[r.name] != (flt(r.amount), str(r.due_date))
+            for r in self.installments
+        )
+        if changed:
+            frappe.throw(
+                _("The amounts of a payment plan can only be set by its request"), frappe.PermissionError
+            )
+
+    def validate_no_forged_payment_state(self):
+        """Only the booking path (process_payment) or an admin may mark an installment
+        Paid or move the plan to another member.
+
+        update_tracking_fields trusts installment.status, so a member who can write the
+        doc could otherwise self-certify payment (plan Completed, no Payment Entry).
+        """
+        if self.flags.get("payment_booking_path") or frappe.session.user == "Administrator":
+            return
+        if set(frappe.get_roles()) & set(PRIVILEGED_PAYMENT_PLAN_ROLES):
+            return
+
+        before = None if self.is_new() else self.get_doc_before_save()
+        if before and before.member != self.member:
+            frappe.throw(_("The member of a payment plan cannot be changed"), frappe.PermissionError)
+
+        previous = {row.name: row.status for row in (before.installments if before else [])}
+        for row in self.installments:
+            if row.status == "Paid" and previous.get(row.name) != "Paid":
+                frappe.throw(
+                    _("Installments can only be marked as paid by a recorded payment"),
+                    frappe.PermissionError,
+                )
 
     def validate_plan_details(self):
         """Validate payment plan configuration"""
@@ -229,6 +329,7 @@ class PaymentPlan(Document):
     def activate_plan(self):
         """Activate the payment plan (used for direct activation without submission)"""
         if self.status == "Draft":
+            mark_doc_in_status_flow(self, PAYMENT_PLAN_LIFECYCLE_FLOW)
             self.status = "Active"
             self.save()
 
@@ -258,7 +359,8 @@ class PaymentPlan(Document):
         except Exception as e:
             frappe.log_error(f"Error updating dues schedule: {str(e)}")
 
-    @frappe.whitelist()
+    # Not whitelisted: its booking mark skips the plan guards, and its only caller is internal
+    # (payment_plan_finalization). Whitelisted, run_doc_method let any reader book a payment.
     @high_security_api(operation_type=OperationType.FINANCIAL)
     def process_payment(
         self,
@@ -268,6 +370,21 @@ class PaymentPlan(Document):
         payment_date: str | None = None,
     ):
         """Process a payment for a specific installment"""
+        # Re-read from the database first: via run_doc_method(docs=...) `self` is built from client
+        # JSON, and the booking mark below would otherwise carry forged amounts/status into save().
+        self.reload()
+        # The booking path: the Paid write is backed by a Payment Entry in the same
+        # savepoint, so the payment-plan validate guards let it through. Cleared in a
+        # finally so the same in-memory doc cannot be saved by hand-edited rows afterwards.
+        self.flags.payment_booking_path = True
+        try:
+            return self._book_installment_payment(
+                installment_number, payment_amount, payment_reference, payment_date
+            )
+        finally:
+            self.flags.payment_booking_path = False
+
+    def _book_installment_payment(self, installment_number, payment_amount, payment_reference, payment_date):
         if not payment_date:
             payment_date = today()
 
@@ -432,6 +549,8 @@ class PaymentPlan(Document):
 
     def mark_installment_overdue(self, installment_number):
         """Mark an installment as overdue"""
+        # update_tracking_fields below derives Suspended/Completed itself, before save().
+        mark_doc_in_status_flow(self, PAYMENT_PLAN_LIFECYCLE_FLOW)
         for installment in self.installments:
             if installment.installment_number == installment_number:
                 if installment.status == "Pending":
@@ -484,6 +603,7 @@ class PaymentPlan(Document):
 
     def cancel_plan(self, reason=None):
         """Cancel the payment plan"""
+        mark_doc_in_status_flow(self, PAYMENT_PLAN_LIFECYCLE_FLOW)
         self.status = "Cancelled"
         if reason:
             self.add_comment(text=f"Plan cancelled: {reason}")
@@ -522,6 +642,7 @@ def create_payment_plan_from_application(member: str, total_amount, installments
         payment_plan.start_date = today()
         payment_plan.status = "Pending Approval"
         payment_plan.approval_required = 1
+        payment_plan.flags.payment_plan_request = True
         payment_plan.reason = reason or "Member requested installment payments"
 
         payment_plan.save()
@@ -542,6 +663,7 @@ def approve_payment_plan(plan_name: str, approver_notes=None):
         if plan.status != "Pending Approval":
             frappe.throw(_("Payment plan is not pending approval"))
 
+        mark_doc_in_status_flow(plan, PAYMENT_PLAN_LIFECYCLE_FLOW)
         plan.approved_by = frappe.session.user
         plan.approval_date = datetime.now()
         plan.status = "Active"
