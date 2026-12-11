@@ -24,6 +24,7 @@ from werkzeug.wrappers import Request
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase
 from verenigingen.tests.security.test_authorization_coverage import AuthorizationTestBase
+from verenigingen.tests.utils.query_counter import count_queries
 from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 
 API = "verenigingen.verenigingen_payments.api.sepa_batch_ui"
@@ -77,12 +78,12 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
             frappe.local.response = frappe._dict()  # Mock justified: request-context setup for in-process dispatch; the endpoint under test is real
             frappe.local.form_dict = frappe._dict(cmd=cmd, **args)  # Mock justified: request-context setup for in-process dispatch; the endpoint under test is real
             exc = value = None
-            with _QueryCounter_1090() as counter:
+            with count_queries() as counter:
                 try:
                     value = frappe.handler.execute_cmd(cmd)
                 except Exception as e:  # noqa: BLE001 - the exception IS the observation
                     exc = e
-            queries = counter.count
+            queries = len(counter.queries)
             channels = {
                 "exc_type": type(exc).__name__ if exc else None,
                 "http_status": getattr(exc, "http_status_code", None) if exc else None,
@@ -157,9 +158,11 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
                 bare = bare.__wrapped__
             with self.as_user(self.reader):
                 bare(**kwargs)  # warm-up
-                with _QueryCounter_1090() as counter:
+                with count_queries() as counter:
                     self.assertTrue(bare(**kwargs)["valid"])
-            self.assertLessEqual(counter.count, ceiling, fn.__name__)
+            # control: a counter that sees nothing would pass the ceiling vacuously
+            self.assertGreater(len(counter.queries), 0, fn.__name__)
+            self.assertLessEqual(len(counter.queries), ceiling, fn.__name__)
 
     def test_named_batch_goes_through_the_per_document_check(self):
         from unittest import mock
@@ -237,33 +240,3 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
                 self.assertNotIn(self.batched_invoice, str(unavailable))
                 self.assertNotIn(self.unknown_invoice, str(unknown))
 
-
-class _QueryCounter_1090:
-    """Counts frappe.db.sql round trips inside the block."""
-
-    def __enter__(self):
-        self.count = None
-        self._had_own_sql = "sql" in frappe.db.__dict__
-        self._orig = frappe.db.sql
-        self.n = 0
-        counter = self
-
-        def counting(*a, **kw):
-            counter.n += 1
-            return counter._orig(*a, **kw)
-
-        frappe.db.sql = counting  # Mock justified: counts queries only, delegates to the real sql
-        return self
-
-    def __exit__(self, *exc):
-        # Delete the instance attribute rather than re-assigning it: `frappe.db.sql` is a CLASS
-        # attribute, and assigning the bound original back leaves a permanent instance attribute
-        # that shadows the class for the rest of the process. A later class-level counter (the
-        # SEPA performance monitor) then counts zero queries -- red only in a shard that runs this
-        # module first. Same trap as tests/utils/query_counter.py.
-        if self._had_own_sql:
-            frappe.db.sql = self._orig  # Mock justified: restores a pre-existing instance override
-        else:
-            del frappe.db.sql
-        self.count = self.n
-        return False
