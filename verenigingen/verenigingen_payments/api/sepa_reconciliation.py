@@ -899,11 +899,22 @@ def process_sepa_return_file(file_content, file_type="csv"):
         dunning_failed = sum(1 for result in processed_returns if result.get("dunning_failed"))
 
         # Read by the dashboard (getErrorMessage -> "message") to show a PARTIAL result.
-        partial = {}
+        # A "processed" row can equally carry row_update_failed (#4005): the reversal stands but
+        # the batch row / mandate usage were not marked returned.
+        row_update_failed = sum(1 for result in processed_returns if result.get("row_update_failed"))
+        partial_messages = []
         if dunning_failed:
             from verenigingen.services.billing.sepa_return_dunning_service import dunning_failed_message
 
-            partial["message"] = dunning_failed_message(dunning_failed)
+            partial_messages.append(dunning_failed_message(dunning_failed))
+        if row_update_failed:
+            partial_messages.append(
+                _(
+                    "{0} returns were reversed, but the batch row / mandate usage could not be "
+                    "marked returned; see Error Log 'SEPA Return Batch Row Update Failed'"
+                ).format(row_update_failed)
+            )
+        partial = {"message": " ".join(partial_messages)} if partial_messages else {}
 
         return {
             **partial,
@@ -918,8 +929,9 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # exactly why it may not be counted as a success. status_counts is what tells
             # the operator which of the four they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
-            "success": set(status_counts) <= {"processed"} and not dunning_failed,
+            "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
             "dunning_failed": dunning_failed,
+            "row_update_failed": row_update_failed,
             "processed_returns": processed_returns,
             "total_processed": len(processed_returns),
             "status_counts": status_counts,

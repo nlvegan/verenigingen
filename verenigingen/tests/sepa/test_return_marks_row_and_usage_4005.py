@@ -214,6 +214,32 @@ class TestReturnMarksRowAndUsage4005(EnhancedTestCase):
             "the reversal itself must stand",
         )
 
+    def test_a_file_with_a_failed_row_update_is_not_reported_as_a_success(self):
+        """The file-level answer (what the reconciliation dashboard shows) must not say every
+        return was applied when a row's batch/usage update failed (#4005): same rule as
+        dunning_failed. Real file in, real flow; the fault is injected at mark_as_returned."""
+        from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
+        from verenigingen.verenigingen_payments.doctype.sepa_mandate_usage.sepa_mandate_usage import (
+            SEPAMandateUsage,
+        )
+
+        row = self.returned4005
+        member_id = frappe.db.get_value("Member", row.member, "member_id")
+        grand_total = frappe.db.get_value("Sales Invoice", row.invoice, "grand_total")
+        csv_file = (
+            "Member_ID,Amount,Return_Reason,Return_Code\n"
+            f"{member_id},{float(grand_total)},Insufficient funds,AM04\n"
+        )
+        self.expectErrorLog("SEPA Return Batch Row Update Failed")
+        # Mock justified: fault injection at the boundary to reach the failure branch.
+        with mock.patch.object(SEPAMandateUsage, "mark_as_returned", side_effect=RuntimeError("boom")):
+            result = recon.process_sepa_return_file(csv_file, file_type="csv")
+
+        self.assertEqual(result["status_counts"], {"processed": 1}, result)
+        self.assertEqual(result["row_update_failed"], 1, result)
+        self.assertIs(result["success"], False, result)
+        self.assertIn("SEPA Return Batch Row Update Failed", result.get("message", ""), result)
+
     def test_both_rows_returned_leaves_the_batch_partially_processed_with_no_successful_row(self):
         """PINS CURRENT BEHAVIOUR for the predicate slice: refresh_batch_status_from_rows skips a
         batch that is already Partially Processed, so returning the second row does not move the
