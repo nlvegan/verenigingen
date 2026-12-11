@@ -33,8 +33,8 @@ class TestPaymentMixinCoverage(EnhancedTestCase):
     # ----------------------------------------------------- track_iban_change
     def test_track_iban_change_appends_history_and_deactivates_old(self):
         member = self._make_member()
-        # First IBAN: track_iban_change compares against the DB value (None) so
-        # this initial set does NOT append a history row (old_iban is falsy).
+        # First IBAN: track_iban_change compares against the DB value (None) so it appends
+        # nothing; ensure_initial_iban_history records the first IBAN instead (#4222).
         member.iban = "NL13TEST0123456789"
         member.bank_account_name = "Pay Mixin"
         member.save()
@@ -48,9 +48,9 @@ class TestPaymentMixinCoverage(EnhancedTestCase):
         member.reload()
 
         active_rows = [r for r in member.iban_history if r.is_active]
-        # An IBAN change records exactly one active history row carrying the NEW
-        # iban (the first set established no row, since track_iban_change only
-        # appends when a prior DB IBAN exists).
+        # An IBAN change leaves exactly one active row carrying the NEW iban; the first
+        # IBAN's row (seeded, #4222) is now closed.
+        self.assertEqual(len(member.iban_history), 2)
         self.assertEqual(len(active_rows), 1)
         self.assertEqual(active_rows[0].iban, member.iban)
         self.assertNotEqual(active_rows[0].iban, first_iban)
