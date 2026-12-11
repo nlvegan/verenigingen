@@ -216,17 +216,32 @@ class TestApprovalServiceErrorHandling(FrappeTestCase):
         self.assertIn("result.error_message", source)
         self.assertNotIn("result.get('message')", source)
 
-    def test_contribution_service_uses_error_message_attribute(self):
-        """ContributionAmendmentApprovalService must use result.error_message."""
+    def test_contribution_service_logs_the_failed_sends_error_message(self):
+        """A failed amendment mail must land in the Error Log WITH the send's own error text.
+
+        Behavioural, not a source grep (#3911): the sender hands the real failed result of
+        EmailService to `_log_send_result`, and the Error Log row must carry that result's
+        `error_message`. A helper that read a nonexistent attribute (e.g. `result.message`)
+        would log an empty reason and fail here."""
         from verenigingen.services.approval.contribution_amendment_approval_service import (
             ContributionAmendmentApprovalService,
         )
+        from verenigingen.services.communication.email_service import get_email_service
 
-        # #3911: the error handling moved out of the sender into one `_log_send_result` helper
-        # shared by the approval and rejection mails, so the sender must delegate to it and
-        # the helper carries the `error_message` read.
-        sender = inspect.getsource(ContributionAmendmentApprovalService.send_approval_notification)
-        self.assertIn("self._log_send_result(", sender)
-        source = inspect.getsource(ContributionAmendmentApprovalService._log_send_result)
-        self.assertIn("result.error_message", source)
-        self.assertNotIn("result.get('message')", source)
+        failed = get_email_service().send_templated_email(
+            template_name="nonexistent_template_xyz_3911",
+            recipients=["test@example.com"],
+            context={},
+        )
+        self.assertFalse(failed.success)
+        self.assertTrue(failed.error_message, "control: the real failure carries an error_message")
+
+        title = "Amendment Approval Email Error 3911 probe"
+        frappe.db.delete("Error Log", {"method": title})
+        self.addCleanup(frappe.db.delete, "Error Log", {"method": title})
+        service = ContributionAmendmentApprovalService(frappe._dict(requested_by="test@example.com"))
+        service._log_send_result(failed, "approval", title)
+
+        rows = frappe.get_all("Error Log", filters={"method": title}, fields=["error"])
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn(failed.error_message, rows[0].error)
