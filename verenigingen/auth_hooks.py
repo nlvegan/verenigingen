@@ -103,8 +103,15 @@ def has_member_role(user):
         # Members hold the "Verenigingen Member" role; the bare "Member" role
         # does not exist on this site (phantom role), so checking it never matched.
         return Roles.VERENIGINGEN_MEMBER in user_roles
+    except NON_RESUMABLE_DB_ERRORS:
+        # A lock error is not "holds no role": returning False routes a role-holder with no
+        # linked record to /app on a transient failure (#4145, #958).
+        raise
     except Exception as e:
-        frappe.logger().error(f"Error checking member role for user {repr(user)}: {str(e)}")
+        frappe.log_error(
+            title="Role check: Member role lookup failed",
+            message=f"Error checking member role for user {repr(user)}: {str(e)}",
+        )
         return False
 
 
@@ -121,8 +128,15 @@ def has_volunteer_role(user):
             Roles.CHAPTER_BOARD_MEMBER,
         ]
         return any(role in user_roles for role in volunteer_roles)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A lock error is not "holds no role": returning False routes a role-holder with no
+        # linked record to /app on a transient failure (#4145, #958).
+        raise
     except Exception as e:
-        frappe.logger().error(f"Error checking volunteer role for user {repr(user)}: {str(e)}")
+        frappe.log_error(
+            title="Role check: Volunteer role lookup failed",
+            message=f"Error checking volunteer role for user {repr(user)}: {str(e)}",
+        )
         return False
 
 
@@ -211,23 +225,3 @@ def on_logout(login_manager):
         pass
     except Exception as e:
         frappe.logger().error(f"Error in logout hook: {str(e)}")
-
-
-def has_system_access(user):
-    """Check if user has roles that grant system access"""
-    try:
-        # CRITICAL: Validate user before checking roles (prevents security bypass)
-        if not user or not isinstance(user, str) or user in ["", "None", "Guest"]:
-            return False
-
-        user_roles = frappe.get_roles(user)
-        system_roles = [
-            Roles.SYSTEM_MANAGER,
-            Roles.VERENIGINGEN_ADMIN,
-            Roles.VERENIGINGEN_STAFF,
-            "Verenigingen Governance Auditor",
-        ]
-        return any(role in user_roles for role in system_roles)
-    except Exception as e:
-        frappe.logger().error(f"Error checking system access for user {repr(user)}: {str(e)}")
-        return False
