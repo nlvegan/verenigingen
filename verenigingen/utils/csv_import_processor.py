@@ -37,10 +37,12 @@ def import_run_lock_name(doctype: str, import_doc_name: str) -> str:
     """MariaDB lock name for "this import doc is being processed" (#2648).
 
     GET_LOCK names are server-wide (not per database) and capped at 64
-    characters, so the site and doc are hashed in rather than spelled out.
+    characters, so the site and doc are hashed in rather than spelled out. A full
+    sha256 hexdigest (64) plus the 10-character prefix would be 74, so the digest is
+    cut to 54 characters to land exactly on the cap.
     """
     key = f"{frappe.local.site}|{doctype}|{import_doc_name}"
-    return "csvimport:" + hashlib.sha1(key.encode()).hexdigest()
+    return "csvimport:" + hashlib.sha256(key.encode()).hexdigest()[:54]
 
 
 def is_import_running(doctype: str, import_doc_name: str) -> bool:
