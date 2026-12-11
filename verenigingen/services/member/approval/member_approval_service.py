@@ -81,20 +81,33 @@ def resolve_membership_type(member, membership_type=None):
         )
 
 
-def _relabel_as_application_approval(member, history_row):
-    """The first row is seeded by Member validation as "Other"; approval is what really established it
-    (maintainer ruling, #4222), so relabel it rather than add a second row."""
-    if history_row.change_reason == "Application Approval":
+def _find_history_row_for_iban(member):
+    """The member's history rows (oldest first) and the first one whose IBAN equals the member's,
+    compared normalised: a legacy unspaced stored IBAN must match its spaced history row."""
+    from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import _normalise_iban
+
+    rows = frappe.get_all(
+        "Member IBAN History",
+        filters={"parent": member.name, "parenttype": "Member"},
+        fields=["name", "iban", "change_reason"],
+        order_by="idx asc",
+    )
+    wanted = _normalise_iban(member.iban)
+    match = next((r for r in rows if _normalise_iban(r.iban) == wanted), None)
+    return rows, match
+
+
+def _relabel_seeded_first_row(member, rows, match):
+    """Relabel ONLY the row Member validation seeded: the member's first row, reason "Other", for this IBAN
+    (maintainer ruling, #4222). A later row that happens to carry the same IBAN is a real change and keeps
+    its reason."""
+    if not (rows and match and rows[0].name == match.name and match.change_reason == "Other"):
         return
     frappe.db.set_value(
-        "Member IBAN History",
-        history_row.name,
-        "change_reason",
-        "Application Approval",
-        update_modified=False,
+        "Member IBAN History", match.name, "change_reason", "Application Approval", update_modified=False
     )
     for row in member.get("iban_history") or []:
-        if row.name == history_row.name:
+        if row.name == match.name:
             row.change_reason = "Application Approval"
 
 
@@ -118,16 +131,11 @@ def create_member_iban_history(member):
         # via `parent` (== member.name); it has NO `member` column. Filtering on
         # a phantom `member` key is silently dropped by Frappe, so the dedup
         # check always returned None and every approval appended a duplicate row.
-        existing_history = frappe.db.get_value(
-            "Member IBAN History",
-            {"parent": member.name, "parenttype": "Member", "iban": member.iban},
-            ["name", "change_reason"],
-            as_dict=True,
-        )
+        rows, existing_history = _find_history_row_for_iban(member)
 
         if existing_history:
             logger.info(f"IBAN history already exists for member {member.name}")
-            _relabel_as_application_approval(member, existing_history)
+            _relabel_seeded_first_row(member, rows, existing_history)
             return OperationResult.ok(
                 {"existing_record": existing_history.name, "message": "IBAN history already exists"}
             )

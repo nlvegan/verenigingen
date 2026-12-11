@@ -145,6 +145,62 @@ class TestMemberIBANHistory(EnhancedTestCase):
         self.assertFalse(member.bank_account_name)
         self.assertEqual([r.bank_account_name for r in member.iban_history], ["New Name"])
 
+    def test_holder_sync_never_rewrites_a_closed_row(self):
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Holder One")
+        first = member.iban
+        member.iban = "NL69INGB0123456789"
+        member.bank_account_name = "Holder Two"
+        member.save()
+        member.bank_account_name = "Holder Three"
+        member.save()
+        member.reload()
+        holders = {r.iban.replace(" ", ""): (r.bank_account_name, r.is_active) for r in member.iban_history}
+        self.assertEqual(holders[first.replace(" ", "")], ("Holder One", 0))
+        self.assertEqual(holders["NL69INGB0123456789"], ("Holder Three", 1))
+
+    def _approve_history(self, member):
+        from verenigingen.services.member.approval.member_approval_service import (
+            create_member_iban_history,
+        )
+
+        member.reload()
+        result = create_member_iban_history(member)
+        self.assertTrue(result.success)
+        member.reload()
+        return [(r.iban.replace(" ", ""), r.is_active, r.change_reason) for r in member.iban_history]
+
+    def test_approval_does_not_relabel_a_real_bank_change_row(self):
+        """R2-1 probe 3a: insert A, change to B, approve: B keeps "Bank Change"."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Probe")
+        member.iban = "NL69INGB0123456789"
+        member.save()
+        rows = self._approve_history(member)
+        self.assertEqual(
+            rows,
+            [("NL82MOCK0123456789", 0, "Other"), ("NL69INGB0123456789", 1, "Bank Change")],
+        )
+
+    def test_approval_after_a_to_b_to_a_relabels_only_the_seeded_first_row(self):
+        """R2-1 probe 3b: A -> B -> A, approve: the ACTIVE A row is a real "Bank Change" and keeps it."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Probe")
+        for iban in ("NL69INGB0123456789", "NL82MOCK0123456789"):
+            member.iban = iban
+            member.save()
+        rows = self._approve_history(member)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0][2], "Application Approval")  # the seeded first row
+        self.assertEqual(rows[2], ("NL82MOCK0123456789", 1, "Bank Change"))
+
+    def test_approval_matches_a_legacy_unspaced_stored_iban(self):
+        """R2-1 probe 3c: stored IBAN unspaced, history row spaced: still one row, no second active one."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Probe")
+        frappe.db.set_value("Member", member.name, "iban", "NL82MOCK0123456789", update_modified=False)
+        member = frappe.get_doc("Member", member.name)
+        self.assertNotIn(" ", member.iban)
+        self.assertIn(" ", member.iban_history[0].iban)
+        rows = self._approve_history(member)
+        self.assertEqual(rows, [("NL82MOCK0123456789", 1, "Application Approval")])
+
     def test_optimized_create_path_records_the_first_iban(self):
         """S1: create_member_optimized runs with ignore_validate, so the guard is called directly."""
         from verenigingen.utils.member_performance_optimizer import member_optimizer
