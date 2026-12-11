@@ -121,6 +121,28 @@ class TestMemberIBANHistory(EnhancedTestCase):
         rows = [(r.iban.replace(" ", ""), r.is_active) for r in member.iban_history]
         self.assertEqual(rows, [("NL69INGB0123456789", 1)])
 
+    def _change_iban_from_stored_form_4230(self, stored):
+        """Real save flow. Probe shortcut: `db.set_value` plants the legacy stored form of the IBAN
+        (unspaced / lowercase), which the app itself no longer writes; the history row stays spaced."""
+        member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Legacy")
+        frappe.db.set_value("Member", member.name, "iban", stored, update_modified=False)
+        member = frappe.get_doc("Member", member.name)
+        self.assertEqual(member.iban, stored)
+        self.assertEqual([r.is_active for r in member.iban_history], [1])
+        member.iban = "NL69INGB0123456789"
+        member.save()
+        member.reload()
+        return [(r.iban.replace(" ", ""), r.is_active) for r in member.iban_history]
+
+    def test_changing_a_legacy_unspaced_stored_iban_leaves_one_active_row(self):
+        """#4230: the old spaced row must be closed although the stored IBAN is unspaced."""
+        rows = self._change_iban_from_stored_form_4230("NL82MOCK0123456789")
+        self.assertEqual(rows, [("NL82MOCK0123456789", 0), ("NL69INGB0123456789", 1)])
+
+    def test_changing_a_legacy_lowercase_stored_iban_leaves_one_active_row(self):
+        rows = self._change_iban_from_stored_form_4230("nl82mock0123456789")
+        self.assertEqual(rows, [("NL82MOCK0123456789", 0), ("NL69INGB0123456789", 1)])
+
     def test_legacy_member_with_empty_history_is_seeded_on_next_save(self):
         member = self.create_test_member(iban="NL82MOCK0123456789", bank_account_name="Legacy")
         frappe.db.delete("Member IBAN History", {"parent": member.name})
