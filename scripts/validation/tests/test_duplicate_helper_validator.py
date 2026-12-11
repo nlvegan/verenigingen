@@ -808,9 +808,9 @@ class MarkerLiteralTest(unittest.TestCase):
     """A skeptical review of #769 found that CLONE_MARK is hardcoded, as a bare
     string literal, in TWO places outside this module: the `--require-marker`
     argument `code-validation.yml` passes to `baseline_shrink_gate.py`, and
-    the `grep -e '# clone family'` in that same job's "Clone-family copies did
-    not grow" step. Neither can `import duplicate_helper_validator` (one is a
-    subprocess argument, the other a shell pipeline), so nothing stops CLONE_MARK
+    the `--marker` that the same job's "Clone-family copies did not grow" step
+    passes to `baseline_growth_gate.py` (a `grep -e` before #4223). Neither can
+    `import duplicate_helper_validator` (both are subprocess arguments), so nothing stops CLONE_MARK
     being renamed here without updating them. `baseline_shrink_gate.py` refuses
     to self-heal if the marker matches nothing on either side of a comparison
     (see its "SCOPING TO A SUBSET OF LINES" docstring section) -- but that is a
@@ -826,7 +826,7 @@ class MarkerLiteralTest(unittest.TestCase):
             text,
             f"CLONE_MARK is {dhv.CLONE_MARK!r} but code-validation.yml no longer "
             "contains that literal -- update its --require-marker argument (the "
-            "'Baseline is in sync with the tree' step) and the grep in "
+            "'Baseline is in sync with the tree' step) and the --marker in "
             "'Clone-family copies did not grow' to match.",
         )
 
