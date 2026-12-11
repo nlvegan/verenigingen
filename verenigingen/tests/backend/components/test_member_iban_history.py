@@ -217,7 +217,7 @@ class TestMemberIBANHistory(EnhancedTestCase):
         )
         member = frappe.get_doc("Member", name)
         self.assertEqual([(r.iban, r.bank_account_name, r.is_active) for r in member.iban_history],
-                         [("NL91ABNA0417164300", "Opt Holder", 1)])
+                         [("NL91 ABNA 0417 1643 00", "Opt Holder", 1)])  # stored formatted (#4227)
 
     def test_approval_after_seeded_insert_leaves_exactly_one_row(self):
         """The approval path dedups on the stored row, so it must not add a second one."""

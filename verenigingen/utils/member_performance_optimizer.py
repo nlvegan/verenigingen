@@ -112,9 +112,13 @@ class MemberPerformanceOptimizer:
             # would reach full_name; run it explicitly (#3300).
             validate_member_name_fields(member)
             update_member_full_name(member)
-            # ignore_validate also skips the bank-details hook that records the first IBAN (#4222);
-            # call the same guard rather than drop the flag, which would bring back the validations
-            # this path deliberately defers. member.iban is left exactly as supplied.
+            # ignore_validate also skips validate_bank_details, so this whitelisted path stored any
+            # IBAN as supplied (#4227). Call the same format/checksum validation, spacing and BIC
+            # derivation the normal save uses, rather than drop the flag, which would bring back
+            # the other validations this path deliberately defers.
+            if member.iban:
+                member.iban = member.validate_iban_format(member.iban)
+            # ...and it skips the hook that records the first IBAN (#4222): same guard, same reason.
             member.ensure_initial_iban_history()
             member.insert(ignore_permissions=False)
 
