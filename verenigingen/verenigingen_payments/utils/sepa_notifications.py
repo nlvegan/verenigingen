@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.utils.email_utils import get_support_contact_email
 from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
@@ -22,11 +23,7 @@ class SEPAMandateNotificationManager:
                 self.settings = frappe.get_single("Verenigingen Settings")
             except frappe.DoesNotExistError:
                 # Fallback if settings don't exist
-                self.settings = type(
-                    "MockSettings",
-                    (),
-                    {"company_name": "Verenigingen", "support_email": "support@verenigingen.org"},
-                )()
+                self.settings = type("FallbackSettings", (), {"company_name": "Verenigingen"})()
         return self.settings
 
     def _get_template(self, template_name):
@@ -136,7 +133,7 @@ class SEPAMandateNotificationManager:
             "cancellation_date": frappe.utils.format_date(today()),
             "cancellation_reason": reason or _("Cancelled by member request"),
             "company_name": settings.company_name,
-            "support_email": settings.support_email,
+            "support_email": get_support_contact_email(allow_placeholder=False),
         }
 
         # MIGRATED: Use unified EmailService instead of custom _send_email.
@@ -416,7 +413,7 @@ class SEPAMandateNotificationManager:
                 "cancellation_date": frappe.utils.format_date(frappe.utils.today()),
                 "cancellation_reason": reason or "Cancelled by member request",
                 "company_name": settings.company_name,
-                "support_email": settings.support_email,
+                "support_email": get_support_contact_email(allow_placeholder=False),
             }
         )
 
