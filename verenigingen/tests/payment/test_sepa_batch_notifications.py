@@ -108,10 +108,11 @@ class TestGetFinancialAdminEmails(EnhancedTestCase):
         # The function may return config recipients first; if it falls through
         # to role holders, Administrator's email should be present.
         self.assertTrue(len(recipients) >= 1)
-        if admin_email:
-            # not strictly required to contain admin_email (config may win), but
-            # the list must be a sane list of addresses
-            self.assertTrue(all(isinstance(r, str) for r in recipients))
+        self.assertTrue(admin_email, "Administrator has no email: the exclusion check below would be vacuous")
+        # The resolver never returns Administrator (not in active use, #2002), so the role-holder
+        # lookup must surface somebody else.
+        self.assertTrue(all(isinstance(r, str) for r in recipients))
+        self.assertNotIn(admin_email, recipients)
 
 
 class TestNotificationBuilders(EnhancedTestCase):

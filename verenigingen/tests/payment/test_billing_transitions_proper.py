@@ -171,32 +171,37 @@ class TestBillingTransitionProper(BaseTestCase):
             limit=1
         )
         
-        if membership:
-            membership_doc = frappe.get_doc("Membership", membership[0].name)
-            
-            # Create proper membership type change request
-            amendment = frappe.get_doc({
-                "doctype": "Contribution Amendment Request",
-                "membership": membership_doc.name,
-                "member": member.name,
-                "amendment_type": "Membership Type Change",  # Correct option from JSON
-                "current_membership_type": membership_doc.membership_type,
-                "requested_membership_type": "Annual Test Type",
-                "reason": "Member wants to upgrade to annual membership",
-                "status": "Draft", 
-                "requested_by_member": 1,
-                "effective_date": today()
-            })
-            
-            amendment.insert()
-            self.track_doc("Contribution Amendment Request", amendment.name)
-            
-            # Verify proper creation
-            self.assertEqual(amendment.amendment_type, "Membership Type Change")
-            self.assertEqual(amendment.requested_membership_type, "Annual Test Type")
-            
-            print(f"✅ Created membership type change request: {amendment.name}")
-    
+        # create_test_member does NOT build a membership (the old `if membership:` guard skipped
+        # every assertion below, #4202), so seed one and assert it exists.
+        if not membership:
+            self.create_test_membership(member=member, membership_type="Monthly Test Type").submit()
+            membership = frappe.get_all("Membership", filters={"member": member.name}, fields=["name", "membership_type"], limit=1)
+        self.assertTrue(membership, "no Membership exists for the test member")
+        membership_doc = frappe.get_doc("Membership", membership[0].name)
+        
+        # Create proper membership type change request
+        amendment = frappe.get_doc({
+            "doctype": "Contribution Amendment Request",
+            "membership": membership_doc.name,
+            "member": member.name,
+            "amendment_type": "Membership Type Change",  # Correct option from JSON
+            "current_membership_type": membership_doc.membership_type,
+            "requested_membership_type": "Annual Test Type",
+            "reason": "Member wants to upgrade to annual membership",
+            "status": "Draft", 
+            "requested_by_member": 1,
+            "effective_date": today()
+        })
+        
+        amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)
+        
+        # Verify proper creation
+        self.assertEqual(amendment.amendment_type, "Membership Type Change")
+        self.assertEqual(amendment.requested_membership_type, "Annual Test Type")
+        
+        print(f"✅ Created membership type change request: {amendment.name}")
+
     def test_fee_change_request(self):
         """Test fee change request using proper validation"""
         # Create member
@@ -215,32 +220,37 @@ class TestBillingTransitionProper(BaseTestCase):
             limit=1
         )
         
-        if membership:
-            membership_doc = frappe.get_doc("Membership", membership[0].name)
-            
-            # Create fee change request with proper validation
-            amendment = frappe.get_doc({
-                "doctype": "Contribution Amendment Request",
-                "membership": membership_doc.name,
-                "member": member.name, 
-                "amendment_type": "Fee Change",  # Correct option from JSON
-                "current_amount": 25.00,
-                "requested_amount": 20.00,  # Reduced fee
-                "reason": "Member requested fee reduction due to financial hardship",
-                "status": "Draft",
-                "requested_by_member": 1,
-                "effective_date": today()
-            })
-            
-            amendment.insert()
-            self.track_doc("Contribution Amendment Request", amendment.name)
-            
-            # Verify proper fee change request
-            self.assertEqual(amendment.amendment_type, "Fee Change")
-            self.assertEqual(flt(amendment.requested_amount), 20.00)
-            
-            print(f"✅ Created fee change request: {amendment.name}")
-    
+        # create_test_member does NOT build a membership (the old `if membership:` guard skipped
+        # every assertion below, #4202), so seed one and assert it exists.
+        if not membership:
+            self.create_test_membership(member=member, membership_type="Monthly Test Type").submit()
+            membership = frappe.get_all("Membership", filters={"member": member.name}, fields=["name", "membership_type"], limit=1)
+        self.assertTrue(membership, "no Membership exists for the test member")
+        membership_doc = frappe.get_doc("Membership", membership[0].name)
+        
+        # Create fee change request with proper validation
+        amendment = frappe.get_doc({
+            "doctype": "Contribution Amendment Request",
+            "membership": membership_doc.name,
+            "member": member.name, 
+            "amendment_type": "Fee Change",  # Correct option from JSON
+            "current_amount": 25.00,
+            "requested_amount": 20.00,  # Reduced fee
+            "reason": "Member requested fee reduction due to financial hardship",
+            "status": "Draft",
+            "requested_by_member": 1,
+            "effective_date": today()
+        })
+        
+        amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)
+        
+        # Verify proper fee change request
+        self.assertEqual(amendment.amendment_type, "Fee Change")
+        self.assertEqual(flt(amendment.requested_amount), 20.00)
+        
+        print(f"✅ Created fee change request: {amendment.name}")
+
     def test_validation_utilities_functionality(self):
         """Test billing validation utility functions"""
         try:

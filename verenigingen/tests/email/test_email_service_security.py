@@ -172,19 +172,20 @@ class TestEmailServiceSecurity(EnhancedTestCase):
 
         # Load template into cache
         template = service._get_template(template_name)
-        if template:  # Template exists and was cached
-            cache_size_before = service.template_cache.size()
-            self.assertGreater(cache_size_before, 0)
+        # The template was inserted above, so a None here must fail, not skip the cache checks (#4202)
+        self.assertIsNotNone(template)
+        cache_size_before = service.template_cache.size()
+        self.assertGreater(cache_size_before, 0)
 
-            # Wait for TTL expiration
-            time.sleep(0.2)
+        # Wait for TTL expiration
+        time.sleep(0.2)
 
-            # Try to get expired item - should trigger cleanup
-            service._get_template(template_name)
+        # Try to get expired item - should trigger cleanup
+        service._get_template(template_name)
 
-            # Cache should have cleaned up expired items
-            cache_size_after = service.template_cache.size()
-            self.assertLessEqual(cache_size_after, cache_size_before)
+        # Cache should have cleaned up expired items
+        cache_size_after = service.template_cache.size()
+        self.assertLessEqual(cache_size_after, cache_size_before)
 
     def test_context_variable_validation(self):
         """Test that context variables are properly validated."""

@@ -527,10 +527,10 @@ class TestAccountCreationService(EnhancedTestCase):
         """detect_existing_user finds Administrator by email."""
         svc = self._get_service()
         admin_email = frappe.db.get_value("User", "Administrator", "email")
-        if admin_email:
-            result = svc.detect_existing_user(admin_email)
-            self.assertIsNotNone(result)
-            self.assertEqual(result["user_name"], "Administrator")
+        self.assertTrue(admin_email, "Administrator has no email: the lookup below would be vacuous")
+        result = svc.detect_existing_user(admin_email)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["user_name"], "Administrator")
 
     def test_detect_existing_user_not_found(self):
         """detect_existing_user returns None for nonexistent email."""
@@ -559,18 +559,17 @@ class TestAccountCreationService(EnhancedTestCase):
         svc = self._get_service()
         # Administrator exists but name won't match - skip validation
         admin_email = frappe.db.get_value("User", "Administrator", "email")
-        if admin_email:
-            # Only test if Administrator is not already linked to another member
-            existing = frappe.db.get_value("Member", {"user": "Administrator"}, "name")
-            if not existing:
-                success, error = svc.link_existing_user(
-                    self.member, "Administrator", validate_names=False
-                )
-                self.assertTrue(success)
-                self.assertIsNone(error)
-                # Verify the link was set
-                self.member.reload()
-                self.assertEqual(self.member.user, "Administrator")
+        self.assertTrue(admin_email, "Administrator has no email: the link below would be vacuous")
+        # A Member already linked to Administrator would make the link legitimately refuse; fail loudly
+        # instead of skipping every assertion (#4202).
+        existing = frappe.db.get_value("Member", {"user": "Administrator"}, "name")
+        self.assertFalse(existing, f"Administrator is already linked to Member {existing}")
+        success, error = svc.link_existing_user(self.member, "Administrator", validate_names=False)
+        self.assertTrue(success)
+        self.assertIsNone(error)
+        # Verify the link was set
+        self.member.reload()
+        self.assertEqual(self.member.user, "Administrator")
 
     # --- queue_bulk_requests ---
     def test_queue_bulk_requests_empty_list(self):
