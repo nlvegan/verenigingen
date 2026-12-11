@@ -47,8 +47,10 @@ class TestOptimizerIbanValidation4227(VereningingenTestCase):
     def test_malformed_iban_is_refused(self):
         self.expectErrorLog("Optimized member creation failed")
         data = self._member_data_4227(iban="not-an-iban")
-        with self.assertRaises(frappe.ValidationError):
+        expected = self._normal_path_error("not-an-iban")
+        with self.assertRaises(frappe.ValidationError) as ctx:
             create_member_optimized(**data)
+        self.assertEqual(str(ctx.exception), expected)
         self.assertFalse(frappe.db.exists("Member", {"email": data["email"]}))
 
     def test_valid_unspaced_iban_is_stored_formatted_with_bic_and_history(self):
@@ -58,7 +60,7 @@ class TestOptimizerIbanValidation4227(VereningingenTestCase):
         self.assertEqual(member.iban, VALID_SPACED)
         self.assertEqual(member.bic, "ABNANL2A")
         self.assertEqual(
-            [(r.iban, r.is_active) for r in member.iban_history], [(VALID_SPACED, 1)]
+            [(r.iban, r.bic, r.is_active) for r in member.iban_history], [(VALID_SPACED, "ABNANL2A", 1)]
         )
 
     def test_member_without_iban_is_still_created(self):
@@ -67,3 +69,20 @@ class TestOptimizerIbanValidation4227(VereningingenTestCase):
         member = frappe.get_doc("Member", name)
         self.assertFalse(member.iban)
         self.assertEqual(len(member.iban_history), 0)
+
+    def _assert_sepa_refused_like_normal_path(self, **fields):
+        self.expectErrorLog("Optimized member creation failed")
+        data = self._member_data_4227(payment_method="SEPA Direct Debit", **fields)
+        doc = frappe.get_doc({"doctype": "Member", **data})
+        with self.assertRaises(frappe.ValidationError) as normal:
+            doc.insert()
+        with self.assertRaises(frappe.ValidationError) as optimized:
+            create_member_optimized(**data)
+        self.assertEqual(str(optimized.exception), str(normal.exception))
+        self.assertFalse(frappe.db.exists("Member", {"email": data["email"]}))
+
+    def test_sepa_direct_debit_without_iban_is_refused(self):
+        self._assert_sepa_refused_like_normal_path()
+
+    def test_sepa_direct_debit_without_holder_is_refused(self):
+        self._assert_sepa_refused_like_normal_path(iban=VALID_UNSPACED, bank_account_name="")

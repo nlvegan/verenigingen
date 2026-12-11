@@ -113,13 +113,11 @@ class MemberPerformanceOptimizer:
             validate_member_name_fields(member)
             update_member_full_name(member)
             # ignore_validate also skips validate_bank_details, so this whitelisted path stored any
-            # IBAN as supplied (#4227). Call the same format/checksum validation, spacing and BIC
-            # derivation the normal save uses, rather than drop the flag, which would bring back
-            # the other validations this path deliberately defers.
-            if member.iban:
-                member.iban = member.validate_iban_format(member.iban)
-            # ...and it skips the hook that records the first IBAN (#4222): same guard, same reason.
-            member.ensure_initial_iban_history()
+            # IBAN as supplied and ignored the SEPA Direct Debit IBAN/holder rules (#4227). Run the
+            # same hook the normal save runs (IBAN format/checksum, spacing, BIC derivation, first
+            # history row #4222, SEPA requirements) rather than drop the flag, which would bring
+            # back the other validations this path deliberately defers.
+            member.validate_bank_details()
             member.insert(ignore_permissions=False)
 
             # 3. Create related records in bulk (optimized)
