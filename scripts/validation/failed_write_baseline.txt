@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 129 sites across 107 functions -- LOOP_CONTINUES 4, RETURNS_TRUTHY 14, FALLS_THROUGH 111
+# Totals at generation: 128 sites across 106 functions -- LOOP_CONTINUES 4, RETURNS_TRUTHY 14, FALLS_THROUGH 110
 
 scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
@@ -105,7 +105,6 @@ verenigingen/utils/document_save_retry.py::save_with_rollback::1
 verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.get_or_create_migration_item_group::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::clean_duplicate_migration_warehouses::1
 verenigingen/utils/orphaned_child_table_cleanup.py::_batch_delete_orphans::1
-verenigingen/utils/settings_utils.py::get_payments_settings::1
 verenigingen/verenigingen/doctype/account_group_project_mapping/account_group_project_mapping.py::setup_default_mappings::1
 verenigingen/verenigingen/doctype/contribution_amendment_request/contribution_amendment_request.py::process_pending_amendments::1
 verenigingen/verenigingen/doctype/member/scheduler.py::refresh_all_member_financial_histories::1
