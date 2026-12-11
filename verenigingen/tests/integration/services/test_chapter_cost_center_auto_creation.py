@@ -181,6 +181,10 @@ class TestGetAppropriateParentCostCenterIntegration(EnhancedTestCase):
         self.assertIsNotNone(parent, f"No parent cost center found for company {self.company}")
         is_group = frappe.db.get_value("Cost Center", parent, "is_group")
         self.assertTrue(is_group, f"Parent {parent} should be a group")
+        root = frappe.db.get_value(
+            "Cost Center", {"company": self.company, "is_group": 1, "cost_center_name": self.company}, "name"
+        )
+        self.assertEqual(parent, root, "Parent should be the company's root cost center")
 
     def test_does_not_query_is_disabled_field(self):
         """Should use 'disabled' not 'is_disabled' on Cost Center."""

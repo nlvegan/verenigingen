@@ -172,10 +172,8 @@ class TestValidationRegression(EnhancedTestCase):
         # Check that all fields use valid values. (The legacy "available"
         # field was removed from the Volunteer doctype, so it is no longer
         # asserted on here.)
-        self.assertIn(
-            volunteer.status,
-            ["New", "Onboarding", "Active", "Inactive", "Retired"],
-            "create_volunteer_record should use valid status values",
+        self.assertEqual(
+            volunteer.status, "New", "create_volunteer_record should create the volunteer as 'New'"
         )
         assert_written_today(self, volunteer.start_date, "start_date should be today")
 
