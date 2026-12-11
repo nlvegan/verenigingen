@@ -218,33 +218,42 @@ class TestBulkAccountCreationErrorHandling(EnhancedTestCase):
         self.assertEqual(tracker.failed_records, 1)
         self.assertEqual(tracker.processed_records, 5)
 
-    def _seed_failed_acrs_on_recycled_tracker_name_4219(self):
-        """Leave Failed ACRs linked to the tracker name the NEXT queue call will get.
+    def _seed_failed_acrs_on_predicted_tracker_name_4219(self):
+        """Seed Failed ACRs that a by-name retry query could wrongly count (#4219).
 
-        Reproduces what a reused test site carries (#4219): ACRs that outlived
-        their tracker (rolled back or drained, naming-series counter gone back with
-        it) and still name it. Probe shortcut, stated: the stale ACRs are made with
-        the factory and then POINTED at the predicted name with ``db.set_value``
-        (the link is dangling by definition); no queue call is made, so no
-        background job can touch them.
+        Returns ``(predicted_name, stale_request, foreign_request)``:
+        - ``stale_request`` is linked to the tracker name the NEXT queue call will
+          get: what a reused site carries when the test drain force-deletes a
+          tracker (skipping the link check) and ``revert_series_if_last`` rewinds
+          the counter, leaving its ACRs behind.
+        - ``foreign_request`` is Failed on a DIFFERENT tracker name and must never
+          appear in this tracker's retry queue.
+        Probe shortcut, stated: both ACRs are factory-made and then pointed at a
+        tracker name with ``db.set_value`` (the links dangle by definition). No
+        queue call is made for the seed, so no background job can touch them.
         """
         prefix = f"BULK-OP-{now_datetime().year}-"
         rows = frappe.db.sql("SELECT current FROM `tabSeries` WHERE name = %s", (prefix,))
         current = rows[0][0] if rows else 0
-        recycled_name = f"{prefix}{int(current) + 1:05d}"
-        member = self.create_test_member(first_name="Stale4219", last_name="Queue")
-        stale = self.create_test_account_creation_request(source_record=member.name, request_type="Member")
+        predicted_name = f"{prefix}{int(current) + 1:05d}"
+        stale = self._seed_failed_acr_4219("Stale4219", predicted_name)
+        foreign = self._seed_failed_acr_4219("Foreign4219", f"{prefix}FOREIGN4219")
+        return predicted_name, stale, foreign
+
+    def _seed_failed_acr_4219(self, first_name, tracker_name):
+        member = self.create_test_member(first_name=first_name, last_name="Queue")
+        request = self.create_test_account_creation_request(source_record=member.name, request_type="Member")
         frappe.db.set_value(
             "Account Creation Request",
-            stale.name,
-            {"bulk_operation_tracker": recycled_name, "status": "Failed"},
+            request.name,
+            {"bulk_operation_tracker": tracker_name, "status": "Failed"},
             update_modified=False,
         )
-        return recycled_name, [stale.name]
+        return request.name
 
     def test_retry_queue_functionality(self):
         """Test that failed requests are properly queued for retry."""
-        recycled_name, stale_requests = self._seed_failed_acrs_on_recycled_tracker_name_4219()
+        predicted_name, stale_request, foreign_request = self._seed_failed_acrs_on_predicted_tracker_name_4219()
         members = []
         for i in range(5):
             member = self.create_test_member(
@@ -284,17 +293,20 @@ class TestBulkAccountCreationErrorHandling(EnhancedTestCase):
         for req in request_names[:2]:
             frappe.db.set_value("Account Creation Request", req, "status", "Failed", update_modified=False)
 
-        # Tracker names are recycled on a reused site (#4219), so the stale Failed
-        # ACRs seeded above share this tracker's name. Count only this run's own
-        # requests; the stale rows are asserted present so the scoping is proven
-        # to be what keeps the count exact.
-        self.assertEqual(recycled_name, tracker_name, "Seed must recycle the tracker name")
+        # Tracker names are reused on a reused site (#4219), so the stale Failed ACR
+        # seeded above shares this tracker's name. DB-level preconditions (not
+        # get_retry_requests) prove the seed is really in the way:
+        self.assertEqual(predicted_name, tracker_name, "Seed must predict the tracker name")
+        self.assertEqual(
+            frappe.db.get_value("Account Creation Request", stale_request, "bulk_operation_tracker"),
+            tracker_name,
+        )
         retry_queue = tracker.get_retry_requests()
-        self.assertTrue(set(stale_requests) <= set(retry_queue), "Stale Failed ACRs must be in the way")
+        # A Failed ACR on another tracker never belongs to this tracker's queue.
+        self.assertNotIn(foreign_request, retry_queue)
+        # Only this run's own requests are counted; the stale one is not ours.
         own_retry_queue = [name for name in retry_queue if name in request_names]
-        self.assertEqual(len(own_retry_queue), 2)
-        self.assertIn(request_names[0], own_retry_queue)
-        self.assertIn(request_names[1], own_retry_queue)
+        self.assertEqual(sorted(own_retry_queue), sorted(request_names[:2]))
 
 
 class TestBulkOperationTrackerFunctionality(EnhancedTestCase):
