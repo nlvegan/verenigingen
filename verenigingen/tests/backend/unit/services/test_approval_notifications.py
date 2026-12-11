@@ -222,6 +222,11 @@ class TestApprovalServiceErrorHandling(FrappeTestCase):
             ContributionAmendmentApprovalService,
         )
 
-        source = inspect.getsource(ContributionAmendmentApprovalService.send_approval_notification)
+        # #3911: the error handling moved out of the sender into one `_log_send_result` helper
+        # shared by the approval and rejection mails, so the sender must delegate to it and
+        # the helper carries the `error_message` read.
+        sender = inspect.getsource(ContributionAmendmentApprovalService.send_approval_notification)
+        self.assertIn("self._log_send_result(", sender)
+        source = inspect.getsource(ContributionAmendmentApprovalService._log_send_result)
         self.assertIn("result.error_message", source)
         self.assertNotIn("result.get('message')", source)
