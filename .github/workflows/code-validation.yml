@@ -843,6 +843,88 @@ jobs:
           --check-shrink "$RUNNER_TEMP/base_log_error_baseline.txt" \
           --base-tree "$RUNNER_TEMP/base_tree_log_error"
 
+  # #4202: a test whose assertions sit behind `if <value from a call>:` (or a try/except
+  # that swallows AssertionError) passes when the behaviour is absent; #4206 found two such
+  # tests vacuous on develop. Frozen at the current count; only NEW sites fail. Same ratchet
+  # shape as log-error-arg-order-ratchet above, minus the --check-shrink relocation step: a
+  # `# 4202-ok: <reason>` marker added to a baselined site shrinks the baseline, which the
+  # required reason makes visible in review.
+  guarded-assert-ratchet:
+    name: 🚧 Guarded-Assert Test Guard (ratchet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        # Needed by the growth check below, which diffs against the base branch.
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    # Stdlib-only (ast, argparse, pathlib) by design: no bench, no site, no install.
+    - name: Unit-test the validator itself
+      run: python -m unittest discover -s scripts/validation/tests -p 'test_guarded_assert_validator.py' -v
+
+    - name: Ratchet check (whole tree)
+      run: python scripts/validation/guarded_assert_validator.py
+
+    # Self-heals on pull_request, fails on push/merge_group (naming the stale entries),
+    # exactly as for log-error-arg-order-ratchet: this is what forces the committed
+    # baseline to tighten after a site is fixed (#4206, #4210, #4220, #4221 each will).
+    - name: Baseline is in sync with the tree
+      env:
+        # merge_group: push semantics ON PURPOSE, as in log-error-arg-order-ratchet (#2184).
+        FAIL_ON_SHRINK: ${{ github.event_name != 'pull_request' && '--fail-on-shrink' || '' }}
+        # #1641: on a PR, fail the shrink this PR itself caused (not drift already at the base).
+        BASE_SHA_ARG: ${{ github.event_name == 'pull_request' && format('--base-sha {0}', github.event.pull_request.base.sha) || '' }}
+      run: |
+        python scripts/validation/guarded_assert_validator.py --update-baseline
+        python scripts/validation/baseline_shrink_gate.py \
+          scripts/validation/guarded_assert_baseline.txt \
+          "python scripts/validation/guarded_assert_validator.py --update-baseline" \
+          --already-regenerated \
+          $FAIL_ON_SHRINK \
+          $BASE_SHA_ARG
+
+    # Regenerating the baseline to record a NEW site (instead of fixing it) leaves baseline
+    # and tree in sync and the ratchet green; the only signal is that the baseline GREW,
+    # legitimate solely when the validator's own detection rules changed in the same PR.
+    - name: Baseline did not grow
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: |
+        BASELINE=scripts/validation/guarded_assert_baseline.txt
+        VALIDATOR=scripts/validation/guarded_assert_validator.py
+        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
+
+        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+          echo "No baseline on the base branch yet — nothing to compare."
+          exit 0
+        fi
+        if ! git diff --quiet "$BASE_SHA" HEAD -- "$VALIDATOR"; then
+          echo "Validator changed in this PR, so a different baseline count is expected."
+          echo "Review the added entries by hand — they are new DETECTIONS, not new code."
+          exit 0
+        fi
+
+        before=$(git show "$BASE_SHA:$BASELINE" | total)
+        after=$(total < "$BASELINE")
+        echo "baseline sites: base=$before  head=$after"
+        if [ "$after" -gt "$before" ]; then
+          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
+          echo "A new guarded-assert test site was recorded into the baseline instead of fixed."
+          echo "Assert the guarded value first, or mark a deliberate guard:"
+          echo "    if rows:  # 4202-ok: <reason>"
+          exit 1
+        fi
+        echo "Baseline did not grow."
+
   # #1042: this ratchet was `stages: [pre-commit]` ONLY -- no workflow ran
   # `pre-commit` at all, so it was enforced nowhere except a developer's own
   # machine, if hooks were installed. 45 recorded entries today; the class it

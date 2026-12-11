@@ -675,6 +675,22 @@ repos:
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/|verenigingen/tests/)'
 
+      - id: guarded-assert-validator
+        name: 🚧 Test Assertions Behind A Guard (ratchet)
+        description: >-
+          A test whose assertions sit behind `if <value from a call>:` (or a try/except
+          that swallows AssertionError) passes whether or not the behaviour exists
+          (#4202). Ratcheted against scripts/validation/guarded_assert_baseline.txt: only
+          NEW sites fail, the baseline only shrinks. Assert the guarded value first, or
+          mark a deliberate guard `# 4202-ok: <reason>` (an empty reason is a violation).
+          Touched files only; CI's guarded-assert-ratchet job runs the whole tree and the
+          baseline-in-sync check.
+        entry: python scripts/validation/guarded_assert_validator.py
+        language: system
+        pass_filenames: true
+        files: '^verenigingen/tests/.*\.py$'
+        stages: [pre-commit]
+
       - id: vacuous-error-log-test-validator
         name: 🔇 Tests That Claim An Error Log Write But Assert Nothing
         description: >-
