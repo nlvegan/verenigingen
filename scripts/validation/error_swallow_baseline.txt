@@ -251,7 +251,6 @@ verenigingen/utils/member_utils.py::get_member_dues_schedule::1
 verenigingen/utils/member_utils.py::get_member_dues_schedule_name::1
 verenigingen/utils/member_utils.py::get_member_for_customer::1
 verenigingen/utils/member_utils.py::get_member_sepa_mandate::1
-verenigingen/utils/member_utils.py::get_volunteer_name_for_user::1
 verenigingen/utils/member_utils.py::has_active_dues_schedule::1
 verenigingen/utils/member_utils.py::has_any_dues_schedule::1
 verenigingen/utils/migration/migration_error_recovery.py::MigrationErrorRecovery._save_error_details_to_file::1
