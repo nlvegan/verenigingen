@@ -244,9 +244,9 @@ class TestOrphanAlertVolume4011(Duplicate4011Base):
 
     def setUp(self):
         super().setUp()
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 
-        backup = singleton_backup("Verenigingen Email Configuration")
+        backup = committing_singleton_backup("Verenigingen Email Configuration")
         backup.__enter__()
         # LIFO: the restore (which commits) runs after the deletions registered below.
         self.addCleanup(backup.__exit__, None, None, None)
