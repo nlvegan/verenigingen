@@ -28,6 +28,26 @@ class ServiceError(Exception):
         super().__init__(message)
 
 
+def loggable_context(context):
+    """The call context as a value that is safe to write to the Error Log (#4134).
+
+    ``scrub_metadata`` redacts by dict KEY, so it has to run before the context is
+    stringified. It runs inside the caller's except handler, so it must never raise:
+    it calls ``key.lower()`` and fails on a non-string nested key. Then keep the keys and drop every value.
+    Positional arguments carry no name and are not redacted (only #4030's bind-to-parameter
+    helper can name them; converge on it once it is on develop).
+    """
+    # Imported here because error_handling imports a great deal and this module is imported early.
+    from verenigingen.utils.error_handling import scrub_metadata
+
+    try:
+        return scrub_metadata(context)
+    except Exception:
+        if isinstance(context, dict):
+            return {str(key): "***UNSCRUBBABLE***" for key in context}
+        return "***UNSCRUBBABLE***"
+
+
 def handle_service_error(
     error,
     service_name,
@@ -67,7 +87,7 @@ def handle_service_error(
         raise error
 
     error_message = str(error)
-    context_str = f" | Context: {context}" if context else ""
+    context_str = f" | Context: {loggable_context(context)}" if context else ""
     full_message = f"[{service_name}] {operation} failed: {error_message}{context_str}"
 
     # Log the error with appropriate level

@@ -204,9 +204,20 @@ class TestGetSepaInvoicesWithMandatesCurrencyFilter(VereningingenTestCase):
         # its own definition, so calling it here is safe under the drain.
         ensure_sepa_payment_terms_template()
 
-    def _make_collectible_invoice(self, currency=None, dues_rate=22.0):
+    def _make_collectible_invoice(
+        self,
+        currency=None,
+        dues_rate=22.0,
+        payment_method="SEPA Direct Debit",
+        schedule_template="SEPA Direct Debit",
+        mandate_status="Active",
+    ):
         """Submit a Sales Invoice that satisfies every join/filter in
-        `get_sepa_invoices_with_mandates` except (optionally) currency.
+        `get_sepa_invoices_with_mandates` except (optionally) currency, the
+        member's payment method, the schedule's template and the mandate (#1465).
+        `mandate_status=None` creates no mandate. Probe shortcut: the member's
+        payment_method and a non-Active mandate status are written with
+        `db.set_value`, not through the application/cancel flows.
 
         Forces `currency` via `db_set` AFTER submit, matching the sibling
         currency-guard tests in `test_dues_invoice_workflow.py` (#1286/#1442):
@@ -242,12 +253,16 @@ class TestGetSepaInvoicesWithMandatesCurrencyFilter(VereningingenTestCase):
             membership_type=membership_type.name,
             dues_rate=dues_rate,
             billing_frequency="Monthly",
-            payment_terms_template="SEPA Direct Debit",
+            payment_terms_template=schedule_template,
             schedule_name=f"Test-SMS-{frappe.generate_hash(length=10)}",
         )
         # scenario="normal" (the default) sets used_for_memberships=1, which the
         # query's mandate JOIN requires (#597 purpose filter).
-        mandate = self.create_test_sepa_mandate(member=member.name)
+        if mandate_status:
+            mandate = self.create_test_sepa_mandate(member=member.name)
+            if mandate_status != "Active":
+                frappe.db.set_value("SEPA Mandate", mandate.name, "status", mandate_status)
+        frappe.db.set_value("Member", member.name, "payment_method", payment_method)
 
         member.reload()
         if not member.customer:
@@ -295,3 +310,56 @@ class TestGetSepaInvoicesWithMandatesCurrencyFilter(VereningingenTestCase):
         result = self.service.get_sepa_invoices_with_mandates(frappe.utils.today())
         names = {row["name"] for row in result}
         self.assertNotIn(invoice.name, names, "a non-EUR invoice must not be SEPA-collectible")
+
+    # --- #1465: selection is by Active mandate + member payment method, not template ---
+
+    def _selected_1465(self, invoice):
+        rows = self.service.get_sepa_invoices_with_mandates(frappe.utils.today())
+        return invoice.name in {row["name"] for row in rows}
+
+    def test_1465_selects_sepa_member_with_active_mandate_and_no_template(self):
+        invoice = self._make_collectible_invoice(schedule_template=None)
+        self.assertTrue(self._selected_1465(invoice))
+
+    def test_1465_excludes_active_mandate_with_non_sepa_payment_method(self):
+        invoice = self._make_collectible_invoice(payment_method="Mollie")
+        self.assertFalse(self._selected_1465(invoice))
+
+    def test_1465_excludes_template_set_but_method_not_sepa(self):
+        invoice = self._make_collectible_invoice(
+            payment_method="Bank Transfer", schedule_template="SEPA Direct Debit"
+        )
+        self.assertFalse(self._selected_1465(invoice))
+
+    def test_1465_excludes_sepa_method_without_mandate(self):
+        invoice = self._make_collectible_invoice(mandate_status=None)
+        self.assertFalse(self._selected_1465(invoice))
+
+    def test_1465_excludes_sepa_method_with_cancelled_mandate(self):
+        invoice = self._make_collectible_invoice(mandate_status="Cancelled")
+        self.assertFalse(self._selected_1465(invoice))
+
+    def test_1465_invoice_already_in_a_batch_is_not_selected_again(self):
+        invoice = self._make_collectible_invoice()
+        self.assertTrue(self._selected_1465(invoice))
+        batch = frappe.get_doc(
+            {
+                "doctype": "Direct Debit Batch",
+                "batch_date": frappe.utils.today(),
+                "batch_description": "1465 duplicate guard",
+                "batch_type": "CORE",
+                "currency": "EUR",
+                "invoices": [
+                    {
+                        "invoice": invoice.name,
+                        "member": frappe.db.get_value("Sales Invoice", invoice.name, "member"),
+                        "amount": invoice.grand_total,
+                    }
+                ],
+            }
+        )
+        batch.flags.ignore_validate = True
+        batch.flags.ignore_mandatory = True
+        batch.insert()
+        self.track_doc("Direct Debit Batch", batch.name)
+        self.assertFalse(self._selected_1465(invoice))
