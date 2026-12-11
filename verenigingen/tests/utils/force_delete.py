@@ -207,6 +207,31 @@ def vacate_board_seats_of_chapters(chapter_names) -> None:
                 frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
 
 
+def vacate_board_rows_naming_3480(doctype: str, name: str) -> None:
+    """Delete the Chapter Board Member rows that name a Chapter Role or Volunteer about to be drained (#3480).
+
+    A Chapter Role (and, with #3250, a Volunteer) delete is refused while a board row names
+    it, forced or not. Drain order is reverse creation, which reaches the role before the
+    seat row that a test added through a Chapter save, so the rows go first. They are removed
+    directly, not through ``delete_doc``: teardown needs none of the row's hooks, and its
+    ``after_delete`` re-saves a Volunteer whose User the drain may already have removed
+    (``LinkValidationError``), which a swallowed exception would turn into a refused Volunteer
+    delete and a leak. A row that survives makes the role/Volunteer delete fail and is recorded
+    as a leak by the drain.
+    """
+    field = {"Chapter Role": "chapter_role", "Volunteer": "volunteer"}.get(doctype)
+    if not field:
+        return
+    if doctype == "Chapter Role":
+        # Other child tables that link the role refuse its delete the same way (a Chapter's
+        # `board_role_specific_profiles` mapping, a MijnRood role mapping); a teardown
+        # removal has no hooks worth running, so drop those rows directly.
+        for mapping in ("Chapter Role Profile Mapping", "MijnRood Role Mapping"):
+            frappe.db.delete(mapping, {"chapter_role": name})
+    for seat in frappe.get_all("Chapter Board Member", filters={field: name}, pluck="name"):
+        frappe.db.delete("Chapter Board Member", {"name": seat})
+
+
 def chapters_last(doc_infos) -> list:
     """``doc_infos`` in the same order, except every Chapter goes after everything else (#2745).
 

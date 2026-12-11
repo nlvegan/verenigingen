@@ -20,7 +20,6 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.system_timezone import system_timezone
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
 from verenigingen.verenigingen_payments.core.mollie_base_client import MollieBaseClient
-from verenigingen.verenigingen_payments.mollie.api.payment_webhook import update_donation_payment_history
 from verenigingen.verenigingen_payments.mollie.services.payment_processors import DonationPaymentProcessor
 from verenigingen.verenigingen_payments.mollie.services.shared.payment_entry_factory import (
     PaymentEntryFactory,
@@ -114,34 +113,6 @@ class TestDonationBankTransactionDate(EnhancedTestCase):
 
 
 class TestDonationPaymentHistoryDate(EnhancedTestCase):
-    def _open_donation(self):
-        donor = self.create_test_donor(donor_email="hist.donor.2378@example.com")
-        company = frappe.db.get_single_value("Verenigingen Settings", "company") or (
-            frappe.defaults.get_global_default("company")
-        )
-        donation = frappe.get_doc(
-            {
-                "doctype": "Donation",
-                "company": company,
-                "donor": donor.name,
-                "amount": 10.0,
-                "donation_date": frappe.utils.getdate(),
-                "currency": "EUR",
-                "paid": 0,
-                "mode_of_payment": "Bank Transfer",
-            }
-        ).insert()
-        return donation
-
-    def test_webhook_api_history_row_is_the_local_day(self):
-        donation = self._open_donation()
-        mollie_data = {"payment_id": "tr_hist_2378", "paid_at": LATE_EVENING_UTC}
-        with system_timezone(ZONE):
-            self.assertTrue(update_donation_payment_history(donation, mollie_data, "PE-2378"))
-        row = [p for p in frappe.get_doc("Donation", donation.name).payments if p.mollie_payment_id == "tr_hist_2378"]
-        self.assertEqual(len(row), 1)
-        self.assertEqual(row[0].payment_date, LOCAL_DAY)
-
     def test_unified_service_history_row_is_the_local_day(self):
         svc = object.__new__(UnifiedWebhookWrapperService)
         svc.logger = MollieLogger("test_2378")

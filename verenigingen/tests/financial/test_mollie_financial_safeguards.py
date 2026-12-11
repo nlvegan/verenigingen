@@ -227,16 +227,11 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         self.assertEqual(result.get("status"), "success", result)
         self.assertEqual(len(self._payment_entries_1135("tr_currency_match")), 1)
 
-    @unittest.expectedFailure
     def test_currency_validation(self):
-        """A payment whose currency differs from the invoice's must be refused.
+        """A subscription payment that is not in EUR is refused, not booked, and staff are told (#4051).
 
-        KNOWN DEFECT, asserted as expectedFailure (#4024): `_process_subscription_
-        payment` reads only `payment.amount["value"]` (`extract_amount`) and never
-        the currency, so a USD or blank-currency Mollie payment is booked as EUR.
-        The old body of this test caught the outcome and `pass`ed, so it was green
-        either way. As an expectedFailure it fails the day production starts
-        refusing (an "unexpected success"), which is the cue to drop the decorator.
+        Used to be an expectedFailure (#4024): `_process_subscription_payment` never read the
+        currency, so a USD or blank-currency Mollie payment was booked as the same number of euros.
         """
         before = self._invoice_state_1135(self.test_invoice)
         scenarios = self.mollie_factory.create_financial_safeguards_test_data()[
@@ -244,21 +239,26 @@ class TestMollieFinancialSafeguards(MollieTestCase):
         ]["scenarios"]
         refused = [s for s in scenarios if not s["valid"]]
         self.assertGreaterEqual(len(refused), 2, scenarios)  # control: real refusal rows
+        log_title = "Mollie Subscription Payment Not EUR"
 
         for scenario in refused:
             payment_id = f"tr_currency_test_{scenario['payment_currency'] or 'blank'}"
             gateway = self._create_mock_mollie_gateway(50.00)
             gateway.client.payments.get.return_value.amount["currency"] = scenario["payment_currency"]
-            result = None
-            try:
-                result = _process_subscription_payment(
-                    gateway, self.member.name, self.customer.name, payment_id, "sub_test_currency"
-                )
-            except (ValueError, frappe.ValidationError):
-                pass
-            self.assertNotEqual((result or {}).get("status"), "success", scenario)
+            logged_before = frappe.db.count("Error Log", {"method": log_title})
+
+            result = _process_subscription_payment(
+                gateway, self.member.name, self.customer.name, payment_id, "sub_test_currency"
+            )
+
+            self.assertEqual(result.get("status"), "refused", scenario)
             self.assertEqual(self._payment_entries_1135(payment_id), [], scenario)
             self.assertEqual(self._invoice_state_1135(self.test_invoice), before, scenario)
+            self.assertEqual(frappe.db.count("Error Log", {"method": log_title}), logged_before + 1, scenario)
+            logged = frappe.get_all(
+                "Error Log", filters={"method": log_title}, fields=["error"], order_by="creation desc", limit=1
+            )[0]
+            self.assertIn(payment_id, logged.error)
 
     def test_future_dated_payment_reconciles_normally(self):
         """Renamed from `test_temporal_validation` (2026-09-21 review): mutating
