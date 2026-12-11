@@ -51,7 +51,7 @@ class TestSha256IdentityKeys4201b(EnhancedTestCase):
         params_json = json.dumps(params, sort_keys=True)
         self.assertEqual(key, f"settlements:{_hex_4201b('sha256', params_json)[:8]}:Settlement")
         self.assertEqual(cache.get("settlements", params, "Settlement"), "v1")
-        # invalidate() recomputes the hash independently of _generate_cache_key: they must still agree
+        # invalidate() and _generate_cache_key() share _params_hash (#4216), so they agree by construction
         self.assertEqual(cache.invalidate("settlements", params), 1)
         self.assertIsNone(cache.get("settlements", params, "Settlement"))
         self.assertEqual(cache.get("settlements", other, "Settlement"), "v2")
