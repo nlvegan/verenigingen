@@ -69,6 +69,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class Donation(Document):
@@ -604,6 +605,9 @@ def send_donation_confirmation_email(donation_id):
         # A skip (cooldown, disabled key, opt-out) is not a send (#2096)
         return result.success and not result.skip_reason
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log error with truncated message to avoid field length issues
         error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)
@@ -666,6 +670,9 @@ def send_payment_confirmation_email(donation_id):
         # A skip (cooldown, disabled key, opt-out) is not a send (#2096)
         return result.success and not result.skip_reason
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log error with truncated message to avoid field length issues
         error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)

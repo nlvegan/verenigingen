@@ -20,7 +20,7 @@ from frappe.utils import get_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.ponto_test_data_factory import PontoTestDataFactory
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import (
     PontoConfigurationService,
 )
@@ -62,7 +62,7 @@ class TestStalePontoSettingsSaveKeepsBackgroundFields(EnhancedTestCase):
         return stale
 
     def test_stale_save_does_not_roll_back_access_token_expiry(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_then_background_writers()
             written = self._raw_ponto_single_2739("access_token_expiry")
             self.assertNotIn("2020-01-01", str(written))
@@ -73,7 +73,7 @@ class TestStalePontoSettingsSaveKeepsBackgroundFields(EnhancedTestCase):
             self.assertGreater(expiry, datetime.now() + timedelta(minutes=10))
 
     def test_stale_save_does_not_roll_back_last_sync_time(self):
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_then_background_writers()
             written = self._raw_ponto_single_2739("last_sync_time")
             self.assertNotIn("2020-01-01", str(written))
@@ -82,7 +82,7 @@ class TestStalePontoSettingsSaveKeepsBackgroundFields(EnhancedTestCase):
 
     def test_control_a_stale_save_still_writes_what_staff_edit(self):
         """Control: only the background-owned fields are re-read; a staff edit still lands."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             stale = self._stale_doc_then_background_writers()
             stale.sync_interval_hours = 7
             stale.save()
@@ -90,7 +90,7 @@ class TestStalePontoSettingsSaveKeepsBackgroundFields(EnhancedTestCase):
 
     def test_revoke_tokens_still_clears_the_expiry(self):
         """Control for the writer flag: revoke_tokens saves the doc and MUST clear the field."""
-        with singleton_backup(DOCTYPE):
+        with committing_singleton_backup(DOCTYPE):
             settings = frappe.get_single(DOCTYPE)
             settings.sandbox_mode = 1
             settings.sandbox_client_id = "sandbox-id"

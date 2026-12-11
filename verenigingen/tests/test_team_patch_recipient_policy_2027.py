@@ -17,7 +17,7 @@ from verenigingen.patches.v15_0.add_team_chapter_notification_types import execu
 from verenigingen.services.communication.email_configuration_service import (
     get_email_configuration_service,
 )
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.test_notification_registry_seed_1959 import _rows
 
 DOCTYPE = "Verenigingen Email Configuration"
@@ -31,7 +31,7 @@ class TestTeamPatchRecipientPolicy(FrappeTestCase):
         # singleton_backup, not an uncommitted restore: the patch under test commits its own save, and
         # the restore must be committed too or the class-level rollback would bring the patch's rows back
         # (measured: 88 -> 89 rows on the site). It restores the rows byte for byte (#2159).
-        backup = SingletonBackup(DOCTYPE)
+        backup = CommittingSingletonBackup(DOCTYPE)
         backup.backup()
         self.addCleanup(backup.restore)
         config = frappe.get_single(DOCTYPE)
