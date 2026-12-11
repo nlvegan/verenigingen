@@ -263,7 +263,7 @@ class MollieTestDataFactory(EnhancedTestDataFactory):
             "amount_validation": {
                 "scenarios": [
                     {"invoice_amount": 50.00, "payment_amount": 50.00, "valid": True},
-                    {"invoice_amount": 50.00, "payment_amount": 55.00, "valid": False},
+                    {"invoice_amount": 50.00, "payment_amount": 55.00, "valid": True},  # #1135: single open invoice, surplus on account
                     {"invoice_amount": 50.00, "payment_amount": -10.00, "valid": False},
                     {"invoice_amount": 50.00, "payment_amount": 0.00, "valid": False},
                 ]
