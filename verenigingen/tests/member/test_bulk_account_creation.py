@@ -218,8 +218,33 @@ class TestBulkAccountCreationErrorHandling(EnhancedTestCase):
         self.assertEqual(tracker.failed_records, 1)
         self.assertEqual(tracker.processed_records, 5)
 
+    def _seed_failed_acrs_on_recycled_tracker_name_4219(self):
+        """Leave Failed ACRs linked to the tracker name the NEXT queue call will get.
+
+        Reproduces what a reused test site carries (#4219): ACRs that outlived
+        their tracker (rolled back or drained, naming-series counter gone back with
+        it) and still name it. Probe shortcut, stated: the stale ACRs are made with
+        the factory and then POINTED at the predicted name with ``db.set_value``
+        (the link is dangling by definition); no queue call is made, so no
+        background job can touch them.
+        """
+        prefix = f"BULK-OP-{now_datetime().year}-"
+        rows = frappe.db.sql("SELECT current FROM `tabSeries` WHERE name = %s", (prefix,))
+        current = rows[0][0] if rows else 0
+        recycled_name = f"{prefix}{int(current) + 1:05d}"
+        member = self.create_test_member(first_name="Stale4219", last_name="Queue")
+        stale = self.create_test_account_creation_request(source_record=member.name, request_type="Member")
+        frappe.db.set_value(
+            "Account Creation Request",
+            stale.name,
+            {"bulk_operation_tracker": recycled_name, "status": "Failed"},
+            update_modified=False,
+        )
+        return recycled_name, [stale.name]
+
     def test_retry_queue_functionality(self):
         """Test that failed requests are properly queued for retry."""
+        recycled_name, stale_requests = self._seed_failed_acrs_on_recycled_tracker_name_4219()
         members = []
         for i in range(5):
             member = self.create_test_member(
@@ -259,10 +284,17 @@ class TestBulkAccountCreationErrorHandling(EnhancedTestCase):
         for req in request_names[:2]:
             frappe.db.set_value("Account Creation Request", req, "status", "Failed", update_modified=False)
 
+        # Tracker names are recycled on a reused site (#4219), so the stale Failed
+        # ACRs seeded above share this tracker's name. Count only this run's own
+        # requests; the stale rows are asserted present so the scoping is proven
+        # to be what keeps the count exact.
+        self.assertEqual(recycled_name, tracker_name, "Seed must recycle the tracker name")
         retry_queue = tracker.get_retry_requests()
-        self.assertEqual(len(retry_queue), 2)
-        self.assertIn(request_names[0], retry_queue)
-        self.assertIn(request_names[1], retry_queue)
+        self.assertTrue(set(stale_requests) <= set(retry_queue), "Stale Failed ACRs must be in the way")
+        own_retry_queue = [name for name in retry_queue if name in request_names]
+        self.assertEqual(len(own_retry_queue), 2)
+        self.assertIn(request_names[0], own_retry_queue)
+        self.assertIn(request_names[1], own_retry_queue)
 
 
 class TestBulkOperationTrackerFunctionality(EnhancedTestCase):
