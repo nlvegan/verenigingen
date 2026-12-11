@@ -901,7 +901,6 @@ jobs:
       run: |
         BASELINE=scripts/validation/guarded_assert_baseline.txt
         VALIDATOR=scripts/validation/guarded_assert_validator.py
-        total() { grep -v -e '^#' -e '^$' | awk -F'::' '{s+=$NF} END {print s+0}'; }
 
         if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
           echo "No baseline on the base branch yet — nothing to compare."
@@ -913,17 +912,31 @@ jobs:
           exit 0
         fi
 
-        before=$(git show "$BASE_SHA:$BASELINE" | total)
-        after=$(total < "$BASELINE")
-        echo "baseline sites: base=$before  head=$after"
-        if [ "$after" -gt "$before" ]; then
-          echo "::error file=$BASELINE::Baseline grew from $before to $after without a validator change."
-          echo "A new guarded-assert test site was recorded into the baseline instead of fixed."
+        # Per KEY, not totals (#4202 review): a total lets one new site hide behind a fix
+        # elsewhere. A new key or a higher count fails; moving a site within the same test
+        # function keeps its key and count, so it passes.
+        git show "$BASE_SHA:$BASELINE" > "$RUNNER_TEMP/base_guarded_assert_baseline.txt"
+        if ! python scripts/validation/guarded_assert_validator.py --check-growth "$RUNNER_TEMP/base_guarded_assert_baseline.txt"; then
+          echo "::error file=$BASELINE::A new guarded-assert test site was recorded into the baseline instead of fixed."
           echo "Assert the guarded value first, or mark a deliberate guard:"
           echo "    if rows:  # 4202-ok: <reason>"
           exit 1
         fi
         echo "Baseline did not grow."
+
+    # A `# 4202-ok:` marker added on a BASELINED site makes the baseline shrink exactly as a
+    # fix would, so the growth and sync steps cannot see it. The reason is the review signal:
+    # this step fails a trivial one ('-', 'n/a', one word) and prints every added marker as a
+    # notice. Chosen over porting log_error's --check-shrink/--base-tree relocation step
+    # because that needs a base worktree plus the shrink_relocation machinery; a test moved
+    # out of verenigingen/tests is the gap that remains (#4223, shared by the sibling ratchets).
+    - name: New 4202-ok markers carry a real reason
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: |
+        git diff -U0 "$BASE_SHA" HEAD -- verenigingen/tests \
+          | python scripts/validation/guarded_assert_validator.py --check-markers
 
   # #1042: this ratchet was `stages: [pre-commit]` ONLY -- no workflow ran
   # `pre-commit` at all, so it was enforced nowhere except a developer's own

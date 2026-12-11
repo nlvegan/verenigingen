@@ -57,8 +57,9 @@ SCAN_ROOTS = ("verenigingen/tests",)
 
 _MARKER = re.compile(r"#\s*4202-ok\b\s*(?::\s*(.*?))?\s*$")
 _LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log", "log_error"}
-_TRUTHY_ASSERTS = {"assertTrue", "assertIsNotNone", "assertGreater", "assertGreaterEqual", "assertNotEqual"}
-_SWALLOWING = {"Exception", "BaseException"}
+_TRUTHY_ASSERTS = {"assertTrue", "assertIsNotNone", "assertGreater", "assertGreaterEqual"}
+# AssertionError is what the asserts raise, so naming it swallows them just the same.
+_SWALLOWING = {"Exception", "BaseException", "AssertionError"}
 
 
 class Finding(NamedTuple):
@@ -126,29 +127,33 @@ def _is_presence_compare(test: ast.Compare) -> bool:
     )
 
 
-def _guard_roots(test: ast.AST) -> list[str] | None:
-    """Names the condition depends on, or None if it is not a plain presence test."""
-    if isinstance(test, ast.Name):
-        return [test.id]
-    if isinstance(test, ast.Attribute):
-        return _guard_roots(test.value)
+def _root_name(node: ast.AST) -> str | None:
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _guard_subjects(test: ast.AST) -> list[ast.AST] | None:
+    """The expressions a presence test is about, or None if it is not a plain presence test.
+
+    `x` -> [x]; `x.y is not None` -> [x.y]; `len(x) > 0` -> [x]; `a and b.c` -> [a, b.c].
+    Each subject must be a Name or an attribute chain on a Name.
+    """
+    if isinstance(test, (ast.Name, ast.Attribute)):
+        return [test] if _root_name(test) else None
     if isinstance(test, ast.Compare) and _is_presence_compare(test):
-        return _guard_roots(test.left)
+        return _guard_subjects(test.left)
     if isinstance(test, ast.Call) and isinstance(test.func, ast.Name) and test.func.id == "len" and len(test.args) == 1:
-        return _guard_roots(test.args[0])
+        return _guard_subjects(test.args[0])
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
-        roots: list[str] = []
+        subjects: list[ast.AST] = []
         for v in test.values:
-            sub = _guard_roots(v)
+            sub = _guard_subjects(v)
             if sub is None:
                 return None
-            roots += sub
-        return roots
+            subjects += sub
+        return subjects
     return None
-
-
-def _names_read_by(node: ast.AST) -> set[str]:
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
 
 
 def _unconditional_stmts(body: list[ast.stmt]):
@@ -159,26 +164,30 @@ def _unconditional_stmts(body: list[ast.stmt]):
             yield from _unconditional_stmts(stmt.body)
 
 
-def _asserted_names(stmt: ast.stmt) -> set[str]:
+def _asserted_subjects(stmt: ast.stmt) -> set[str]:
+    """ast.dump of every expression this statement unconditionally proves present."""
     if isinstance(stmt, ast.Assert):
-        return _names_read_by(stmt.test)
-    call = stmt.value if isinstance(stmt, ast.Expr) else None
-    if (
-        isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr in _TRUTHY_ASSERTS
-        and call.args
-    ):
-        return _names_read_by(call.args[0])
-    return set()
+        proven = _guard_subjects(stmt.test)
+    else:
+        call = stmt.value if isinstance(stmt, ast.Expr) else None
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr in _TRUTHY_ASSERTS
+            and call.args
+        ):
+            return set()
+        proven = _guard_subjects(call.args[0])
+    return {ast.dump(x) for x in proven or []}
 
 
-def _proven_earlier(fn: ast.FunctionDef, if_node: ast.If, roots: list[str]) -> bool:
+def _proven_earlier(fn: ast.FunctionDef, if_node: ast.If, subjects: list[ast.AST]) -> bool:
+    """An unconditional earlier assert on the SAME expression (not just its root name)."""
     proven: set[str] = set()
     for stmt in _unconditional_stmts(fn.body):
         if stmt.lineno < if_node.lineno:
-            proven |= _asserted_names(stmt)
-    return all(r in proven for r in roots)
+            proven |= _asserted_subjects(stmt)
+    return all(ast.dump(x) in proven for x in subjects)
 
 
 def _is_benign_stmt(stmt: ast.stmt) -> bool:
@@ -212,12 +221,13 @@ def _classify_guarded_site(fn: ast.FunctionDef, node: ast.AST, bound: dict[str, 
     if isinstance(node, ast.If):
         if not _has_assert(node.body):
             return None
-        roots = _guard_roots(node.test)
+        subjects = _guard_subjects(node.test)
+        roots = [_root_name(x) for x in subjects or []]
         if not roots or not all(r in bound and bound[r] < node.lineno for r in roots):
             return None
         if node.orelse and not _only_benign(node.orelse):
             return None
-        if _proven_earlier(fn, node, roots):
+        if _proven_earlier(fn, node, subjects):
             return None
         return 2 if node.orelse else 1
     if isinstance(node, ast.Try) and _has_assert(node.body):
@@ -244,6 +254,16 @@ def _test_functions(tree: ast.AST):
     yield from walk(tree, "")
 
 
+def _find_marker(node: ast.AST, lines: list[str]):
+    """The marker may sit on any line of a multi-line `if (` condition, or on the `try:` line."""
+    last = node.test.end_lineno if isinstance(node, ast.If) else node.lineno
+    for lineno in range(node.lineno, min(last, len(lines)) + 1):
+        m = _MARKER.search(lines[lineno - 1])
+        if m:
+            return lineno, m
+    return node.lineno, None
+
+
 def scan_source(src: str) -> tuple[list[Finding], list[BadMarker]]:
     tree = ast.parse(src)
     lines = src.splitlines()
@@ -255,11 +275,11 @@ def scan_source(src: str) -> tuple[list[Finding], list[BadMarker]]:
             shape = _classify_guarded_site(fn, node, bound)
             if shape is None:
                 continue
-            m = _MARKER.search(lines[node.lineno - 1]) if node.lineno <= len(lines) else None
+            marker_line, m = _find_marker(node, lines)
             if m is None:
                 findings.append(Finding(qualname, node.lineno, shape))
             elif not (m.group(1) or "").strip():
-                bad.append(BadMarker(qualname, node.lineno))
+                bad.append(BadMarker(qualname, marker_line))
     findings.sort(key=lambda f: f.lineno)
     return findings, bad
 
@@ -306,6 +326,44 @@ def new_findings(counts: Counter, baseline: dict[str, int]) -> dict[str, int]:
     return {k: v for k, v in counts.items() if v > baseline.get(k, 0)}
 
 
+def growth_problems(base: dict[str, int], head: dict[str, int]) -> list[str]:
+    """Per-KEY growth: a new key, or a higher count, fails even if the total shrank.
+
+    Totals let a PR hide one new site behind one fixed elsewhere (#4202 review).
+    """
+    return [
+        f"{key}: {base.get(key, 0)} -> {count}"
+        for key, count in sorted(head.items())
+        if count > base.get(key, 0)
+    ]
+
+
+_ADDED_MARKER = re.compile(r"#\s*4202-ok\b\s*:?\s*(.*?)\s*$")
+
+
+def _reason_is_substantive(reason: str) -> bool:
+    """Two or more words of letters: rejects '-', 'n/a', 'todo', '...'."""
+    return len(re.findall(r"[A-Za-z]{2,}", reason)) >= 2
+
+
+def added_marker_problems(diff: str) -> list[str]:
+    """Trivial-reason `# 4202-ok:` markers ADDED under verenigingen/tests by a unified diff.
+
+    A marker on a baselined site makes the baseline shrink exactly as a fix would, so the
+    reason is the only review signal. Every added marker is listed as a notice by CI.
+    """
+    problems: list[str] = []
+    path = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].removeprefix("b/")
+        elif line.startswith("+") and path.startswith("verenigingen/tests/") and path.endswith(".py"):
+            m = _ADDED_MARKER.search(line[1:])
+            if m and not _reason_is_substantive(m.group(1)):
+                problems.append(f"{path}: added `# 4202-ok:` marker needs a real reason, got {m.group(1)!r}")
+    return problems
+
+
 _HEADER = """\
 # Known guarded-assert test sites -- ratchet baseline for
 # scripts/validation/guarded_assert_validator.py (#4202). Format:
@@ -330,8 +388,27 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     ap.add_argument("--update-baseline", action="store_true")
     ap.add_argument("--root", action="append", help="roots to scan with --update-baseline")
+    ap.add_argument("--check-growth", type=Path, metavar="BASE_BASELINE",
+                    help="fail if --baseline has a key the base lacks or a higher count (per key)")
+    ap.add_argument("--check-markers", action="store_true",
+                    help="read a unified diff on stdin; fail on added `# 4202-ok:` with a trivial reason")
     ap.add_argument("--stats", action="store_true", help="print totals by shape and exit 0")
     args = ap.parse_args(argv[1:])
+
+    if args.check_growth:
+        grew = growth_problems(load_baseline(args.check_growth), load_baseline(args.baseline))
+        for msg in grew:
+            print(f"  baseline grew: {msg}")
+        return 1 if grew else 0
+
+    if args.check_markers:
+        diff = sys.stdin.read()
+        problems = added_marker_problems(diff)
+        for line in diff.splitlines():
+            if line.startswith("+") and not line.startswith("+++") and _ADDED_MARKER.search(line):
+                print(f"::notice::new 4202-ok marker: {line[1:].strip()}")
+        print("\n".join(problems))
+        return 1 if problems else 0
 
     if args.update_baseline:
         roots = args.root or [str(REPO_ROOT / r) for r in SCAN_ROOTS]
