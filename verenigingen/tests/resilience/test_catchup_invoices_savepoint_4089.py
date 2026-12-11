@@ -99,10 +99,20 @@ class TestCatchupInvoicesSavepoint4089(VereningingenTestCase):
         messages_before = len(frappe.local.message_log)
         with self._fail_submit_for_a():
             result = self._run_4089()
-        # alert=1 entries are ERPNext's own toasts for the SUCCESSFUL item ("Item Price added for ..." the
-        # first time the dues Item is priced on a site), not the failed item's popup.
-        popups = [m for m in frappe.local.message_log[messages_before:] if not m.get("alert")]
-        self.assertEqual(popups, [], "a failed item must not add a popup to the response's message_log")
+        # ERPNext toasts "Item Price added for ..." when an invoice first prices the dues Item. Member A's
+        # insert of that price is rolled back by the savepoint but its toast stays in message_log, and B then
+        # adds the price again, so BOTH toasts are expected (one of them comes from the FAILED item). Only
+        # that ERPNext message is tolerated; anything else, toast or popup, would be the app reporting the
+        # failure to the user, which the errors list and Error Log already do.
+        new_messages = [
+            m
+            for m in frappe.local.message_log[messages_before:]
+            if not str(m.get("message", "")).startswith("Item Price added for")
+        ]
+        self.assertEqual(new_messages, [], "a failed item must not add a popup or toast to the message_log")
+        for m in frappe.local.message_log[messages_before:]:
+            self.assertNotIn(self.member_a.name, str(m), "the failed item must not be named in the message_log")
+            self.assertNotIn("injected submit failure", str(m))
         self.assertEqual(
             [i for i in self._invoices_4089(self.member_a) if i not in before_a],
             [],
