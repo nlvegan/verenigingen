@@ -233,7 +233,9 @@ class GateCliTests(unittest.TestCase):
         self.repo.write(self.repo.validator, "raise SystemExit(3)\n")
         self.repo.commit("break validator")
         done = self.run_gate()
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
+        self.assertEqual(gate.EXIT_FAILED_CLOSED, 2)  # the workflow tells growth (1) from a failed comparison (2)
+        self.assertNotIn("new or higher", done.stdout)
         self.assertIn("failed closed", done.stdout)
 
     def test_no_baseline_at_the_base_is_nothing_to_compare(self):
@@ -250,24 +252,25 @@ class GateCliTests(unittest.TestCase):
 
 _STEP_SPLIT = re.compile(r"^    - name: (?P<name>.+)$", re.M)
 
-# kind of baseline line, whether keys are file paths a rename can follow, and the prefix
-# the baseline strips from repo paths. Everything else is read from the step itself.
+# kind of baseline line and whether keys are file paths a rename can follow. The prefix the
+# baseline strips from repo paths is read from the step's own --path-prefix, so the toy repo
+# cannot drift from the YAML (round 2 of #4223: it did, and a broken step passed).
 STEP_KINDS = {
-    "submittability_drift_baseline.txt": ("path", True, ""),
-    "field_reference_baseline.txt": ("path", True, ""),
-    "failed_write_baseline.txt": ("path", True, ""),
-    "error_swallow_baseline.txt": ("path", True, ""),
-    "log_error_arg_order_baseline.txt": ("path", True, ""),
-    "db_clock_date_window_baseline.txt": ("path", True, ""),
-    "critical_operation_rule_orphan_baseline.txt": ("orphan", False, ""),
-    "test_quality_baseline.txt": ("path", True, ""),
-    "duplicate_helper_baseline.txt": ("clone", False, ""),
-    "duplicate_helper_scripts_baseline.txt": ("clone", False, ""),
-    "order_dependence_baseline.txt": ("order", True, "verenigingen/"),
-    "harness_super_skip_baseline.txt": ("nocount", True, ""),
-    "harness_factory_shadow_baseline.txt": ("nocount", True, ""),
-    "teardown_delete_loop_baseline.txt": ("nocount", True, ""),
-    "admin_label_tier_baseline.txt": ("nocount", True, ""),
+    "submittability_drift_baseline.txt": ("path", True),
+    "field_reference_baseline.txt": ("path", True),
+    "failed_write_baseline.txt": ("path", True),
+    "error_swallow_baseline.txt": ("path", True),
+    "log_error_arg_order_baseline.txt": ("path", True),
+    "db_clock_date_window_baseline.txt": ("path", True),
+    "critical_operation_rule_orphan_baseline.txt": ("orphan", False),
+    "test_quality_baseline.txt": ("path", True),
+    "duplicate_helper_baseline.txt": ("clone", False),
+    "duplicate_helper_scripts_baseline.txt": ("clone", False),
+    "order_dependence_baseline.txt": ("order", True),
+    "harness_super_skip_baseline.txt": ("nocount", True),
+    "harness_factory_shadow_baseline.txt": ("nocount", True),
+    "teardown_delete_loop_baseline.txt": ("nocount", True),
+    "admin_label_tier_baseline.txt": ("nocount", True),
 }
 
 
@@ -290,6 +293,23 @@ def growth_steps_4223():
     return found
 
 
+def step_path_prefix(script):
+    found = re.search(r"--path-prefix\s+(\S+)", script)
+    return found[1] if found else ""
+
+
+def baseline_key_paths(baseline_rel, kind):
+    """File paths named by the keys of a committed baseline ([] for non-path kinds)."""
+    if kind in ("orphan", "clone"):
+        return []
+    out = []
+    for line in (REPO / baseline_rel).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            out.append(line.split("::", 1)[0].rpartition(" ")[2])
+    return out
+
+
 class WorkflowStepBehaviourTests(unittest.TestCase):
     """Run each shipped step on a throwaway repo (the shell is the thing under test)."""
 
@@ -308,8 +328,69 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         got = sorted(Path(b).name for _, b, _, _ in self.steps)
         self.assertEqual(got, sorted(STEP_KINDS), got)
 
-    def _toy(self, baseline, validator):
-        kind, _, prefix = STEP_KINDS[Path(baseline).name]
+    def test_each_steps_path_prefix_matches_the_validators_real_key_root(self):
+        # The toy repo takes its prefix from the YAML, so the YAML itself needs an independent
+        # check: every file named by a key in the REAL committed baseline must exist under
+        # REPO / prefix. A step that omits `--path-prefix verenigingen/` for a validator keyed
+        # relative to verenigingen/ fails here, and renames then read as growth.
+        checked = {}
+        for name, baseline, _validator, script in self.steps:
+            kind, _ = STEP_KINDS[Path(baseline).name]
+            paths = baseline_key_paths(baseline, kind)
+            prefix = step_path_prefix(script)
+            checked[Path(baseline).name] = len(paths)
+            for path in paths:
+                with self.subTest(step=name, baseline=Path(baseline).name, key_path=path):
+                    self.assertTrue((REPO / (prefix + path)).exists(), f"prefix {prefix!r}")
+        # Control 1: the committed baselines exercise the check at all.
+        self.assertGreater(checked["teardown_delete_loop_baseline.txt"], 0, checked)
+        # Control 2: the check can fail. With the prefix the buggy step had, those keys do not exist.
+        wrong = [p for p in baseline_key_paths("scripts/validation/teardown_delete_loop_baseline.txt", "nocount")
+                 if not (REPO / p).exists()]
+        self.assertTrue(wrong)
+
+    def test_prefix_follows_the_validators_scan_root_even_when_its_baseline_is_empty(self):
+        # harness_super_skip and harness_factory_shadow have EMPTY baselines today, so the
+        # existence check above cannot see them. Their source names the root their keys are
+        # relative to: `SCAN_ROOT` (= verenigingen/) means a prefix is needed; the others key
+        # relative to the repo root.
+        for name, baseline, validator, script in self.steps:
+            kind, _ = STEP_KINDS[Path(baseline).name]
+            if kind in ("orphan", "clone", "order"):
+                continue
+            source = (REPO / validator).read_text(encoding="utf-8")
+            expected = "verenigingen/" if re.search(r"\bSCAN_ROOT\b", source) else ""
+            with self.subTest(step=name, baseline=Path(baseline).name):
+                self.assertEqual(step_path_prefix(script), expected)
+
+    def test_a_validator_that_crashes_fails_closed_with_exit_2_and_does_not_claim_growth(self):
+        def scenario(repo, script, baseline_name):
+            if baseline_name == "order_dependence_baseline.txt":
+                self.skipTest("its validator-changed branch is order_dependence_scanner_edit_gate.py (#950)")
+            base = self._seed(repo)
+            repo.write(repo.validator, "raise SystemExit(3)\n")
+            repo.commit("break the validator")
+            done = self._run_step_4223(repo, base, script)
+            out = done.stdout + done.stderr
+            self.assertEqual(done.returncode, 2, out)
+            self.assertIn("failed closed", out)
+            self.assertNotIn("new or higher", out)
+            self.assertNotIn("recorded into the baseline", out)
+        self._for_each_step(scenario)
+
+    def test_the_census_arguments_each_step_passes_are_flags_the_real_validator_defines(self):
+        # The fake validator accepts anything; this ties the argument shape to the real source.
+        for name, baseline, validator, script in self.steps:
+            census = re.search(r"--validator \"\$\w+\".*? -- (.*?) \|\| rc", script)
+            flags = re.findall(r"--[a-z-]+", census[1]) if census else ["--update-baseline"]
+            source = (REPO / validator).read_text(encoding="utf-8")
+            for flag in flags:
+                with self.subTest(step=name, flag=flag):
+                    self.assertIn(f"{flag}", source)
+
+    def _toy(self, baseline, validator, script):
+        kind, _ = STEP_KINDS[Path(baseline).name]
+        prefix = step_path_prefix(script)
         scan_root = "verenigingen/scan" if prefix else "scan"
         return ToyRepo(baseline, validator, LINE_FORMATS[kind], scan_root=scan_root,
                        key_root=prefix.rstrip("/"))
@@ -322,7 +403,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         self.assertTrue(self.steps)
         for name, baseline, validator, script in self.steps:
             with self.subTest(step=name, baseline=Path(baseline).name):
-                repo = self._toy(baseline, validator)
+                repo = self._toy(baseline, validator, script)
                 self.addCleanup(repo.cleanup)
                 scenario(repo, script, Path(baseline).name)
 

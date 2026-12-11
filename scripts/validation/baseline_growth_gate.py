@@ -19,7 +19,8 @@ higher, fails, even when the total shrank.
   the order-dependence ratchet): the HEAD validator is copied INTO a worktree of the base
   sha and re-scans the BASE tree. A PR that widens detection sees the widening on both
   sides and passes; one that records a new site, or edits the validator to hide it, fails.
-  Fail closed: a validator that crashes on the base tree fails the gate.
+  Fail closed: a validator that crashes on the base tree fails the gate, with exit 2
+  (exit 1 means growth), so the workflow can say which of the two happened.
 * File renames (``git diff -M``) re-key the base entries, so a pure move is not growth.
   A moved or renamed function inside a file IS growth (new key): it needs the review a
   new site gets, or a fix, or the validator's own ``-ok`` marker.
@@ -40,6 +41,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+EXIT_GROWTH = 1  # a key is new or higher
+EXIT_FAILED_CLOSED = 2  # the comparison itself was impossible (census crashed, base unreadable)
 LINE = re.compile(r"^(?P<key>.+)::(?P<count>\d+)$")
 COMMENT = re.compile(r"\s+#.*$")  # a trailing `  # comment`; `#` inside a key has no space before it
 
@@ -102,12 +105,12 @@ def _gate_git(*args: str, cwd: Path) -> subprocess.CompletedProcess:
 
 def _census_with_head_validator(repo: Path, base_sha: str, baseline: str, validator: str,
                                 validator_args: list[str], marker: str) -> dict[str, int]:
-    validator_args = validator_args or ["--update-baseline"]
     """Run the HEAD validator over the BASE tree and read the baseline it writes there.
 
     The validator is copied into the base tree because every one of them derives its repo
     root, and so its keys, from its own file location.
     """
+    validator_args = validator_args or ["--update-baseline"]
     with tempfile.TemporaryDirectory() as tmp:
         base_wt = Path(tmp) / "base-tree"
         added = _gate_git("worktree", "add", "--detach", str(base_wt), base_sha, cwd=repo)
@@ -160,7 +163,7 @@ def main(argv=None) -> int:
         base = base_counts(repo, args)
     except RuntimeError as exc:
         print(f"::error::baseline growth gate failed closed: {exc}")
-        return 1
+        return EXIT_FAILED_CLOSED
     if base is None:
         print("No baseline on the base branch yet - nothing to compare.")
         return 0
@@ -173,7 +176,7 @@ def main(argv=None) -> int:
     if problems:
         print(f"::error file={args.baseline}::{len(problems)} baseline key(s) are new or higher than at the base:")
         print("\n".join(problems))
-        return 1
+        return EXIT_GROWTH
     print("Baseline did not grow.")
     return 0
 

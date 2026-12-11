@@ -296,11 +296,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new submittability-drift site was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -337,11 +341,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new field-reference finding was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -387,11 +395,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new failed-write site was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -491,13 +503,17 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new log-and-swallow site was recorded into the baseline instead of fixed."
           echo "Either fix the handler, or mark it deliberately:"
           echo "    except Exception:  # swallow-ok: best-effort"
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -752,13 +768,17 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new swapped log_error site was recorded into the baseline instead of fixed."
           echo "Either fix the call, or mark it deliberately:"
           echo "    frappe.log_error(f\"...\", \"Title\")  # log-error-args-ok: false-positive"
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -859,13 +879,17 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new database-clock date-window site was recorded into the baseline instead of fixed."
           echo "Either fix the predicate, or mark it deliberately:"
           echo "    WHERE creation > DATE_SUB(NOW(), INTERVAL 1 HOUR)  # db-clock-window-ok: false-positive"
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1049,11 +1073,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --path-prefix verenigingen/ -- --update-baseline '{baseline}' || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new harness-super-skip violation was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1171,11 +1199,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}' || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new ADMIN-labelled HIGH-tier site was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1291,11 +1323,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --path-prefix verenigingen/ -- --update-baseline '{baseline}' || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new teardown-delete-loop violation was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1402,11 +1438,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}'; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --path-prefix verenigingen/ -- --update-baseline '{baseline}' || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new harness-factory-shadow violation was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1549,11 +1589,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new orphaned Critical Operation Rule entry was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1633,11 +1677,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new test-quality violation was recorded into the baseline instead of fixed."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1744,11 +1792,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR" --marker "# clone family"; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --marker "# clone family" || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A near-identical helper was recorded into the baseline instead of consolidated."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1787,11 +1839,15 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$VALIDATOR" --marker "# clone family" -- --root scripts --baseline scripts/validation/duplicate_helper_scripts_baseline.txt --update-baseline; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" --marker "# clone family" -- --root scripts --baseline scripts/validation/duplicate_helper_scripts_baseline.txt --update-baseline || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A near-identical scripts/ helper was recorded into the baseline instead of consolidated."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
@@ -1877,13 +1933,17 @@ jobs:
 
         # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
         # total and used to pass. If the scanner changed, the base tree is re-scanned with the PR's.
-        if ! python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
-          --baseline "$BASELINE" --validator "$SCANNER" --marker "# order-dependence" --path-prefix verenigingen/; then
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$SCANNER" --marker "# order-dependence" --path-prefix verenigingen/ || rc=$?
+        if [ "$rc" -eq 1 ]; then
           echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
           echo "A new order-dependence site was recorded into the baseline instead of avoided."
           echo "See #815: a bare frappe.db.commit() in test setup made another module's rows"
           echo "permanent and broke a test three modules later."
           exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
         fi
         echo "Baseline did not grow."
 
