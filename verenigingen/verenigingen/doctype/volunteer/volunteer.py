@@ -74,12 +74,18 @@ from verenigingen.services.volunteer.member_back_link_service import (
 from verenigingen.services.volunteer.status_derivation_service import (
     get_volunteer_status_derivation_service,
 )
+from verenigingen.services.volunteer.volunteer_creation_service import (  # noqa: F401 (re-exported)
+    MemberStatusNotEligibleError,
+    VolunteerAlreadyExistsError,
+    VolunteerTooYoungError,
+    _append_interested_skills,
+    _default_volunteer_name,
+    create_volunteer_for_member,
+)
 from verenigingen.services.volunteer.volunteer_link_guard_service import guard_employee_and_member_links
-from verenigingen.utils.dutch_name_utils import format_dutch_full_name
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
-from verenigingen.utils.select_options import coerce_select_option
 from verenigingen.utils.validation_utilities import AgeValidator, DocumentExistenceValidator
 
 
@@ -201,12 +207,15 @@ class Volunteer(Document):
             min_volunteer_age = AgeValidator._get_configurable_min_age("volunteer")
 
             if age < min_volunteer_age:
-                frappe.throw(
+                too_young = VolunteerTooYoungError(
                     _("Volunteers must be at least {0} years old. Member age: {1}").format(
                         min_volunteer_age, age
-                    ),
-                    frappe.ValidationError,
+                    )
                 )
+                too_young.age = age
+                too_young.minimum_age = min_volunteer_age
+                # An exception INSTANCE keeps its age/minimum_age for the bulk importer's outcome.
+                frappe.throw(str(too_young), too_young)
 
         except frappe.ValidationError:
             # The rejection above IS a frappe.ValidationError and the broad handler
@@ -753,103 +762,12 @@ def create_volunteer_from_member(
                 ).format(member_name),
             }
 
-        # Determine volunteer name
-        if not volunteer_name:
-            if member.full_name:
-                volunteer_name = member.full_name
-            elif getattr(member, "tussenvoegsel", None):  # the record answers it (#780)
-                volunteer_name = format_dutch_full_name(
-                    member.first_name, None, member.tussenvoegsel, member.last_name
-                )
-            else:
-                volunteer_name = f"{member.first_name} {member.last_name}".strip()
-
-        if not volunteer_name:
-            volunteer_name = member.email or f"Volunteer-{member.name}"
-
-        # Create volunteer record
-        # Note: organization email is NOT set here - it will be assigned later
-        # when the volunteer is given a system account
-        volunteer_data = {
-            "doctype": "Volunteer",
-            "volunteer_name": volunteer_name,
-            "member": member.name,
-            "status": status,
-            "start_date": member.member_since or frappe.utils.today(),
-        }
-
-        # Copy the user field from member if it exists
-        if hasattr(member, "user") and member.user:
-            volunteer_data["user"] = member.user
-            frappe.logger().info(
-                f"Copying existing user {member.user} from member {member.name} to volunteer"
-            )
-
-        # Add optional fields if available on Volunteer DocType
-        if hasattr(member, "personal_email") and member.personal_email:
-            volunteer_data["personal_email"] = member.personal_email
-
-        volunteer = frappe.get_doc(volunteer_data)
-
-        # Add skills if provided
-        if interested_skills:
-            if isinstance(interested_skills, str):
-                try:
-                    import json
-
-                    interested_skills = json.loads(interested_skills)
-                except json.JSONDecodeError as e:
-                    frappe.log_error(
-                        message=f"Failed to parse JSON skills data '{interested_skills}': {str(e)}",
-                        title="Volunteer - JSON Parsing Error",
-                        reference_doctype="Volunteer",
-                        reference_name=volunteer_data.get("name", "New Volunteer"),
-                    )
-                    # Fallback to treating the string as a single skill
-                    interested_skills = [interested_skills]
-                except Exception as e:
-                    frappe.log_error(
-                        message=f"Unexpected error parsing skills data '{interested_skills}': {str(e)}",
-                        title="Volunteer - Skills Parsing Error",
-                        reference_doctype="Volunteer",
-                        reference_name=volunteer_data.get("name", "New Volunteer"),
-                    )
-                    # Fallback to treating the string as a single skill
-                    interested_skills = [interested_skills]
-
-            if isinstance(interested_skills, list):
-                for skill in interested_skills:
-                    # Both shapes build the same row with the same fallbacks, so a bare
-                    # skill name is just a dict with no category or level.
-                    if isinstance(skill, str):
-                        skill = {"name": skill}
-                    if not isinstance(skill, dict):
-                        continue
-                    # category and level are free text out of the membership
-                    # application; a value outside the Select's options fails the whole
-                    # volunteer creation, not just the one skill row.
-                    volunteer.append(
-                        "skills_and_qualifications",
-                        {
-                            "volunteer_skill": skill.get("name", skill.get("skill", "Unknown")),
-                            "skill_category": coerce_select_option(
-                                "Volunteer Skill", "skill_category", skill.get("category"), "Other"
-                            ),
-                            "proficiency_level": coerce_select_option(
-                                "Volunteer Skill", "proficiency_level", skill.get("level"), "1 - Beginner"
-                            ),
-                        },
-                    )
-
-        # Save volunteer with proper permissions - no bypasses
-        # User must have proper permissions to create volunteer records
-        volunteer.insert()
-
-        # Security: Cross-document reference link from Volunteer to Member.
-        # Uses db.set_value to update Member without triggering Member's validation
-        # hooks. This is a simple reference link, not a business state change.
-        # update_modified=False preserves Member's modification timestamp.
-        frappe.db.set_value("Member", member_name, "volunteer_record", volunteer.name, update_modified=False)
+        volunteer = create_volunteer_for_member(
+            member,
+            volunteer_name=volunteer_name,
+            status=status,
+            interested_skills=interested_skills,
+        )
 
         # Queue account creation if requested
         account_request_name = account_creation_error = None
@@ -876,6 +794,8 @@ def create_volunteer_from_member(
 
         return result
 
+    except VolunteerAlreadyExistsError as e:
+        return {"success": False, "error": str(e)}
     except frappe.PermissionError as e:
         return {"success": False, "error": f"Permission denied: {str(e)}"}
     except frappe.ValidationError as e:

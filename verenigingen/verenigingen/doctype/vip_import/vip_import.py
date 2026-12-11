@@ -35,6 +35,10 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
 )
 from verenigingen.utils.validation_utilities import AgeValidator
+from verenigingen.verenigingen.doctype.volunteer.volunteer import (
+    VolunteerAlreadyExistsError,
+    create_volunteer_for_member,
+)
 
 if TYPE_CHECKING:
     from verenigingen.services.volunteer.bulk_volunteer_creation_service import (
@@ -372,58 +376,22 @@ def _create_volunteer(row: Dict, member: Document, import_batch_name: Optional[s
     Raises:
         frappe.ValidationError: If member doesn't meet age requirement
     """
-    # Lock member row to prevent concurrent volunteer creation
-    # This ensures only one process can create a volunteer for this member at a time
-    frappe.db.sql("SELECT name FROM `tabMember` WHERE name = %s FOR UPDATE", member.name)
-
-    # Re-check if volunteer already exists (after acquiring lock)
-    # Another process may have created one while we waited for the lock
-    existing_volunteer_name = frappe.db.get_value("Volunteer", {"member": member.name}, "name")
-    if existing_volunteer_name:
-        # Return existing volunteer - another process created it first
-        existing_volunteer = frappe.get_doc("Volunteer", existing_volunteer_name)
-        # Update with VIP data if needed (e.g., vip_user_id wasn't set before)
-        if row.get("vip_user_id") and not existing_volunteer.vip_user_id:
-            existing_volunteer.vip_user_id = str(row["vip_user_id"])
-            existing_volunteer.flags.bulk_member_operations = True
-            # Security: Bulk import - @critical_api decorator + VIP Import create/submit permission required
-            existing_volunteer.save(ignore_permissions=True)
-        return existing_volunteer
-
-    # Validate volunteer age requirement
-    age_error = _validate_volunteer_age(member)
-    if age_error:
-        frappe.throw(_(age_error))
-
-    volunteer = frappe.new_doc("Volunteer")
-
-    # Set name from member
-    volunteer.volunteer_name = member.full_name or f"{member.first_name} {member.last_name}"
-    volunteer.member = member.name
+    extra_fields = {"start_date": row.get("start_date") or today()}
 
     # Organization email (from VIP)
     if row.get("organization_email"):
-        volunteer.email = row["organization_email"]
+        extra_fields["email"] = row["organization_email"]
 
     # VIP IDs
     if row.get("vip_user_id"):
-        volunteer.vip_user_id = str(row["vip_user_id"])
+        extra_fields["vip_user_id"] = str(row["vip_user_id"])
 
     if row.get("google_workspace_id"):
-        volunteer.google_workspace_id = row["google_workspace_id"]
+        extra_fields["google_workspace_id"] = row["google_workspace_id"]
 
     # Import batch tracking
     if import_batch_name:
-        volunteer.vip_import_batch = import_batch_name
-
-    # Status
-    volunteer.status = row.get("volunteer_status", "Active")
-
-    # Start date
-    if row.get("start_date"):
-        volunteer.start_date = row["start_date"]
-    else:
-        volunteer.start_date = today()
+        extra_fields["vip_import_batch"] = import_batch_name
 
     # Notes
     notes_parts = []
@@ -432,19 +400,41 @@ def _create_volunteer(row: Dict, member: Document, import_batch_name: Optional[s
     if row.get("status_notes"):
         notes_parts.append(f"[Status Notes]: {row['status_notes']}")
     if notes_parts:
-        volunteer.note = "\n\n".join(notes_parts)
+        extra_fields["note"] = "\n\n".join(notes_parts)
 
-    # Skip account creation during bulk import
-    volunteer.flags.bulk_member_operations = True
-    volunteer.flags.skip_volunteer_account_creation = True
+    try:
+        # lock_member: the member row is locked FOR UPDATE before the exists-check, so only
+        # one process can create a volunteer for this member at a time. The lock, the
+        # exists-check, the build, the insert and the Member.volunteer_record link all
+        # live in the shared creator (#3911).
+        return create_volunteer_for_member(
+            member,
+            status=row.get("volunteer_status", "Active"),
+            lock_member=True,
+            pre_insert_check=_refuse_underage_volunteer,
+            # Security: Bulk import - @critical_api decorator + VIP Import create/submit permission required
+            ignore_permissions=True,
+            extra_fields=extra_fields,
+            # Skip account creation during bulk import
+            flags={"bulk_member_operations": True, "skip_volunteer_account_creation": True},
+        )
+    except VolunteerAlreadyExistsError as exists:
+        # Return existing volunteer - another process created it first
+        existing_volunteer = frappe.get_doc("Volunteer", exists.volunteer_name)
+        # Update with VIP data if needed (e.g., vip_user_id wasn't set before)
+        if row.get("vip_user_id") and not existing_volunteer.vip_user_id:
+            existing_volunteer.vip_user_id = str(row["vip_user_id"])
+            existing_volunteer.flags.bulk_member_operations = True
+            # Security: Bulk import - @critical_api decorator + VIP Import create/submit permission required
+            existing_volunteer.save(ignore_permissions=True)
+        return existing_volunteer
 
-    # Security: Bulk import - @critical_api decorator + VIP Import create/submit permission required
-    volunteer.insert(ignore_permissions=True)
 
-    # Update member's volunteer_record link (safe - we hold the lock on member row)
-    frappe.db.set_value("Member", member.name, "volunteer_record", volunteer.name, update_modified=False)
-
-    return volunteer
+def _refuse_underage_volunteer(member: Document) -> None:
+    """Validate volunteer age requirement; raises with the VIP-specific message."""
+    age_error = _validate_volunteer_age(member)
+    if age_error:
+        frappe.throw(_(age_error))
 
 
 def _update_volunteer(
