@@ -1424,6 +1424,7 @@ def _get_monthly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_date.strftime("%Y-%m"), check_date),
@@ -1500,6 +1501,7 @@ def _get_quarterly_cohorts(earliest_date):
                     FROM `tabMember` m
                     WHERE member_since >= %s
                     AND member_since < DATE_ADD(%s, INTERVAL 3 MONTH)
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date >= %s)
                     """,
                     (quarter_start, quarter_start, end_of_check_quarter),
@@ -1558,6 +1560,7 @@ def _get_yearly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE YEAR(member_since) = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_year, end_of_check_year),
