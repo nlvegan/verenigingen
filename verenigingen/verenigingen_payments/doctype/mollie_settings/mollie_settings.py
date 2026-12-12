@@ -66,7 +66,6 @@ Date: 2025-01-13
 Version: 1.2
 """
 
-from urllib.parse import urlencode
 
 import frappe
 from frappe import _
@@ -127,7 +126,7 @@ class MollieSettings(Document):
     def clear_configuration_cache(self):
         """Drop MollieConfigurationService's cached settings.
 
-        `on_update` already does this, but `SingletonBackup._restore_singleton`
+        `on_update` already does this, but `_SingletonBackupBase._restore_singleton` (SingletonSnapshot / CommittingSingletonBackup)
         writes straight into `tabSingles` and `__Auth` WITHOUT `doc.save()` -- a
         deliberate choice (#537) -- so no hook fires and the service would keep
         serving the values a test had written. Registering this in
@@ -250,18 +249,6 @@ class MollieSettings(Document):
                     currency
                 )
             )
-
-    def get_payment_url(self, **kwargs):
-        """
-        Generate payment URL for Mollie checkout
-
-        Args:
-            **kwargs: Payment parameters to include in URL
-
-        Returns:
-            str: Complete URL for Mollie checkout page
-        """
-        return get_url(f"mollie_checkout?{urlencode(kwargs)}")
 
     def get_mollie_client(self):
         """

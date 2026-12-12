@@ -9,6 +9,7 @@ import frappe
 from frappe import _
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def emit_invoice_submitted(doc, method=None):
@@ -42,6 +43,10 @@ def emit_invoice_submitted(doc, method=None):
     # Emit to all registered subscribers
     try:
         _emit_invoice_event("invoice_submitted", event_data)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 means the transaction is dead or half-applied: propagate it to
+        # submit's caller instead of logging it and continuing (#4114).
+        raise
     except Exception as e:
         # Log but don't fail - event emission should never block invoice submission
         frappe.log_error(
@@ -58,6 +63,10 @@ def emit_invoice_cancelled(doc, method=None):
 
     try:
         _emit_invoice_event("invoice_cancelled", event_data)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 means the transaction is dead or half-applied: propagate it to
+        # submit's caller instead of logging it and continuing (#4114).
+        raise
     except Exception as e:
         frappe.log_error(
             f"Failed to emit invoice_cancelled event for {doc.name}: {str(e)}", "Invoice Event Emission Error"
@@ -79,6 +88,10 @@ def emit_invoice_updated_after_submit(doc, method=None):
 
     try:
         _emit_invoice_event("invoice_updated_after_submit", event_data)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 means the transaction is dead or half-applied: propagate it to
+        # submit's caller instead of logging it and continuing (#4114).
+        raise
     except Exception as e:
         frappe.log_error(
             f"Failed to emit invoice_updated_after_submit event for {doc.name}: {str(e)}",

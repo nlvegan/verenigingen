@@ -572,7 +572,7 @@ def fetch_recent_transactions_for_search(limit: int = 100) -> Dict:
                     continue
 
                 # Process the transaction
-                result = processor._process_single_transaction(transaction, balance_id)
+                result = processor._process_single_transaction(transaction)
                 if result.get("status") == "success":
                     processed += 1
                 elif result.get("status") == "already_processed":

@@ -5,16 +5,13 @@
 Shared ownership-verification helpers for guest-reachable payment reference
 resolution.
 
-Two guest-reachable (``@frappe.whitelist(allow_guest=True)``) endpoints
-resolve a caller-supplied ``(reference_doctype, reference_name)`` pair and
-must verify the caller owns that document before doing anything further
-(most importantly, before reaching a real payment gateway call):
+Guest payment flows resolve a caller-supplied ``(reference_doctype, reference_name)``
+pair and must verify the caller owns that document before doing anything further (most
+importantly, before reaching a real payment gateway call). The live caller is
+``donate.retry_payment``; the guest ``mollie_checkout.make_payment`` and
+``hooks.api.initiate_payment`` endpoints that used to share this logic were deleted in #2237.
 
-- verenigingen_payments.templates.pages.mollie_checkout.make_payment
-  (#1032, PR #1047)
-- verenigingen_payments.hooks.api.initiate_payment (#1048)
-
-Both resolve the reference through ``load_owned_reference`` (#2045): an unknown
+They resolve the reference through ``load_owned_reference`` (#2045): an unknown
 reference and an existing one the caller does not own are refused IDENTICALLY, on
 every channel a Guest can read (see that function).
 

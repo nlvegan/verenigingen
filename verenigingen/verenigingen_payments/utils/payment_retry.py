@@ -274,6 +274,9 @@ class PaymentRetryManager:
                     title="Payment failure member notification",
                     message=f"Member {member.name}, invoice {retry_record.invoice}: {result.error_message}",
                 )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception:
             frappe.log_error(
                 title="Payment failure member notification",

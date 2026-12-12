@@ -22,7 +22,7 @@ import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.ponto_test_data_factory import TestIBAN
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.verenigingen_payments.ponto.core.ponto_models import PontoAccount, PontoTransaction
 
@@ -132,7 +132,7 @@ class PontoIdentityBase(EnhancedTestCase):
 
 class TestFetchIdentity(PontoIdentityBase):
     def test_a_two_ibanless_accounts_of_different_currencies_get_distinct_accounts(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             self._fetch([_ponto_acct("acc-a-eur", "", "EUR", "Alpha"), _ponto_acct("acc-a-gbp", "", "GBP", "Beta")])
             rows = self._rows()
@@ -144,7 +144,7 @@ class TestFetchIdentity(PontoIdentityBase):
             self.assertEqual((eur.enabled, gbp.enabled), (1, 1))
 
     def test_a_two_ibanless_accounts_with_the_same_description_stay_distinct(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             self._fetch([_ponto_acct("acc-s-1", "", "EUR", "Same"), _ponto_acct("acc-s-2", "", "EUR", "Same")])
             rows = self._rows()
@@ -155,7 +155,7 @@ class TestFetchIdentity(PontoIdentityBase):
             )
 
     def test_b_shared_iban_different_currencies_never_share_an_account(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             iban = TestIBAN.ABN_AMRO_1
             self._fetch([_ponto_acct("acc-b-gbp", iban, "GBP", "Magni"), _ponto_acct("acc-b-eur", iban, "EUR", "Id")])
@@ -167,7 +167,7 @@ class TestFetchIdentity(PontoIdentityBase):
     def test_b_shared_iban_is_never_adopted_even_when_a_matching_manual_account_exists(self):
         """Control with a real candidate: the manual EUR account matches one Ponto
         account's IBAN and currency, but the IBAN is shared, so it is not exact."""
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             iban = TestIBAN.ING_1
             manual = self._make_manual_bank_account(iban, "EUR")
@@ -178,7 +178,7 @@ class TestFetchIdentity(PontoIdentityBase):
             self.assertEqual(self._ba_gl_currency(rows["acc-b2-gbp"].bank_account), "GBP")
 
     def test_c_unambiguous_manual_bank_account_is_adopted(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             iban = TestIBAN.ING_1
             manual = self._make_manual_bank_account(iban, "EUR")
@@ -189,7 +189,7 @@ class TestFetchIdentity(PontoIdentityBase):
             self.assertEqual(frappe.db.count("Bank Account", {"iban": iban}), 1)
 
     def test_d_manual_bank_account_with_currency_mismatch_is_paused_and_gl_untouched(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             iban = TestIBAN.ING_1
             manual = self._make_manual_bank_account(iban, "EUR")
@@ -206,7 +206,7 @@ class TestFetchIdentity(PontoIdentityBase):
     def test_manual_account_claimed_by_another_mapping_is_not_adopted(self):
         """R1 holds Bank Account B (IBAN X). A DIFFERENT Ponto account with IBAN X must not
         adopt B: this reaches _adopt_or_pause, unlike an IBAN-less account."""
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             iban = TestIBAN.ING_1
             manual = self._make_manual_bank_account(iban, "EUR")
             self._prepare(
@@ -221,7 +221,7 @@ class TestFetchIdentity(PontoIdentityBase):
             self.assertIn("already linked", rows["r2"].last_sync_error)
 
     def test_manual_account_in_another_company_is_not_adopted(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             iban = TestIBAN.ING_1
             other = "_Test Company"
@@ -236,7 +236,7 @@ class TestFetchIdentity(PontoIdentityBase):
     def test_two_manual_accounts_with_the_same_iban_pause_and_adopt_neither(self):
         """ERPNext enforces no IBAN uniqueness on Bank Account (the second insert below
         succeeds), so the duplicate-candidate branch is reachable."""
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             iban = TestIBAN.ING_1
             first = self._make_manual_bank_account(iban, "EUR")
@@ -250,7 +250,7 @@ class TestFetchIdentity(PontoIdentityBase):
             self.assertNotIn(row.bank_account, (first, second))
 
     def test_refetch_is_idempotent(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             accounts = [_ponto_acct("acc-i1", "", "EUR", "One"), _ponto_acct("acc-i2", "", "GBP", "Two")]
             self._fetch(accounts)
@@ -262,7 +262,7 @@ class TestFetchIdentity(PontoIdentityBase):
 
     def test_creation_failure_pauses_the_account_with_reason(self):
         self.expectErrorLog("Ponto bank account creation failed")
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             with patch(
                 "verenigingen.verenigingen_payments.ponto.utils.bank_account_creator.get_parent_bank_account_group",
@@ -275,7 +275,7 @@ class TestFetchIdentity(PontoIdentityBase):
             self.assertTrue(row.last_sync_error)
 
     def test_cleanup_keeps_ibanless_rows_and_dedupes_by_account_id(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             settings = frappe.get_single("Ponto Settings")
             settings.bank_account_mappings = []
             for acc_id in ("x1", "x2", "x2"):
@@ -300,7 +300,7 @@ class TestExistingMergedState(PontoIdentityBase):
         return shared
 
     def test_g_refetch_pauses_every_sharing_mapping_and_does_not_rewrite_gl(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             shared = self._merged()
             gl = frappe.db.get_value("Bank Account", shared, "account")
             accounts = [_ponto_acct(f"m-{c}-{i}", "", c) for i, c in enumerate(("EUR", "GBP", "USD"))]
@@ -312,7 +312,7 @@ class TestExistingMergedState(PontoIdentityBase):
             self.assertEqual(frappe.db.get_value("Account", gl, "account_currency"), "EUR")
 
     def test_g_clearing_the_link_recovers_with_a_dedicated_account(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             shared = self._merged()
             accounts = [_ponto_acct(f"m-{c}-{i}", "", c) for i, c in enumerate(("EUR", "GBP", "USD"))]
             self._fetch(accounts)
@@ -331,7 +331,7 @@ class TestExistingMergedState(PontoIdentityBase):
             self.assertEqual(rows["m-EUR-0"].sync_status, "Paused")
 
     def test_mismatched_single_mapping_is_paused_not_rewritten(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._make_manual_bank_account("", "EUR")
             gl = frappe.db.get_value("Bank Account", ba, "account")
             self._prepare(
@@ -358,7 +358,7 @@ class TestImportGuards(PontoIdentityBase):
         return frappe.db.count("Bank Transaction", {"custom_ponto_account_id": account_id})
 
     def test_e_paused_mapping_imports_nothing_and_reports_once(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._mapped(enabled=1, sync_status="Paused", last_sync_error="shared bank account X")
             calls = []
             with patch(LIST_TXNS, side_effect=lambda **kw: calls.append(kw) or [_tx("t1", "imp-1")]):
@@ -373,7 +373,7 @@ class TestImportGuards(PontoIdentityBase):
             self.assertIn("shared bank account X", " ".join(out["errors"]))
 
     def test_e_manual_sync_with_a_paused_mapping_gives_one_summary(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._make_manual_bank_account("", "EUR")
             self._prepare(
                 [
@@ -403,7 +403,7 @@ class TestImportGuards(PontoIdentityBase):
             self.assertTrue(result["success"])
 
     def test_f_currency_mismatch_inserts_nothing_pauses_and_reports_once(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._mapped("EUR")
             txs = [_tx("f1", "imp-1", "EUR"), _tx("f2", "imp-1", "GBP"), _tx("f3", "imp-1", "GBP")]
             settings = frappe.get_single("Ponto Settings")
@@ -425,7 +425,7 @@ class TestImportGuards(PontoIdentityBase):
 
     def test_f_matching_currency_still_imports(self):
         """Control: the guard must not refuse legitimate same-currency rows."""
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._mapped("EUR")
             with patch(LIST_TXNS, return_value=[_tx("ok1", "imp-1", "EUR")]):
                 result = frappe.get_single("Ponto Settings").trigger_manual_sync()
@@ -434,7 +434,7 @@ class TestImportGuards(PontoIdentityBase):
             self.assertEqual(self._rows()["imp-1"].sync_status, "OK")
 
     def test_no_enabled_mappings_throws_without_error_log_row(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             before = frappe.db.count("Error Log", {"method": ["like", "Ponto manual sync failed%"]})
             with self.assertRaises(frappe.ValidationError) as ctx:
@@ -445,7 +445,7 @@ class TestImportGuards(PontoIdentityBase):
             )
 
     def test_webhook_sync_ok_does_not_clear_a_pause(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._mapped(enabled=0, sync_status="Paused", last_sync_error="why")
             from verenigingen.verenigingen_payments.ponto.api.webhook import _update_account_sync_status
 
@@ -476,7 +476,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
         )
 
         for state in self.STATES:
-            with self.subTest(state=state), singleton_backup("Ponto Settings"):
+            with self.subTest(state=state), committing_singleton_backup("Ponto Settings"):
                 self._paused(**state)
                 before = frappe.db.count("Ponto Payment Request", {"ponto_account": "pm-1"})
                 with self.assertRaises(PontoIntegrationError) as ctx:
@@ -490,7 +490,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
             create_sepa_payment,
         )
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._prepare()
             with self.assertRaises(PontoIntegrationError):
                 create_sepa_payment("nope", 10.0, "Cred", TestIBAN.ABN_AMRO_1, "ref", auto_submit=False)
@@ -514,7 +514,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
         )
 
         for state in self.STATES:
-            with self.subTest(state=state), singleton_backup("Ponto Settings"):
+            with self.subTest(state=state), committing_singleton_backup("Ponto Settings"):
                 self._paused(**state)
                 supplier = [self._make_supplier_with_iban()]
                 with self.assertRaises(PontoIntegrationError) as ctx:
@@ -523,7 +523,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
 
     def test_payment_entry_prerequisites_refuse_a_paused_account_with_the_reason(self):
         for state in self.STATES:
-            with self.subTest(state=state), singleton_backup("Ponto Settings"):
+            with self.subTest(state=state), committing_singleton_backup("Ponto Settings"):
                 self._paused(**state)
                 doc = frappe.new_doc("Ponto Payment Request")
                 doc.ponto_account = "pm-1"
@@ -538,7 +538,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
             create_sepa_payment,
         )
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._paused(enabled=0, sync_status="OK", last_sync_error=None)
             doc = frappe.new_doc("Ponto Payment Request")
             doc.ponto_account = "pm-1"
@@ -554,7 +554,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
             create_payment_for_supplier,
         )
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._make_manual_bank_account("", "EUR")
             self._prepare(
                 [
@@ -573,7 +573,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
         )
 
         for state in self.STATES:
-            with self.subTest(state=state), singleton_backup("Ponto Settings"):
+            with self.subTest(state=state), committing_singleton_backup("Ponto Settings"):
                 self._paused(**state)
                 Config.clear_cache()
                 self.assertEqual(Config.get_enabled_account_mappings(), [])
@@ -589,7 +589,7 @@ class TestPausedMappingsOnMoneyPaths(PontoIdentityBase):
             PontoConfigurationService as Config,
         )
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._paused(enabled=1, sync_status="OK")
             Config.clear_cache()
             self.assertEqual(Config.get_bank_account_for_ponto_account("pm-1"), ba)
@@ -619,7 +619,7 @@ class TestStalePausesAreNotOverwritten(PontoIdentityBase):
         return stale
 
     def test_refresh_user_info_does_not_unpause(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             stale = self._paused_after_load()
             client = MagicMock()
             client.get.return_value = {"name": "Org", "sub": "org-1", "onboardingComplete": True}
@@ -630,7 +630,7 @@ class TestStalePausesAreNotOverwritten(PontoIdentityBase):
             self.assertEqual(frappe.db.get_single_value("Ponto Settings", "organization_name"), "Org")
 
     def test_fetch_cleanup_does_not_unpause(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._make_manual_bank_account("", "EUR")
             self._prepare(
                 [
@@ -659,7 +659,7 @@ class TestStalePausesAreNotOverwritten(PontoIdentityBase):
         )
         from verenigingen.verenigingen_payments.ponto.utils import bank_account_creator as creator
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._make_manual_bank_account("", "EUR")
             self._prepare(
                 [{"ponto_account_id": "st-1", "ponto_iban": "", "ponto_currency": "EUR",
@@ -730,7 +730,7 @@ class TestStalePausesAreNotOverwritten(PontoIdentityBase):
         """REPEATABLE READ: after this connection's first read, a plain read never sees a pause
         another connection commits. The fetch loaded its mappings from that snapshot, so only a
         locking read can see the pause; without it the final save restores enabled=1 / OK."""
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             self._create_committed_mapping()
             snapshot = lambda: frappe.db.get_value(  # noqa: E731
                 "Ponto Bank Account Mapping", {"ponto_account_id": "tx-1"}, "sync_status"
@@ -745,7 +745,7 @@ class TestStalePausesAreNotOverwritten(PontoIdentityBase):
             self.assertEqual(row.last_sync_error, "Import refused: other connection")
 
     def test_audit_pause_resumes_but_an_import_refusal_does_not(self):
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba1 = self._make_manual_bank_account("", "EUR")
             ba2 = self._make_manual_bank_account("", "EUR")
             self._prepare(
@@ -764,7 +764,7 @@ class TestStalePausesAreNotOverwritten(PontoIdentityBase):
     def test_webhook_failure_on_a_paused_account_keeps_pause_and_reason(self):
         from verenigingen.verenigingen_payments.ponto.api.webhook import _update_account_sync_status
 
-        with singleton_backup("Ponto Settings"):
+        with committing_singleton_backup("Ponto Settings"):
             ba = self._make_manual_bank_account("", "EUR")
             self._prepare(
                 [{"ponto_account_id": "wf-1", "ponto_iban": "", "ponto_currency": "EUR", "bank_account": ba,

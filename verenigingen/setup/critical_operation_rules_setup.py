@@ -144,7 +144,9 @@ def restore_site_critical_operation_rules():
         after = current.get(name)
         if after is None:
             continue  # deleted on the site: sync_fixtures re-created it only if shipped
-        changed = {k: v for k, v in before.items() if k != "name" and after.get(k) != v}
+        # A column a patch dropped since the snapshot is not in `after` (#4081): it would read as None,
+        # count as changed, and set_value would write to a column that no longer exists.
+        changed = {k: v for k, v in before.items() if k != "name" and k in after and after[k] != v}
         if changed:
             frappe.db.set_value("Critical Operation Rule", name, changed, update_modified=False)
             restored += 1

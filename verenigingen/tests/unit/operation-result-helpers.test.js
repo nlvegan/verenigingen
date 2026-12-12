@@ -541,4 +541,27 @@ describe('OperationResult helpers', () => {
 			expect(viaServerMessage('Amount must be < 100')).toBe('Amount must be < 100');
 		});
 	});
+
+	describe('csvCell (#3829)', () => {
+		test('wraps a plain value in quotes', () => {
+			expect(utils.csvCell('Jan')).toBe('"Jan"');
+		});
+		test('doubles embedded quotes (RFC 4180)', () => {
+			expect(utils.csvCell('say "hi"')).toBe('"say ""hi"""');
+		});
+		test.each(['=SUM(A1)', '+1', '-1', '@cmd', '\tx', '\rx'])(
+			'prefixes a formula-leading value %p with an apostrophe',
+			(v) => {
+				expect(utils.csvCell(v)).toBe(`"'${v}"`);
+			}
+		);
+		test('leaves a value with a formula character later in the text alone', () => {
+			expect(utils.csvCell('a=b')).toBe('"a=b"');
+		});
+		test('null and undefined become an empty cell; numbers are stringified', () => {
+			expect(utils.csvCell(null)).toBe('""');
+			expect(utils.csvCell(undefined)).toBe('""');
+			expect(utils.csvCell(0)).toBe('"0"');
+		});
+	});
 });
