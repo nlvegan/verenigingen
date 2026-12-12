@@ -186,6 +186,20 @@ class VerenigingenSettings(Document):
                 _("Creation User '{0}' is disabled. Configure an enabled User.").format(self.creation_user)
             )
 
+        # #3544: the named user can never log in interactively, so it must not be a human admin.
+        # Administrator is exempt: it is the install-time default and is never locked.
+        if self.creation_user != "Administrator":
+            from verenigingen.setup.webhook_user_setup import holds_system_manager
+
+            if holds_system_manager(self.creation_user):
+                frappe.throw(
+                    _(
+                        "Creation User '{0}' holds the System Manager role. The Creation User is a "
+                        "service account that is locked against interactive login; choose a dedicated "
+                        "service user instead."
+                    ).format(self.creation_user)
+                )
+
     def _check_deprecated_email_fields(self):
         """Show deprecation warnings for fields now managed by Verenigingen Email Configuration.
 

@@ -316,6 +316,12 @@ class AccountCreationRequest(Document):
                 f"Queue still full ({current_depth} jobs), waiting {retry_delay:.1f}s before retry"
             )
 
+    def _is_approval_member_request(self):
+        """The approval-proving job proves only a Member request (#1930); a Volunteer request queued inside
+        the follow-on scope (the Volunteer's own insert, #3544) runs the standard job, which the approved
+        job would refuse."""
+        return bool(follow_on_ignore_permissions()) and self.request_type == "Member"
+
     @frappe.whitelist()
     @critical_api(operation_type=OperationType.ADMIN)
     def queue_processing(self):
@@ -361,7 +367,7 @@ class AccountCreationRequest(Document):
 
         # Queue background job
         frappe.enqueue(
-            APPROVED_ACCOUNT_JOB if follow_on_ignore_permissions() else ACCOUNT_JOB,
+            APPROVED_ACCOUNT_JOB if self._is_approval_member_request() else ACCOUNT_JOB,
             request_name=self.name,
             queue="long",
             timeout=600,

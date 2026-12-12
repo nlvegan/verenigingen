@@ -451,9 +451,12 @@ def queue_account_creation_for_volunteer(
         OperationResult[Dict[str, Any]]: Result with request name and status
     """
     try:
-        # Skip permission check during tests if flag is set
+        # Skip permission check during tests if flag is set. The Volunteer's own after_insert queues its
+        # request inside `authorised_follow_on_steps` (as the member path does, #1930): the creation user
+        # that inserts a public application may not hold User:create (#3544). A direct caller is not in
+        # that scope and still needs the right.
         if not frappe.flags.get("skip_user_permission_check", False):
-            if not frappe.has_permission("User", "create"):
+            if not (follow_on_ignore_permissions() or frappe.has_permission("User", "create")):
                 return OperationResult.fail(
                     _("Insufficient permissions to create user accounts"),
                     errors=["Permission denied"],
@@ -536,10 +539,14 @@ def queue_account_creation_for_volunteer(
         for role in volunteer_roles:
             request.append("requested_roles", {"role": role})
 
-        request.insert()
+        # Security: follow_on_ignore_permissions() is True only inside authorised_follow_on_steps (caller already permission-checked), else None.
+        request.insert(ignore_permissions=follow_on_ignore_permissions())
 
         # Queue for processing
-        queue_result = request.queue_processing()
+        # The gate on queue_processing() is the direct caller's; the follow-on scope already passed its own.
+        queue_result = (
+            request._queue_for_processing() if follow_on_ignore_permissions() else request.queue_processing()
+        )
 
         return OperationResult.ok(
             {

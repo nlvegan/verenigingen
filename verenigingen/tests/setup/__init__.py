@@ -829,16 +829,37 @@ def ensure_default_company():
     logger.info(f"ensure_default_company: set global default company={company}")
 
 
+def _grant_test_user_admin_role(user_email):
+    """Idempotently give `user_email` a direct Verenigingen Administrator Has Role row."""
+    filters = {"parent": user_email, "parenttype": "User", "role": "Verenigingen Administrator"}
+    if frappe.db.exists("Has Role", filters):
+        return
+    frappe.get_doc(
+        {
+            "doctype": "Has Role",
+            "parent": user_email,
+            "parenttype": "User",
+            "parentfield": "roles",
+            "role": "Verenigingen Administrator",
+        }
+    ).insert(ignore_permissions=True)
+    frappe.clear_cache(user=user_email)
+
+
 def _seed_verenigingen_test_system_user():
     """Create a test system user and wire it into Verenigingen Settings.
 
-    The user is enabled, has the System Manager role (sufficient for
-    ``utils.secure_operations.get_system_user_for_operation`` which only
-    gates on user-exists + enabled), and uses a non-routable email domain
-    so any test email leak is harmless.
+    The user is enabled and uses a non-routable email domain so any test
+    email leak is harmless.
 
-    Roles: System Manager (for ``get_system_user_for_operation``) PLUS
-    ``Verenigingen Staff`` — the latter grants Customer create/write, which
+    It must NOT hold System Manager (#3544): Verenigingen Settings refuses a
+    System Manager as ``creation_user`` (a human admin must never be named as
+    the locked service account), and ``get_system_user_for_operation`` only
+    gates on user-exists + enabled, so nothing needs the role. The role is
+    also stripped from a reused user, and the role PROFILE chosen below must
+    not carry it either (the ``Verenigingen Administrator`` profile does).
+
+    Roles: ``Verenigingen Staff`` — grants Customer create/write, which
     ``Member.after_insert`` -> ``create_customer_for_member`` needs when an
     application is submitted as this user (without it, submit_application fails
     with "Insufficient permissions to create Customer" and the whole
@@ -848,10 +869,11 @@ def _seed_verenigingen_test_system_user():
     ``bench import-fixtures``, which do NOT run on fresh CI sites created via
     ``bench new-site``. Appending a non-existent role link would make
     ``user.insert()`` throw, so it is added only when the Role actually exists.
-    (We must NOT add ``Verenigingen Administrator`` — same fixture-role caveat.)
+    ``Verenigingen Administrator`` is likewise a fixture role, so it is granted only
+    when the Role exists (see the profile step below).
     """
     test_user_email = "verenigingen-test-system@example.invalid"
-    desired_roles = ["System Manager"]
+    desired_roles = []
     if frappe.db.exists("Role", "Verenigingen Staff"):
         desired_roles.append("Verenigingen Staff")
 
@@ -873,7 +895,9 @@ def _seed_verenigingen_test_system_user():
         user = frappe.get_doc("User", test_user_email)
         existing_roles = {r.role for r in user.roles}
         missing = [r for r in desired_roles if r not in existing_roles]
-        if missing:
+        if missing or "System Manager" in existing_roles:
+            # A reused user may still carry System Manager from before #3544.
+            user.set("roles", [r for r in user.roles if r.role != "System Manager"])
             for role in missing:
                 user.append("roles", {"role": role})
             user.save(ignore_permissions=True)
@@ -889,15 +913,35 @@ def _seed_verenigingen_test_system_user():
     # that exists as a fixture on this site (guarded like the roles above; a
     # non-existent profile -- or its synced roles -- would make save() throw on a
     # bare CI site).
-    for profile_name in ("Verenigingen Administrator", "Verenigingen Staff"):
+    #
+    # "Verenigingen Administrator" is NOT a candidate: its profile includes System
+    # Manager, which the creation_user may not hold (#3544). Treasurer is a CRITICAL-tier
+    # profile without it that also carries the accounting rights (Sales Invoice, Journal
+    # Entry, Payment Entry, Cost Center) the secure_document_operation escalations need.
+    for profile_name in ("Verenigingen Treasurer", "Verenigingen Staff"):
         if not frappe.db.exists("Role Profile", profile_name):
             continue
         user = frappe.get_doc("User", test_user_email)
         assigned = {rp.role_profile for rp in (user.get("role_profiles") or [])}
-        if profile_name not in assigned:
-            user.set("role_profiles", [{"role_profile": profile_name}])
-            user.role_profile_name = profile_name
-            user.save(ignore_permissions=True)
+        # The profile sync REPLACES direct roles on every User save, and the profile no
+        # longer brings "Verenigingen Administrator" (it came with the Administrator
+        # profile before #3544). The application cohort needs that role: only it (and
+        # System Manager) may read Volunteer Interest Category, so without it adding
+        # ticked interest areas as this user fails with an empty PermissionError.
+        # The grant must FOLLOW this seed's own profile save below: a user seeded by develop
+        # holds the role until that save strips it. It is a Has Role row; idempotent.
+        admin_role_exists = frappe.db.exists("Role", "Verenigingen Administrator")
+        admin_role_missing = admin_role_exists and not frappe.db.exists(
+            "Has Role",
+            {"parent": test_user_email, "parenttype": "User", "role": "Verenigingen Administrator"},
+        )
+        if profile_name not in assigned or admin_role_missing:
+            if profile_name not in assigned:
+                user.set("role_profiles", [{"role_profile": profile_name}])
+                user.role_profile_name = profile_name
+                user.save(ignore_permissions=True)
+            if admin_role_exists:
+                _grant_test_user_admin_role(test_user_email)
             frappe.db.commit()
             try:
                 from verenigingen.utils.security.api_security_framework import get_security_framework
