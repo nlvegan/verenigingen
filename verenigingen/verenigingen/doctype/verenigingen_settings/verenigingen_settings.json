@@ -87,6 +87,9 @@
   "column_break_application_form",
   "available_countries",
   "home_country",
+  "landing_page_section",
+  "landing_title",
+  "landing_intro",
   "payment_methods_section",
   "application_payment_methods",
   "volunteer_skills_section",
@@ -731,6 +734,24 @@
    "fieldtype": "Link",
    "label": "Home Country",
    "options": "Country"
+  },
+  {
+   "description": "Heading and introduction on the /word-lid page that lists the membership doors. Leave a field empty to keep the built-in text.",
+   "fieldname": "landing_page_section",
+   "fieldtype": "Section Break",
+   "label": "Application Landing Page"
+  },
+  {
+   "description": "Plain text. Used as the page heading and the browser title. Empty: \"Become a member\".",
+   "fieldname": "landing_title",
+   "fieldtype": "Data",
+   "label": "Landing Title"
+  },
+  {
+   "description": "Shown under the heading. Empty: \"Choose the membership that suits you.\"",
+   "fieldname": "landing_intro",
+   "fieldtype": "Text Editor",
+   "label": "Landing Intro"
   },
   {
    "fieldname": "payment_methods_section",

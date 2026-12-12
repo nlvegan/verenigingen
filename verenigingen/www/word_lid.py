@@ -38,7 +38,10 @@ def _apply_branding(context):
 
 
 def _load_landing(context):
-    context.title = _("Become a member")
+    settings = frappe.get_single("Verenigingen Settings")
+    # Empty settings keep the translatable defaults; the title is plain text, the template escapes it.
+    context.title = (settings.landing_title or "").strip() or _("Become a member")
+    context.landing_intro_html = _editor_html(settings.landing_intro, FORM_CONTROL_TAGS)
     context.door = None
     context.doors = frappe.get_all(
         DOOR_DOCTYPE,
@@ -70,8 +73,14 @@ def _load_door(context, door_slug):
 
 
 def _editor_html(value, disallowed_tags):
-    """Text Editor content is HTML: render it, but only after stripping anything unsafe (ruling R16)."""
-    return sanitize_html(value or "", always_sanitize=True, disallowed_tags=disallowed_tags)
+    """Text Editor content is HTML: render it, but only after stripping anything unsafe (ruling R16).
+
+    An emptied Text Editor saves an empty paragraph (`<div class="ql-editor read-mode"><p><br></p></div>`),
+    not "": content with no text and no image counts as empty, so the page falls back to its default."""
+    html = sanitize_html(value or "", always_sanitize=True, disallowed_tags=disallowed_tags)
+    if "<img" not in html and not unescape(strip_html(html)).replace("\xa0", " ").strip():
+        return ""
+    return html
 
 
 def _plain_text(value):
