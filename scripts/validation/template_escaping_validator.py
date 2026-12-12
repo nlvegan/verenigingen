@@ -141,6 +141,10 @@ ALLOWED_EXPRESSIONS = {
         "verenigingen/www/word-lid.html",
         "intro_html | safe",
     ): "Door.intro_text, sanitised by word_lid._editor_html() as card_html (always_sanitize=True)",
+    (
+        "verenigingen/www/word-lid.html",
+        "submitted_html | safe",
+    ): "Door.submitted_text, sanitised by word_lid._editor_html() as intro_html (always_sanitize=True)",
 }
 
 # URL-attribute sites traced to a writer that is NOT a non-staff user (#2884). Keyed like
