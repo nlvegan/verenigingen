@@ -29004,8 +29004,7 @@
   "rate_limit_calls": 60,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29020,8 +29019,7 @@
   "rate_limit_calls": 60,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29036,8 +29034,7 @@
   "rate_limit_calls": 60,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29052,8 +29049,7 @@
   "rate_limit_calls": 60,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29068,8 +29064,7 @@
   "rate_limit_calls": 60,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29084,8 +29079,7 @@
   "rate_limit_calls": 30,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29100,8 +29094,7 @@
   "rate_limit_calls": 30,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29116,8 +29109,7 @@
   "rate_limit_calls": 30,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29132,8 +29124,7 @@
   "rate_limit_calls": 30,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29148,8 +29139,7 @@
   "rate_limit_calls": 50,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29164,8 +29154,7 @@
   "rate_limit_calls": 10,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "standard",
-  "alert_on_execution": 0
+  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29180,8 +29169,7 @@
   "rate_limit_calls": 10,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "detailed",
-  "alert_on_execution": 0
+  "audit_level": "detailed"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29196,8 +29184,7 @@
   "rate_limit_calls": 10,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "detailed",
-  "alert_on_execution": 0
+  "audit_level": "detailed"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29212,8 +29199,7 @@
   "rate_limit_calls": 10,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "detailed",
-  "alert_on_execution": 0
+  "audit_level": "detailed"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29228,8 +29214,7 @@
   "rate_limit_calls": 10,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "detailed",
-  "alert_on_execution": 0
+  "audit_level": "detailed"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29244,8 +29229,7 @@
   "rate_limit_calls": 10,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "detailed",
-  "alert_on_execution": 0
+  "audit_level": "detailed"
  },
  {
   "doctype": "Critical Operation Rule",
@@ -29260,8 +29244,7 @@
   "rate_limit_calls": 5,
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
-  "audit_level": "detailed",
-  "alert_on_execution": 0
+  "audit_level": "detailed"
  },
  {
   "doctype": "Critical Operation Rule",
