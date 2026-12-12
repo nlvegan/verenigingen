@@ -41,6 +41,7 @@ from frappe.model.document import Document as FrappeDocument
 from frappe.utils import cint
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
 from verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker import BulkPaymentChecker
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
@@ -275,6 +276,7 @@ class TestCheckPaymentsForCustomer(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         _reset_matcher_cache()
+        pin_mollie_bank_account(self)  # #2698: an unresolvable account now fails closed
 
     def _member_with_cid(self, cid):
         member = self.create_test_member(

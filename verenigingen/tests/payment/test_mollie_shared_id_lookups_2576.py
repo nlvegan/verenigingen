@@ -165,6 +165,20 @@ class TestTheDuesBookingPathRefuses(SharedIdBase):
     """A payment the classifier calls DUES through its unique subscription id must not be booked to
     whichever Member the shared customer id happens to resolve to."""
 
+    def setUp(self):
+        super().setUp()
+        # The dues processor's idempotency check fails CLOSED on an unresolvable Mollie bank account
+        # (#2698): it answers "config error" before the member lookup, so without a provisioned account
+        # these tests would assert on that refusal instead of on the shared-customer-id one.
+        from verenigingen.tests.fixtures.mollie_account_fixtures import (
+            ensure_bank_account_record,
+            provisioned_mollie_settings,
+        )
+
+        accounts = self.enterContext(provisioned_mollie_settings())
+        # the config resolves the Bank Account BY the clearing GL account (as in #2244's setUp)
+        ensure_bank_account_record(accounts["company"], accounts["clearing_account"])
+
     def _paid(self, **kwargs):
         return self.payment(status="paid", amount={"value": "10.00", "currency": "EUR"}, **kwargs)
 
@@ -179,6 +193,8 @@ class TestTheDuesBookingPathRefuses(SharedIdBase):
         payment = self._paid(customer_id=cust, subscription_id=sub)
         result = DuesPaymentProcessor().process_dues_payment(self.payment_id, payment)
         self.assertEqual(result["status"], "error")
+        # control: the refusal must be the shared-customer-id one, not the #2698 config refusal
+        self.assertNotIn("config error", str(result.get("error")))
         self.assertIsNone(result["member"])
         self.assertIsNone(result["payment_entry"])
         self.assertIsNone(result["bank_transaction"])
