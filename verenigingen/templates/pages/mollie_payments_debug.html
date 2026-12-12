@@ -2467,7 +2467,7 @@ function testWebhookProcessing() {
 
     showLoading('test-webhook-result', '{{ _("Processing webhook...") }}');
 
-    fetch('/api/method/verenigingen.templates.pages.mollie_payments_debug.test_webhook_processing', {
+    fetch('/api/method/verenigingen.templates.pages.mollie_payments_debug.run_webhook_processing', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
