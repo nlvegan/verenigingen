@@ -31,6 +31,23 @@ JS_SUMMARY_KEYS = {
 }
 
 
+class _MandatePage3917(list):
+    """One page of an SDK PaginationList: iterates its mandates, ``get_next()`` -> next page or None."""
+
+    next_page = None
+
+    def get_next(self):
+        return self.next_page
+
+
+def _pages_3917(*pages):
+    """Chain lists of mandates into linked pages; return the first (what ``mandates.list()`` gives)."""
+    built = [_MandatePage3917(page) for page in pages]
+    for current, following in zip(built, built[1:]):
+        current.next_page = following
+    return built[0]
+
+
 class TestMandateSyncUtility(VereningingenTestCase):
     def test_button_method_path_resolves_and_is_whitelisted(self):
         """The portal 'Sync mandates' button calls a dotted path; it must resolve
@@ -91,7 +108,7 @@ class TestMandateSyncUtility(VereningingenTestCase):
             )
             for i, status in enumerate(mandate_statuses)
         ]
-        customer = SimpleNamespace(mandates=SimpleNamespace(list=lambda: list(mandates)))
+        customer = SimpleNamespace(mandates=SimpleNamespace(list=lambda: _pages_3917(mandates)))
         sdk = SimpleNamespace(customers=SimpleNamespace(get=lambda _cid: customer)) if sdk_available else None
 
         utility = MandateSyncUtility()
@@ -196,7 +213,7 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
         def get(customer_id):
             # An unknown id (e.g. the whole "a, b" string) raises, as the real API would 404.
             mandates = mandates_by_customer[customer_id]
-            return SimpleNamespace(mandates=SimpleNamespace(list=lambda: list(mandates)))
+            return SimpleNamespace(mandates=SimpleNamespace(list=lambda: _pages_3917(mandates)))
 
         utility = MandateSyncUtility()
         utility.client = SimpleNamespace(sdk_client=SimpleNamespace(customers=SimpleNamespace(get=get)))
@@ -256,3 +273,70 @@ class TestMandateSyncMultiCustomerIds3424(VereningingenTestCase):
         utility._process_member(self._member_with_customer_field_3424(" , cst_a ,, "), dry_run=True)
         self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
         self.assertEqual(utility.results["updated"][0]["mandate_id"], "mdt_a")
+
+
+class TestMandateSyncPagination3917(VereningingenTestCase):
+    """#3917: mandates.list() is ONE page; mandates on later pages must be seen.
+
+    The Mollie SDK is faked at its boundary with a linked two-page list (no live calls).
+    """
+
+    @staticmethod
+    def _mandate(mandate_id, status="valid"):
+        return SimpleNamespace(
+            id=mandate_id,
+            status=status,
+            method="directdebit",
+            created_at="2026-01-01",
+            signature_date="2026-01-01",
+        )
+
+    @staticmethod
+    def _utility_for(first_call_pages):
+        from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
+
+        customer = SimpleNamespace(mandates=SimpleNamespace(list=lambda: first_call_pages()))
+        utility = MandateSyncUtility()
+        utility.client = SimpleNamespace(
+            sdk_client=SimpleNamespace(customers=SimpleNamespace(get=lambda _cid: customer))
+        )
+        return utility
+
+    def test_mandate_only_on_second_page_is_synced(self):
+        """Page 1 holds only a revoked mandate, page 2 the valid one -> synced (red: invalid_mandates)."""
+        utility = self._utility_for(
+            lambda: _pages_3917([self._mandate("mdt_old", "revoked")], [self._mandate("mdt_new")])
+        )
+        utility._process_member(TestMandateSyncUtility._member(mollie_customer_id="cst_p", name="MEMBER-3917"), dry_run=True)
+        self.assertEqual(len(utility.results["errors"]), 0, utility.results["errors"])
+        self.assertEqual(len(utility.results["invalid_mandates"]), 0)
+        self.assertEqual([r["mandate_id"] for r in utility.results["updated"]], ["mdt_new"])
+
+    def test_valid_mandates_on_both_pages_need_manual_review(self):
+        """Wrong fix 'use the first valid mandate found' would update; both must be seen."""
+        utility = self._utility_for(
+            lambda: _pages_3917([self._mandate("mdt_1")], [self._mandate("mdt_2")])
+        )
+        utility._process_member(TestMandateSyncUtility._member(mollie_customer_id="cst_p", name="MEMBER-3917"), dry_run=True)
+        self.assertEqual(len(utility.results["updated"]), 0)
+        seen = {m["id"] for m in utility.results["multiple_mandates"][0]["mandates"]}
+        self.assertEqual(seen, {"mdt_1", "mdt_2"})
+
+    def test_three_pages_all_walked(self):
+        """The loop continues past the second page."""
+        utility = self._utility_for(
+            lambda: _pages_3917(
+                [self._mandate("mdt_1", "revoked")],
+                [self._mandate("mdt_2", "invalid")],
+                [self._mandate("mdt_3")],
+            )
+        )
+        utility._process_member(TestMandateSyncUtility._member(mollie_customer_id="cst_p", name="MEMBER-3917"), dry_run=True)
+        self.assertEqual([r["mandate_id"] for r in utility.results["updated"]], ["mdt_3"])
+
+    def test_single_page_unchanged(self):
+        """Control: one page (get_next() -> None) behaves as before, with a real valid row."""
+        utility = self._utility_for(lambda: _pages_3917([self._mandate("mdt_only")]))
+        utility._process_member(TestMandateSyncUtility._member(mollie_customer_id="cst_p", name="MEMBER-3917"), dry_run=True)
+        self.assertEqual([r["mandate_id"] for r in utility.results["updated"]], ["mdt_only"])
+        self.assertEqual(len(utility.results["multiple_mandates"]), 0)
