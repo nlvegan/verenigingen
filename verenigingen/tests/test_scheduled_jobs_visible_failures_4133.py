@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils import bulk_queue_config
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen.doctype.member import scheduler as member_scheduler
@@ -32,6 +33,7 @@ DIGEST_METHOD = (
     "verenigingen.verenigingen.doctype.critical_operation_rule.critical_operation_rule."
     "send_security_policy_change_digest"
 )
+HISTORY_BATCH_FAILED_TITLE = "Member history refresh: members failed"
 EMAIL_FACTORY = "verenigingen.services.communication.email_service.get_email_service"
 QUEUE_KEY = "security_policy_change_queue"
 
@@ -299,3 +301,128 @@ class TestScheduledJobsVisibleFailures4133(EnhancedTestCase):
             with self.assertRaises(frappe.QueryTimeoutError):
                 send_security_policy_change_digest()
         self.assertEqual(self._queue_contents_4133(), raws)
+
+
+class TestMemberHistoryBatchFailures4133(VereningingenTestCase):
+    """process_member_history_batch swallowed every per-member error and returned success True.
+
+    Fault seam: `frappe.get_all("Member", ...)` (the job's member listing) is wrapped to return
+    chosen rows. A row naming a Member that does not exist makes the REAL `frappe.get_doc` raise
+    DoesNotExist, so the per-member failure is genuine; the good member is a real factory Member
+    refreshed for real. Everything above the listing is real, including `Scheduled Job Type.execute()`.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(frappe.db.rollback)
+        self.good = self.create_test_member(
+            first_name="Batch4133",
+            last_name="Good",
+            email="batch4133.good@test.invalid",
+            status="Active",
+        )
+        self.good_row = frappe._dict(
+            name=self.good.name,
+            full_name="Batch4133 Good",
+            customer=frappe.db.get_value("Member", self.good.name, "customer"),
+        )
+        self.assertTrue(self.good_row.customer)
+        self.ghosts = [
+            frappe._dict(name=f"NO-SUCH-MEMBER-4133-{i}", full_name=f"Ghost {i}", customer="X")
+            for i in (1, 2, 3)
+        ]
+        self.error_log_before = self._history_error_logs_4133()
+
+    def _history_error_logs_4133(self):
+        return set(
+            frappe.get_all(
+                "Error Log", filters={"method": HISTORY_BATCH_FAILED_TITLE}, pluck="name"
+            )
+        )
+
+    def _new_error_logs_4133(self):
+        names = self._history_error_logs_4133() - self.error_log_before
+        # Error Log is MyISAM: the rollback does not remove these, so delete them ourselves
+        for name in names:
+            self.addCleanup(frappe.delete_doc, "Error Log", name, force=True)
+        return [frappe.get_doc("Error Log", n) for n in names]
+
+    def _run_job_listing_4133(self, rows):
+        real_get_all = frappe.get_all
+
+        def get_all(doctype, *args, **kwargs):
+            if doctype == "Member" and "fields" in kwargs and "customer" in str(kwargs.get("filters")):
+                return rows
+            return real_get_all(doctype, *args, **kwargs)
+
+        frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", None)
+        # Mock justified: the member listing is the only seam; get_doc/refresh run for real
+        with patch.object(frappe, "get_all", get_all):
+            job = frappe.db.get_value("Scheduled Job Type", {"method": HISTORY_METHOD}, "name")
+            with patch.object(frappe.db, "commit"), patch.object(frappe.db, "rollback"):
+                frappe.get_doc("Scheduled Job Type", job).execute()
+        return frappe.db.get_value(
+            "Scheduled Job Log",
+            {"scheduled_job_type": job},
+            ["status", "details"],
+            order_by="creation desc",
+            as_dict=True,
+        )
+
+    def test_every_member_failing_is_recorded_failed_and_names_the_members(self):
+        log = self._run_job_listing_4133(self.ghosts)
+        self.assertEqual(log.status, "Failed")
+        for ghost in self.ghosts:
+            self.assertIn(ghost.name, log.details)
+        rows = self._new_error_logs_4133()
+        self.assertEqual(len(rows), 1)
+        for ghost in self.ghosts:
+            self.assertIn(ghost.name, rows[0].error)
+
+    def test_some_members_failing_is_complete_still_processes_the_rest_and_logs_once(self):
+        rows = [self.ghosts[0], self.good_row, self.ghosts[1], self.ghosts[2]]
+        log = self._run_job_listing_4133(rows)
+        self.assertEqual(log.status, "Complete")
+        logs = self._new_error_logs_4133()
+        self.assertEqual(len(logs), 1, "one aggregated row per batch, not one per failed member")
+        for ghost in self.ghosts:
+            self.assertIn(ghost.name, logs[0].error)
+        self.assertNotIn(self.good.name, logs[0].error)
+
+    def test_partial_failure_result_counts_both_and_processes_members_after_a_failure(self):
+        result = member_scheduler.process_member_history_batch([self.ghosts[0], self.good_row])
+        self.assertTrue(result["success"])
+        self.assertEqual(result["processed"], 1)
+        self.assertEqual(result["errors"], 1)
+        self.assertEqual(result["total"], 2)
+        self._new_error_logs_4133()
+
+    def test_a_member_refresh_reporting_failure_counts_as_failed(self):
+        # refresh_financial_history can fail by RETURN value as well as by raising
+        from verenigingen.verenigingen.doctype.member.member import Member
+
+        failure = {"success": False, "message": "refresh refused 4133"}
+        with patch.object(Member, "refresh_financial_history", return_value=failure):
+            with self.assertRaises(RuntimeError) as ctx:
+                member_scheduler.process_member_history_batch([self.good_row])
+        self.assertIn(self.good.name, str(ctx.exception))
+        self._new_error_logs_4133()
+
+    def test_lock_errors_propagate_out_of_the_batch(self):
+        real_get_doc = frappe.get_doc
+
+        def get_doc(*args, **kwargs):
+            if args and args[0] == "Member":
+                raise frappe.QueryDeadlockError("1213 4133")
+            return real_get_doc(*args, **kwargs)
+
+        # Mock justified: fault injection for a lock error; nothing else is faked
+        with patch.object(frappe, "get_doc", get_doc):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                member_scheduler.process_member_history_batch([self.good_row, self.ghosts[0]])
+        self.assertEqual(self._new_error_logs_4133(), [], "a lock error is not logged-and-swallowed")
+
+    def test_clean_run_is_complete_with_no_error_log_row(self):
+        log = self._run_job_listing_4133([self.good_row])
+        self.assertEqual(log.status, "Complete")
+        self.assertEqual(self._new_error_logs_4133(), [])
