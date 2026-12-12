@@ -24,7 +24,6 @@ scheduler_events = {
         "verenigingen.verenigingen.doctype.member.scheduler.refresh_all_member_financial_histories",
         # Email system integration
         "verenigingen.email.email_group_sync.scheduled_email_group_sync",
-        "verenigingen.email.automated_campaigns.process_scheduled_campaigns",
         # Core membership system
         "verenigingen.verenigingen.doctype.membership.scheduler.process_expired_memberships",
         "verenigingen.verenigingen.doctype.membership.scheduler.send_renewal_reminders",
