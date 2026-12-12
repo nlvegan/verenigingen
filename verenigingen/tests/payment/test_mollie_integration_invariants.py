@@ -68,6 +68,11 @@ import frappe
 
 import verenigingen
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import (
+    pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
+    pin_mollie_test_mode,
+)
 from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
     PaymentIdempotencyCheckResult,
 )
@@ -218,8 +223,6 @@ _KNOWN_UNKEYED_SITES = frozenset(
         ("verenigingen_payments/doctype/mollie_settings/mollie_settings.py", "create_customer", "customers"),
         ("verenigingen_payments/mollie/core/client.py", "create_customer", "customers"),
         ("verenigingen_payments/mollie/core/client.py", "create_mandate", "mandates"),
-        ("verenigingen_payments/mollie/core/client.py", "create_payment", "payments"),
-        ("verenigingen_payments/mollie/core/client.py", "create_refund", "refunds"),
         ("verenigingen_payments/mollie/core/client.py", "create_subscription", "subscriptions"),
         ("verenigingen_payments/utils/payment_gateways.py", "process_payment", "payments"),
     }
@@ -1560,9 +1563,6 @@ class TestFullyProcessedPathDoesNotFetch(EnhancedTestCase):
         cls._orig_donation_account = frappe.db.get_single_value(
             "Verenigingen Settings", "unrestricted_donation_account"
         )
-        cls._orig_ms_clearing = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
-        cls._orig_ms_bank = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
-        cls._orig_ms_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
 
     @classmethod
     def tearDownClass(cls):
@@ -1570,9 +1570,6 @@ class TestFullyProcessedPathDoesNotFetch(EnhancedTestCase):
             "Verenigingen Settings", "unrestricted_donation_account", cls._orig_donation_account
         )
         frappe.db.set_single_value("Verenigingen Settings", "company", cls._orig_company)
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", cls._orig_ms_clearing)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", cls._orig_ms_bank)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", cls._orig_ms_test_mode)
         frappe.db.commit()
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -1653,9 +1650,10 @@ class TestFullyProcessedPathDoesNotFetch(EnhancedTestCase):
         return name
 
     def _setup_mollie_settings(self, clearing_account):
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        # Pinned per test via addCleanup so a dying tearDownClass cannot leak them (#3899).
+        pin_mollie_clearing_account(self, clearing_account)
+        pin_mollie_settings_bank_account(self, clearing_account)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )

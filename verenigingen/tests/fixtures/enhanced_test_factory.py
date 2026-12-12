@@ -201,6 +201,7 @@ from verenigingen.tests.utils.force_delete import (
     delete_chapter_member_row,
     delete_role_and_grants,
     release_single_links_to_chapter,
+    vacate_board_rows_naming_3480,
     vacate_board_seats_of_chapters,
 )
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
@@ -2444,6 +2445,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             if doctype == "Role":
                 # #1856: a bare delete strands `Has Role` rows on surviving users.
                 delete_role_and_grants(name)
+            elif doctype in ("Chapter Role", "Volunteer"):
+                vacate_board_rows_naming_3480(doctype, name)  # #3480: board rows first
+                frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
             elif doctype == "Chapter Member":
                 # #2745: a teardown removal, not a member leaving; skip its mailing on_trash.
                 delete_chapter_member_row(name)
@@ -2937,6 +2941,13 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # Not restored afterwards: tearDown is ending, and setUp re-asserts it (#328).
         frappe.set_user("Administrator")
 
+        # #4154: the tracked drain returns early when nothing is tracked, before it vacates
+        # seats, so a captured-only Volunteer (or Chapter) must be vacated here too.
+        vacate_board_seats_of_chapters(
+            sorted(name for doctype, name in ordered if doctype == "Chapter"),
+            sorted(name for doctype, name in ordered if doctype == "Volunteer"),
+        )
+
         delete_failures = 0
         refused_chapters = []
         for doctype, name in ordered:
@@ -3337,7 +3348,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         drained_chapters = {name for doctype, name, _prio in unique if doctype == "Chapter"}
         drained_chapters |= {name for doctype, name in captured_keys if doctype == "Chapter"}
-        vacate_board_seats_of_chapters(sorted(drained_chapters))
+        drained_volunteers = {name for doctype, name, _prio in unique if doctype == "Volunteer"}
+        drained_volunteers |= {name for doctype, name in captured_keys if doctype == "Volunteer"}
+        vacate_board_seats_of_chapters(sorted(drained_chapters), sorted(drained_volunteers))
 
         delete_failures = 0
         for doctype, name, _prio in unique:
@@ -3490,6 +3503,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
                         # #1856: a bare delete strands `Has Role` rows on surviving users.
                         delete_role_and_grants(doc_info["name"])
                     else:
+                        vacate_board_rows_naming_3480(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
                     # NO COMMIT - Let Frappe's test framework handle transaction rollback
                     # Committing here made test deletions permanent and corrupted test databases

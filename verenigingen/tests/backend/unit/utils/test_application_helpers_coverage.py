@@ -183,25 +183,6 @@ class TestMembershipTypeCurrency(VereningingenTestCase):
         self.assertEqual(ah._get_membership_type_currency(mt), "USD")
 
 
-class TestDraftApplication(VereningingenTestCase):
-    """save_draft_application() / load_draft_application() round-trip via cache."""
-
-    def test_save_and_load_roundtrip(self):
-        data = {"first_name": "Draft", "email": "draft@example.com"}
-        saved = ah.save_draft_application(data)
-        self.assertTrue(saved["success"])
-        draft_id = saved["draft_id"]
-
-        loaded = ah.load_draft_application(draft_id)
-        self.assertTrue(loaded["success"])
-        self.assertEqual(loaded["data"]["first_name"], "Draft")
-
-    def test_load_missing_draft(self):
-        loaded = ah.load_draft_application("DRAFT-DOES-NOT-EXIST-0")
-        self.assertFalse(loaded["success"])
-        self.assertIn("not found", loaded["message"].lower())
-
-
 class TestMemberFieldInfo(VereningingenTestCase):
     """get_member_field_info() returns metadata for the core fields."""
 

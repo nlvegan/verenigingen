@@ -12,6 +12,7 @@ Usage:
         --module verenigingen.tests.sepa.test_ponto_betaalverzoek_client_unit
 """
 
+import re
 import unittest
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
@@ -135,6 +136,51 @@ class TestBetaalverzoekClientUnit(FrappeTestCase):
         self.assertNotIn("#", result)
         self.assertNotIn("é", result)
         self.assertIn("+", result)
+
+    # #3534: the replacement table used to run AFTER the ASCII strip, so every
+    # non-ASCII entry was dead and letters with no NFKD decomposition vanished.
+    _SEPA_ALLOWED_3534 = re.compile(r"^[a-zA-Z0-9/\-?:().,'+ ]*$")
+
+    def test_sanitize_sepa_text_transliterates_letters_without_decomposition_3534(self):
+        from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import (
+            sanitize_sepa_text,
+        )
+
+        cases = {
+            "Søren": "Soren",
+            "Straße": "Strasse",
+            "Æsop": "AEsop",
+            "Łukasz": "Lukasz",
+            "Đorđe": "Dorde",
+            "Þór": "THor",
+            "Cœur": "Coeur",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(sanitize_sepa_text(raw), expected, raw)
+
+    def test_sanitize_sepa_text_replacement_table_fires_for_non_ascii_3534(self):
+        from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import (
+            sanitize_sepa_text,
+        )
+
+        self.assertEqual(sanitize_sepa_text("\u20ac5"), "EUR5")
+        self.assertEqual(sanitize_sepa_text("Smith\u2013Jones"), "Smith-Jones")
+        self.assertEqual(sanitize_sepa_text("Smith\u2014Jones"), "Smith-Jones")
+        self.assertEqual(sanitize_sepa_text("O\u2019Brien"), "O'Brien")
+        self.assertEqual(sanitize_sepa_text("\u201cquoted\u201d"), "'quoted'")
+
+    def test_sanitize_sepa_text_controls_3534(self):
+        from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import (
+            sanitize_sepa_text,
+        )
+
+        # Plain ASCII (including every allowed punctuation mark) is unchanged.
+        plain = "Jan de Vries (Hoofdstraat 1), inv: 2024/01 - 5.00 + 'x'?"
+        self.assertEqual(sanitize_sepa_text(plain), plain)
+        # Accents still fold through NFKD, and the output is always in the EPC set.
+        self.assertEqual(sanitize_sepa_text("Caf\u00e9 Zo\u00eb"), "Cafe Zoe")
+        mixed = "S\u00f8ren \u0141ukasz Stra\u00dfe \u00c6ble \u0110or\u0111e \u00de\u00f3r \u20ac5 O\u2019B \u4e2d"
+        self.assertRegex(sanitize_sepa_text(mixed), self._SEPA_ALLOWED_3534)
 
     def test_sanitize_sepa_text_empty_passthrough(self):
         from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import (
