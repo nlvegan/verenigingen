@@ -47,6 +47,8 @@ class TestPageManageDonations(EnhancedTestCase):
         self.user = self._ensure_user(self.email)
         self.member.db_set("user", self.user)
         self.donor = self.create_test_donor(donor_email=self.email)
+        # Portal ownership is the Donor -> Member link (#3288); the factory ignores a member kwarg.
+        self.donor.db_set("member", self.member.name)
 
     def tearDown(self):
         frappe.form_dict = self._original_form_dict

@@ -31,7 +31,6 @@ warnings.warn(
 # Submodule imports (for `from verenigingen.integrations.mollie import api`)
 from verenigingen.verenigingen_payments.mollie import api, core, exceptions, services, utils  # noqa: E402
 from verenigingen.verenigingen_payments.mollie.api.payment_webhook import (  # noqa: E402
-    create_payment_entry_for_donation,
     find_donation_for_payment_by_id,
 )
 
@@ -84,6 +83,5 @@ __all__ = [
     "MollieSubscriptionService",
     # Webhook functions
     "handle_mollie_payment_webhook",
-    "create_payment_entry_for_donation",
     "find_donation_for_payment_by_id",
 ]

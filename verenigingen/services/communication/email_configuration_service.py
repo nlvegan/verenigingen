@@ -201,7 +201,7 @@ class EmailConfigurationService:
         Returns:
             Cache key string.
         """
-        recipient_hash = hashlib.md5(recipient.lower().encode()).hexdigest()[:12]
+        recipient_hash = hashlib.sha256(recipient.lower().encode()).hexdigest()[:12]
         return f"email_cooldown:{notification_key}:{recipient_hash}"
 
     def should_send(

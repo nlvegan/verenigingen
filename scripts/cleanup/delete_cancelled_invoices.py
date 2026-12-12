@@ -46,6 +46,17 @@ def validate_cleanup_permissions():
     return True
 
 
+def _has_ledger_rows(invoice_name):
+    """True when deleting this Sales Invoice would strand GL Entry / Payment Ledger Entry rows.
+
+    Deliberate copy of verenigingen/tests/utils/ledger_rows.has_ledger_rows: scripts must not import from tests/.
+    """
+    return any(
+        frappe.db.exists(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice_name})
+        for ledger in ("GL Entry", "Payment Ledger Entry")
+    )
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
 def delete_all_draft_invoices():
@@ -117,7 +128,12 @@ def delete_all_draft_invoices():
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
 def delete_all_cancelled_invoices():
-    """Delete all cancelled sales invoices from the system
+    """Delete cancelled sales invoices that own no ledger rows.
+
+    A cancelled invoice that still has GL Entry / Payment Ledger Entry rows is kept and
+    reported as skipped (#2828, same decision as #1413): force-deleting it strands those
+    rows (Accounts Settings.delete_linked_ledger_entries defaults to off) and frees the
+    docname for the next invoice, which would be born owning them.
 
     Security: Requires developer mode, System Manager role, and delete permissions.
     """
@@ -137,9 +153,10 @@ def delete_all_cancelled_invoices():
 
     total = len(cancelled_invoices)
     deleted = 0
+    skipped_with_ledger_rows = 0
     errors = []
 
-    print(f"Found {total} cancelled sales invoices to delete")
+    print(f"Found {total} cancelled sales invoices (those still owning ledger rows are kept)")
 
     # Delete in batches
     batch_size = 100
@@ -147,6 +164,9 @@ def delete_all_cancelled_invoices():
         batch = cancelled_invoices[i : i + batch_size]
 
         for invoice in batch:
+            if _has_ledger_rows(invoice.name):
+                skipped_with_ledger_rows += 1
+                continue
             try:
                 # Security: @critical_api + validate_cleanup_permissions() - dev mode, System Manager, delete perms required
                 frappe.delete_doc("Sales Invoice", invoice.name, force=True, ignore_permissions=True)
@@ -163,14 +183,16 @@ def delete_all_cancelled_invoices():
     result = {
         "total": total,
         "deleted": deleted,
+        "skipped_with_ledger_rows": skipped_with_ledger_rows,
         "errors": len(errors),
         "error_samples": errors[:10] if errors else [],
     }
 
     print(f"\n{'=' * 60}")
     print("Deletion Summary:")
-    print(f"  Total found: {total}")
+    print(f"  Found: {total}")
     print(f"  Successfully deleted: {deleted}")
+    print(f"  Kept (still own ledger rows): {skipped_with_ledger_rows}")
     print(f"  Errors: {len(errors)}")
     print(f"{'=' * 60}")
 

@@ -59,8 +59,8 @@ since the script had been moved to `scripts/` and out of the importable package.
 ## What replaced it
 
 `auth_hooks.py` calls `frappe.get_roles(user)` directly, after the user validation it already
-performed. Behavior is unchanged: `has_member_role`, `has_volunteer_role` and
-`has_system_access` use the result only to test membership of specific named roles
+performed. Behavior is unchanged: `has_member_role` and
+`has_volunteer_role` use the result only to test membership of specific named roles
 (`Verenigingen Member`, `Volunteer`, `System Manager`, …), and none of those can appear in
 `["All", "Guest"]`.
 

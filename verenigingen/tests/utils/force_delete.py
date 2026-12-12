@@ -187,8 +187,13 @@ def release_single_links_to_chapter(chapter_name: str) -> None:
             frappe.db.set_single_value(field.parent, field.fieldname, None, update_modified=False)
 
 
-def vacate_board_seats_of_chapters(chapter_names) -> None:
+def vacate_board_seats_of_chapters(chapter_names, volunteer_names=()) -> None:
     """Delete the board seats of Chapters about to be drained, while their people still exist.
+
+    ``volunteer_names`` adds the seats of Volunteers about to be drained, wherever they sit
+    (#4154): a Volunteer delete is refused while any seat references it, so a tracked
+    Volunteer seated on a Chapter the test did not track would otherwise leak. A seat whose
+    Chapter AND Volunteer are both outside the two arguments is never touched.
 
     The Member drain runs before the Chapter's, and a Chapter delete is refused while a
     Volunteer still links to it (#2745), so the Chapter is retried by the captured-insert
@@ -201,10 +206,14 @@ def vacate_board_seats_of_chapters(chapter_names) -> None:
     """
     from frappe.database import savepoint
 
+    seats = []
     for chapter_name in chapter_names:
-        for seat in frappe.get_all("Chapter Board Member", filters={"parent": chapter_name}, pluck="name"):
-            with savepoint(catch=Exception):
-                frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+        seats += frappe.get_all("Chapter Board Member", filters={"parent": chapter_name}, pluck="name")
+    for volunteer_name in volunteer_names:
+        seats += frappe.get_all("Chapter Board Member", filters={"volunteer": volunteer_name}, pluck="name")
+    for seat in dict.fromkeys(seats):
+        with savepoint(catch=Exception):
+            frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
 
 
 def vacate_board_rows_naming_3480(doctype: str, name: str) -> None:

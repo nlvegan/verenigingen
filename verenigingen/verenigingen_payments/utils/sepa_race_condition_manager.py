@@ -305,7 +305,7 @@ class SEPADistributedLock:
         """Generate unique lock ID"""
         timestamp = str(int(time.time() * 1000))
         lock_data = f"{resource}:{lock_type}:{self.session_id}:{timestamp}"
-        return hashlib.md5(lock_data.encode(), usedforsecurity=False).hexdigest()
+        return hashlib.sha256(lock_data.encode()).hexdigest()
 
     def _cleanup_expired_locks(self):
         """Clean up expired locks"""

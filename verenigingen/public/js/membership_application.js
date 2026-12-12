@@ -3943,10 +3943,6 @@ class MembershipAPI {
 		});
 	}
 
-	async saveDraft(data) {
-		return await this.call('verenigingen.api.membership_application.save_draft_application', { data });
-	}
-
 	async call(method, args = {}) {
 		return new Promise((resolve, reject) => {
 			// Add timeout to prevent hanging requests

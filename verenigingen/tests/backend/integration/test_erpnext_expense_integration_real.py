@@ -98,6 +98,61 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
         else:
             frappe.defaults.clear_default("company")
 
+    def _provision_portal_filer_4202b(self):
+        """Make test_volunteer a portal user who can really file an expense claim.
+
+        submit_expense resolves the volunteer from the SESSION user, files for the
+        volunteer's Employee (a plain volunteer may not create one) and, for a
+        "National" claim, needs Verenigingen Settings.company and national_board_chapter.
+        Without these every call stops at a "No volunteer record" / "Unable to create
+        employee" / "National chapter not configured" refusal and the success branch of
+        a test never runs (#4202). Probe shortcuts, stated: the Employee is inserted up
+        front and linked with set_value; the two Settings values are set with
+        set_single_value and restored on cleanup. Returns the user's email.
+        """
+        from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+
+        email = self.test_member.email
+        if not frappe.db.exists("User", email):
+            frappe.get_doc(
+                {
+                    "doctype": "User",
+                    "email": email,
+                    "first_name": "Portal",
+                    "send_welcome_email": 0,
+                    "roles": [{"role": "Verenigingen Member"}],
+                }
+            ).insert()
+        self.test_member.db_set("user", email)
+        grant_matching_role_profiles(email, "Verenigingen Volunteer")
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": f"E{frappe.generate_hash(length=5)}",
+                "gender": "Other",
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+                "company": self.test_company,
+                "user_id": email,
+                "create_user_permission": 0,
+            }
+        ).insert()
+        frappe.db.set_value(
+            "Volunteer", self.test_volunteer.name, {"email": email, "employee_id": employee.name}
+        )
+        national_chapter = self.create_test_chapter(
+            chapter_name=f"Expense National {frappe.generate_hash(length=4)}"
+        )
+        for fieldname, value in (
+            ("company", self.test_company),
+            ("national_board_chapter", national_chapter.name),
+        ):
+            previous = frappe.db.get_single_value("Verenigingen Settings", fieldname)
+            self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", fieldname, previous)
+            frappe.db.set_single_value("Verenigingen Settings", fieldname, value)
+        return email
+
     def _ensure_expense_category(self, category_name):
         """Ensure an Expense Category with a real expense account exists.
 
@@ -464,40 +519,25 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
         # Test that cost center resolution works with real ERPNext data
         # Uses real document queries to resolve cost centers
         
-        try:
-            # Test default/fallback cost center logic
-            # get_fallback_cost_center() now requires an explicit company (#1477:
-            # an unscoped lookup could return a Cost Center belonging to a
-            # different company entirely).
-            default_cost_center = get_fallback_cost_center(self.test_company)
-            
-            if default_cost_center:
-                # Verify it's a real cost center in database
-                self.assertTrue(frappe.db.exists("Cost Center", default_cost_center))
-                
-                # Verify cost center is active and accessible
-                cost_center_doc = frappe.get_doc("Cost Center", default_cost_center)
-                self.assertIsNotNone(cost_center_doc)
-                self.assertFalse(getattr(cost_center_doc, "disabled", False))
-                
-            else:
-                # No cost center configured - valid for testing environment
-                self.assertIsNone(default_cost_center)
-            
-            # Test organization-specific cost center resolution
-            organization_cost_center = get_organization_cost_center()
-            
-            if organization_cost_center:
-                self.assertTrue(frappe.db.exists("Cost Center", organization_cost_center))
-                
-        except AssertionError:
-            # a failing assertion whose text mentions the skip keyword must fail, not skip (#3071)
-            raise
-        except Exception as e:
-            if "Cost Center" in str(e):
-                self.skipTest("ERPNext Cost Centers not configured")
-            else:
-                raise
+        # Test default/fallback cost center logic
+        # get_fallback_cost_center() now requires an explicit company (#1477:
+        # an unscoped lookup could return a Cost Center belonging to a
+        # different company entirely). The standard test company has cost
+        # centers, so a None here is a defect, not "nothing configured".
+        default_cost_center = get_fallback_cost_center(self.test_company)
+        self.assertIsNotNone(default_cost_center, f"no fallback cost center for {self.test_company}")
+
+        # Verify it's a real cost center in database
+        self.assertTrue(frappe.db.exists("Cost Center", default_cost_center))
+
+        # Verify cost center is active and accessible
+        cost_center_doc = frappe.get_doc("Cost Center", default_cost_center)
+        self.assertFalse(getattr(cost_center_doc, "disabled", False))
+
+        # Test organization-specific cost center resolution
+        organization_cost_center = get_organization_cost_center(self.test_company)
+        self.assertIsNotNone(organization_cost_center, "no organization cost center resolved")
+        self.assertTrue(frappe.db.exists("Cost Center", organization_cost_center))
 
     def test_expense_type_creation_edge_cases_real(self):
         """Test expense type creation edge cases with real database operations"""
@@ -636,35 +676,17 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
             "volunteer": self.test_volunteer.name,
         }
 
-        try:
-            # Test with real ERPNext validation (no amount mocks)
+        # Real flow as a portal volunteer: the claim must be filed, so the
+        # success branch is asserted, not merely "some error string came back"
+        portal_user = self._provision_portal_filer_4202b()
+        with self.as_user(portal_user):
             result = submit_expense(large_expense_data)
 
-            if result.get("success"):
-                # Large amount accepted - verify correct handling
-                expense_claim_name = result.get("expense_claim_name")
-                if expense_claim_name:
-                    expense_claim = frappe.get_doc("Expense Claim", expense_claim_name)
-                    self.assertEqual(expense_claim.total_claimed_amount, 9999.99)
-                    
-            else:
-                # Large amount rejected - verify error handling
-                error_msg = result.get("message", "")
-                
-                # Should have meaningful validation message
-                self.assertIsInstance(error_msg, str)
-                self.assertGreater(len(error_msg), 0)
-                
-        except AssertionError:
-            # an assertion failing inside the try must fail the test, not be
-            # swallowed by the HRMS-skip / generic handler below (#3071)
-            raise
-        except Exception as e:
-            if "HRMS" in str(e):
-                self.skipTest("ERPNext HRMS not available for amount validation")
-            else:
-                # Real validation exception
-                self.assertIsInstance(str(e), str)
+        self.assertTrue(result.get("success"), f"large expense was not filed: {result}")
+        expense_claim_name = result.get("expense_claim_name")
+        self.assertTrue(expense_claim_name, f"no expense claim name returned: {result}")
+        expense_claim = frappe.get_doc("Expense Claim", expense_claim_name)
+        self.assertEqual(expense_claim.total_claimed_amount, 9999.99)
 
     def test_unicode_description_real_database(self):
         """Test Unicode character handling in expense descriptions"""
@@ -678,36 +700,23 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
             "volunteer": self.test_volunteer.name,
         }
 
-        try:
-            # Test real Unicode handling (no mocked character processing)
+        # Real flow as a portal volunteer: the claim must be filed, so the
+        # storage assertions below always run
+        portal_user = self._provision_portal_filer_4202b()
+        with self.as_user(portal_user):
             result = submit_expense(unicode_expense_data)
 
-            if result.get("success"):
-                # Unicode accepted - verify storage and retrieval
-                expense_claim_name = result.get("expense_claim_name")
-                if expense_claim_name:
-                    expense_claim = frappe.get_doc("Expense Claim", expense_claim_name)
-                    
-                    # Verify Unicode description was stored correctly
-                    stored_description = expense_claim.expenses[0].description if expense_claim.expenses else ""
-                    self.assertIn("Café", stored_description)
-                    self.assertIn("ñ", stored_description)
-                    
-            else:
-                # Unicode handling failed - verify error
-                error_msg = result.get("message", "")
-                self.assertIsInstance(error_msg, str)
-                
-        except AssertionError:
-            # an assertion failing inside the try must fail the test, not be
-            # swallowed by the HRMS-skip / generic handler below (#3071)
-            raise
-        except Exception as e:
-            if "HRMS" in str(e):
-                self.skipTest("ERPNext HRMS not available for Unicode testing")
-            else:
-                # Real Unicode handling error  
-                self.assertIsInstance(str(e), str)
+        self.assertTrue(result.get("success"), f"unicode expense was not filed: {result}")
+        expense_claim_name = result.get("expense_claim_name")
+        self.assertTrue(expense_claim_name, f"no expense claim name returned: {result}")
+        expense_claim = frappe.get_doc("Expense Claim", expense_claim_name)
+        self.assertTrue(expense_claim.expenses, "claim has no expense lines")
+
+        # Verify Unicode description was stored correctly
+        stored_description = expense_claim.expenses[0].description
+        self.assertIn("Café", stored_description)
+        self.assertIn("ñ", stored_description)
+        self.assertIn("🎉", stored_description)
 
     def test_expense_data_validation_real_business_rules(self):
         """Test expense data validation with real business rule validation"""

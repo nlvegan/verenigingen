@@ -100,6 +100,14 @@ class TestMemberAddressDisplayService(EnhancedTestCase):
         self.assertIn("Adult", html)  # age_group
         self.assertIn("Active", html)  # status
 
+    def test_card_shows_unknown_age_group_for_a_member_without_birth_date(self):
+        """#672: the matcher now emits '' for no birth date; the card must still say Unknown."""
+        primary, other = self._colocated_pair()
+        frappe.db.set_value("Member", other.name, "birth_date", None, update_modified=False)
+        html = self.service.get_address_members_html(primary)
+        self.assertIn(other.full_name, html)
+        self.assertIn('fa-birthday-cake"></i> Unknown |', html)
+
     # ----- update_address_display -----
 
     def test_update_address_display_no_address_returns_empty_string(self):
