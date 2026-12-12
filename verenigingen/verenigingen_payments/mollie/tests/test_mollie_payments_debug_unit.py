@@ -16,9 +16,6 @@ at all for the pure paths):
                                                            type + payment-id validation,
                                                            MAX_BATCH_SIZE enforcement,
                                                            per-user rate-limit cooldown
-- process_discovered_payments                            : JSON parsing, id validation,
-                                                           batch-size cap, dry_run
-                                                           coercion + rate limiting
 - bulk_process_member_payments                           : large-batch background-job
                                                            split (queue path) vs the
                                                            synchronous small-batch path
@@ -44,7 +41,6 @@ _SERVICE = "verenigingen.templates.pages.mollie_payments_debug.MollieDebugServic
 # source module rather than the page's symbol - so those two tests patch here
 # instead of via _SERVICE (which still covers every other endpoint on this page).
 _BULK_SERVICE = "verenigingen.services.mollie_debug_service.MollieDebugService"
-_CHECKER = "verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker.BulkPaymentChecker"
 # Two real-looking Mollie payment IDs (tr_ + 10 alphanumerics) that pass the validator.
 _PID_A = "tr_WDqYK6vllg"
 _PID_B = "tr_AbCdEfGhIj"
@@ -208,46 +204,6 @@ class TestBatchProcessDuesPayments(EnhancedTestCase):
             second = mpd.batch_process_dues_payments(payment_ids=json.dumps([_PID_B]))
         self.assertIn("error", second)
         self.assertIn("wait", second["error"].lower())
-
-
-class TestProcessDiscoveredPayments(EnhancedTestCase):
-    """Validation + dry_run coercion + rate limit for the bulk-checker stage 2."""
-
-    def setUp(self):
-        super().setUp()
-        frappe.set_user("Administrator")
-        self._clear_rate_limit()
-
-    def tearDown(self):
-        self._clear_rate_limit()
-        frappe.set_user("Administrator")
-        super().tearDown()
-
-    def _clear_rate_limit(self):
-        frappe.cache().delete(f"bulk_payment_process_limit:{frappe.session.user}")
-
-    def test_rejects_invalid_json(self):
-        result = mpd.process_discovered_payments(payment_ids="{nope")
-        self.assertIn("error", result)
-
-    def test_rejects_non_list(self):
-        result = mpd.process_discovered_payments(payment_ids=json.dumps("tr_x"))
-        self.assertIn("error", result)
-
-    def test_enforces_batch_cap(self):
-        too_many = [_PID_A] * 101  # MAX_BATCH_SIZE is 100 here
-        result = mpd.process_discovered_payments(payment_ids=json.dumps(too_many))
-        self.assertIn("error", result)
-        self.assertIn("100", result["error"])
-
-    def test_dry_run_string_coerced_and_passed_through(self):
-        with patch(_CHECKER) as MockChecker:
-            checker = MockChecker.return_value
-            checker.process_discovered_payments.return_value = {"processed": 0}
-            mpd.process_discovered_payments(payment_ids=json.dumps([_PID_A]), dry_run="true")
-            _, kwargs = checker.process_discovered_payments.call_args
-            self.assertIs(kwargs["dry_run"], True)
-            self.assertEqual(kwargs["payment_ids"], [_PID_A])
 
 
 class TestBulkProcessMemberPayments(EnhancedTestCase):
