@@ -314,6 +314,102 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertEqual(cint(self._schedule().consecutive_failures), 1)
         self.assertEqual(self._schedule().status, "Grace Period")
 
+    def _credit_note_dun4062(self, invoice, fraction, self_outstanding=1):
+        """A submitted credit note of ``fraction`` of ``invoice`` through ERPNext's own
+        ``make_sales_return`` (so ``update_outstanding_for_self`` keeps its default 1 and the
+        original stays outstanding until staff reconcile, which is the #4062 premise)."""
+        from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+
+        credit_note = make_sales_return(invoice.name)
+        credit_note.update_outstanding_for_self = self_outstanding
+        for row in credit_note.items:
+            row.qty = row.qty * fraction
+        credit_note.insert()
+        credit_note.submit()
+        self.factory.track_document("Sales Invoice", credit_note.name, priority=6)
+        return credit_note
+
+    def _half_paid_returned_invoice_dun4062(self):
+        """Failed once, aged past the window, then half paid by a real transfer."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        invoice.reload()
+        self._pay_failed_invoice_by_transfer(invoice, paid=invoice.outstanding_amount / 2)
+        invoice.reload()
+        self.assertEqual(self._schedule().status, "Grace Period")
+        return invoice
+
+    def test_a_credit_note_for_the_unpaid_remainder_ends_the_grace_period(self):
+        """#4062 item 1: the remainder is waived through make_sales_return (default
+        update_outstanding_for_self=1), so the original stays outstanding until staff
+        reconcile. The schedule's NET outstanding is 0, so the member exits."""
+        invoice = self._half_paid_returned_invoice_dun4062()
+        credit_note = self._credit_note_dun4062(invoice, 0.5)
+        invoice.reload()
+        self.assertGreater(invoice.outstanding_amount, 0, msg="premise: the original is still outstanding")
+        self.assertAlmostEqual(credit_note.grand_total, -invoice.outstanding_amount, places=2)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        self.assertEqual(self._schedule().status, "Active")
+
+    def test_a_credit_note_smaller_than_the_remainder_keeps_the_grace_period(self):
+        """Control: part of the remainder is still owed. A real open invoice and a real credit note."""
+        invoice = self._half_paid_returned_invoice_dun4062()
+        credit_note = self._credit_note_dun4062(invoice, 0.25)
+        invoice.reload()
+        self.assertLess(-credit_note.grand_total, invoice.outstanding_amount)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
+    def test_a_credit_note_of_another_invoice_does_not_offset_the_arrears(self):
+        """Control (the wrong fix nets every return of the customer): a full credit note against a
+        DIFFERENT invoice of the same customer leaves the returned invoice's remainder owed."""
+        invoice = self._half_paid_returned_invoice_dun4062()
+        other = self._unpaid_linked_invoice()
+        self._credit_note_dun4062(other, 1)
+        invoice.reload()
+        self.assertGreater(invoice.outstanding_amount, 0)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
+    def test_a_cancelled_payment_entry_alone_does_not_end_the_grace_period(self):
+        """#4062 item 3: the arrears are closed by a credit note that already reduced the original
+        (update_outstanding_for_self=0), so the ONLY candidate payment is a cancelled one."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        pe = self._pay_failed_invoice_by_transfer(invoice)
+        pe.cancel()
+        invoice.reload()
+        self.assertGreater(invoice.outstanding_amount, 0, msg="premise: cancelling reopened the invoice")
+        self._credit_note_dun4062(invoice, 1, self_outstanding=0)
+        invoice.reload()
+        self.assertEqual(invoice.outstanding_amount, 0, msg="premise: nothing is owed any more")
+        self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 2)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
+    def test_an_open_invoice_not_linked_to_the_schedule_does_not_hold_the_grace_period(self):
+        """#4062 item 4: an explicit control rather than the incidental setUp invoice. A real open
+        invoice of the same member without ``membership_dues_schedule_display`` is not arrears."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        self._amount += 1.0
+        unlinked = self.sepa.create_test_sales_invoice(
+            customer=self.it["customer"],
+            member=self.it["member"].name,
+            membership=self.it["membership"].name,
+            grand_total=self._amount,
+            submit=True,
+        )
+        unlinked.reload()
+        self.assertFalse(unlinked.membership_dues_schedule_display)
+        self.assertGreater(unlinked.outstanding_amount, 0)
+        self._pay_failed_invoice_by_transfer(invoice)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        self.assertEqual(self._schedule().status, "Active")
+
     def _flag(self):
         return cint(frappe.db.get_value("Membership Dues Schedule", self.schedule, "suspended_by_dunning"))
 

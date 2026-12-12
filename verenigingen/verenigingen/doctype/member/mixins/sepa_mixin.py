@@ -161,26 +161,6 @@ class SEPAMandateMixin:
         else:
             frappe.throw(result.message)
 
-    def _generate_mandate_reference(self):
-        """
-        Generate a suggested mandate reference for a member.
-
-        .. deprecated:: 2025-10-14
-            Use SEPAMandateManager.generate_mandate_reference() instead.
-        """
-        import warnings
-
-        from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
-
-        warnings.warn(
-            "_generate_mandate_reference() is deprecated. Use SEPAMandateManager.generate_mandate_reference() instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        manager = get_sepa_mandate_manager()
-        mandate_ref = manager.generate_mandate_reference(self.name, self.member_id)
-        return {"mandate_reference": mandate_ref}
-
     def create_sepa_mandate_via_service(self, iban: str, bic: str = None) -> Dict[str, Any]:
         """
         Service layer integration method for SEPA mandate creation.

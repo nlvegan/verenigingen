@@ -24,6 +24,7 @@ import frappe
 from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 
@@ -251,6 +252,8 @@ class TestBulkPaymentAdminWalk(_PaymentsWalkBase):
 
     def _walk(self, sdk):
         from verenigingen.verenigingen_payments.mollie.services import bulk_payment_admin_service as admin
+
+        pin_mollie_bank_account(self)  # #3577: an unresolvable account now fails closed
 
         def walk():
             with patch(

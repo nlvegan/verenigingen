@@ -85,7 +85,7 @@ BASELINE = Path(__file__).resolve().parents[1] / "harness_logger_teardown_baseli
 # only the "why didn't deferral happen" detail -- so MRO_ERRORS does NOT move,
 # only the call count, and RESIDUAL_BELOW_ERROR (23-4) moves 18 -> 19.
 # 11 -> 12 teardowns (#1323): test_ponto_payment_request_paid_after_pe.py's
-# _PontoPaymentRequestFixtures.tearDownClass calls SingletonBackup.restore(), reaching
+# _PontoPaymentRequestFixtures.tearDownClass calls CommittingSingletonBackup.restore(), reaching
 # the SAME 4 already-known singleton_backup sites every other Ponto test class reaches.
 # One new route, zero new sites and no new level, so MRO_CALLS / MRO_ERRORS do not move.
 # UNCHANGED at 12 (#1379): two more test classes needed the SAME fixture

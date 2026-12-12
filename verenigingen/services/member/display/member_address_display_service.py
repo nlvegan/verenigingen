@@ -77,7 +77,7 @@ class MemberAddressDisplayService(StatelessService):
                         <span class="text-muted">({other.get("name", "Unknown ID")})</span>
                         <br><small class="text-muted">
                             <i class="fa fa-users"></i> {other.get("relationship", "Unknown")} |
-                            <i class="fa fa-birthday-cake"></i> {other.get("age_group", "Unknown")} |
+                            <i class="fa fa-birthday-cake"></i> {other.get("age_group") or "Unknown"} |
                             <i class="fa fa-circle text-{status_color}"></i> {other.get("status", "Unknown")}
                         </small>
                         <br><small class="text-muted">
