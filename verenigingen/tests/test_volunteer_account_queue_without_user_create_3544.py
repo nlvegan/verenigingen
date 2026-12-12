@@ -108,3 +108,45 @@ class TestVolunteerAccountQueueWithoutUserCreate3544(VereningingenTestCase):
         self.assertFalse(result.get("success"), result)
         self.assertIn("Insufficient permissions", result["error"]["message"])
         self.assertFalse(frappe.db.exists("Account Creation Request", {"source_record": volunteer.name}))
+
+    def _make_admin_profile_user(self):
+        email = f"staff.{self._uniq}@example.com"
+        # The same profiles as the creation user (the ADMIN-tier gate reads role profiles), minus nothing it
+        # lacks: it must clear that gate and still lack User:create.
+        seeded_profiles = frappe.get_all("User Role Profile", {"parent": SEEDED}, pluck="role_profile")
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": email,
+                "first_name": "Staff",
+                "send_welcome_email": 0,
+                "role_profiles": [{"role_profile": rp} for rp in seeded_profiles],
+                "roles": [{"role": "Verenigingen Administrator"}],
+            }
+        ).insert(ignore_permissions=True)
+        self.track_doc("User", user.name)
+        return user.name
+
+    def test_a_desk_insert_by_an_administrator_without_user_create_queues_no_account_request(self):
+        """Control: the follow-on scope is for the creation user only. A Verenigingen Administrator (passes the ADMIN decorator, no User:create) who inserts a Volunteer
+        from the desk holds Volunteer:create but not User:create; the queue is refused exactly as before
+        and no request exists (else the insert would route around the User:create gate)."""
+        email = f"desk.{self._uniq}@example.com"
+        errors_before = self._queue_error_rows()
+        staff = self._make_admin_profile_user()
+        with self.as_user(staff):
+            self.assertFalse(frappe.has_permission("User", "create"), "precondition: Administrator role lacks User:create")
+            self.assertTrue(frappe.has_permission("Volunteer", "create"), "precondition: may create Volunteers")
+            volunteer = frappe.get_doc(
+                {
+                    "doctype": "Volunteer",
+                    "volunteer_name": "Desk Entered",
+                    "email": email,
+                    "status": "New",
+                    "start_date": frappe.utils.today(),
+                }
+            ).insert()
+        self.track_doc("Volunteer", volunteer.name)
+
+        self.assertFalse(frappe.db.exists("Account Creation Request", {"source_record": volunteer.name}))
+        self.assertEqual(self._queue_error_rows(), errors_before + 1, "the refusal is logged as before")

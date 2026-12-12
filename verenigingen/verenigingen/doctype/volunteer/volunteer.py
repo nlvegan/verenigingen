@@ -57,6 +57,7 @@ Author: Verenigingen Development Team
 License: MIT
 """
 
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional
 
 import frappe
@@ -646,20 +647,30 @@ class Volunteer(Document):
 
     # Removed assign_employee_role method - now handled by secure AccountCreationManager
 
+    @staticmethod
+    def _follow_on_scope_for_creation_user():
+        """`authorised_follow_on_steps()` when the session user IS the Settings creation user, else a no-op."""
+        from verenigingen.utils.secure_operations import authorised_follow_on_steps
+
+        creation_user = frappe.db.get_single_value("Verenigingen Settings", "creation_user")
+        if creation_user and frappe.session.user == creation_user:
+            return authorised_follow_on_steps()
+        return nullcontext()
+
     def queue_secure_account_creation(self):
         """Queue secure account creation through the AccountCreationManager"""
         try:
             # Import the account creation manager
             from verenigingen.utils.account_creation_manager import queue_account_creation_for_volunteer
-            from verenigingen.utils.secure_operations import authorised_follow_on_steps
 
             frappe.logger().info(f"Queueing secure account creation for volunteer {self.name}")
 
             # Queue account creation with proper security validation
             # Returns OperationResult or dict (if decorated function serializes it)
-            # Inside authorised_follow_on_steps: this is the Volunteer's own insert flow, and the user that
-            # inserts a public application (the creation user) may not hold User:create (#3544).
-            with authorised_follow_on_steps():
+            # Only the configured creation user (who inserts a public application and may not hold
+            # User:create, #3544) is covered by authorised_follow_on_steps. Any other inserting user
+            # (desk Staff, Administrator) queues un-scoped, so the User:create gate still applies.
+            with self._follow_on_scope_for_creation_user():
                 result = queue_account_creation_for_volunteer(volunteer_name=self.name, priority="Normal")
 
             # The decorator serializes the OperationResult, so this is a dict here.
