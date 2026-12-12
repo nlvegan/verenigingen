@@ -651,12 +651,16 @@ class Volunteer(Document):
         try:
             # Import the account creation manager
             from verenigingen.utils.account_creation_manager import queue_account_creation_for_volunteer
+            from verenigingen.utils.secure_operations import authorised_follow_on_steps
 
             frappe.logger().info(f"Queueing secure account creation for volunteer {self.name}")
 
             # Queue account creation with proper security validation
             # Returns OperationResult or dict (if decorated function serializes it)
-            result = queue_account_creation_for_volunteer(volunteer_name=self.name, priority="Normal")
+            # Inside authorised_follow_on_steps: this is the Volunteer's own insert flow, and the user that
+            # inserts a public application (the creation user) may not hold User:create (#3544).
+            with authorised_follow_on_steps():
+                result = queue_account_creation_for_volunteer(volunteer_name=self.name, priority="Normal")
 
             # The decorator serializes the OperationResult, so this is a dict here.
             request_name, refusal, expected_skip = _read_acr_queue_result(result)
