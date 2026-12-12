@@ -13,16 +13,26 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.status_transition_guard import (
+    TERMINATION_REQUEST_PROTECTED,
+    refuse_unowned_status_change,
+)
 
 
 class MembershipTerminationRequest(Document):
     def validate(self):
+        self.validate_status_flow()
         self.set_defaults()
         self.calculate_termination_date()  # Calculate date so it's visible in all statuses
         self.set_approval_requirements()
         self.validate_permissions()
         self.validate_dates()
         self.validate_termination_request()  # Moved from hooks.py
+
+    def validate_status_flow(self):
+        """Executed/Approved are proof states (they drive Member status, the reapplication gate and
+        analytics): only the termination execution/approval services and the importers may set them."""
+        refuse_unowned_status_change(self, "status", TERMINATION_REQUEST_PROTECTED, None)
 
     def get_grace_period_days(self) -> int:
         """Get grace period days from Verenigingen Settings"""

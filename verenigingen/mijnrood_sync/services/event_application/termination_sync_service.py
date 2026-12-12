@@ -23,6 +23,7 @@ from verenigingen.mijnrood_sync.field_mapping import (
 )
 from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.utils.service_logger import get_service_logger
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.termination_sync")
@@ -118,6 +119,7 @@ class MijnRoodTerminationSyncService:
             termination_doc.member_request_date = today()
 
         # Pre-approve since this is a sync from the authoritative system
+        mark_doc_in_status_flow(termination_doc, "termination_approval")
         termination_doc.status = "Approved"
         termination_doc._csv_import = True  # Bypass workflow validation
         termination_doc.flags.skip_termination_validation = (
