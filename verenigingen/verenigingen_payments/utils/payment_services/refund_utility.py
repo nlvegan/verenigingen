@@ -202,6 +202,14 @@ def initiate_refund(
         if not is_valid_mollie_payment_id(mollie_payment_id):
             return _create_error_response("Payment was not processed via Mollie", "NOT_MOLLIE_PAYMENT")
 
+        # Only booked money can be the refund basis: a draft PE (docstatus 0) is not
+        # money received and a cancelled one (2) is money reversed (#4097).
+        if payment_entry.docstatus != 1:
+            return _create_error_response(
+                _("The payment entry must be submitted before it can be refunded"),
+                "PAYMENT_ENTRY_NOT_SUBMITTED",
+            )
+
         # Validate and set refund amount
         max_refund_amount = payment_entry.paid_amount
         if amount is not None:
