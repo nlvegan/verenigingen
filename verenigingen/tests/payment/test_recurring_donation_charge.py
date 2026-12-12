@@ -20,6 +20,11 @@ from frappe.utils import flt
 from mollie.api.error import RequestError
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import (
+    pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
+    pin_mollie_test_mode,
+)
 from verenigingen.verenigingen.doctype.periodic_donation_agreement.periodic_donation_agreement import (
     PeriodicDonationAgreement,
 )
@@ -870,11 +875,6 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         cls._orig_donation_account = frappe.db.get_single_value(
             "Verenigingen Settings", "unrestricted_donation_account"
         )
-        cls._orig_ms_clearing = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
-        cls._orig_ms_bank = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
-        # setUp forces test_mode=1; without capturing it here the flag leaks to
-        # every co-tenant class in the same CI shard.
-        cls._orig_ms_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
 
     @classmethod
     def tearDownClass(cls):
@@ -882,9 +882,6 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
             "Verenigingen Settings", "unrestricted_donation_account", cls._orig_donation_account
         )
         frappe.db.set_single_value("Verenigingen Settings", "company", cls._orig_company)
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", cls._orig_ms_clearing)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", cls._orig_ms_bank)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", cls._orig_ms_test_mode)
         frappe.db.commit()
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -971,9 +968,10 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         return name
 
     def _setup_mollie_settings(self, clearing_account):
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        # Pinned per test via addCleanup so a dying tearDownClass cannot leak them (#3899).
+        pin_mollie_clearing_account(self, clearing_account)
+        pin_mollie_settings_bank_account(self, clearing_account)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )
@@ -1768,6 +1766,8 @@ class TestDonorPortalRecurringList(EnhancedTestCase):
         donor = frappe.new_doc("Donor")
         donor.donor_name = f"Portal Donor {frappe.generate_hash(length=6)}"
         donor.donor_email = email
+        # The portal keys ownership on the Donor -> Member link (#3288), not the e-mail.
+        donor.member = frappe.db.get_value("Member", {"email": email}, "name")
         donor.donor_type = "Individual"
         donor.preferred_communication_method = "Email"
         donor.flags.ignore_validate = True

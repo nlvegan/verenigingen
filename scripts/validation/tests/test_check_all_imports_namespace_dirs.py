@@ -2,10 +2,11 @@
 """#1067: the runtime import census must not skip directories without ``__init__.py``.
 
 ``pkgutil.walk_packages`` never descends into a directory that lacks ``__init__.py``, so
-``verenigingen_payments/templates/pages/mollie_checkout.py`` (``make_payment`` is
-``allow_guest=True``) and every other module under such a directory was never imported
-by ``check_all_imports.py`` and never counted by a guest-methods census built the same
-way. Pure Python (no bench): runs the discovery against the real source tree.
+``verenigingen_payments/templates/pages/mollie_checkout.py`` (``make_payment`` was
+``allow_guest=True``; the page was deleted in #2237) and every other module under such a
+directory was never imported by ``check_all_imports.py`` and never counted by a guest-methods
+census built the same way. The control now is ``services/account/``, another directory without
+``__init__.py``. Pure Python (no bench): runs the discovery against the real source tree.
 """
 
 import importlib.util
@@ -21,7 +22,7 @@ cai = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cai)
 
 _PKG_DIR = Path(__file__).resolve().parents[3] / "verenigingen"
-_NAMESPACE_MODULE = "verenigingen.verenigingen_payments.templates.pages.mollie_checkout"
+_NAMESPACE_MODULE = "verenigingen.services.account.account_creation_service"
 
 
 def _filesystem_module_names_1067():
@@ -45,9 +46,9 @@ class CheckAllImportsNamespaceDirsTest(unittest.TestCase):
         self.found = set(cai.discover_module_names([str(_PKG_DIR)], "verenigingen."))
 
     def test_control_the_known_namespace_dir_module_is_a_real_file_without_init(self):
-        page_dir = _PKG_DIR / "verenigingen_payments" / "templates" / "pages"
-        self.assertTrue((page_dir / "mollie_checkout.py").is_file())
-        self.assertFalse((page_dir / "__init__.py").exists())
+        namespace_dir = _PKG_DIR / "services" / "account"
+        self.assertTrue((namespace_dir / "account_creation_service.py").is_file())
+        self.assertFalse((namespace_dir / "__init__.py").exists())
 
     def test_namespace_dir_module_is_discovered(self):
         self.assertIn(_NAMESPACE_MODULE, self.found)

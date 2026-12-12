@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
 """
-Tests for verenigingen.email.automated_campaigns, with emphasis on the DAILY
-SCHEDULED ENTRYPOINT.
-
-`verenigingen.email.automated_campaigns.process_scheduled_campaigns` is wired
-into the scheduler at verenigingen/hooks/scheduler.py:27. A scheduled job has no
-user watching it: if it raises, the failure lands in a log nobody reads; if it
-sends, it sends to real members. So the entrypoint is exercised the way the
-scheduler exercises it - resolved from its dotted path, against real Email
-Campaign rows in the database - and the tests assert BOTH halves of the
-contract:
-
-  1. it completes without raising and without writing an Error Log, and
-  2. it sends nothing (no Email Queue row, no Newsletter, no Communication).
+Tests for verenigingen.email.automated_campaigns (the daily
+`process_scheduled_campaigns` scheduler no-op was removed in #1214).
 
 Per the module docstring, automated campaigns are a deliberate no-op today: the
 custom fields the feature needs (`campaign_type` / `template_id` /
@@ -29,16 +18,13 @@ from datetime import datetime
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, add_months, now_datetime, today
+from frappe.utils import add_months, now_datetime, today
 
 from verenigingen.email.automated_campaigns import (
     AutomatedCampaignManager,
     get_campaign_types,
-    process_scheduled_campaigns,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-
-SCHEDULER_PATH = "verenigingen.email.automated_campaigns.process_scheduled_campaigns"
 
 
 class EmailCampaignFixtureMixin:
@@ -105,94 +91,6 @@ class EmailCampaignFixtureMixin:
                 f"the scheduled campaign job created {after[doctype] - count} new {doctype} row(s); "
                 "it must not send mail while the feature is an unbuilt no-op",
             )
-
-
-class TestScheduledCampaignEntrypoint(EmailCampaignFixtureMixin, EnhancedTestCase):
-    """The daily scheduler entrypoint, end to end."""
-
-    def test_entrypoint_is_registered_as_a_daily_scheduler_job(self):
-        """If this path is renamed/moved, the job silently stops running."""
-        from verenigingen.hooks.scheduler import scheduler_events
-
-        self.assertIn(SCHEDULER_PATH, scheduler_events["daily"])
-
-    def test_scheduler_can_resolve_the_dotted_path_it_is_configured_with(self):
-        """frappe resolves scheduler jobs by string; a bad string fails at runtime only."""
-        resolved = frappe.get_attr(SCHEDULER_PATH)
-
-        self.assertIs(resolved, process_scheduled_campaigns)
-
-    def test_due_campaign_is_skipped_cleanly_and_nothing_is_sent(self):
-        """A due (In Progress) campaign must be skipped, not errored, and not mailed.
-
-        This is the regression the module docstring describes: the job used to
-        KeyError on the missing `campaign_type` custom field and log an Error for
-        every due campaign, every day.
-        """
-        email_campaign = self._make_email_campaign("due")
-        self.assertEqual(email_campaign.status, "In Progress", "fixture is not actually due")
-
-        before = self._outbound_counts()
-        with self.assertNoErrorLog():
-            result = frappe.get_attr(SCHEDULER_PATH)()
-        after = self._outbound_counts()
-
-        self.assertEqual(result["errors"], [], "the daily job reported campaign failures")
-        self.assertTrue(result["success"])
-        self.assertIn(email_campaign.campaign_name, result["skipped"])
-        self.assertNotIn(email_campaign.campaign_name, result["processed"])
-        self.assertEqual(result["total_processed"], len(result["processed"]))
-        self.assertNothingWasSent(before, after)
-
-    def test_job_is_idempotent(self):
-        """The daily job must be safe to re-run (retries, catch-up runs)."""
-        email_campaign = self._make_email_campaign("idem")
-
-        before = self._outbound_counts()
-        first = frappe.get_attr(SCHEDULER_PATH)()
-        second = frappe.get_attr(SCHEDULER_PATH)()
-        after = self._outbound_counts()
-
-        self.assertEqual(first["skipped"], second["skipped"])
-        self.assertEqual(first["processed"], second["processed"])
-        self.assertNothingWasSent(before, after)
-        self.assertEqual(
-            frappe.db.get_value("Email Campaign", email_campaign.name, "status"),
-            "In Progress",
-            "the job mutated campaign state despite processing nothing",
-        )
-
-    def test_future_dated_campaign_is_not_picked_up(self):
-        """A campaign that has not started yet must stay untouched."""
-        future = self._make_email_campaign("future", start_date=add_days(today(), 5))
-        self.assertEqual(future.status, "Scheduled", "fixture should not be due yet")
-
-        result = frappe.get_attr(SCHEDULER_PATH)()
-
-        self.assertNotIn(future.campaign_name, result["skipped"])
-        self.assertNotIn(future.campaign_name, result["processed"])
-
-    def test_completed_campaign_is_not_reprocessed(self):
-        """A finished campaign must not be resurrected by the daily sweep."""
-        finished = self._make_email_campaign("done")
-        frappe.db.set_value("Email Campaign", finished.name, "status", "Completed", update_modified=False)
-
-        result = frappe.get_attr(SCHEDULER_PATH)()
-
-        self.assertNotIn(finished.campaign_name, result["skipped"])
-        self.assertNotIn(finished.campaign_name, result["processed"])
-
-    def test_result_shape_is_stable_for_the_scheduler_log(self):
-        """The job's return value is what ends up in the Scheduled Job Log."""
-        self._make_email_campaign("shape")
-
-        result = frappe.get_attr(SCHEDULER_PATH)()
-
-        for key in ("success", "processed", "skipped", "errors", "total_processed"):
-            self.assertIn(key, result)
-        self.assertIsInstance(result["processed"], list)
-        self.assertIsInstance(result["skipped"], list)
-        self.assertIsInstance(result["errors"], list)
 
 
 class TestTriggerCampaignTest(EmailCampaignFixtureMixin, EnhancedTestCase):
