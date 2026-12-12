@@ -23,6 +23,7 @@ from verenigingen.utils.security.rate_limit_engine import RateLimitEngine
 
 PAGE_3730 = "verenigingen.templates.pages.mollie_payments_debug."
 FALLBACK_3730 = "_generic_api_fallback"
+WEBHOOK_ENDPOINT_3730 = "run_webhook_processing"
 OWNED_BY_1058_3730 = {"debug_payment"}
 DELETED_3730 = ("check_all_customers_for_new_payments", "process_discovered_payments")
 PAGES_DIR_3730 = Path(page.__file__).parent
@@ -44,7 +45,7 @@ RULES_3730 = {
     "create_mandate": ("critical", 10, 3600),
     "admin_cancel_payment": ("critical", 10, 3600),
     "create_test_payment": ("critical", 10, 3600),
-    "test_webhook_processing": ("critical", 10, 3600),
+    "run_webhook_processing": ("critical", 10, 3600),
     "create_scheduled_subscription": ("critical", 10, 3600),
     "sync_membership_end_dates_from_mollie": ("critical", 5, 3600),
 }
@@ -64,7 +65,7 @@ PROBE_ARGS_3730 = {
     "create_mandate": ("cst_x", "N", "NL91ABNA0417164300"),
     "admin_cancel_payment": ("tr_x",),
     "create_test_payment": (1, "x"),
-    "test_webhook_processing": ("tr_x",),
+    "run_webhook_processing": ("tr_x",),
     "create_scheduled_subscription": ("cst_x", 1, 1, "months", "x"),
     "sync_membership_end_dates_from_mollie": (),
 }
@@ -199,6 +200,35 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
             self.assertEqual(frappe.db.count("Critical Operation Rule", {"operation_name": name}), 1)
             self.assertEqual(self._resolved(name).security_level, level)
             self.assertEqual(self._resolved(name).rate_limit_calls, 7 if name == tuned else calls)
+
+    def test_a_page_rule_gates_the_page_endpoint_and_not_a_same_named_endpoint_elsewhere(self):
+        """The page's webhook endpoint was once named `test_webhook_processing`, the bare name of
+        unified_payment_api's endpoint too, so its critical rule bound both (the census,
+        test_critical_rules_match_a_function_2306, caught it). The rule is now named for a function that
+        exists once. Module-qualified naming was rejected: the rate limiter resolves only the dotted path
+        or the bare name, so such a row is never found there.
+        """
+        from verenigingen.utils.security.api_security_framework import APISecurityFramework
+        from verenigingen.verenigingen_payments.mollie.api import unified_payment_api
+
+        # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
+        with patch("frappe.db.commit"):
+            execute()
+        framework = APISecurityFramework()
+        unified = unified_payment_api.test_webhook_processing
+        page_fn = getattr(page, WEBHOOK_ENDPOINT_3730)
+        for fn in (page_fn, unified):
+            frappe.cache.delete_value(f"critical_op_check:{fn.__module__}.{fn.__name__}")
+        page_info = framework.check_critical_operation_integration(page_fn)
+        self.assertEqual(page_info.get("operation_name"), WEBHOOK_ENDPOINT_3730)
+        self.assertEqual(page_info["config"]["security_level"], "critical")
+        unified_info = framework.check_critical_operation_integration(unified)
+        self.assertFalse(unified_info["is_critical"], f"unified endpoint bound a rule: {unified_info}")
+        self.assertEqual(
+            self._resolved(f"{unified.__module__}.{unified.__name__}").security_level,
+            frappe.db.get_value("Critical Operation Rule", FALLBACK_3730, "security_level"),
+            "the unified endpoint's rate limit must stay on the fallback",
+        )
 
     def test_zz_the_shared_rows_survive_this_module(self):
         for name in RULES_3730:

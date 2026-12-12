@@ -311,7 +311,7 @@ def debug_webhook_delivery(payment_id):
 
 @frappe.whitelist(allow_guest=False)
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def test_webhook_processing(payment_id):
+def run_webhook_processing(payment_id):
     """
     Test webhook processing for a specific payment ID.
 

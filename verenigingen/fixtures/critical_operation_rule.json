@@ -29217,8 +29217,8 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "test_webhook_processing",
-  "operation_name": "test_webhook_processing",
+  "name": "run_webhook_processing",
+  "operation_name": "run_webhook_processing",
   "operation_type": "financial",
   "description": "Mollie debug page: run webhook processing for a payment",
   "enabled": 1,
