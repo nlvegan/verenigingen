@@ -14,6 +14,7 @@ from verenigingen.utils.address_matching.dutch_address_normalizer import (
     AddressFingerprintCollisionHandler,
     DutchAddressNormalizer,
 )
+from verenigingen.utils.address_matching.simple_optimized_matcher import with_canonical_age_group
 from verenigingen.utils.constants import Roles
 
 
@@ -132,7 +133,7 @@ class OptimizedAddressMatcher:
             return []
 
         try:
-            return frappe.db.sql(
+            rows = frappe.db.sql(
                 """
                 SELECT
                     m.name,
@@ -142,11 +143,6 @@ class OptimizedAddressMatcher:
                     m.member_since,
                     m.birth_date,
                     'Unknown' as relationship,
-                    CASE
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) < 18 THEN 'Minor'
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) >= 65 THEN 'Senior'
-                        ELSE 'Adult'
-                    END as age_group,
                     m.contact_number,
                     m.application_date,
                     DATEDIFF(CURDATE(), m.member_since) as days_member
@@ -160,6 +156,7 @@ class OptimizedAddressMatcher:
                 {"fingerprint": fingerprint, "exclude_member": exclude_member},
                 as_dict=True,
             )
+            return with_canonical_age_group(rows)
 
         except Exception as e:
             frappe.log_error(f"Error in fingerprint lookup: {e}")
@@ -182,7 +179,7 @@ class OptimizedAddressMatcher:
             return []
 
         try:
-            return frappe.db.sql(
+            rows = frappe.db.sql(
                 """
                 SELECT DISTINCT
                     m.name,
@@ -192,11 +189,6 @@ class OptimizedAddressMatcher:
                     m.member_since,
                     m.birth_date,
                     'Unknown' as relationship,
-                    CASE
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) < 18 THEN 'Minor'
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) >= 65 THEN 'Senior'
-                        ELSE 'Adult'
-                    END as age_group,
                     m.contact_number,
                     m.application_date,
                     DATEDIFF(CURDATE(), m.member_since) as days_member
@@ -215,6 +207,7 @@ class OptimizedAddressMatcher:
                 },
                 as_dict=True,
             )
+            return with_canonical_age_group(rows)
 
         except Exception as e:
             frappe.log_error(f"Error in normalized lookup: {e}")
@@ -241,7 +234,7 @@ class OptimizedAddressMatcher:
         normalized_city = DutchAddressNormalizer.normalize_city(city)
 
         try:
-            return frappe.db.sql(
+            rows = frappe.db.sql(
                 """
                 SELECT DISTINCT
                     m.name,
@@ -251,11 +244,6 @@ class OptimizedAddressMatcher:
                     m.member_since,
                     m.birth_date,
                     'Unknown' as relationship,
-                    CASE
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) < 18 THEN 'Minor'
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) >= 65 THEN 'Senior'
-                        ELSE 'Adult'
-                    END as age_group,
                     m.contact_number,
                     m.application_date,
                     DATEDIFF(CURDATE(), m.member_since) as days_member
@@ -275,6 +263,7 @@ class OptimizedAddressMatcher:
                 },
                 as_dict=True,
             )
+            return with_canonical_age_group(rows)
 
         except Exception as e:
             frappe.log_error(f"Error in JOIN lookup: {e}")
