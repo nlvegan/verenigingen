@@ -301,6 +301,45 @@ class TestReversalRediscoverySweep(_DuesReversalFixture):
         self.assertIn("404", summary["errors"][0]["error"])
         self.assertEqual(self._journal_entries_for(refund["id"]), [])
 
+    # -- #4224: a refund/chargeback refused for its amount is COUNTED in the error summary the
+    # staff alert (the "problem(s)" Error Log row) is built from; no retry, nothing booked.
+    def _alert_rows_naming(self, started, reversal_id):
+        return frappe.get_all(
+            "Error Log",
+            filters={
+                "method": "Mollie reversal rediscovery sweep: problem(s)",
+                "creation": [">=", started],
+                "error": ["like", f"%{reversal_id}%"],
+            },
+            pluck="name",
+        )
+
+    def test_a_refund_without_an_amount_is_counted_in_the_alert_not_booked(self):
+        self.expectErrorLog("Mollie refund refused", "Mollie reversal rediscovery sweep")
+        started = frappe.utils.now_datetime()
+        refused = self._refund()
+        del refused["amount"]
+        control = self._refund()
+        summary = self._sweep([refused, control])
+        mine = [e for e in summary["errors"] if e.get("reversal_id") == refused["id"]]
+        self.assertEqual(len(mine), 1, summary)
+        self.assertEqual(mine[0]["payment_id"], self.payment_id)
+        self.assertEqual(self._journal_entries_for(refused["id"]), [])
+        self.assertEqual(summary["reversals_booked"], 1, "the valid sibling is still booked")
+        self.assertEqual(len(self._alert_rows_naming(started, refused["id"])), 1)
+
+    def test_a_chargeback_without_an_amount_is_counted_in_the_alert_not_booked(self):
+        self.expectErrorLog("Mollie chargeback refused", "Mollie reversal rediscovery sweep")
+        started = frappe.utils.now_datetime()
+        refused = self._chargeback()
+        del refused["amount"]
+        summary = self._sweep(chargebacks=[refused])
+        mine = [e for e in summary["errors"] if e.get("reversal_id") == refused["id"]]
+        self.assertEqual(len(mine), 1, summary)
+        self.assertEqual(mine[0]["payment_id"], self.payment_id)
+        self.assertEqual(summary["reversals_booked"], 0, summary)
+        self.assertEqual(len(self._alert_rows_naming(started, refused["id"])), 1)
+
     def test_a_payment_that_fails_midway_leaves_nothing_and_the_next_one_books(self):
         """The stub writes an uncommitted row for the first payment and then raises."""
         second_payment, second_invoice = self._second_payment()
