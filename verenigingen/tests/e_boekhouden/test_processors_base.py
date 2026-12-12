@@ -442,6 +442,7 @@ class TestTransactionCoordinator(EnhancedTestCase):
                 "Stock Reconciliation",
             )
         )
-        if custom_fields_present:
-            self.assertTrue(result["valid"])
-            self.assertEqual(result["issues"], [])
+        # Shipped as fixtures (custom_field.json), so a fresh site has them; absent must fail, not skip (#4202).
+        self.assertTrue(custom_fields_present, "eboekhouden_mutation_nr custom fields are missing")
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["issues"], [])

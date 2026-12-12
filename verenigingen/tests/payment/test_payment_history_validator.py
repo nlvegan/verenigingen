@@ -305,8 +305,9 @@ class TestPaymentHistoryValidator(VereningingenTestCase):
         # Clear the auto-synced rows AFTER all submits to leave genuine gaps.
         self._clear_history_rows([inv.name for inv in missing_invoices])
 
-        # Check if System Alert doctype exists (may not in all installations)
-        system_alert_exists = DocumentExistenceValidator.check_document_exists("DocType", "System Alert")
+        # System Alert is a doctype of this app, so it always exists; asserting that keeps the
+        # alert check below from being skipped silently (#4202).
+        self.assertTrue(DocumentExistenceValidator.check_document_exists("DocType", "System Alert"))
 
         # Run validation
         result = validate_and_repair_payment_history()
@@ -315,22 +316,20 @@ class TestPaymentHistoryValidator(VereningingenTestCase):
         self.assertTrue(result["success"], "Validation should succeed even with many missing entries")
         self.assertGreaterEqual(result["missing_found"], 10, "Should find at least 10 missing entries")
 
-        if system_alert_exists:
-            # Check if alert was created (if System Alert doctype exists)
-            recent_alerts = frappe.get_all(
-                "System Alert",
-                filters={
-                    "creation": (">=", self.test_start_time),
-                    "message": ("like", "%Payment History Sync Issues%"),
-                },
-                limit=1,
-            )
+        recent_alerts = frappe.get_all(
+            "System Alert",
+            filters={
+                "creation": (">=", self.test_start_time),
+                "message": ("like", "%Payment History Sync Issues%"),
+            },
+            limit=1,
+        )
 
-            if result["missing_found"] > 10:
-                # Alert should have been created for significant issues
-                self.assertGreater(
-                    len(recent_alerts), 0, "Alert should be created for significant payment history issues"
-                )
+        # The alert threshold is "more than 10"; this test seeds 12, so it must fire.
+        self.assertGreater(result["missing_found"], 10)
+        self.assertGreater(
+            len(recent_alerts), 0, "Alert should be created for significant payment history issues"
+        )
 
     def test_validation_error_handling(self):
         """Test error handling during validation process"""
