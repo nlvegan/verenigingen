@@ -184,7 +184,9 @@ class TestSeatReadersInactiveRole3135B(EnhancedTestCase):
             first_name="Gone",
         )
         role_name = self._role_of(orphan)
-        frappe.delete_doc("Chapter Role", role_name, force=True, ignore_permissions=True)
+        # #3480: delete_doc now refuses a role a seat still names, force included. The premise is
+        # already-corrupt state, which delete_doc can no longer build, so remove the row raw.
+        frappe.db.delete("Chapter Role", {"name": role_name})
         self.assertFalse(frappe.db.exists("Chapter Role", role_name))
         self.assertEqual(
             frappe.db.get_value(

@@ -42,6 +42,10 @@ RULED = {
     "chapter_role_holder_withdrawal_failed": 0,
     # #2875: deduplicated per chapter and reason by a Redis claim (board_seat_expiry_service docstring).
     "board_seat_expiry_failed": 0,
+    # #2663: NOT a maintainer ruling (none yet; asked on #2663). The value follows the code: the alert
+    # is deduplicated per company and department for a week by a Redis SETNX claim
+    # (department_hierarchy._claim_skip_alert), so the key has no per-recipient cooldown of its own.
+    "department_approver_sync_skipped": 0,
     # Per-event staff alerts, not throttled (#2174): the default 60 mailed staff about one request an hour.
     "contact_request_new": 0,
     "contact_request_urgent": 0,

@@ -30,6 +30,7 @@ from verenigingen.tests.payment.test_mollie_classification_ambiguous_party_1497 
     AmbiguousPartyBase,
     _purge,
 )
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import (
     MEMBER_LOG_TITLE,
     PaymentClassifier,
@@ -52,6 +53,9 @@ SUB_LOG_TITLE = "Mollie subscription id shared by several Members"
 class SharedIdBase(AmbiguousPartyBase):
     def setUp(self):
         super().setUp()
+        # The dues processor and validate_csv_members build a MollieClient / MollieDebugService, which
+        # refuse at test_mode=0 (no live key). Pin it instead of relying on an earlier module leaking 1 (#4107).
+        pin_mollie_test_mode(self, 1)
         self.expectErrorLog(SUB_LOG_TITLE)
         # The module-level matcher caches Members by (count, max(modified)); set_value with
         # update_modified=False is invisible to that fingerprint.

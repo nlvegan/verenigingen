@@ -66,7 +66,6 @@ Date: 2025-01-13
 Version: 1.2
 """
 
-from urllib.parse import urlencode
 
 import frappe
 from frappe import _
@@ -250,18 +249,6 @@ class MollieSettings(Document):
                     currency
                 )
             )
-
-    def get_payment_url(self, **kwargs):
-        """
-        Generate payment URL for Mollie checkout
-
-        Args:
-            **kwargs: Payment parameters to include in URL
-
-        Returns:
-            str: Complete URL for Mollie checkout page
-        """
-        return get_url(f"mollie_checkout?{urlencode(kwargs)}")
 
     def get_mollie_client(self):
         """
