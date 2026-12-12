@@ -219,10 +219,7 @@
 {% if door %}
 <!-- Plain tag first, as the full form does: frappe.require adds one script per file with no order guarantee -->
 <script src="/assets/verenigingen/js/contribution_calculator.js"></script>
-<script>
-frappe.ready(function() {
-    frappe.require(['/assets/verenigingen/js/short_application.js']);
-});
-</script>
+<!-- A plain tag, not frappe.require inside frappe.ready: a required file loads after the ready queue has run, so its own frappe.ready(init) would never fire (#4225) -->
+<script src="/assets/verenigingen/js/short_application.js"></script>
 {% endif %}
 {% endblock %}

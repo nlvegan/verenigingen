@@ -4,9 +4,8 @@
 """
 Shared payment-gateway stub for ownership-regression tests.
 
-Used by tests/backend/portal/test_page_mollie_checkout.py (#1032, PR #1047)
-and tests/payment/test_initiate_payment_ownership.py (#1048): both patch
-PaymentGatewayFactory.get_gateway with a stub that would report a
+Used by tests/payment/test_public_donation_form_redirect_urls.py (it also served the guest
+checkout tests deleted in #2237): they patch PaymentGatewayFactory.get_gateway with a stub that would report a
 real-looking redirect if reached, so that a refused call succeeding would be
 caught immediately rather than looking like a stubbed success. Extracted
 here after the second copy tripped

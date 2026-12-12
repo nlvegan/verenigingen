@@ -62,7 +62,6 @@ verenigingen/api/sepa_duplicate_prevention.py::_release_redis_lock::2
 verenigingen/api/sepa_duplicate_prevention.py::_try_redis_lock::1
 verenigingen/auth_hooks.py::get_default_home_page::2
 verenigingen/auth_hooks.py::has_member_role::1
-verenigingen/auth_hooks.py::has_system_access::1
 verenigingen/auth_hooks.py::has_volunteer_role::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_import_log/e_boekhouden_import_log.py::create_import_log::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration.get_account_code_from_ledger_id::1
@@ -362,8 +361,6 @@ verenigingen/verenigingen_payments/doctype/mollie_settings/mollie_settings.py::M
 verenigingen/verenigingen_payments/doctype/payment_plan/payment_plan.py::process_overdue_installments::1
 verenigingen/verenigingen_payments/doctype/sepa_audit_log/sepa_audit_log.py::SEPAAuditLog.log_sepa_event::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::_create_customer_for_donor::1
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::create_payment_entry_for_donation::1
-verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::update_donation_payment_history::1
 verenigingen/verenigingen_payments/mollie/services/complete_payment_service.py::CompletePaymentService._find_usable_directdebit_mandate::1
 verenigingen/verenigingen_payments/mollie/services/complete_payment_service.py::CompletePaymentService._get_active_subscription::1
 verenigingen/verenigingen_payments/mollie/services/dues_payment_processor.py::DuesPaymentProcessor._create_simple_invoice::1

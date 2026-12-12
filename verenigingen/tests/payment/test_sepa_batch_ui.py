@@ -560,9 +560,10 @@ class TestGetInvoiceMandateInfo(SepaBatchUITestBase):
         self.assertEqual(result["mandate_reference"], data["mandate"].mandate_id)
         self.assertTrue(result["iban"])
 
-    def test_returns_none_for_unknown_invoice(self):
-        result = ui.get_invoice_mandate_info("SINV-NOPE-0000")
-        self.assertIsNone(result)
+    def test_unknown_invoice_is_refused(self):
+        # #1090: an unknown invoice is refused like an unavailable one (no existence oracle).
+        with self.assertRaises(frappe.PermissionError):
+            ui.get_invoice_mandate_info("SINV-NOPE-0000")
 
     def test_sql_does_not_alias_dues_schedule_display_as_membership(self):
         """#1252: `si.membership_dues_schedule_display` is a Membership Dues Schedule
@@ -592,26 +593,26 @@ class TestValidateInvoiceMandate(SepaBatchUITestBase):
         self.assertEqual(result["mandate_reference"], data["mandate"].mandate_id)
 
     def test_member_without_mandate(self):
-        member = SEPATestDataFactory(seed=7, use_faker=True).create_test_member(first_name="NoMand")
-        result = ui.validate_invoice_mandate("SINV-IRRELEVANT", member.name)
+        data = self._build_member_with_invoice(first_name="NoMand")
+        frappe.db.set_value("SEPA Mandate", data["mandate"].name, "status", "Cancelled")
+        result = ui.validate_invoice_mandate(data["invoice"].name)
         self.assertFalse(result["valid"])
         self.assertIn("mandate", result["error"].lower())
 
-    def test_unknown_member_returns_invalid(self):
-        result = ui.validate_invoice_mandate("SINV-X", "Member-DOES-NOT-EXIST")
-        self.assertFalse(result["valid"])
+    def test_unknown_invoice_is_refused(self):
+        # #1090: the member is derived from the invoice, so an unknown invoice is refused.
+        with self.assertRaises(frappe.PermissionError):
+            ui.validate_invoice_mandate("SINV-X", "Member-DOES-NOT-EXIST")
 
     def test_expired_mandate_reported(self):
         # A mandate inserted with a past expiry auto-sets status="Expired", which the
         # active-mandate SQL filters out (reporting "no active mandate"). To reach the
         # explicit expiry-date branch the mandate must stay Active, so set the past
         # expiry directly on the DB after an Active insert.
-        f = SEPATestDataFactory(seed=11, use_faker=True)
-        member = f.create_test_member(first_name="ExpMand")
-        mandate = f.create_test_sepa_mandate(member=member.name)
-        self.assertEqual(mandate.status, "Active")
-        frappe.db.set_value("SEPA Mandate", mandate.name, "expiry_date", add_days(today(), -1))
-        result = ui.validate_invoice_mandate("SINV-Y", member.name)
+        data = self._build_member_with_invoice(first_name="ExpMand")
+        self.assertEqual(data["mandate"].status, "Active")
+        frappe.db.set_value("SEPA Mandate", data["mandate"].name, "expiry_date", add_days(today(), -1))
+        result = ui.validate_invoice_mandate(data["invoice"].name)
         self.assertFalse(result["valid"])
         self.assertIn("expired", result["error"].lower())
 

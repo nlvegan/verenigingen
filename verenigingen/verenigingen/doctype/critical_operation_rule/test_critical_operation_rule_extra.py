@@ -22,12 +22,15 @@
 # observable DB / cache / queue state rather than mocking the controller.
 
 import json
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen.doctype.critical_operation_rule.critical_operation_rule import (
+    QUEUE_TTL_SECONDS,
     CriticalOperationRule,
     send_security_policy_change_digest,
 )
@@ -319,6 +322,14 @@ class TestCORCacheAndQueue(FrappeTestCase):
             raw = frappe.cache().rpop(QUEUE_KEY)
         self.assertTrue(found, "critical rule change was not queued to the digest")
 
+    def test_notify_policy_change_gives_the_queue_a_ttl(self):
+        """The producer's 24h cap must really apply: cache().expire() skips the key prefix (ttl stayed -1)."""
+        for flag in ("in_import", "in_migrate", "in_install"):
+            setattr(frappe.flags, flag, False)
+        _make_rule(operation_name="test_extra_queue_ttl", security_level="critical").insert()
+        ttl = frappe.cache().ttl(frappe.cache().make_key(QUEUE_KEY))
+        self.assertTrue(0 < ttl <= QUEUE_TTL_SECONDS, ttl)
+
     def test_notify_policy_change_skips_low_security(self):
         """A low-security rule change is NOT queued (digest only carries critical/high)."""
         for flag in ("in_import", "in_migrate", "in_install"):
@@ -376,9 +387,8 @@ class TestCORHelpers(FrappeTestCase):
 
 
 class TestCORDigest(FrappeTestCase):
-    """send_security_policy_change_digest queue draining + dedupe (no email assertions —
-    email may or may not be configured on the test site; we assert the queue is drained
-    and the function does not raise)."""
+    """send_security_policy_change_digest queue draining: drained after a delivered send, kept when
+    email is not configured."""
 
     def setUp(self):
         while frappe.cache().rpop(QUEUE_KEY):
@@ -388,10 +398,7 @@ class TestCORDigest(FrappeTestCase):
         while frappe.cache().rpop(QUEUE_KEY):
             pass
 
-    def test_digest_drains_queue(self):
-        """The digest run fully drains the queue regardless of whether email delivery
-        is configured. (Internal dedup-by-operation feeds the email body, which isn't
-        observable here without a configured mail account.)"""
+    def _queue_two_changes_for_digest(self):
         change_a = {
             "operation_name": "test_extra_digest_op",
             "security_level": "critical",
@@ -404,11 +411,77 @@ class TestCORDigest(FrappeTestCase):
         frappe.cache().lpush(QUEUE_KEY, json.dumps(change_a))
         frappe.cache().lpush(QUEUE_KEY, json.dumps(change_b))
 
-        # Should not raise even if email isn't configured.
-        send_security_policy_change_digest()
+    def _seed_outgoing_account_and_recipient_for_digest(self):
+        """A real default outgoing account and a System Manager with an address, undone at teardown."""
+        self.addCleanup(frappe.db.rollback)
+        frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+        account = frappe.get_doc(
+            {
+                "doctype": "Email Account",
+                "email_account_name": "COR Digest Extra Outgoing",
+                "email_id": "cor-digest-extra@example.com",
+                "enable_outgoing": 1,
+                "default_outgoing": 1,
+                "smtp_server": "localhost",
+                "smtp_port": 25,
+                "login_id_is_different": 0,
+            }
+        )
+        account.flags.ignore_validate = True
+        account.flags.ignore_mandatory = True
+        account.insert()
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": "cor-digest-extra-recipient@example.com",
+                "first_name": "CORDigestExtra",
+                "send_welcome_email": 0,
+                "roles": [{"role": Roles.SYSTEM_MANAGER}],
+            }
+        )
+        user.insert()
 
-        # The queue is fully drained by the digest run.
+    def test_digest_drains_queue_after_a_delivered_send(self):
+        """With an outgoing account and recipients the digest sends once and the queue ends empty.
+
+        This used to claim the queue is drained "regardless of whether email delivery is configured".
+        That premise is false since #4133: an unsent digest keeps its changes. It only passed on a site
+        that happened to carry a default outgoing account, so the account is now seeded here.
+        """
+        self._queue_two_changes_for_digest()
+        self._seed_outgoing_account_and_recipient_for_digest()
+        service = MagicMock()
+        service.send_templated_email.return_value = OperationResult.ok({"queued": True})
+
+        # Mock justified: the outgoing-mail boundary; everything above it (drain, dedupe, account and
+        # recipient lookup) is real.
+        with patch(
+            "verenigingen.services.communication.email_service.get_email_service", return_value=service
+        ):
+            send_security_policy_change_digest()
+
+        service.send_templated_email.assert_called_once()
+        self.assertIn(
+            "cor-digest-extra-recipient@example.com",
+            service.send_templated_email.call_args.kwargs["recipients"],
+        )
         self.assertIsNone(frappe.cache().rpop(QUEUE_KEY))
+
+    def test_digest_keeps_queue_when_email_is_not_configured(self):
+        """Control for the test above: without a default outgoing account nothing is sent and the
+        changes stay queued (the old test's premise, inverted)."""
+        self._queue_two_changes_for_digest()
+        self.addCleanup(frappe.db.rollback)
+        frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+        service = MagicMock()
+
+        with patch(
+            "verenigingen.services.communication.email_service.get_email_service", return_value=service
+        ):
+            send_security_policy_change_digest()
+
+        service.send_templated_email.assert_not_called()
+        self.assertEqual(frappe.cache().llen(QUEUE_KEY), 2)
 
     def test_digest_empty_queue_is_noop(self):
         """An empty queue returns cleanly (nothing to send)."""

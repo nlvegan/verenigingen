@@ -258,7 +258,9 @@ class BaselineIsSelfConsistentTest(unittest.TestCase):
         is visible in a diff, not just in the baseline file."""
         # 89 / 44, was 90 / 45: #1765 rewrote the pending-applications report onto
         # pending_review_applications, so pending_membership_applications.py::get_data left the baseline.
-        self.assertEqual(sum(self.counts.values()), 89)
+        # 79 / 44, was 89 / 44 (#672): the Member Age Groups report and the address matchers now read the
+        # age from member_age_service, so ten hand-written date windows left the baseline.
+        self.assertEqual(sum(self.counts.values()), 79)
         self.assertEqual(len(self.counts), 44)
 
     def test_the_validators_own_file_is_never_a_finding(self):

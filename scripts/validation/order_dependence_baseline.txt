@@ -172,7 +172,6 @@ COMMIT tests/payment/test_fee_change_settled_invoice_isolation.py::5  # order-de
 COMMIT tests/payment/test_fee_override_migration.py::1  # order-dependence
 COMMIT tests/payment/test_history_manager_row_lock.py::2  # order-dependence
 COMMIT tests/payment/test_mollie_bulk_run.py::5  # order-dependence
-COMMIT tests/payment/test_mollie_cost_center_coverage_b2.py::2  # order-dependence
 COMMIT tests/payment/test_mollie_debug_service_bulk.py::1  # order-dependence
 COMMIT tests/payment/test_mollie_orchestrator_coverage_b2.py::2  # order-dependence
 COMMIT tests/payment/test_mollie_webhook_wrapper_coverage_b2.py::1  # order-dependence
@@ -447,6 +446,7 @@ COMMIT_EXEMPT tests/support/wsgi_http_session.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_background_service_user_authentication_3385.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_enhanced_test_factory_drain.py::7  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_cleanup_tracked_docs_dangling_link.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/test_harness_drain_vacates_tracked_volunteer_seats_4154.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_drains_employees_of_tracked_users.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_drains_survive_setup_failure.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_harness_leak_attribution.py::21  # order-dep-exempt

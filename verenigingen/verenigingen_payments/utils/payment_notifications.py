@@ -1,5 +1,7 @@
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 def on_payment_submit(doc, method):
     """Handle payment submission and send notifications"""
@@ -21,6 +23,9 @@ def on_payment_submit(doc, method):
                 # Check if this resolves any failed payment retries
                 check_and_resolve_payment_retries(doc, member)
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is dead or half-applied; propagate (#4114)
+        raise
     except Exception as e:
         # Log error but don't block payment submission
         frappe.log_error(f"Failed to send payment notification: {str(e)}", "Payment Notification Error")

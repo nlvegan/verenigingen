@@ -13,7 +13,7 @@ from typing import Any, Optional
 import frappe
 from frappe.utils import flt, getdate
 
-from verenigingen.utils.transaction_errors import insert_and_submit_atomically
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     FIELDNAME as IDEMPOTENCY_KEY_FIELD,
     refuse_staff_cancelled_forward_payment,
@@ -224,6 +224,12 @@ def create_unified_payment_entry(
         frappe.logger().info(f"✅ Created {payment_type} Payment Entry: {pe.name}")
         return pe
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 is not "not booked": the server has thrown the transaction away (1213) or
+        # half-applied it (1205). None would read as a business refusal, and the caller would carry
+        # on over that state. The Pay path's discard above has already run (a no-op after a 1213).
+        # The transaction owner decides what happens next (#4123).
+        raise
     except Exception as e:
         frappe.logger().error(f"❌ Failed to create {payment_type} Payment Entry: {str(e)}")
         frappe.log_error(
