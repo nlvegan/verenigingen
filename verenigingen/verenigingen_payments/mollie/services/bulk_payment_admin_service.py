@@ -225,7 +225,15 @@ def _retrieve_global_payments_with_orphans(days_back: int, max_payments: int, pa
             # #822: SUBMITTED rows only. A draft Bank Transaction is an unfinished import
             # (an earlier caller lacked submit permission), not a processed payment. A
             # reference with a draft AND a submitted row on the account stays processed.
-            existing_bts = bt_creator.find_mollie_bank_transactions(payment_ids, docstatus=1)
+            # #3577 (as #2698/#3574): an unresolvable account makes the lookup answer {},
+            # which would read as "nothing booked" and offer every payment for processing.
+            # Fail CLOSED: the surrounding handler reports the error and lists nothing.
+            config = bt_creator.get_mollie_bank_account_config()
+            if config.get("error"):
+                frappe.throw(
+                    _("Mollie bank account configuration could not be resolved: {0}").format(config["error"])
+                )
+            existing_bts = bt_creator.find_mollie_bank_transactions(payment_ids, config=config, docstatus=1)
 
             # Batch check Payment Entries
             pe_results = frappe.db.sql(

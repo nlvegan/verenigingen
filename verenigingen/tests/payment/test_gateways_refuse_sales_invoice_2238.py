@@ -130,21 +130,6 @@ class TestGatewaysRefuseSalesInvoice(EnhancedTestCase):
         self.assertEqual(result, {"status": "error", "message": GATE_MESSAGE})
         self.assertEqual(self._gate_counts(), before)
 
-    def test_guest_endpoint_surfaces_the_refusal(self):
-        from verenigingen.verenigingen_payments.hooks.api import initiate_payment
-
-        invoice, email = self._gate_invoice()
-        result = initiate_payment(
-            method="ponto",
-            amount=1.0,
-            reference_doctype="Sales Invoice",
-            reference_name=invoice.name,
-            payer_email=email,
-            payer_name="Payer",
-        )
-        self.assertFalse(result["success"], result)
-        self.assertEqual(result["message"], GATE_MESSAGE)
-
     # --- controls: a Donation still works through each gateway -----------------------------
 
     def test_control_bank_transfer_still_serves_a_donation(self):

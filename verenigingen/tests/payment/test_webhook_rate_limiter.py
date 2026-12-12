@@ -1,16 +1,22 @@
 """
 Real-integration tests for WebhookRateLimiter.
 
-The rate limiter is pure in-process logic (sliding-window timestamp math,
-progressive penalties, cleanup). These tests drive a fresh limiter instance
-with real inputs and assert the allow/reject/penalty/cleanup branches.
+The limiter keeps its counters in site-prefixed Redis keys (fixed one-minute windows,
+progressive penalties; #3492). These tests drive a fresh limiter instance with real inputs
+and assert the allow/reject/penalty branches. The in-memory dicts and the periodic cleanup the
+tests used to reach into are gone: that per-process state WAS the defect (limit multiplied by
+worker count, no site key), and expiry is now the key TTL (see
+test_webhook_limiter_shared_site_keyed_3492).
 
 No mocking of business logic. The limiter reads `frappe.conf` for limits, so
 each test builds its own instance (with a small custom config) to keep the
-windows deterministic and independent of any shared global instance.
+windows deterministic.
 """
 
 import time
+from unittest.mock import patch
+
+import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import (
@@ -21,6 +27,12 @@ from verenigingen.verenigingen_payments.utils.webhook_rate_limiter import (
 
 
 class TestWebhookRateLimiter(VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        reset_rate_limiter()  # the counters are shared Redis state now, not per instance
+        self.addCleanup(reset_rate_limiter)
+        self.expectErrorLog("Webhook Rate Limiting", "Webhook DDoS Protection", "Webhook Duplicate Protection")
+
     def _make_limiter(self, ip_limit=5, webhook_id_limit=2, global_limit=100):
         """Build a limiter with deterministic small limits (no shared global)."""
         limiter = WebhookRateLimiter()
@@ -38,9 +50,8 @@ class TestWebhookRateLimiter(VereningingenTestCase):
     def test_request_recorded_in_global_window(self):
         limiter = self._make_limiter()
         limiter.check_rate_limit("203.0.113.2")
-        now = time.time()
-        self.assertEqual(limiter.global_requests.count(now), 1)
-        self.assertEqual(limiter.ip_requests["203.0.113.2"].count(now), 1)
+        self.assertEqual(limiter.get_stats()["global_requests_per_minute"], 1)
+        self.assertEqual(limiter.tracked_ips(), {"203.0.113.2"})
 
     def test_ip_limit_exceeded_rejects(self):
         limiter = self._make_limiter(ip_limit=3)
@@ -59,15 +70,15 @@ class TestWebhookRateLimiter(VereningingenTestCase):
         # Fill to limit
         for _ in range(4):
             limiter.check_rate_limit(ip)
-        self.assertEqual(limiter.ip_penalties[ip], 0)
+        self.assertEqual(limiter._penalty(ip), 0)
         # First rejection raises penalty to 1
         allowed, reason = limiter.check_rate_limit(ip)
         self.assertFalse(allowed)
-        self.assertEqual(limiter.ip_penalties[ip], 1)
+        self.assertEqual(limiter._penalty(ip), 1)
         # effective limit now max(1, 4 // 2) = 2; reason reports penalty
         allowed2, reason2 = limiter.check_rate_limit(ip)
         self.assertFalse(allowed2)
-        self.assertEqual(limiter.ip_penalties[ip], 2)
+        self.assertEqual(limiter._penalty(ip), 2)
         self.assertIn("penalty", reason2)
 
     def test_penalty_multiplier_capped(self):
@@ -82,7 +93,7 @@ class TestWebhookRateLimiter(VereningingenTestCase):
         # effective_limit uses min(penalties, max_penalty_multiplier); never
         # divides by more than (1 + max_penalty_multiplier) so limit stays >= 1.
         effective = max(
-            1, limiter.ip_limit // (1 + min(limiter.ip_penalties[ip], limiter.max_penalty_multiplier))
+            1, limiter.ip_limit // (1 + min(limiter._penalty(ip), limiter.max_penalty_multiplier))
         )
         self.assertGreaterEqual(effective, 1)
 
@@ -106,61 +117,26 @@ class TestWebhookRateLimiter(VereningingenTestCase):
         self.assertFalse(allowed)
         self.assertIn("System overloaded", reason)
 
-    def test_old_requests_expire_from_window(self):
+    def test_requests_of_an_earlier_window_do_not_count(self):
         limiter = self._make_limiter(ip_limit=2)
         ip = "203.0.113.7"
-        # Inject a stale timestamp older than the window directly via the SlidingWindowCounter
-        old_ts = time.time() - (limiter.time_window + 5)
-        limiter.global_requests.add(old_ts)
-        # Ensure the IP counter exists before adding to it
-        if ip not in limiter.ip_requests:
-            from verenigingen.verenigingen_payments.utils.shared.sliding_window import SlidingWindowCounter
-
-            limiter.ip_requests[ip] = SlidingWindowCounter(limiter.time_window)
-        limiter.ip_requests[ip].add(old_ts)
-        # A fresh request should not be blocked by the stale entries
-        allowed, _r = limiter.check_rate_limit(ip)
-        self.assertTrue(allowed)
-        # Stale global entry got purged by _check_global_limit (via count -> prune)
-        now = time.time()
-        self.assertEqual(limiter.global_requests.count(now), 1)  # only the fresh request
-
-    def test_cleanup_removes_idle_ip_and_penalty(self):
-        from verenigingen.verenigingen_payments.utils.shared.sliding_window import SlidingWindowCounter
-
-        limiter = self._make_limiter(ip_limit=2)
-        ip = "203.0.113.8"
-        # Seed an idle IP with very old requests + a penalty via SlidingWindowCounter.add()
-        old_ts = time.time() - (3 * limiter.time_window)
-        limiter.ip_requests[ip] = SlidingWindowCounter(limiter.time_window)
-        limiter.ip_requests[ip].add(old_ts)
-        limiter.ip_penalties[ip] = 5
-        limiter.webhook_requests["wh_old"] = SlidingWindowCounter(limiter.time_window)
-        limiter.webhook_requests["wh_old"].add(old_ts)
-        limiter.global_requests.add(old_ts)
-        # Force cleanup to run
-        limiter.last_cleanup = time.time() - (limiter.cleanup_interval + 1)
-        limiter._cleanup_old_entries(time.time())
-        self.assertNotIn(ip, limiter.ip_requests)
-        self.assertNotIn(ip, limiter.ip_penalties)
-        self.assertNotIn("wh_old", limiter.webhook_requests)
-        self.assertEqual(limiter.global_requests.count(time.time()), 0)
-
-    def test_cleanup_skipped_when_interval_not_elapsed(self):
-        limiter = self._make_limiter()
-        limiter.last_cleanup = time.time()
-        before = limiter.last_cleanup
-        limiter._cleanup_old_entries(time.time())
-        # last_cleanup unchanged means cleanup was skipped
-        self.assertEqual(limiter.last_cleanup, before)
+        t0 = time.time()
+        with patch("verenigingen.verenigingen_payments.utils.webhook_rate_limiter.time.time") as clock:
+            clock.return_value = t0
+            self.assertTrue(limiter.check_rate_limit(ip)[0])
+            self.assertTrue(limiter.check_rate_limit(ip)[0])
+            self.assertFalse(limiter.check_rate_limit(ip)[0])  # control: at the limit in this window
+            clock.return_value = t0 + limiter.time_window + 1
+            self.assertTrue(limiter.check_rate_limit(ip)[0])
 
     def test_penalty_reduced_when_ip_behaves(self):
         limiter = self._make_limiter(ip_limit=10)
         ip = "203.0.113.9"
-        limiter.ip_penalties[ip] = 3
+        # Probe shortcut: the penalty is seeded directly in its Redis key.
+        frappe.cache.set(limiter._penalty_key(ip), 3, ex=600)
         # A single well-behaved request (< ip_limit//2) decrements the penalty
         limiter.check_rate_limit(ip)
-        self.assertEqual(limiter.ip_penalties[ip], 2)
+        self.assertEqual(limiter._penalty(ip), 2)
 
     def test_get_stats_reports_window_counts(self):
         limiter = self._make_limiter(ip_limit=100, global_limit=50)
@@ -181,9 +157,10 @@ class TestWebhookRateLimiter(VereningingenTestCase):
     def test_reset_ip_penalty(self):
         limiter = self._make_limiter()
         ip = "203.0.113.12"
-        limiter.ip_penalties[ip] = 7
+        frappe.cache.set(limiter._penalty_key(ip), 7, ex=600)  # probe shortcut
+        self.assertEqual(limiter._penalty(ip), 7)
         limiter.reset_ip_penalty(ip)
-        self.assertNotIn(ip, limiter.ip_penalties)
+        self.assertEqual(limiter._penalty(ip), 0)
         # resetting an unknown IP is a no-op (no error)
         limiter.reset_ip_penalty("203.0.113.13")
 

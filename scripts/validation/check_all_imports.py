@@ -84,8 +84,8 @@ def discover_module_names(package_path, prefix):
     """Dotted names of every .py module under ``package_path``, found on the filesystem.
 
     Not ``pkgutil.walk_packages``: that never descends into a directory without
-    ``__init__.py`` (e.g. ``verenigingen_payments/templates/pages/``, home of the
-    allow_guest ``mollie_checkout.make_payment``), so those modules were silently never
+    ``__init__.py`` (e.g. ``verenigingen_payments/templates/pages/`` once was, home of the
+    allow_guest ``mollie_checkout.make_payment`` deleted in #2237), so those modules were silently never
     imported (#1067). Python imports them fine as namespace packages.
     """
     names = []

@@ -38,6 +38,11 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import (
+    pin_mollie_clearing_account,
+    pin_mollie_settings,
+    pin_mollie_settings_bank_account,
+)
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 
@@ -297,8 +302,8 @@ class DuesSweepTestBase(EnhancedTestCase):
         cls.receivable_account = frappe.db.get_value("Company", cls.company, "default_receivable_account")
         # Bank Account linked to the clearing GL so the BT path resolves config.
         _ensure_bank_account_linked(cls.company, cls.clearing_account)
-        # Snapshot the pristine Singles this suite pins in setUp so tearDownClass
-        # can restore them — the BT path commits mid-test (see _matched_member),
+        # Snapshot the pristine non-Mollie Singles this suite pins in setUp so tearDownClass
+        # can restore them (the Mollie Settings fields are pinned per test via addCleanup, #3899) — the BT path commits mid-test (see _matched_member),
         # flushing those pins past EnhancedTestCase's per-test rollback and leaking
         # them to sibling classes in the same shard.
         cls._orig_singles = {
@@ -313,15 +318,6 @@ class DuesSweepTestBase(EnhancedTestCase):
                 "dues_payments_receivable_account",
             ): frappe.db.get_single_value(
                 "Verenigingen Payments Settings", "dues_payments_receivable_account"
-            ),
-            ("Mollie Settings", "mollie_clearing_account"): frappe.db.get_single_value(
-                "Mollie Settings", "mollie_clearing_account"
-            ),
-            ("Mollie Settings", "mollie_bank_account"): frappe.db.get_single_value(
-                "Mollie Settings", "mollie_bank_account"
-            ),
-            ("Mollie Settings", "payment_processing_fees_account"): frappe.db.get_single_value(
-                "Mollie Settings", "payment_processing_fees_account"
             ),
         }
         frappe.db.commit()
@@ -354,12 +350,12 @@ class DuesSweepTestBase(EnhancedTestCase):
         frappe.db.set_single_value(
             "Verenigingen Payments Settings", "dues_income_account", self.income_account
         )
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", self.clearing_account)
+        pin_mollie_clearing_account(self, self.clearing_account)
         # A set-but-invalid mollie_bank_account / fees_account would fail Mollie GL
         # validation; pin the bank account to the (valid) clearing GL and blank the
         # optional fees account for the duration of the test.
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", self.clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "payment_processing_fees_account", None)
+        pin_mollie_settings_bank_account(self, self.clearing_account)
+        pin_mollie_settings(self, payment_processing_fees_account=None)
         # Pin the dues receivable to the EUR company's receivable so the
         # unallocated-PE fallback resolves a valid same-company account
         # (the site default points at a different company and drifts).

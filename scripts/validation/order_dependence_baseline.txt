@@ -172,7 +172,6 @@ COMMIT tests/payment/test_fee_change_settled_invoice_isolation.py::5  # order-de
 COMMIT tests/payment/test_fee_override_migration.py::1  # order-dependence
 COMMIT tests/payment/test_history_manager_row_lock.py::2  # order-dependence
 COMMIT tests/payment/test_mollie_bulk_run.py::5  # order-dependence
-COMMIT tests/payment/test_mollie_cost_center_coverage_b2.py::2  # order-dependence
 COMMIT tests/payment/test_mollie_debug_service_bulk.py::1  # order-dependence
 COMMIT tests/payment/test_mollie_orchestrator_coverage_b2.py::2  # order-dependence
 COMMIT tests/payment/test_mollie_webhook_wrapper_coverage_b2.py::1  # order-dependence
