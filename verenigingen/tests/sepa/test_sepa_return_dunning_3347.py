@@ -372,9 +372,64 @@ class TestSepaReturnDunning3347(ReconBase):
         self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
         self.assertEqual(self._schedule().status, "Grace Period")
 
-    def test_a_cancelled_payment_entry_alone_does_not_end_the_grace_period(self):
-        """#4062 item 3: the arrears are closed by a credit note that already reduced the original
-        (update_outstanding_for_self=0), so the ONLY candidate payment is a cancelled one."""
+    def test_a_full_waiver_without_any_payment_ends_the_grace_period(self):
+        """#4062 item 1, maintainer ruling 2026-12-10 (option A): a credit note that clears the
+        arrears ends Grace Period with NO payment after the failure. Real dues invoice, real
+        failed collection, a full credit note through make_sales_return, no payment."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        self.assertEqual(self._schedule().status, "Grace Period")
+        credit_note = self._credit_note_dun4062(invoice, 1)
+        invoice.reload()
+        self.assertAlmostEqual(credit_note.grand_total, -invoice.outstanding_amount, places=2)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        sched = self._schedule()
+        self.assertEqual(sched.status, "Active")
+        self.assertEqual(cint(sched.consecutive_failures), 0)
+        self.assertFalse(sched.grace_period_until)
+
+    def test_a_partial_waiver_without_any_payment_keeps_the_grace_period(self):
+        """Control (the wrong fix 'any credit note exits'): half of the invoice is still owed."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        credit_note = self._credit_note_dun4062(invoice, 0.5)
+        invoice.reload()
+        self.assertLess(-credit_note.grand_total, invoice.outstanding_amount)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
+    def test_a_failed_invoice_with_no_credit_note_and_no_payment_keeps_the_grace_period(self):
+        """Control: nothing cleared the arrears."""
+        self._settings(auto_apply=1)
+        self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 0)
+        self.assertEqual(self._schedule().status, "Grace Period")
+
+    def test_a_full_waiver_lifts_a_dunning_suspension(self):
+        """The suspension dunning set itself ends the same way (#4021 ruling: dunning's own only)."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        frappe.db.set_value(
+            "Membership Dues Schedule",
+            self.schedule,
+            {"status": "Suspended", "suspended_by_dunning": 1},
+            update_modified=False,
+        )
+        self._credit_note_dun4062(invoice, 1)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        sched = self._schedule()
+        self.assertEqual(sched.status, "Active")
+        self.assertFalse(cint(sched.suspended_by_dunning))
+
+    def test_a_cancelled_payment_entry_plus_a_full_waiver_ends_the_grace_period(self):
+        """#4062 item 3 premise superseded by the 2026-12-10 ruling: this fixture (cancelled PE,
+        then a full credit note that already reduced the original) used to assert 'no exit'
+        because only a payment could end the period. A full waiver now ends it on its own; the
+        cancelled PE must not be what qualifies (docstatus 2, asserted below)."""
         self._settings(auto_apply=1)
         invoice, _ = self._fail_once()
         self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
@@ -383,6 +438,30 @@ class TestSepaReturnDunning3347(ReconBase):
         invoice.reload()
         self.assertGreater(invoice.outstanding_amount, 0, msg="premise: cancelling reopened the invoice")
         self._credit_note_dun4062(invoice, 1, self_outstanding=0)
+        invoice.reload()
+        self.assertEqual(invoice.outstanding_amount, 0, msg="premise: nothing is owed any more")
+        self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 2)
+        self.assertEqual(dunning.reset_failures_after_clean_window(), 1)
+        self.assertEqual(self._schedule().status, "Active")
+
+    def test_a_cancelled_payment_entry_alone_does_not_end_the_grace_period(self):
+        """#4062 item 3: the arrears are closed (credit note that already reduced the original) and
+        the credit note PREDATES the failure, so it is no waiver; the only thing that could
+        qualify is the cancelled Payment Entry, which must not. Probe shortcut: the credit note's
+        ``creation`` is back-dated through db.set_value (time travel)."""
+        self._settings(auto_apply=1)
+        invoice, _ = self._fail_once()
+        self._age_failures(days=dunning.SEPA_RETURN_WINDOW_DAYS + 6)
+        pe = self._pay_failed_invoice_by_transfer(invoice)
+        pe.cancel()
+        credit_note = self._credit_note_dun4062(invoice, 1, self_outstanding=0)
+        frappe.db.set_value(
+            "Sales Invoice",
+            credit_note.name,
+            "creation",
+            add_to_date(now_datetime(), days=-60),
+            update_modified=False,
+        )
         invoice.reload()
         self.assertEqual(invoice.outstanding_amount, 0, msg="premise: nothing is owed any more")
         self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 2)
