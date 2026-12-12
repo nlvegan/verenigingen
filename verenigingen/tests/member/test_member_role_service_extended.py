@@ -323,8 +323,11 @@ class TestMemberRoleServiceExtended(VereningingenTestCase):
         This exercises the real insert + failure-handling path; the failed insert rolls
         back, leaving the shared role untouched."""
         self.assertTrue(frappe.db.exists("Role", "Verenigingen Member"))
-        with self.assertRaises(Exception):
+        with self.assertRaises(frappe.ValidationError) as ctx:
             self.service.create_verenigingen_member_role()
+        # The refusal is the duplicate-key failure, not an unrelated error.
+        self.assertIn("Failed to create Verenigingen Member role", str(ctx.exception))
+        self.assertIn("Duplicate entry", str(ctx.exception))
         # The pre-existing shared role is unaffected by the failed attempt.
         self.assertTrue(frappe.db.exists("Role", "Verenigingen Member"))
 

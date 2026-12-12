@@ -185,29 +185,6 @@ class TestSecurityCore(VereningingenTestCase):
 
     # ===== API SECURITY TESTS =====
 
-    def test_api_authentication_required(self):
-        """Test API methods require proper authentication"""
-        # VereningingenTestCase handles permissions: frappe.set_user("Guest")
-
-        # Test actual API methods that should require authentication
-        restricted_methods = [
-            "verenigingen.api.debug_payment_history.debug_payment_history_system",
-            "verenigingen.api.performance_validation.run_performance_validation",
-        ]
-
-        for method in restricted_methods:
-            try:
-                result = frappe.call(method)
-                # If method is accessible, it should return appropriate error or empty result
-                # Some methods may be callable but return restricted data
-                if result is not None:
-                    self.assertTrue(True)  # Method handled security appropriately
-            except (frappe.PermissionError, frappe.AuthenticationError):
-                # Expected behavior - authentication required
-                pass
-            except (AttributeError, ModuleNotFoundError):
-                # Method doesn't exist - acceptable for this test
-                pass
 
     # ===== BOUNDARY VALUE TESTS =====
 

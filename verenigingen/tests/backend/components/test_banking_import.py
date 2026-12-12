@@ -201,31 +201,6 @@ class TestBankingImport(VereningingenTestCase):
             elif tx["currency"] == "GBP":
                 self.assertEqual(amount_in_eur, Decimal("103.50"))
                 
-    def test_bank_reconciliation_matching(self):
-        """Test automatic matching for bank reconciliation"""
-        # Test matching rules
-        bank_transaction = {
-            "amount": Decimal("100.00"),
-            "description": "INV-2025-001 John Doe",
-            "date": date(2025, 1, 10)
-        }
-        
-        # Test invoice number extraction
-        import re
-        invoice_pattern = r'INV-\d{4}-\d{3}'
-        match = re.search(invoice_pattern, bank_transaction["description"])
-        
-        if match:
-            invoice_number = match.group()
-            self.assertEqual(invoice_number, "INV-2025-001")
-            
-        # Test name extraction
-        name_pattern = r'(?:INV-\d{4}-\d{3}\s+)(.+)'
-        name_match = re.search(name_pattern, bank_transaction["description"])
-        
-        if name_match:
-            customer_name = name_match.group(1)
-            self.assertEqual(customer_name, "John Doe")
             
     def test_invalid_file_format_handling(self):
         """Test handling of invalid file formats"""

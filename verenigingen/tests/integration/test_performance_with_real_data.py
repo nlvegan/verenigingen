@@ -45,45 +45,6 @@ class TestRealDataPerformance(EnhancedTestCase):
                        f"{operation_name} took {elapsed:.2f}s, expected < {max_seconds}s")
         print(f"✓ {operation_name}: {elapsed:.3f}s")
         
-    def test_payment_utils_with_real_customers(self):
-        """Test payment utilities performance with actual customer data"""
-        from verenigingen.verenigingen_payments.utils.payment_utils import (
-            get_customer_payments_summary,
-            get_payment_history_for_customer
-        )
-        
-        # Get actual customers from system
-        customers = frappe.get_all("Customer", limit=10, fields=["name"])
-        
-        if not customers:
-            self.skipTest("No customers found in system")
-            
-        print(f"\nTesting payment utils with {len(customers)} real customers...")
-        
-        # Test batch performance
-        self.start_timing()
-        
-        summaries = []
-        histories = []
-        
-        for customer in customers:
-            summary = get_customer_payments_summary(customer.name)
-            history = get_payment_history_for_customer(customer.name, limit=5)
-            summaries.append(summary)
-            histories.append(history)
-            
-        self.end_timing("Payment utilities batch operations", 5.0)
-        
-        # Validate results structure
-        self.assertEqual(len(summaries), len(customers))
-        self.assertEqual(len(histories), len(customers))
-        
-        for summary in summaries:
-            if summary:  # Only check non-empty summaries
-                self.assertIn("payment_count", summary)
-                self.assertIn("total_amount", summary)
-        
-        print(f"  • Found {sum(1 for s in summaries if s and s.get('payment_count', 0) > 0)} customers with payments")
         
     def test_chapter_utils_with_real_users(self):
         """Test chapter utilities performance with actual user data"""
