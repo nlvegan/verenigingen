@@ -62,7 +62,6 @@ verenigingen/api/sepa_duplicate_prevention.py::_release_redis_lock::2
 verenigingen/api/sepa_duplicate_prevention.py::_try_redis_lock::1
 verenigingen/auth_hooks.py::get_default_home_page::2
 verenigingen/auth_hooks.py::has_member_role::1
-verenigingen/auth_hooks.py::has_system_access::1
 verenigingen/auth_hooks.py::has_volunteer_role::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_import_log/e_boekhouden_import_log.py::create_import_log::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration.get_account_code_from_ledger_id::1

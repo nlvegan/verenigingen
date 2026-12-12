@@ -30,6 +30,8 @@ Performance Metrics:
 - Payment history update latency
 """
 
+CI_ALWAYS_SKIPS = "load/scalability suite: setUp skips every test unless RUN_SCALABILITY_TESTS=1 (never set in CI)"
+
 import time
 import psutil
 import os
