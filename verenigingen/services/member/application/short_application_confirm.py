@@ -1,19 +1,34 @@
 """Checks and housekeeping around confirming a membership application.
 
-The refusal answer, the locked-row and 7-day-expiry check and the submitted-template check. Staging,
+The refusal answer, the locked-row and confirmation-window check and the submitted-template check. Staging,
 confirming and the daily expire/purge job live in ``application_record``; confirming creates no Member.
 """
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, get_datetime, now_datetime
+from frappe.utils import add_days, cint, get_datetime, now_datetime
 
 from verenigingen.utils.security.guest_return_tokens import verify_guest_return_token
 
 SUBMISSION = "Membership Application Submission"
 CONFIRM_TOKEN_PURPOSE = "application_email_confirmation"
-EXPIRY_DAYS = 7
-PURGE_DAYS = 30
+# What Verenigingen Settings holds until staff change it (#4249); never read directly, see the functions below.
+DEFAULT_EXPIRY_DAYS = 7
+DEFAULT_PURGE_DAYS = 30
+
+
+def confirmation_days() -> int:
+    """Days an applicant has to confirm, from the creation or the last resend. One reader for the link
+    check, the daily job and the confirmation mail, so the mail never states another window than the one
+    enforced. A blank setting (never saved on this site) is the default."""
+    value = cint(frappe.db.get_single_value("Verenigingen Settings", "application_confirmation_days"))
+    return max(value, 1) if value else DEFAULT_EXPIRY_DAYS
+
+
+def purge_days() -> int:
+    """Days finished applications are kept (see PURGEABLE_STATUSES), counted from their last change."""
+    value = cint(frappe.db.get_single_value("Verenigingen Settings", "application_purge_days"))
+    return max(value, 1) if value else DEFAULT_PURGE_DAYS
 
 
 def refusal() -> dict:
@@ -34,7 +49,9 @@ def confirmable_submission(submission_name, token):
     submission = frappe.get_doc(SUBMISSION, name, for_update=True)
     if submission.status != "Unconfirmed":
         return None
-    if get_datetime(submission.creation) < get_datetime(add_days(now_datetime(), -EXPIRY_DAYS)):
+    # a staff resend restarts the window
+    window_start = submission.confirmation_sent_on or submission.creation
+    if get_datetime(window_start) < get_datetime(add_days(now_datetime(), -confirmation_days())):
         _set_status(name, "Expired")
         return None
     return submission
