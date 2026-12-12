@@ -492,6 +492,8 @@ class TestStaffAlertEvent(FrappeTestCase):
                 "mollie_invoice_payment_unbookable",
                 # "mollie_orphan_subscription" (#4011): literal key, staff_alert=True.
                 "mollie_orphan_subscription",
+                # "system_alert" (#3827): literal key, staff_alert=True (member role failure on a linked account).
+                "system_alert",
                 # "department_approver_sync_skipped" (#2663): literal key, staff_alert=True.
                 "department_approver_sync_skipped",
             },
