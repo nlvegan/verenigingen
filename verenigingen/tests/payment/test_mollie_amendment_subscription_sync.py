@@ -15,6 +15,7 @@ never touches the live Mollie API.
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_fake_list_page import FakeListPage
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.services.mollie_subscription_sync_service import (
     MollieSubscriptionSyncService,
@@ -71,6 +72,10 @@ class _FakeSubscriptions:
     def create(self, data=None, idempotency_key="", **params):
         self._sdk.subscriptions_created.append(data)
         return _FakeSubscription(mandate_id=(data or {}).get("mandateId"))
+
+    def list(self, **params):
+        # No subscriptions beyond the one under test: the replacement's orphan check (#4115) lists them.
+        return FakeListPage()
 
     def get(self, subscription_id):
         live = self._sdk.live_subscription
@@ -170,7 +175,8 @@ class TestAmendmentSubscriptionSync(EnhancedTestCase):
             previous_subscription_id="sub_OLD",
         )
 
-        self.assertEqual(sdk.customers.fetched, ["cst_SYNC"])
+        # Two fetches of the customer: the orphan check's subscription list (#4115), then the create.
+        self.assertEqual(sdk.customers.fetched, ["cst_SYNC", "cst_SYNC"])
         self.assertEqual(len(sdk.subscriptions_created), 1)
         payload = sdk.subscriptions_created[0]
         self.assertEqual(payload["amount"], {"value": "17.50", "currency": "EUR"})
