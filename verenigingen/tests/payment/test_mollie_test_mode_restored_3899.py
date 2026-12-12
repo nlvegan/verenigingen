@@ -53,7 +53,8 @@ def _forcing_class(module, class_name):
 
     for _, cls in inspect.getmembers(mod, inspect.isclass):
         if cls.__module__ == module and issubclass(cls, unittest.TestCase):
-            if '"test_mode", 1' in inspect.getsource(cls):
+            source = inspect.getsource(cls)
+            if '"test_mode", 1' in source or "pin_mollie_test_mode(self, 1)" in source:
                 return cls
     raise AssertionError(f"no test_mode-forcing class in {module}")
 

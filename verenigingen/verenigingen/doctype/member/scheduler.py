@@ -1,5 +1,3 @@
-import traceback
-
 import frappe
 from frappe.utils import now
 from frappe.utils.background_jobs import enqueue
@@ -66,49 +64,44 @@ def refresh_all_member_financial_histories():
 
     frappe.logger().info(f"Starting scheduled member financial history refresh - {run_reason}")
 
-    try:
-        # Get all members with customer records (only these need financial history updates)
-        members = frappe.get_all(
-            "Member",
-            filters={"customer": ["!=", ""], "docstatus": ["!=", 2]},  # Exclude cancelled members
-            fields=["name", "full_name", "customer"],
-        )
+    # No try/except: Scheduled Job Type.execute() rolls back and records the run as Failed with the
+    # traceback in the Scheduled Job Log. Catching here wrote only frappe.logger() (logs/frappe.log)
+    # and returned {"success": False}, which the scheduler ignores, so every run read "Complete" (#4133).
+    # No caller reads the failure dict, so the contract is not kept.
+    # Get all members with customer records (only these need financial history updates)
+    members = frappe.get_all(
+        "Member",
+        filters={"customer": ["!=", ""], "docstatus": ["!=", 2]},  # Exclude cancelled members
+        fields=["name", "full_name", "customer"],
+    )
 
-        if not members:
-            frappe.logger().info("No members with customer records found")
-            return {"success": True, "message": "No members to process", "processed": 0}
+    if not members:
+        frappe.logger().info("No members with customer records found")
+        return {"success": True, "message": "No members to process", "processed": 0}
 
-        frappe.logger().info(f"Found {len(members)} members to process")
+    frappe.logger().info(f"Found {len(members)} members to process")
 
-        # For large datasets, use background jobs to avoid timeout
-        if len(members) > 100:
-            result = enqueue_member_history_refresh(members)
-        else:
-            # Process smaller datasets synchronously
-            result = process_member_history_batch(members)
+    # For large datasets, use background jobs to avoid timeout
+    if len(members) > 100:
+        result = enqueue_member_history_refresh(members)
+    else:
+        # Process smaller datasets synchronously
+        result = process_member_history_batch(members)
 
-        # Update the last run time if successful
-        if result and result.get("success"):
-            try:
-                frappe.db.set_single_value(
-                    "Verenigingen Settings", "last_member_history_refresh", current_time
-                )
-                frappe.db.commit()
-                frappe.logger().info("Updated last member history refresh time")
-            except Exception as e:
-                frappe.logger().warning(f"Could not update last run time: {str(e)}")
+    # Update the last run time if successful
+    if result and result.get("success"):
+        try:
+            frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", current_time)
+            frappe.db.commit()
+            frappe.logger().info("Updated last member history refresh time")
+        except Exception as e:
+            frappe.logger().warning(f"Could not update last run time: {str(e)}")
 
-        # Add run reason to result
-        if result and isinstance(result, dict):
-            result["run_reason"] = run_reason
+    # Add run reason to result
+    if result and isinstance(result, dict):
+        result["run_reason"] = run_reason
 
-        return result
-
-    except Exception as e:
-        error_msg = f"Fatal error in scheduled member history refresh: {str(e)}"
-        frappe.logger().error(error_msg)
-        frappe.logger().error(traceback.format_exc())
-        return {"success": False, "message": error_msg}
+    return result
 
 
 def process_member_history_batch(members):

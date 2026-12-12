@@ -28,10 +28,12 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.services.member.chapter.chapter_management_service import ChapterManagementService
-from verenigingen.services.payment.sepa_mandate_manager import SEPAMandateManager
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.verenigingen.doctype.member import member_utils
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
+)
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -185,25 +187,32 @@ class TestPaymentHistoryHooks(EnhancedTestCase):
 
 
 class TestMandateReferenceDbErrors(EnhancedTestCase):
-    """sepa_mandate_manager.py:506 -- the reference generator's FOR UPDATE sequence lookup."""
+    """The mandate id allocator's FOR UPDATE counter lookup (moved here from the #624 manager
+    generator by #4031)."""
 
     def setUp(self):
         super().setUp()
-        self.manager = SEPAMandateManager()
+        self.service = sepa_mandate_identity_service
         self.sql_calls = 0
 
     def _generate(self, exc):
-        def failing(*args, **kwargs):
+        real_sql = frappe.db.sql
+
+        def failing(query, *args, **kwargs):
+            # Only the allocator's own counter lookup fails: the refusal path logs to the Error
+            # Log through the same connection, and that write must still work.
+            if "tabSeries" not in str(query) and "tabSEPA Mandate" not in str(query):
+                return real_sql(query, *args, **kwargs)
             self.sql_calls += 1
             raise exc
 
         with patch.object(frappe.db, "sql", side_effect=failing):
-            return self.manager.generate_mandate_reference("MEM-2711", member_id="2711")
+            return self.service.generate_mandate_id()
 
     def test_sql_error_becomes_the_documented_validation_error(self):
         with self.assertRaises(frappe.ValidationError) as ctx:
             self._generate(_driver_sql_error_2711())
-        self.assertIn("Please try again", str(ctx.exception))
+        self.assertIn("please try again", str(ctx.exception).lower())
         self.assertNotIn("1064", str(ctx.exception))
 
     def test_real_server_side_sql_error_becomes_the_documented_validation_error(self):
@@ -211,11 +220,13 @@ class TestMandateReferenceDbErrors(EnhancedTestCase):
         real_sql = frappe.db.sql
 
         def broken(query, *args, **kwargs):
-            return real_sql(query.replace("SELECT", "SELEC", 1), *args, **kwargs)
+            if "tabSeries" in str(query):
+                query = query.replace("INSERT", "INSER", 1)
+            return real_sql(query, *args, **kwargs)
 
         with patch.object(frappe.db, "sql", broken), self.assertRaises(frappe.ValidationError) as ctx:
-            self.manager.generate_mandate_reference("MEM-2711", member_id="2711")
-        self.assertIn("Please try again", str(ctx.exception))
+            self.service.generate_mandate_id()
+        self.assertIn("please try again", str(ctx.exception).lower())
 
     def test_deadlock_and_timeout_propagate_without_an_in_place_retry(self):
         """A 1213 rolls the whole transaction back, so retrying the lookup on the fresh one
@@ -229,10 +240,11 @@ class TestMandateReferenceDbErrors(EnhancedTestCase):
                 self.assertEqual(self.sql_calls, 1)
 
     def test_a_non_database_error_is_still_wrapped(self):
-        """Control: the trailing ``except Exception`` is unchanged for everything else."""
-        with self.assertRaises(frappe.ValidationError) as ctx:
+        """Control: any other error is refused as a ValidationError (the allocator refuses rather
+        than substituting an id, #2627) and its cause goes to the Error Log, not the user."""
+        with self.assertRaises(frappe.ValidationError):
             self._generate(ValueError("boom-2711"))
-        self.assertIn("boom-2711", str(ctx.exception))
+        self.assertTrue(frappe.get_all("Error Log", filters={"error": ["like", "%boom-2711%"]}, limit=1))
 
 
 class TestNoExceptClauseNamesAMissingAttribute(EnhancedTestCase):

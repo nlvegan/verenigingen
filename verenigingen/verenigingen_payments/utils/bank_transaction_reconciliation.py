@@ -2851,11 +2851,54 @@ class PaymentReconciliationManager:
             "Payment Entry", {"custom_mollie_payment_id": mollie_payment_id, "docstatus": 1}
         )
 
-        if existing:
+        if existing or self._has_booked_donation_entry(mollie_payment_id):
             self._processed_mollie_payments.add(mollie_payment_id)
             return True
 
         return False
+
+    @staticmethod
+    def _has_booked_donation_entry(mollie_payment_id):
+        """A donation is booked as a Journal Entry (Dr clearing / Cr income) keyed by the
+        payment id in `cheque_no`, never as a Payment Entry, so the Payment Entry lookup above
+        cannot see it (#4008). Maintainer ruling 2026-12-07: a SUBMITTED entry whose `cheque_no`
+        EQUALS the payment id accounts for that payment, with no new field.
+
+        Equality is compared in Python: the column collation is case- and trailing-space
+        insensitive, so SQL equality alone is not exact. It is not a prefix/LIKE match either:
+        a reversal reference is `<id>_<type>_<id>` and must not read as the payment it reverses.
+
+        Scoped, like the Payment Entry stamp, to an entry that DEBITS the clearing account,
+        the leg the settlement's payout (Dr bank / Cr clearing) closes. A bank reconciliation
+        voucher (Dr bank / Cr income) carries the same id in `cheque_no`; counting it would
+        book the money twice. No configured clearing account means no match."""
+        from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
+            get_mollie_clearing_account_or_none,
+        )
+
+        clearing = get_mollie_clearing_account_or_none()
+        if not clearing:
+            return False
+        names = [
+            row.name
+            for row in frappe.get_all(
+                "Journal Entry",
+                filters={"cheque_no": mollie_payment_id, "docstatus": 1},
+                fields=["name", "cheque_no"],
+            )
+            if row.cheque_no == mollie_payment_id
+        ]
+        return bool(names) and bool(
+            frappe.db.exists(
+                "Journal Entry Account",
+                {
+                    "parenttype": "Journal Entry",
+                    "parent": ["in", names],
+                    "account": clearing,
+                    "debit_in_account_currency": [">", 0],
+                },
+            )
+        )
 
     def _mark_mollie_payment_processed(self, mollie_payment_id):
         """Mark Mollie payment as processed"""
