@@ -96,7 +96,7 @@ _clear_assignment_cache::3  # clone family, 3 near-identical pair(s)
 _clear_children::2  # clone family, 1 near-identical pair(s)
 _clear_rate_limit::5  # clone family, 3 near-identical pair(s)
 _client_with_stub::2
-_company::12  # clone family, 17 near-identical pair(s)
+_company::10  # clone family, 16 near-identical pair(s)
 _compute_file_hash::2
 _count_queries::2
 _coverage_invoice::3
@@ -166,7 +166,6 @@ _detect_and_emit_settings_changes::2
 _detect_execution_context::2
 _detect_namespace::2
 _determine_party_type::2
-_determine_recurring_status::2  # clone family, 1 near-identical pair(s)
 _discard_probe::2  # clone family, 1 near-identical pair(s)
 _dispatch::2
 _donation::8  # clone family, 2 near-identical pair(s)
@@ -200,7 +199,7 @@ _ensure_modes_of_payment::3  # clone family, 3 near-identical pair(s)
 _ensure_mollie_named_account::3  # clone family, 1 near-identical pair(s)
 _ensure_outgoing_email_account::6  # clone family, 4 near-identical pair(s)
 _ensure_parties::2  # clone family, 1 near-identical pair(s)
-_ensure_region::6  # clone family, 2 near-identical pair(s)
+_ensure_region::6  # clone family, 1 near-identical pair(s)
 _ensure_role::5  # clone family, 2 near-identical pair(s)
 _ensure_role_profile::2  # clone family, 1 near-identical pair(s)
 _ensure_team_role::2  # clone family, 1 near-identical pair(s)
@@ -268,7 +267,7 @@ _get_setting::2  # clone family, 1 near-identical pair(s)
 _get_settings::5  # clone family, 1 near-identical pair(s)
 _get_template::2
 _get_termination_reason::2
-_get_test_company::4  # clone family, 3 near-identical pair(s)
+_get_test_company::2
 _get_test_membership_type::2
 _get_user_chapters::2
 _get_user_from_member_doc::3
@@ -423,7 +422,6 @@ _make_transaction::2
 _make_type::2
 _make_unpaid_invoice::3
 _make_unprivileged_user::3
-_make_unsubmitted_donation::2  # clone family, 1 near-identical pair(s)
 _make_user::19  # clone family, 7 near-identical pair(s)
 _make_user_with_role_profile::3
 _make_user_with_roles::3
@@ -486,7 +484,7 @@ _percentile::3  # clone family, 1 near-identical pair(s)
 _persist_account::9  # clone family, 6 near-identical pair(s)
 _persist_bank_gl_account::2
 _persist_company::9  # clone family, 9 near-identical pair(s)
-_persist_customer::3
+_persist_customer::2
 _persist_doc::2  # clone family, 1 near-identical pair(s)
 _persist_eur_company::19  # clone family, 61 near-identical pair(s)
 _persist_isolated_company::2  # clone family, 1 near-identical pair(s)
@@ -562,10 +560,10 @@ _setup_board_member::2
 _setup_chapter_member::3
 _setup_donation::4  # clone family, 3 near-identical pair(s)
 _setup_donation_income_account::3  # clone family, 3 near-identical pair(s)
-_setup_donor::7  # clone family, 21 near-identical pair(s)
+_setup_donor::7  # clone family, 15 near-identical pair(s)
 _setup_mollie_bank_account::3  # clone family, 3 near-identical pair(s)
 _setup_mollie_clearing_account::3  # clone family, 3 near-identical pair(s)
-_setup_mollie_settings::4  # clone family, 6 near-identical pair(s)
+_setup_mollie_settings::4  # clone family, 3 near-identical pair(s)
 _setup_mtls::2
 _setup_origin::2
 _setup_role_mapping::2

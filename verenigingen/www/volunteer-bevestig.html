@@ -18,9 +18,6 @@
 {% endblock %}
 
 {% block script %}
-<script>
-frappe.ready(function() {
-    frappe.require(['/assets/verenigingen/js/volunteer_reapply_confirm.js']);
-});
-</script>
+<!-- A plain tag, not frappe.require inside frappe.ready: a required file loads after the ready queue has run, so its own frappe.ready(init) would never fire (#4225) -->
+<script src="/assets/verenigingen/js/volunteer_reapply_confirm.js"></script>
 {% endblock %}

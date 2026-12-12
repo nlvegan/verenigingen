@@ -10,6 +10,7 @@ This module provides helper functions that handle both dict format (SDK v3+)
 and potential legacy object format for backward compatibility.
 """
 
+from decimal import Decimal
 from typing import Any, Optional, Union
 
 
@@ -141,3 +142,28 @@ def create_amount_dict(value: Union[str, float, int], currency: str = "EUR") -> 
         "value": f"{float_value:.2f}",
         "currency": currency,
     }
+
+
+def paid_amount_in_eur(payment):
+    """The EUR amount Mollie says it collected, or None when absent, not a number or not EUR.
+
+    Mollie reports ``amount`` as {"value": "40.00", "currency": "EUR"}: a decimal string in major
+    units. A figure in another currency is not comparable with the installment, so it is reported as
+    None, which the finalizer refuses like any other unusable amount (#3355, as ING's #3076).
+
+    The one reader for every Mollie booking path: the plan finalizer and the subscription payment
+    writer (#4051) both book only what this returns.
+    """
+    amount = payment.get("amount") if isinstance(payment, dict) else getattr(payment, "amount", None)
+    if isinstance(amount, dict):
+        currency, value = amount.get("currency"), amount.get("value")
+    else:  # the legacy object form extract_amount_value/currency also accept
+        currency, value = getattr(amount, "currency", None), getattr(amount, "value", None)
+    if currency != "EUR":
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return float(Decimal(str(value)))
+    except ArithmeticError:
+        return None
