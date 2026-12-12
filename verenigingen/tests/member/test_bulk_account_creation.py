@@ -434,14 +434,14 @@ class TestBulkAccountCreationSecurity(EnhancedTestCase):
 
         for func_name in business_functions:
             func = getattr(account_creation_manager, func_name, None)
-            if func:
-                func_source = inspect.getsource(func)
-                bypass_pattern = "ignore_permissions=" + "True"
-                self.assertNotIn(
-                    bypass_pattern,
-                    func_source,
-                    f"Function {func_name} should not bypass permissions",
-                )
+            self.assertIsNotNone(func, f"{func_name} is gone from account_creation_manager; update this list")
+            func_source = inspect.getsource(func)
+            bypass_pattern = "ignore_permissions=" + "True"
+            self.assertNotIn(
+                bypass_pattern,
+                func_source,
+                f"Function {func_name} should not bypass permissions",
+            )
 
     def test_audit_trail_completeness(self):
         """Test that all operations create proper audit trails."""

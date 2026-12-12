@@ -244,14 +244,16 @@ class TestMemberLifecycleWorkflows(EnhancedTestCase):
                 membership.reload()
                 dues_schedule_name = membership.get_dues_schedule()
 
-                if dues_schedule_name:
-                    dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
+                self.assertTrue(
+                    dues_schedule_name, f"No dues schedule auto-created for member type {member_type}"
+                )
+                dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
 
-                    # Verify schedule creation
-                    self.assertEqual(dues_schedule.member, member.name)
-                    # Note: Actual dues amount may differ from expected if membership type has different rate
-                    # We're testing that the schedule is created and linked correctly
-                    self.assertEqual(dues_schedule.billing_frequency, frequency)
+                # Verify schedule creation
+                self.assertEqual(dues_schedule.member, member.name)
+                # Note: Actual dues amount may differ from expected if membership type has different rate
+                # We're testing that the schedule is created and linked correctly
+                self.assertEqual(dues_schedule.billing_frequency, frequency)
 
     def test_chapter_assignment_by_postal_code_dutch_geography(self):
         """
