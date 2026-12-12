@@ -5,6 +5,7 @@ Provides utility functions for processing refunds and chargebacks that can be ca
 from donation forms, payment entry forms, and member portal pages.
 """
 
+import hashlib
 import math
 from typing import Any, Dict, Optional
 
@@ -115,6 +116,29 @@ def _validate_refund_reason(reason: Optional[str]) -> Optional[Dict[str, Any]]:
         )
 
     return None
+
+
+def _refund_idempotency_key(
+    mollie_payment_id: str, amount: float, reason: Optional[str], total_reversed: float, reversal_count: int
+) -> str:
+    """
+    Key for one refund REQUEST, stable across a double submit (#4012).
+
+    No pending-refund record exists, so two concurrent requests both read the same booked
+    reversal total. Keying on that total plus the request itself makes them send the same
+    Idempotency-Key, and Mollie replays the first refund instead of creating a second. Once the
+    webhook books a reversal the total moves, so a later refund of the same amount gets a new key.
+    """
+    basis = "|".join(
+        [
+            mollie_payment_id,
+            f"{flt(amount):.2f}",
+            reason or "",
+            f"{flt(total_reversed):.2f}",
+            str(reversal_count),
+        ]
+    )
+    return "refund-" + hashlib.sha256(basis.encode()).hexdigest()[:40]
 
 
 @frappe.whitelist()
@@ -238,6 +262,9 @@ def initiate_refund(
             payment_id=mollie_payment_id,
             amount=amount,
             description=reason or f"Refund for payment {payment_entry_name}",
+            idempotency_key=_refund_idempotency_key(
+                mollie_payment_id, amount, reason, total_reversed, reversal_data["reversal_count"]
+            ),
         )
 
         if refund_result["status"] == "success":

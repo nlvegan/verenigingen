@@ -283,15 +283,14 @@ class TestOverduePaymentsReportReal(EnhancedTestCase):
         critical_result = next((r for r in data if r["member_name"] == critical_member.name), None)
         
         # Verify status indicators based on real days overdue calculations
-        if moderate_result:
-            # 45 days overdue - should be "Urgent" (30-59 days)
-            status = moderate_result.get("status_indicator", "")
-            self.assertIn("Urgent", status)
-            
-        if critical_result:
-            # 95 days overdue - should be "Critical" (60+ days) 
-            status = critical_result.get("status_indicator", "")
-            self.assertIn("Critical", status)
+        self.assertIsNotNone(moderate_result, "45-days-overdue member missing from report")
+        self.assertIsNotNone(critical_result, "95-days-overdue member missing from report")
+
+        # 45 days overdue - should be "Urgent" (30-59 days)
+        self.assertIn("Urgent", moderate_result["status_indicator"])
+
+        # 95 days overdue - should be "Critical" (60+ days)
+        self.assertIn("Critical", critical_result["status_indicator"])
 
     def test_user_permission_filtering_real_access_control(self):
         """Test user permission filtering with real access control logic"""
@@ -491,9 +490,7 @@ class TestOverduePaymentsReportReal(EnhancedTestCase):
         
         # Should only include student members
         for row in student_data:
-            membership_type = row.get("membership_type")
-            if membership_type:
-                self.assertEqual(membership_type, "Student")
+            self.assertEqual(row.get("membership_type"), "Student")
         
         # Should include our student member
         student_names = [row["member_name"] for row in student_data]
