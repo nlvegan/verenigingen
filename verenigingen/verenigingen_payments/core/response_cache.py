@@ -75,7 +75,7 @@ class ResponseCache:
         # Sort params for consistent hashing
         if params:
             params_str = json.dumps(params, sort_keys=True)
-            params_hash = hashlib.md5(params_str.encode()).hexdigest()[:8]
+            params_hash = hashlib.sha256(params_str.encode()).hexdigest()[:8]
         else:
             params_hash = "none"
 
@@ -164,7 +164,7 @@ class ResponseCache:
             keys_to_remove = [key for key in self._cache.keys() if key.startswith(f"{endpoint}:")]
             # Filter by params hash
             params_str = json.dumps(params, sort_keys=True)
-            params_hash = hashlib.md5(params_str.encode()).hexdigest()[:8]
+            params_hash = hashlib.sha256(params_str.encode()).hexdigest()[:8]
             keys_to_remove = [key for key in keys_to_remove if f":{params_hash}:" in key]
         else:
             # Invalidate all entries for endpoint

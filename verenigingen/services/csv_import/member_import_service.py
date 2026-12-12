@@ -532,7 +532,7 @@ class MemberImportService(StatelessService):
         if lock_key:
             lock_key = str(lock_key)
             # Hash to ensure safe lock name (no special chars, bounded length)
-            lock_hash = hashlib.md5(lock_key.lower().strip().encode()).hexdigest()[:16]
+            lock_hash = hashlib.sha256(lock_key.lower().strip().encode()).hexdigest()[:16]
             lock_name = f"member_create_{lock_hash}"
         else:
             # Fallback to row-based lock if no identifier
