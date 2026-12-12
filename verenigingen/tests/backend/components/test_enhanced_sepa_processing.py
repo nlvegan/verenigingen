@@ -73,25 +73,29 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         # schedule rather than two for the same member; one is enough to exercise
         # batch creation.)
         dues_schedule1 = self.create_test_dues_schedule_for_collection()
+        invoice = self._make_batchable_unpaid_invoice(dues_schedule1)
 
         processor = SEPAProcessor()
         batch = processor.create_dues_collection_batch(today())
-        
-        if batch:  # Only test if we have eligible schedules
-            self.track_doc("Direct Debit Batch", batch.name)
-            
-            # Validate batch creation
-            self.assertIsNotNone(batch.name)
-            self.assertEqual(batch.sequence_type, "RCUR")  # Should be recurring by default
-            self.assertGreater(len(batch.invoices), 0)
-            self.assertGreater(batch.total_amount, 0)
-            
-            # Validate invoices were created
-            for invoice_item in batch.invoices:
-                self.assertIsNotNone(invoice_item.invoice)
-                self.assertIsNotNone(invoice_item.member)
-                self.assertGreater(invoice_item.amount, 0)
-                
+
+        # Unconditional: a None batch means the fixture is not selectable, which
+        # must fail loudly rather than skip every assertion below (#4180).
+        self.assertIsNotNone(batch, "no batch created for an eligible SEPA member")
+        self.track_doc("Direct Debit Batch", batch.name)
+        self.assertIn(invoice.name, [row.invoice for row in batch.invoices])
+
+        # Validate batch creation
+        self.assertIsNotNone(batch.name)
+        self.assertEqual(batch.sequence_type, "RCUR")  # Should be recurring by default
+        self.assertGreater(len(batch.invoices), 0)
+        self.assertGreater(batch.total_amount, 0)
+
+        # Validate invoices were created
+        for invoice_item in batch.invoices:
+            self.assertIsNotNone(invoice_item.invoice)
+            self.assertIsNotNone(invoice_item.member)
+            self.assertGreater(invoice_item.amount, 0)
+
     def test_dues_invoice_creation(self):
         """Test creating dues invoice for schedule"""
         from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import SEPAProcessor
@@ -101,50 +105,58 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         processor = SEPAProcessor()
         invoice = processor.create_dues_invoice(dues_schedule, today())
         
-        if invoice:  # Only test if invoice was created
-            self.track_doc("Sales Invoice", invoice.name)
-            
-            # Validate invoice details. create_dues_invoice sets
-            # customer = member.customer or member-name, so compare against the
-            # member's linked Customer when present.
-            member_customer = frappe.db.get_value("Member", dues_schedule.member, "customer")
-            self.assertEqual(invoice.customer, member_customer or dues_schedule.member)
-            self.assertEqual(invoice.grand_total, dues_schedule.dues_rate)
-            self.assertIsNotNone(invoice.membership_dues_schedule_display)
-            self.assertIsNotNone(invoice.custom_coverage_start_date)
-            self.assertIsNotNone(invoice.custom_coverage_end_date)
-            
-            # Validate invoice items
-            self.assertEqual(len(invoice.items), 1)
-            item = invoice.items[0]
-            self.assertEqual(item.rate, dues_schedule.dues_rate)
-            self.assertEqual(item.qty, 1)
-            
+        self.assertIsNotNone(invoice, "create_dues_invoice returned no invoice")
+        self.track_doc("Sales Invoice", invoice.name)
+        
+        # Validate invoice details. create_dues_invoice sets
+        # customer = member.customer or member-name, so compare against the
+        # member's linked Customer when present.
+        member_customer = frappe.db.get_value("Member", dues_schedule.member, "customer")
+        self.assertEqual(invoice.customer, member_customer or dues_schedule.member)
+        self.assertEqual(invoice.grand_total, dues_schedule.dues_rate)
+        self.assertIsNotNone(invoice.membership_dues_schedule_display)
+        self.assertIsNotNone(invoice.custom_coverage_start_date)
+        self.assertIsNotNone(invoice.custom_coverage_end_date)
+        
+        # Validate invoice items
+        self.assertEqual(len(invoice.items), 1)
+        item = invoice.items[0]
+        self.assertEqual(item.rate, dues_schedule.dues_rate)
+        self.assertEqual(item.qty, 1)
+        
     def test_invoice_description_generation(self):
         """Test invoice description generation for different contribution modes"""
         from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import SEPAProcessor
         
         processor = SEPAProcessor()
         
-        # Test tier-based description
-        tier_schedule = self.create_test_dues_schedule_tier_based()
-        if tier_schedule:
-            description = processor.generate_invoice_description(tier_schedule)
-            self.assertIn("Tier:", description)
-            self.assertIn("Coverage:", description)
-            
-        # Test calculator-based description  
+        # The schedule builders raise if a fixture does not build (no bare
+        # except), so every assertion below always runs (#4180). Only the modes
+        # the schema still has are covered: contribution_mode is
+        # Fixed / Income-Based / Flexible, and the builder has no Tier or
+        # "Custom contribution" branch (Fixed adds nothing to the base text).
         calc_schedule = self.create_test_dues_schedule_calculator_based()
-        if calc_schedule:
-            description = processor.generate_invoice_description(calc_schedule)
-            self.assertIn("Contribution:", description)
-            self.assertIn("%", description)
-            
-        # Test custom amount description
-        custom_schedule = self.create_test_dues_schedule_custom_amount()
-        if custom_schedule:
-            description = processor.generate_invoice_description(custom_schedule)
-            self.assertIn("Custom contribution", description)
+        description = processor.generate_invoice_description(calc_schedule)
+        self.assertIn(f"Contribution: {int(calc_schedule.default_multiplier * 100)}%", description)
+        self.assertIn("Coverage:", description)
+
+        # A member may hold only one Active dues schedule.
+        self._cancel_auto_schedules(self.test_member.name)
+        flexible_schedule = self.create_test_dues_schedule_with_mode("Flexible")
+        description = processor.generate_invoice_description(flexible_schedule)
+        self.assertIn("Flexible contribution", description)
+        self.assertIn("Coverage:", description)
+        self.assertNotIn("Contribution:", description)
+
+        # Control: Fixed adds nothing to the base text, so a builder that labels
+        # every non-Income-Based schedule Flexible is caught here.
+        self._cancel_auto_schedules(self.test_member.name)
+        fixed_schedule = self.create_test_dues_schedule_with_mode("Fixed")
+        description = processor.generate_invoice_description(fixed_schedule)
+        self.assertIn(f"Membership dues - {fixed_schedule.billing_frequency}", description)
+        self.assertIn("Coverage:", description)
+        self.assertNotIn("Flexible contribution", description)
+        self.assertNotIn("Contribution:", description)
 
     def test_invoice_description_uses_upcoming_not_previous_coverage(self):
         """generate_invoice_description (no explicit dates) labels the UPCOMING
@@ -178,10 +190,10 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         processor = SEPAProcessor()
         mandate = processor.get_active_mandate(dues_schedule)
         
-        if mandate:  # Only test if mandate exists
-            self.assertEqual(mandate.member, dues_schedule.member)
-            self.assertEqual(mandate.status, "Active")
-            
+        self.assertIsNotNone(mandate, "no active mandate found for the schedule")
+        self.assertEqual(mandate.member, dues_schedule.member)
+        self.assertEqual(mandate.status, "Active")
+        
     def test_grace_period_handling(self):
         """Test grace period handling for failed payments"""
         dues_schedule = self.create_test_dues_schedule_for_collection()
@@ -314,21 +326,83 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         self.assertTrue(item.is_sales_item)
         # is_service_item was removed from the ERPNext Item DocType in v16.
         
+    def _scheduled_task_with_creation_days(self, creation_days):
+        """Run the scheduled task with the SEPA settings INPUT controlled.
+
+        Only the settings read is replaced (auto creation on, auto submit off,
+        the given creation days); the timing decision, the batch processor and
+        the batch insert are all real. Nothing is written to the Single, so
+        there is nothing to restore and no stale config cache to leak (#4180).
+        """
+        from unittest.mock import patch
+
+        from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import (
+            create_monthly_dues_collection_batch,
+        )
+        from verenigingen.verenigingen_payments.utils.sepa_config_manager import SEPAConfigManager
+
+        real_config = SEPAConfigManager().get_company_sepa_config()
+        controlled = dict(
+            real_config,
+            batch_creation_days=",".join(str(day) for day in creation_days),
+            enable_auto_batch_creation=1,
+            auto_submit_sepa_batches=0,
+        )
+        with patch.object(SEPAConfigManager, "get_company_sepa_config", return_value=controlled):
+            return create_monthly_dues_collection_batch()
+
     def test_scheduled_collection_task(self):
-        """Test scheduled dues collection task"""
-        from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import create_monthly_dues_collection_batch
-        
-        # Run scheduled task
-        batch_name = create_monthly_dues_collection_batch()
-        
-        # May return None if no eligible schedules, which is valid
-        if batch_name:
-            self.track_doc("Direct Debit Batch", batch_name)
-            
-            batch = frappe.get_doc("Direct Debit Batch", batch_name)
-            self.assertIsNotNone(batch.batch_date)
-            self.assertEqual(batch.currency, "EUR")
-            
+        """The scheduled task creates a batch on a creation day and not on any other day."""
+        today_day = getdate(today()).day
+        other_day = 1 if today_day != 1 else 2
+        dues_schedule = self.create_test_dues_schedule_for_collection()
+        invoice = self._make_batchable_unpaid_invoice(dues_schedule)
+
+        # Control: today is not a creation day, so nothing is created even
+        # though an eligible invoice exists.
+        # Tracked before asserting: if the task wrongly creates a batch it is
+        # committed, and a leftover would exclude this invoice from every later run.
+        control_batch = self._scheduled_task_with_creation_days([other_day])
+        if control_batch:
+            self.track_doc("Direct Debit Batch", control_batch)
+        self.assertIsNone(control_batch)
+
+        batch_name = self._scheduled_task_with_creation_days([today_day])
+        self.assertIsNotNone(batch_name, "no batch created on a configured creation day")
+        self.track_doc("Direct Debit Batch", batch_name)
+
+        batch = frappe.get_doc("Direct Debit Batch", batch_name)
+        self.assertIn(invoice.name, [row.invoice for row in batch.invoices])
+        self.assertIsNotNone(batch.batch_date)
+        self.assertEqual(batch.currency, "EUR")
+
+    def _make_batchable_unpaid_invoice(self, dues_schedule):
+        """Give the schedule's member what the monthly selector joins on (#1465).
+
+        create_dues_collection_batch collects EXISTING unpaid invoices of a member
+        whose payment_method is SEPA Direct Debit and who holds an Active
+        membership mandate; the schedule alone selects nothing. payment_method is
+        written AFTER the member saved: Member.validate demands an IBAN on the
+        member for this method, and here the IBAN sits on the mandate row.
+        """
+        from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+
+        self._create_local_sepa_mandate()
+        frappe.db.set_value("Member", self.test_member.name, "payment_method", "SEPA Direct Debit")
+        factory = SEPATestDataFactory(seed=frappe.generate_hash(length=4).__hash__() & 0xFFFF, use_faker=True)
+        customer = self.test_member.customer
+        if not customer:
+            customer = factory.create_test_customer(customer_name=f"Cust {self.test_member.full_name}").name
+        frappe.db.set_value("Customer", customer, "member", self.test_member.name)
+        return factory.create_test_sales_invoice(
+            customer=customer,
+            member=self.test_member.name,
+            membership=dues_schedule.membership,
+            membership_dues_schedule_display=dues_schedule.name,
+            grand_total=dues_schedule.dues_rate,
+            submit=True,
+        )
+
     # Helper methods
     
     def _ensure_active_membership(self):
@@ -419,92 +493,61 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         self.track_doc("Membership Dues Schedule", dues_schedule.name)
         return dues_schedule
         
-    def create_test_dues_schedule_tier_based(self):
-        """Create tier-based dues schedule for testing"""
-        try:
-            self._ensure_active_membership()
-            membership_type = self.create_test_membership_type_with_tiers()
-
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = membership_type.name
-            dues_schedule.contribution_mode = "Tier"
-            dues_schedule.selected_tier = membership_type.predefined_tiers[0].name
-            dues_schedule.dues_rate = membership_type.predefined_tiers[0].amount
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.status = "Active"
-            
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
-            
     def create_test_dues_schedule_calculator_based(self):
         """Create calculator-based dues schedule for testing"""
-        try:
-            self._ensure_active_membership()
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = self.test_membership_type.name
-            dues_schedule.contribution_mode = "Income-Based"
-            dues_schedule.base_multiplier = 1.5
-            dues_schedule.dues_rate = 30.0  # 20 * 1.5
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.status = "Active"
+        self._ensure_active_membership()
+        dues_schedule = frappe.new_doc("Membership Dues Schedule")
+        dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
+        dues_schedule.member = self.test_member.name
+        dues_schedule.membership_type = self.test_membership_type.name
+        dues_schedule.contribution_mode = "Income-Based"
+        # Deliberately not dues_rate / minimum_amount (30 / 20 = 1.5): the
+        # percentage must come from default_multiplier, not a derived ratio.
+        dues_schedule.default_multiplier = 1.75
+        dues_schedule.dues_rate = 30.0
+        dues_schedule.billing_frequency = "Monthly"
+        dues_schedule.status = "Active"
             
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
+        dues_schedule.save()
+        self.track_doc("Membership Dues Schedule", dues_schedule.name)
+        return dues_schedule
             
-    def create_test_dues_schedule_custom_amount(self):
-        """Create custom amount dues schedule for testing"""
-        try:
-            self._ensure_active_membership()
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = self.test_membership_type.name
-            dues_schedule.contribution_mode = "Custom"
-            dues_schedule.dues_rate = 15.0
-            dues_schedule.uses_custom_amount = 1
-            dues_schedule.custom_amount_reason = "Financial hardship"
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.status = "Active"
+    def create_test_dues_schedule_with_mode(self, contribution_mode):
+        """Create a dues schedule in the given non-income-based contribution mode"""
+        self._ensure_active_membership()
+        dues_schedule = frappe.new_doc("Membership Dues Schedule")
+        dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
+        dues_schedule.member = self.test_member.name
+        dues_schedule.membership_type = self.test_membership_type.name
+        dues_schedule.contribution_mode = contribution_mode
+        dues_schedule.dues_rate = 25.0  # at/above the type minimum (20.0)
+        dues_schedule.billing_frequency = "Monthly"
+        dues_schedule.status = "Active"
             
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
+        dues_schedule.save()
+        self.track_doc("Membership Dues Schedule", dues_schedule.name)
+        return dues_schedule
             
     def create_test_dues_schedule_with_sepa(self):
         """Create dues schedule with SEPA mandate"""
-        try:
-            self._ensure_active_membership()
-            # Create SEPA mandate first
-            mandate = self._create_local_sepa_mandate()
+        self._ensure_active_membership()
+        # Create SEPA mandate first
+        mandate = self._create_local_sepa_mandate()
 
-            dues_schedule = frappe.new_doc("Membership Dues Schedule")
-            dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
-            dues_schedule.member = self.test_member.name
-            dues_schedule.membership_type = self.test_membership_type.name
-            dues_schedule.contribution_mode = "Income-Based"
-            dues_schedule.dues_rate = 25.0
-            dues_schedule.billing_frequency = "Monthly"
-            dues_schedule.payment_method = "SEPA Direct Debit"
-            dues_schedule.active_mandate = mandate.name
-            dues_schedule.status = "Active"
+        dues_schedule = frappe.new_doc("Membership Dues Schedule")
+        dues_schedule.schedule_name = f"Test Schedule {frappe.generate_hash(length=8)}"
+        dues_schedule.member = self.test_member.name
+        dues_schedule.membership_type = self.test_membership_type.name
+        dues_schedule.contribution_mode = "Income-Based"
+        dues_schedule.dues_rate = 25.0
+        dues_schedule.billing_frequency = "Monthly"
+        dues_schedule.payment_method = "SEPA Direct Debit"
+        dues_schedule.active_mandate = mandate.name
+        dues_schedule.status = "Active"
             
-            dues_schedule.save()
-            self.track_doc("Membership Dues Schedule", dues_schedule.name)
-            return dues_schedule
-        except:
-            return None
+        dues_schedule.save()
+        self.track_doc("Membership Dues Schedule", dues_schedule.name)
+        return dues_schedule
             
     def _create_local_sepa_mandate(self):
         """Create test SEPA mandate.
@@ -545,25 +588,3 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
         return membership_type
-        
-    def create_test_membership_type_with_tiers(self):
-        """Create membership type with tiers for testing"""
-        try:
-            membership_type = frappe.new_doc("Membership Type")
-            membership_type.membership_type_name = f"Test Tier Type {frappe.generate_hash(length=6)}"
-            membership_type.minimum_amount = 25.0
-            membership_type.is_active = 1
-            membership_type.contribution_mode = "Tiers"
-            
-            # Add tier
-            tier = membership_type.append("predefined_tiers", {})
-            tier.tier_name = "Standard"
-            tier.display_name = "Standard"
-            tier.amount = 25.0
-            tier.display_order = 1
-            
-            membership_type.save()
-            self.track_doc("Membership Type", membership_type.name)
-            return membership_type
-        except:
-            return None
