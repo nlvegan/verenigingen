@@ -1048,12 +1048,24 @@ frappe.ui.form.on('Volunteer Skill', {
 });
 
 function show_approve_button_when_acceptable(frm) {
+	// Only a caller who may create users can approve; skip the call for everyone else, whose refusal
+	// would pop a permission dialog on every refresh
+	if (frappe.model.can_create && !frappe.model.can_create('User')) {
+		return;
+	}
 	frappe.call({
 		method: 'verenigingen.services.volunteer.volunteer_approval_service.can_approve_volunteer_application',
 		args: { volunteer: frm.doc.name },
+		silent: true,
 		callback(r) {
-			if (r && r.message) {
+			const answer = (r && r.message) || {};
+			if (answer.can_approve) {
 				frm.add_custom_button(__('Approve Volunteer'), () => approve_volunteer_application(frm), __('Actions'));
+			} else if (answer.email_has_user) {
+				frm.set_intro(
+					__('This email already has a user account; an administrator must link it to this volunteer.'),
+					'orange'
+				);
 			}
 		}
 	});

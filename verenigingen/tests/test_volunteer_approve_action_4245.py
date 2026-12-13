@@ -27,6 +27,7 @@ from verenigingen.tests.integration import test_application_record_approval as a
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 ACR = "Account Creation Request"
+NOTHING = {"can_approve": False, "email_has_user": False}
 UNAPPROVABLE = "This volunteer is not an application awaiting approval."
 
 
@@ -193,20 +194,24 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
     def test_the_button_is_offered_only_while_the_server_would_accept(self):
         name, email = self._apply_as_guest()
         with self.as_user("Administrator"):
-            self.assertTrue(can_approve_volunteer_application(name))
+            self.assertEqual(can_approve_volunteer_application(name), {"can_approve": True, "email_has_user": False})
             approve_volunteer_application(name)
-            self.assertFalse(can_approve_volunteer_application(name), "an open request hides the button")
-            self.assertFalse(can_approve_volunteer_application("VOL-DOES-NOT-EXIST"))
+            self.assertEqual(can_approve_volunteer_application(name), NOTHING, "an open request hides the button")
+            self.assertEqual(can_approve_volunteer_application("VOL-DOES-NOT-EXIST"), NOTHING)
         self._acrs(name)
         other, other_email = self._apply_as_guest()
         user = frappe.get_doc({"doctype": "User", "email": other_email, "first_name": "Has", "send_welcome_email": 0})
         user.insert()
         self.track_doc("User", user.name)
         with self.as_user("Administrator"):
-            self.assertFalse(can_approve_volunteer_application(other), "an email with a User hides it")
+            self.assertEqual(
+                can_approve_volunteer_application(other),
+                {"can_approve": False, "email_has_user": True},
+                "an email with a User hides the button and says why",
+            )
         pending, _pending_email = self._apply_as_guest()
         with self.as_user(self._restricted_user()):
-            self.assertFalse(can_approve_volunteer_application(pending), "no gate: never offered")
+            self.assertEqual(can_approve_volunteer_application(pending), NOTHING, "no gate: never offered")
         self.assertIn(can_approve_volunteer_application, frappe.whitelisted)
 
     def test_the_validated_extra_roles_reach_the_request(self):
@@ -218,6 +223,21 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
         request = self._acrs(name)[0].name
         roles = frappe.get_all("Account Creation Request Role", {"parent": request}, pluck="role")
         self.assertIn(offered[0], roles)
+
+    def test_a_caller_without_the_gate_never_hears_that_the_email_has_a_user(self):
+        """The existing-User message is for callers who passed the gate; a gate-less caller gets the gate's
+        refusal, and the button endpoint says nothing either."""
+        name, email = self._apply_as_guest()
+        user = frappe.get_doc({"doctype": "User", "email": email, "first_name": "Has", "send_welcome_email": 0})
+        user.insert()
+        self.track_doc("User", user.name)
+        attacker = self._restricted_user()
+        with self.as_user(attacker):
+            with self.assertRaises(frappe.PermissionError) as ctx:
+                approve_volunteer_application(name)
+            self.assertEqual(can_approve_volunteer_application(name), NOTHING)
+        self.assertIn("not permitted to approve", str(ctx.exception))
+        self.assertNotIn("already has a user account", str(ctx.exception))
 
 
 def _as_admin_session_4245(site, body, out, key):
@@ -374,3 +394,45 @@ class TestConcurrentApproveIsSerialised4245(VereningingenTestCase):
             return frappe.db.count("Account Creation Request", {"source_record": name})
 
         self.assertEqual(_on_own_as_admin_session_4245(self.site, count, "count"), 0)
+
+    def test_an_approve_does_not_lock_unrelated_account_requests(self):
+        """The blocking-request check is a locking read; without an index on source_record it scans, and so
+        locks, EVERY request row until the approve commits (the queue wait can hold it for a minute)."""
+        mine = self._committed_volunteer()
+        other = self._committed_volunteer()
+
+        def approve_other_and_commit():
+            approve_volunteer_application(other)
+            frappe.db.sql("COMMIT")
+
+        _on_own_as_admin_session_4245(self.site, approve_other_and_commit, "other")
+        holding, done = threading.Event(), threading.Event()
+
+        def approve_and_hold():
+            approve_volunteer_application(mine)
+            holding.set()
+            done.wait(30)
+
+        def write_unrelated():
+            holding.wait(30)
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+            try:
+                frappe.db.sql(
+                    "UPDATE `tabAccount Creation Request` SET priority = priority WHERE source_record = %s",
+                    (other,),
+                )
+                return "written"
+            finally:
+                done.set()
+
+        out = {}
+        threads = [
+            threading.Thread(target=_as_admin_session_4245, args=(self.site, approve_and_hold, out, "hold")),
+            threading.Thread(target=_as_admin_session_4245, args=(self.site, write_unrelated, out, "write")),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        self.assertEqual(out["write"], "written", out)

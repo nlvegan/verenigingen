@@ -52,17 +52,20 @@ def approve_volunteer_application(volunteer: str, additional_roles=None) -> dict
 
 @frappe.whitelist(methods=["POST"])
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
-def can_approve_volunteer_application(volunteer: str) -> bool:
-    """Would approve_volunteer_application accept this volunteer from this caller? Drives the button.
+def can_approve_volunteer_application(volunteer: str) -> dict:
+    """What the Approve button needs: would approve_volunteer_application accept this volunteer from this
+    caller, and is the only thing in the way that the email already has a User (so the form can say why).
 
-    False for everything else (no gate, unknown, not pending, email already has a User), so it is no
-    existence oracle."""
+    Everything is False for a caller without the gate, and for an unknown or not-pending volunteer, so it
+    is no existence oracle."""
+    answer = {"can_approve": False, "email_has_user": False}
     if not frappe.has_permission("User", "create"):
-        return False
+        return answer
     record = frappe.db.get_value("Volunteer", volunteer, _PENDING_FIELDS, as_dict=True)
-    return bool(
-        _awaits_approval(record) and not _find_blocking_request(record.name) and not _email_has_user(record)
-    )
+    if _awaits_approval(record) and not _find_blocking_request(record.name):
+        answer["email_has_user"] = _email_has_user(record)
+        answer["can_approve"] = not answer["email_has_user"]
+    return answer
 
 
 def _email_has_user(record):
