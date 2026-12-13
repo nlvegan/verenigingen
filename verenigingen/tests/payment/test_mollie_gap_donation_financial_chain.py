@@ -43,7 +43,11 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
+from verenigingen.tests.support.mollie_settings import (
+    pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
+    pin_mollie_test_mode,
+)
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -125,8 +129,6 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
         cls._orig_donation_account = frappe.db.get_single_value(
             "Verenigingen Settings", "unrestricted_donation_account"
         )
-        cls._orig_ms_clearing = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
-        cls._orig_ms_bank = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
 
     @classmethod
     def tearDownClass(cls):
@@ -135,8 +137,6 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
             "Verenigingen Settings", "unrestricted_donation_account", cls._orig_donation_account
         )
         frappe.db.set_single_value("Verenigingen Settings", "company", cls._orig_company)
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", cls._orig_ms_clearing)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", cls._orig_ms_bank)
         frappe.db.commit()
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -246,9 +246,12 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
 
         Uses db writes (the config service reads these single values directly),
         avoiding full-document link revalidation on the Settings single."""
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
+        # Pinned per test through addCleanup, which runs even when a teardown dies:
+        # the class teardown used to be the only restore of the two account fields,
+        # and a failure before it left them pointing at this module's accounts (#3899).
+        pin_mollie_clearing_account(self, clearing_account)
         # settlement bank validation is skipped for payment processing
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
+        pin_mollie_settings_bank_account(self, clearing_account)
         pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
