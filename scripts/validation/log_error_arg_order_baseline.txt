@@ -210,7 +210,6 @@ verenigingen/services/billing/invoice_error_handler_service.py::InvoiceErrorHand
 verenigingen/services/billing/invoice_generation_orchestrator.py::InvoiceGenerationOrchestrator._acquire_lock::2
 verenigingen/services/billing/invoice_generation_orchestrator.py::InvoiceGenerationOrchestrator._release_lock::1
 verenigingen/services/billing/invoice_generation_orchestrator.py::InvoiceGenerationOrchestrator.generate::1
-verenigingen/services/billing/invoice_management.py::bulk_generate_dues_invoices::1
 verenigingen/services/billing/invoice_management.py::cleanup_orphaned_member_references::1
 verenigingen/services/billing/invoice_management.py::cleanup_orphaned_membership_data::1
 verenigingen/services/billing/invoice_management.py::cleanup_orphaned_schedules::1

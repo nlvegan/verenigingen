@@ -89,6 +89,23 @@ class TestSepaSinglePathTemplates4129(EnhancedTestCase):
         )
         self.assertIn(self.mandate.mandate_id, body)
 
+    def test_inserting_an_active_mandate_mails_the_member_once_4257(self):
+        # after_insert sends "mandate created"; Frappe also runs on_update on insert, where a
+        # new doc reads as a status change None -> Active and used to send it a second time.
+        member = self.create_test_member()
+        self.create_test_sepa_mandate(member=member.name, status="Active")
+        self.assertEqual(len(_mails_to_4129(self, member.email, "Mandate Activated")), 1)
+
+    def test_control_reactivating_a_suspended_mandate_still_mails_once_4257(self):
+        self.mandate.status = "Suspended"
+        self.mandate.save()
+
+        def reactivate():
+            self.mandate.status = "Active"
+            self.mandate.save()
+
+        self._new_body_4129("Mandate Activated", reactivate)
+
     def test_mandate_expiring_reaches_the_email_queue(self):
         self.mandate.expiry_date = add_days(today(), 10)
         body = self._new_body_4129(

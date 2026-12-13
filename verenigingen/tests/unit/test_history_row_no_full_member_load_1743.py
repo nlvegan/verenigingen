@@ -104,6 +104,10 @@ class TestHistoryRowDoesNotLoadFullMember1743(VereningingenTestCase):
             "Chapter Membership History",
             filters={"parent": member.name},
             fields=["name", "chapter_name", "status", "idx"],
+            # Same order as `after`. The DocType's default sort is `start_date desc`, and rows written
+            # the same day tie, so the database's tie-break decided `before`'s order: reversed in
+            # merge group run 48982492110 (shard 8), which failed the prefix comparison below.
+            order_by="idx",
         )
         # create_test_member may itself seed rows; what matters is that there are some to lose.
         self.assertGreaterEqual(len(before), 1, "control: a pre-existing row must exist")
