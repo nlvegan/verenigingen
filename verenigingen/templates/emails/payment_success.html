@@ -46,10 +46,12 @@
                         <td><strong>Payment Date:</strong></td>
                         <td>{{ payment_date|e }}</td>
                     </tr>
+                    {% if payment_method %}
                     <tr>
                         <td><strong>Payment Method:</strong></td>
                         <td>{{ payment_method|e }}</td>
                     </tr>
+                    {% endif %}
                 </table>
             </div>
 
