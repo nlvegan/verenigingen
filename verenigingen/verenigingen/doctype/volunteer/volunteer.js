@@ -1048,15 +1048,15 @@ frappe.ui.form.on('Volunteer Skill', {
 });
 
 function show_approve_button_when_acceptable(frm) {
-	frappe
-		.xcall('verenigingen.services.volunteer.volunteer_approval_service.can_approve_volunteer_application', {
-			volunteer: frm.doc.name
-		})
-		.then((acceptable) => {
-			if (acceptable) {
+	frappe.call({
+		method: 'verenigingen.services.volunteer.volunteer_approval_service.can_approve_volunteer_application',
+		args: { volunteer: frm.doc.name },
+		callback(r) {
+			if (r && r.message) {
 				frm.add_custom_button(__('Approve Volunteer'), () => approve_volunteer_application(frm), __('Actions'));
 			}
-		});
+		}
+	});
 }
 
 function approve_volunteer_application(frm) {
