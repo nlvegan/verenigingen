@@ -180,7 +180,7 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
         )
         user.insert()
         self.track_doc("User", user.name)
-        roles_before = sorted(frappe.get_roles(email))
+        roles_before = sorted(frappe.get_all("Has Role", {"parent": email, "parenttype": "User"}, pluck="role"))
         with self.as_user("Administrator"):
             with self.assertRaises(frappe.ValidationError) as ctx:
                 approve_volunteer_application(name)
@@ -188,7 +188,7 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
         self.assertNotIn(UNAPPROVABLE, str(ctx.exception))
         self.assertEqual(self._acrs(name), [])
         self.assertFalse(frappe.db.get_value("Volunteer", name, "user"), "nothing is linked")
-        self.assertEqual(sorted(frappe.get_roles(email)), roles_before, "no role was granted")
+        self.assertEqual(sorted(frappe.get_all("Has Role", {"parent": email, "parenttype": "User"}, pluck="role")), roles_before, "no role was granted")
 
     def test_the_button_is_offered_only_while_the_server_would_accept(self):
         name, email = self._apply_as_guest()
