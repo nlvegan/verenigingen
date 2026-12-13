@@ -145,6 +145,13 @@ frappe.ui.form.on('Volunteer', {
 			// Add "Activate Volunteer" button if not yet fully activated
 			// Full activation is indicated by employee_id being set (non-empty string)
 			const isFullyActivated = frm.doc.employee_id && frm.doc.employee_id.trim() !== '';
+
+			// A standalone application (no member, no account, still New) is APPROVED, not activated:
+			// the account is queued from this explicit action only (#4245)
+			if (is_pending_standalone_application(frm.doc)) {
+				frm.add_custom_button(__('Approve Volunteer'), () => approve_volunteer_application(frm), __('Actions'));
+			}
+
 			if (!isFullyActivated) {
 				frm.add_custom_button(
 					__('Activate Volunteer'),
@@ -1038,6 +1045,18 @@ frappe.ui.form.on('Volunteer Skill', {
 		}
 	}
 });
+
+function is_pending_standalone_application(doc) {
+	return doc.status === 'New' && !doc.member && !doc.user && !(doc.employee_id || '').trim();
+}
+
+function approve_volunteer_application(frm) {
+	window.VolunteerUtils.show_volunteer_activation_dialog({
+		volunteer_name: frm.doc.name,
+		display_name: frm.doc.volunteer_name,
+		on_success: () => frm.reload_doc()
+	});
+}
 
 /**
  * Activate a volunteer - grant full volunteer access with Employee record

@@ -436,6 +436,30 @@ def queue_account_creation_for_member(
         )
 
 
+def insert_and_queue_volunteer_request(volunteer, priority="Normal", extra_roles=()):
+    """Insert and queue the Volunteer-type Account Creation Request for ``volunteer``.
+
+    The one place that builds it, shared by the automatic path and the staff Approve action (#4245).
+    Callers do their own permission and duplicate checks.
+    """
+    request = frappe.get_doc(
+        {
+            "doctype": "Account Creation Request",
+            "request_type": "Volunteer",
+            "source_record": volunteer.name,
+            "email": volunteer.email,
+            "full_name": volunteer.volunteer_name,
+            "priority": priority,
+            "role_profile": "Verenigingen Volunteer",
+            "business_justification": "Volunteer account creation for system access and expense reporting",
+        }
+    )
+    for role in ["Verenigingen Volunteer", "Employee", "Employee Self Service", *extra_roles]:
+        request.append("requested_roles", {"role": role})
+    request.insert()
+    return request, request.queue_processing()
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
 def queue_account_creation_for_volunteer(
@@ -516,30 +540,7 @@ def queue_account_creation_for_volunteer(
                 },
             )
 
-        # Create request with volunteer-specific roles
-        request = frappe.get_doc(
-            {
-                "doctype": "Account Creation Request",
-                "request_type": "Volunteer",
-                "source_record": volunteer_name,
-                "email": volunteer.email,
-                "full_name": volunteer.volunteer_name,
-                "priority": priority,
-                "role_profile": "Verenigingen Volunteer",
-                "business_justification": "Volunteer account creation for system access and expense reporting",
-            }
-        )
-
-        # Add volunteer-specific roles
-        volunteer_roles = ["Verenigingen Volunteer", "Employee", "Employee Self Service"]
-
-        for role in volunteer_roles:
-            request.append("requested_roles", {"role": role})
-
-        request.insert()
-
-        # Queue for processing
-        queue_result = request.queue_processing()
+        request, queue_result = insert_and_queue_volunteer_request(volunteer, priority)
 
         return OperationResult.ok(
             {
