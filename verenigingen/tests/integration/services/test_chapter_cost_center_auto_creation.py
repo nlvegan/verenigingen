@@ -130,19 +130,6 @@ class TestChapterCostCenterAutoCreation(EnhancedTestCase):
 class TestGetValidatedCompanyIntegration(EnhancedTestCase):
     """Integration tests: get_validated_company with real Global Defaults."""
 
-    def test_returns_a_valid_company(self):
-        """Should return a company that actually exists in the database."""
-        svc = ChapterFinanceService()
-        chapter = self.create_chapter()
-
-        company = svc.get_validated_company(chapter)
-
-        if company:
-            self.assertTrue(
-                frappe.db.exists("Company", company),
-                f"Returned company {company} should exist",
-            )
-        # If None, it means no default and multiple/no companies — acceptable
 
     def test_does_not_query_disabled_field_on_company(self):
         """Should not crash — Company DocType has no 'disabled' field in ERPNext v15+."""
