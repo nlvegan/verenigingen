@@ -10,13 +10,21 @@ application is created through the real guest endpoint, then approved through th
 endpoint. The RQ push is withheld (a bench worker would race the assertions); rows are asserted.
 """
 
+import threading
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import today
 
 from verenigingen.api.volunteer_application import submit_volunteer_application
-from verenigingen.services.volunteer.volunteer_approval_service import approve_volunteer_application
+from verenigingen.services.member.account.account_creation_api import get_requestable_volunteer_roles
+from verenigingen.services.volunteer.account_deferral_service import defer_account_until_approval
+from verenigingen.services.volunteer.volunteer_approval_service import (
+    approve_volunteer_application,
+    can_approve_volunteer_application,
+)
 from verenigingen.tests.integration import test_application_record_approval as approval_base
+from verenigingen.tests.utils.base import VereningingenTestCase
 
 ACR = "Account Creation Request"
 UNAPPROVABLE = "This volunteer is not an application awaiting approval."
@@ -108,13 +116,17 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
         for target in (name, "VOL-DOES-NOT-EXIST"):
             with self.as_user(attacker):
                 log_length = len(frappe.local.message_log)
-                queries = frappe.db.sql_list("SELECT COUNT(*) FROM `tabError Log`")
                 with self.assertRaises(frappe.PermissionError) as ctx:
                     approve_volunteer_application(target)
+                # Read AFTER the call: a row this very call logs must be seen (before the call it never is).
+                queries = frappe.db.sql_list("SELECT COUNT(*) FROM `tabError Log`")
                 messages = [m.get("message") for m in frappe.local.message_log[log_length:]]
                 del frappe.local.message_log[log_length:]
                 seen.append((type(ctx.exception), str(ctx.exception), messages, queries))
-        self.assertEqual(seen[0], seen[1])
+        # Error Log is non-transactional and cumulative, so compare what each call ADDED, not the totals.
+        added = [seen[1][3][0] - seen[0][3][0]]
+        self.assertEqual(seen[0][:3], seen[1][:3])
+        self.assertEqual(added, [0], "the second (unknown) call logged an Error Log row the first did not")
 
     def test_unknown_and_unapprovable_volunteer_are_refused_alike_for_a_permitted_caller(self):
         name, _email = self._apply_as_guest()
@@ -150,3 +162,215 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
         self.assertIn(approve_volunteer_application, frappe.whitelisted)
         frappe.is_whitelisted(approve_volunteer_application)  # raises PermissionError when refused
         self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[approve_volunteer_application], ("POST",))
+
+    def test_a_volunteer_whose_status_moved_off_new_can_still_be_approved(self):
+        """Probe shortcut: the status is set directly. Pending approval does not depend on the status
+        (maintainer, 2026-12-13); re-adding a status check refuses this."""
+        name, _email = self._apply_as_guest()
+        frappe.db.set_value("Volunteer", name, "status", "Active")
+        with self.as_user("Administrator"):
+            approve_volunteer_application(name)
+        self.assertEqual(len(self._acrs(name)), 1)
+
+    def test_an_applicant_whose_email_already_has_a_user_is_refused_with_a_distinct_message(self):
+        """Control with a real User row for the volunteer's email: refused, nothing linked, no roles."""
+        name, email = self._apply_as_guest()
+        user = frappe.get_doc(
+            {"doctype": "User", "email": email, "first_name": "Existing", "send_welcome_email": 0}
+        )
+        user.insert()
+        self.track_doc("User", user.name)
+        roles_before = sorted(frappe.get_roles(email))
+        with self.as_user("Administrator"):
+            with self.assertRaises(frappe.ValidationError) as ctx:
+                approve_volunteer_application(name)
+        self.assertIn("already has a user account", str(ctx.exception))
+        self.assertNotIn(UNAPPROVABLE, str(ctx.exception))
+        self.assertEqual(self._acrs(name), [])
+        self.assertFalse(frappe.db.get_value("Volunteer", name, "user"), "nothing is linked")
+        self.assertEqual(sorted(frappe.get_roles(email)), roles_before, "no role was granted")
+
+    def test_the_button_is_offered_only_while_the_server_would_accept(self):
+        name, email = self._apply_as_guest()
+        with self.as_user("Administrator"):
+            self.assertTrue(can_approve_volunteer_application(name))
+            approve_volunteer_application(name)
+            self.assertFalse(can_approve_volunteer_application(name), "an open request hides the button")
+            self.assertFalse(can_approve_volunteer_application("VOL-DOES-NOT-EXIST"))
+        self._acrs(name)
+        other, other_email = self._apply_as_guest()
+        user = frappe.get_doc({"doctype": "User", "email": other_email, "first_name": "Has", "send_welcome_email": 0})
+        user.insert()
+        self.track_doc("User", user.name)
+        with self.as_user("Administrator"):
+            self.assertFalse(can_approve_volunteer_application(other), "an email with a User hides it")
+        pending, _pending_email = self._apply_as_guest()
+        with self.as_user(self._restricted_user()):
+            self.assertFalse(can_approve_volunteer_application(pending), "no gate: never offered")
+        self.assertIn(can_approve_volunteer_application, frappe.whitelisted)
+
+    def test_the_validated_extra_roles_reach_the_request(self):
+        name, _email = self._apply_as_guest()
+        with self.as_user("Administrator"):
+            offered = [role for role in get_requestable_volunteer_roles() if role != "Verenigingen Volunteer"]
+            self.assertTrue(offered, "fixture: Administrator is offered at least one extra role")
+            approve_volunteer_application(name, additional_roles=[offered[0]])
+        request = self._acrs(name)[0].name
+        roles = frappe.get_all("Account Creation Request Role", {"parent": request}, pluck="role")
+        self.assertIn(offered[0], roles)
+
+
+def _as_admin_session_4245(site, body, out, key):
+    """Run `body()` on its own DB session (a thread has its own frappe.local) at REPEATABLE READ, the
+    production default. Raw COMMIT/ROLLBACK on purpose: the sessions must see each other's rows."""
+    try:
+        frappe.init(site=site)
+        frappe.connect()
+        frappe.set_user("Administrator")
+        frappe.flags.in_test = True  # the account request must not commit by itself
+        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 10")
+        frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        frappe.db.sql("COMMIT")
+        out[key] = body()
+    except Exception as exc:  # reported to the asserting thread
+        out[key] = f"{type(exc).__name__}: {exc}"
+    finally:
+        try:
+            frappe.db.sql("ROLLBACK")
+        finally:
+            frappe.destroy()
+
+
+def _on_own_as_admin_session_4245(site, body, key):
+    out = {}
+    worker = threading.Thread(target=_as_admin_session_4245, args=(site, body, out, key))
+    worker.start()
+    worker.join(60)
+    return out[key]
+
+
+class TestConcurrentApproveIsSerialised4245(VereningingenTestCase):
+    """Two real sessions at REPEATABLE READ. A has read something (its snapshot exists), then B approves
+    and commits, then A approves. A plain FOR UPDATE on the Volunteer row does not help A: the lock is
+    granted, but its duplicate check still reads the old snapshot and misses B's request."""
+
+    def setUp(self):
+        super().setUp()
+        self.site = frappe.local.site
+        patcher = patch("frappe.enqueue")  # Mock justified: Infrastructure - the RQ push
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _committed_volunteer(self):
+        email = f"race4245.{frappe.generate_hash(length=8).lower()}@example.com"
+
+        def body():
+            volunteer = frappe.get_doc(
+                {
+                    "doctype": "Volunteer",
+                    "volunteer_name": "Race Volunteer",
+                    "email": email,
+                    "status": "New",
+                    "start_date": today(),
+                }
+            )
+            defer_account_until_approval(volunteer)
+            volunteer.insert()
+            frappe.db.sql("COMMIT")
+            return volunteer.name
+
+        name = _on_own_as_admin_session_4245(self.site, body, "setup")
+        self.addCleanup(self._remove_committed, name)
+        return name
+
+    def _remove_committed(self, name):
+        def body():
+            frappe.db.sql("DELETE FROM `tabAccount Creation Request Role` WHERE parent IN "
+                          "(SELECT name FROM `tabAccount Creation Request` WHERE source_record = %s)", (name,))
+            frappe.db.sql("DELETE FROM `tabAccount Creation Request` WHERE source_record = %s", (name,))
+            frappe.db.sql("DELETE FROM `tabVolunteer` WHERE name = %s", (name,))
+            frappe.db.sql("COMMIT")
+
+        _on_own_as_admin_session_4245(self.site, body, "cleanup")
+
+    def test_an_approve_whose_snapshot_predates_a_committed_approve_queues_nothing(self):
+        name = self._committed_volunteer()
+        a_has_snapshot, b_committed = threading.Event(), threading.Event()
+        outcome = {}
+
+        def session_a():
+            frappe.db.sql("SELECT name FROM `tabAccount Creation Request` LIMIT 1")  # the snapshot
+            a_has_snapshot.set()
+            b_committed.wait(30)
+            try:
+                return approve_volunteer_application(name)
+            except frappe.ValidationError as exc:
+                return f"refused: {exc}"
+
+        def session_b():
+            a_has_snapshot.wait(30)
+            try:
+                return approve_volunteer_application(name)
+            finally:
+                frappe.db.sql("COMMIT")
+                b_committed.set()
+
+        threads = [
+            threading.Thread(target=lambda: outcome.update(a=_run(session_a, "a"))),
+            threading.Thread(target=lambda: outcome.update(b=_run(session_b, "b"))),
+        ]
+
+        def _run(body, key):
+            out = {}
+            _as_admin_session_4245(self.site, body, out, key)
+            return out[key]
+
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(90)
+
+        self.assertIn("request_name", outcome["b"], outcome)
+        self.assertEqual(outcome["a"], f"refused: {UNAPPROVABLE}", outcome)
+
+        def count():
+            return frappe.db.count("Account Creation Request", {"source_record": name})
+
+        self.assertEqual(_on_own_as_admin_session_4245(self.site, count, "count"), 1)
+
+    def test_an_approve_waits_for_a_session_holding_the_volunteer_row(self):
+        """The row lock is what serialises two truly simultaneous approvals (both checks pass before
+        either inserts). A second session takes the row FIRST; the approve must run into it and time out
+        having queued nothing."""
+        name = self._committed_volunteer()
+        holding, release = threading.Event(), threading.Event()
+
+        def holder():
+            frappe.db.sql("SELECT name FROM `tabVolunteer` WHERE name = %s FOR UPDATE", (name,))
+            holding.set()
+            release.wait(30)
+
+        def approver():
+            holding.wait(30)
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+            try:
+                return approve_volunteer_application(name)
+            finally:
+                release.set()
+
+        out = {}
+        threads = [
+            threading.Thread(target=_as_admin_session_4245, args=(self.site, holder, out, "holder")),
+            threading.Thread(target=_as_admin_session_4245, args=(self.site, approver, out, "approver")),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        self.assertIn("QueryTimeoutError", str(out["approver"]), out)
+
+        def count():
+            return frappe.db.count("Account Creation Request", {"source_record": name})
+
+        self.assertEqual(_on_own_as_admin_session_4245(self.site, count, "count"), 0)

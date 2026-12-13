@@ -264,7 +264,7 @@ def _position_and_volunteer_profile_roles() -> set[str]:
     )
 
 
-def _find_blocking_request(source_record: str):
+def _find_blocking_request(source_record: str, for_update: bool = False):
     """Name of an Account Creation Request that should block a new one, or None.
 
     Open requests block. So does a Failed request that can still be retried
@@ -275,16 +275,21 @@ def _find_blocking_request(source_record: str):
     Not unreachable for every ACR: one linked to a Bulk Operation Tracker is still
     re-run by the hourly ``bulk_retry_processor`` with no retry_count cap. That is
     harmless here, since the pipeline links to an existing User rather than duplicating.
+
+    ``for_update`` makes the read a locking (current) read. A plain read at REPEATABLE READ answers from
+    the transaction's first snapshot and misses a request another session committed since (#4245).
     """
     from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
         AccountCreationRequest,
     )
 
-    candidates = frappe.get_all(
+    candidates = frappe.db.get_values(
         "Account Creation Request",
-        filters={"source_record": source_record, "status": ["not in", ["Completed", "Cancelled"]]},
-        fields=["name", "status", "retry_count"],
+        {"source_record": source_record, "status": ["not in", ["Completed", "Cancelled"]]},
+        ["name", "status", "retry_count"],
+        as_dict=True,
         order_by="creation asc",
+        for_update=for_update,
     )
     for candidate in candidates:
         spent = (

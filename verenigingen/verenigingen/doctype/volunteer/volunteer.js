@@ -146,13 +146,14 @@ frappe.ui.form.on('Volunteer', {
 			// Full activation is indicated by employee_id being set (non-empty string)
 			const isFullyActivated = frm.doc.employee_id && frm.doc.employee_id.trim() !== '';
 
-			// A standalone application (no member, no account, still New) is APPROVED, not activated:
-			// the account is queued from this explicit action only (#4245)
-			if (is_pending_standalone_application(frm.doc)) {
-				frm.add_custom_button(__('Approve Volunteer'), () => approve_volunteer_application(frm), __('Actions'));
+			// A volunteer with no member is APPROVED, not activated: the account is queued from that
+			// explicit action only, and only when the server would accept it (#4245)
+			if (!frm.doc.member && !isFullyActivated) {
+				show_approve_button_when_acceptable(frm);
 			}
 
-			if (!isFullyActivated) {
+			// Activate needs a linked member; a memberless volunteer is approved instead (above)
+			if (!isFullyActivated && frm.doc.member) {
 				frm.add_custom_button(
 					__('Activate Volunteer'),
 					() => {
@@ -1046,15 +1047,26 @@ frappe.ui.form.on('Volunteer Skill', {
 	}
 });
 
-function is_pending_standalone_application(doc) {
-	return doc.status === 'New' && !doc.member && !doc.user && !(doc.employee_id || '').trim();
+function show_approve_button_when_acceptable(frm) {
+	frappe
+		.xcall('verenigingen.services.volunteer.volunteer_approval_service.can_approve_volunteer_application', {
+			volunteer: frm.doc.name
+		})
+		.then((acceptable) => {
+			if (acceptable) {
+				frm.add_custom_button(__('Approve Volunteer'), () => approve_volunteer_application(frm), __('Actions'));
+			}
+		});
 }
 
 function approve_volunteer_application(frm) {
-	window.VolunteerUtils.show_volunteer_activation_dialog({
-		volunteer_name: frm.doc.name,
-		display_name: frm.doc.volunteer_name,
-		on_success: () => frm.reload_doc()
+	// volunteer-utils.js is loaded by member.js only; load it here too (a fresh desk session on this form)
+	frappe.require('/assets/verenigingen/js/member/js_modules/volunteer-utils.js', () => {
+		window.VolunteerUtils.show_volunteer_activation_dialog({
+			volunteer_name: frm.doc.name,
+			display_name: frm.doc.volunteer_name,
+			on_success: () => frm.reload_doc()
+		});
 	});
 }
 

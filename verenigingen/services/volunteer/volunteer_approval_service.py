@@ -28,26 +28,52 @@ def approve_volunteer_application(volunteer: str, additional_roles=None) -> dict
     if not frappe.has_permission("User", "create"):
         frappe.throw(_("You are not permitted to approve volunteer applications."), frappe.PermissionError)
 
-    # FOR UPDATE: two simultaneous approvals serialise here, so the second sees the first's request.
+    # Two simultaneous approvals serialise on the Volunteer row lock, but a lock alone does not make the
+    # second one SEE the first's request: at REPEATABLE READ a plain read answers from the transaction's
+    # first snapshot, taken long before this line. So the checks are locking (current) reads, which
+    # return what the first approver committed.
     record = frappe.db.get_value("Volunteer", volunteer, _PENDING_FIELDS, as_dict=True, for_update=True)
-    if not _awaits_approval(record) or _find_blocking_request(record.name):
+    if not _awaits_approval(record) or _find_blocking_request(record.name, for_update=True):
         frappe.throw(_("This volunteer is not an application awaiting approval."))
+    # Said only to a caller who passed the gate above (and so may see the volunteer). Nothing is linked and
+    # no role is granted to that User: an administrator links it by hand (maintainer, 2026-12-13).
+    if _email_has_user(record):
+        frappe.throw(
+            _(
+                "This email address already has a user account. An administrator must link the "
+                "account to this volunteer manually."
+            )
+        )
 
     roles = _validated_extra_roles(additional_roles)
     request, _queue_result = insert_and_queue_volunteer_request(record, extra_roles=roles)
     return {"request_name": request.name}
 
 
-def _awaits_approval(record):
-    """A standalone application: still New, no Member (a member's volunteer follows the member's
-    approval or Activate Volunteer), and neither a User nor an Employee yet."""
+@frappe.whitelist(methods=["POST"])
+@high_security_api(operation_type=OperationType.MEMBER_DATA)
+def can_approve_volunteer_application(volunteer: str) -> bool:
+    """Would approve_volunteer_application accept this volunteer from this caller? Drives the button.
+
+    False for everything else (no gate, unknown, not pending, email already has a User), so it is no
+    existence oracle."""
+    if not frappe.has_permission("User", "create"):
+        return False
+    record = frappe.db.get_value("Volunteer", volunteer, _PENDING_FIELDS, as_dict=True)
     return bool(
-        record
-        and record.email
-        and record.status == "New"
-        and not (record.member or record.user or record.employee_id)
-        and not frappe.db.exists("User", record.email)
+        _awaits_approval(record) and not _find_blocking_request(record.name) and not _email_has_user(record)
     )
+
+
+def _email_has_user(record):
+    return bool(frappe.db.exists("User", record.email))
+
+
+def _awaits_approval(record):
+    """Pending approval, whatever the status (maintainer ruling, 2026-12-13): no Member (a member's
+    volunteer follows the member's approval or Activate Volunteer), neither a User nor an Employee yet.
+    An open request is checked by the caller."""
+    return bool(record and record.email and not (record.member or record.user or record.employee_id))
 
 
 def _validated_extra_roles(additional_roles):
