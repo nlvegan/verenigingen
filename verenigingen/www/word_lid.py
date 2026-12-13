@@ -61,6 +61,7 @@ def _load_door(context, door_slug):
     context.door = door
     context.title = door.title
     context.intro_html = _editor_html(door.intro_text, FORM_CONTROL_TAGS)
+    context.submitted_html = _editor_html(door.submitted_text, FORM_CONTROL_TAGS)
     context.hidden = door.hidden()
     context.access_code_help = _plain_text(door.access_code_help)
     context.plans, problems = diagnose_plans(door)

@@ -3,6 +3,7 @@
 import re
 
 import frappe
+import lxml.html
 from frappe.website.serve import get_response
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
@@ -340,6 +341,41 @@ class TestWordLidPage(ApplicationDoorMixin, VereningingenUnitTestCase):
                 self.assertTrue("<b>daar</b>" in html, "editor markup must render as HTML")
                 self.assertFalse("&lt;div" in html, "editor markup must not be shown escaped")
                 self.assertFalse("<script>alert(1)" in html, "script must be stripped")
+
+    def test_door_page_has_hidden_submitted_panel_with_default_text_outside_the_hidden_body_4251(self):
+        door = self._door(title="Paneeldeur")
+        frappe.db.set_value("Membership Application Door", door.name, "intro_text", "<p>Introzin4251</p>")
+        html = self._render_page_html(door.slug)
+        body_start, panel_start = html.index('id="wl-door-body"'), html.index('id="wl-submitted"')
+        self.assertLess(body_start, html.index("Introzin4251"), "the intro sits inside the body that is hidden")
+        self.assertLess(html.index("Introzin4251"), html.index('id="short-application-form"'))
+        self.assertLess(html.index("</form>"), panel_start, "the panel is outside the hidden body")
+        # what the success click hides is #wl-door-body: the form must be in it and the panel must not be
+        tree = lxml.html.fromstring(html)
+        (door_body,) = tree.xpath('//*[@id="wl-door-body"]')
+        self.assertTrue(door_body.xpath('.//*[@id="short-application-form"]'), "the form is in the hidden body")
+        self.assertFalse(door_body.xpath('.//*[@id="wl-submitted"]'), "the panel is not hidden with the body")
+        panel = html[panel_start : html.index("</section>", panel_start)]
+        self.assertIn("display:none", html[panel_start - 80 : panel_start + 200])
+        self.assertIn(frappe._("Check your inbox"), panel)
+        self.assertIn(frappe._("Can't find the email? Check your spam folder."), panel)
+        self.assertIn(
+            frappe._(
+                "We have sent you an email with a confirmation link. Click the link in that email to complete your application."
+            ),
+            panel,
+        )
+
+    def test_submitted_text_replaces_the_default_explanation_and_is_sanitised_4251(self):
+        door = self._door(title="Eigen tekstdeur")
+        hostile = '<p>Eigenzin4251</p><script>alert(1)</script><form action="//evil.example"><input name="x"></form>'
+        frappe.db.set_value("Membership Application Door", door.name, "submitted_text", hostile)
+        html = self._render_page_html(door.slug)
+        panel = html[html.index('id="wl-submitted"') :]
+        self.assertTrue("Eigenzin4251" in panel, "the configured text is shown")
+        self.assertFalse("We have sent you an email with a confirmation link" in panel, "default is replaced")
+        self.assertFalse("<script>alert(1)" in html or "evil.example" in html, "unsafe markup is stripped")
+        self.assertIn(frappe._("Check your inbox"), panel, "heading stays")
 
     def test_confirm_page_sends_no_referrer(self):
         html = self._page_get("word-lid/bevestig", submission="x", token="y").get_data(as_text=True)
