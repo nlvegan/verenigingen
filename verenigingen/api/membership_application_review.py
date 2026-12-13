@@ -24,6 +24,7 @@ from verenigingen.utils.safe_error_logging import safe_log_error
 from verenigingen.utils.secure_operations import authorised_follow_on_steps
 from verenigingen.utils.security.api_security_framework import high_security_api, standard_api
 from verenigingen.utils.security.audit_logging import log_security_event
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.api_validators import APIValidator
 
@@ -726,6 +727,7 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
     return response
 
 
+@owned_by_status_flow("member_application_approval")
 def _approve_membership_application_locked(
     member_name,
     membership_type,
@@ -1655,6 +1657,40 @@ def _member_awaiting_invoice(application_name):
     if not row.current_membership_plan:
         frappe.throw(_("This member has no membership to invoice"))
     return row.name
+
+
+@frappe.whitelist()
+@high_security_api()  # Mails the applicant and restarts the confirmation window (#4248)
+def resend_application_confirmation(application_name: str):
+    """Staff: send an Unconfirmed application's confirmation link again, with a fresh confirmation window.
+
+    Staff roles only (Roles.ADMIN_ROLES). An Unconfirmed application has no chapter yet, so no board member
+    can hold it; the role check comes first and answers the same for an unknown and a real name.
+    """
+    from verenigingen.services.member.application.application_record import resend_confirmation
+
+    _require_staff_for_unconfirmed()
+    return resend_confirmation(_sanitize_application_name(application_name, "confirmation resend"))
+
+
+@frappe.whitelist()
+@high_security_api()  # Moves an application to review without the applicant's email proof (#4248)
+def confirm_application_manually(application_name: str, reason: str):
+    """Staff: confirm an Unconfirmed application without the applicant proving the email. The reason is
+    required and stored with the acting user. Same checks as the applicant's own confirmation."""
+    from verenigingen.services.member.application.application_record import (
+        confirm_application_manually as confirm_manually,
+    )
+
+    _require_staff_for_unconfirmed()
+    return confirm_manually(_sanitize_application_name(application_name, "manual confirmation"), reason)
+
+
+def _require_staff_for_unconfirmed():
+    if not Roles.ADMIN_ROLES.intersection(frappe.get_roles()):
+        frappe.throw(
+            _("You don't have permission to act on unconfirmed applications"), frappe.PermissionError
+        )
 
 
 @frappe.whitelist()

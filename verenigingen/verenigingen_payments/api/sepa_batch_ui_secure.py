@@ -38,6 +38,7 @@ from verenigingen.utils.security.authorization import (
 from verenigingen.utils.security.csrf_protection import require_csrf_token
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
     get_open_batch_invoice_names,
+    preview_message_id,
     require_batch_read_permission,
     resolve_batch_row_bank_data,
     set_membership_or_reason,
@@ -571,7 +572,7 @@ def preview_sepa_xml_secure(batch_name: str):
     # Generate preview data
     preview = {
         "header": {
-            "message_id": f"BATCH-{batch.name}",
+            "message_id": preview_message_id(batch),
             "creation_datetime": frappe.utils.now(),
             "number_of_transactions": len(batch.invoices),
             "control_sum": batch.total_amount,

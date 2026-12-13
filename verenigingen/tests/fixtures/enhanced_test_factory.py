@@ -2941,6 +2941,13 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # Not restored afterwards: tearDown is ending, and setUp re-asserts it (#328).
         frappe.set_user("Administrator")
 
+        # #4154: the tracked drain returns early when nothing is tracked, before it vacates
+        # seats, so a captured-only Volunteer (or Chapter) must be vacated here too.
+        vacate_board_seats_of_chapters(
+            sorted(name for doctype, name in ordered if doctype == "Chapter"),
+            sorted(name for doctype, name in ordered if doctype == "Volunteer"),
+        )
+
         delete_failures = 0
         refused_chapters = []
         for doctype, name in ordered:
@@ -3341,7 +3348,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         drained_chapters = {name for doctype, name, _prio in unique if doctype == "Chapter"}
         drained_chapters |= {name for doctype, name in captured_keys if doctype == "Chapter"}
-        vacate_board_seats_of_chapters(sorted(drained_chapters))
+        drained_volunteers = {name for doctype, name, _prio in unique if doctype == "Volunteer"}
+        drained_volunteers |= {name for doctype, name in captured_keys if doctype == "Volunteer"}
+        vacate_board_seats_of_chapters(sorted(drained_chapters), sorted(drained_volunteers))
 
         delete_failures = 0
         for doctype, name, _prio in unique:

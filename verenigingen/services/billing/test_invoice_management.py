@@ -784,6 +784,117 @@ class TestInvoiceManagement(EnhancedTestCase):
             self.assertIn(invoice_name, gen_names)
             self._committed_docs.append(("Sales Invoice", invoice_name))
 
+    def _bulk_run_with_first_submit_failing(self, failing_ds, ok_ds):
+        """Real bulk run over exactly two schedules; the FIRST Sales Invoice submit
+        raises (injected at ERPNext's SalesInvoice.submit seam, the point where a
+        draft already exists in the DB). Returns (result data, submit-call count)."""
+        from unittest.mock import patch
+
+        from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
+
+        real_submit = SalesInvoice.submit
+        calls = []
+
+        def submit_failing_once(doc, *args, **kwargs):
+            calls.append(doc.name)
+            if len(calls) == 1:
+                raise frappe.ValidationError("injected submit failure (#4017)")
+            return real_submit(doc, *args, **kwargs)
+
+        with patch.object(SalesInvoice, "submit", submit_failing_once):
+            data = im.bulk_generate_dues_invoices(
+                filter_criteria={"name": ["in", [failing_ds.name, ok_ds.name]]},
+                dry_run=False,
+                max_invoices=10,
+            )["data"]
+        return data, calls
+
+    def _invoices_of_member_4017(self, member):
+        return frappe.get_all(
+            "Sales Invoice",
+            filters={"customer": frappe.db.get_value("Member", member.name, "customer")},
+            fields=["name", "docstatus"],
+        )
+
+    def test_bulk_generate_failed_schedule_leaves_no_committed_draft_4017(self):
+        """#4017: a schedule whose submit fails must not leave its draft behind, and
+        the next schedule must still be invoiced and submitted."""
+        mt = self._make_membership_type()
+        bad_member, good_member = self._make_member(), self._make_member()
+        # Earlier date sorts first (order_by next_invoice_date), so `bad` runs first.
+        bad = self._make_dues_schedule(
+            bad_member, mt, auto_generate=1, next_invoice_date=add_days(today(), -2)
+        )
+        good = self._make_dues_schedule(good_member, mt, auto_generate=1, next_invoice_date=today())
+
+        self.expectErrorLog("Invoice Gen Fail")
+        data, calls = self._bulk_run_with_first_submit_failing(bad, good)
+
+        self.assertEqual(len(calls), 2, f"both schedules must reach submit; errors={data['errors']}")
+        self.assertEqual(len(data["errors"]), 1, data["errors"])
+        self.assertEqual(data["invoices_generated"], 1)
+        # Established AFTER the run's own commit: what survived is what was committed.
+        for inv in self._invoices_of_member_4017(bad_member):
+            self._committed_docs.append(("Sales Invoice", inv.name))  # teardown, if red
+        self.assertEqual(self._invoices_of_member_4017(bad_member), [])
+        good_invoices = self._invoices_of_member_4017(good_member)
+        self.assertEqual([i.docstatus for i in good_invoices], [1])
+        for inv in good_invoices:
+            self._committed_docs.append(("Sales Invoice", inv.name))
+
+    def _create_committed_fixtures_4017(self):
+        """Commit pending fixtures so a full rollback (what a real 1213 does server-side)
+        cannot take them away. `_create_*` keeps this commit a recognised fixture helper."""
+        frappe.db.commit()
+
+    def test_bulk_generate_real_deadlock_aborts_and_counts_nothing_that_was_rolled_back_4017(self):
+        """#4017 / #2817: a 1213 raised while inserting the second invoice must abort the
+        run with a failed result. Real path (bulk -> schedule.generate_invoice ->
+        orchestrator -> generator -> SalesInvoice.insert); the fault is injected at
+        SalesInvoice.insert for the 2nd schedule and, like the server, rolls the whole
+        transaction back first, discarding the 1st schedule's invoice. Before the fix the
+        orchestrator turned it into a ValidationError: success=True, invoices_generated=2,
+        counting an invoice that no longer exists."""
+        from unittest.mock import patch
+
+        from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
+
+        mt = self._make_membership_type()
+        member_a, member_b = self._make_member(), self._make_member()
+        first = self._make_dues_schedule(
+            member_a, mt, auto_generate=1, next_invoice_date=add_days(today(), -2)
+        )
+        second = self._make_dues_schedule(member_b, mt, auto_generate=1, next_invoice_date=today())
+        self._create_committed_fixtures_4017()
+        self.expectErrorLog("Invoice Gen Fail")
+
+        real_insert = SalesInvoice.insert
+        inserts = []
+
+        def insert_deadlocking_second(doc, *args, **kwargs):
+            inserts.append(doc.name)
+            if len(inserts) == 2:
+                frappe.db.rollback()
+                raise frappe.QueryDeadlockError("injected 1213 (#4017)")
+            return real_insert(doc, *args, **kwargs)
+
+        with patch.object(SalesInvoice, "insert", insert_deadlocking_second):
+            result = im.bulk_generate_dues_invoices(
+                filter_criteria={"name": ["in", [first.name, second.name]]},
+                dry_run=False,
+                max_invoices=10,
+            )
+
+        self.assertEqual(len(inserts), 2, "both schedules must reach the invoice insert")
+        existing = self._invoices_of_member_4017(member_a) + self._invoices_of_member_4017(member_b)
+        for inv in existing:
+            self._committed_docs.append(("Sales Invoice", inv.name))
+        self.assertEqual(existing, [], "the rollback discarded both invoices")
+        self.assertFalse(result["success"], result)
+        # Whatever the result claims must equal what exists.
+        claimed = (result.get("data") or {}).get("invoices_generated", 0)
+        self.assertEqual(claimed, len(existing))
+
     def test_bulk_generate_custom_filter_and_days_ahead(self):
         """filter_criteria with a custom days_ahead is honored (covers the
         filter_criteria.update + days_ahead extraction branch)."""

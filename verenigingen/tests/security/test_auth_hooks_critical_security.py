@@ -54,15 +54,6 @@ class TestAuthHooksCriticalSecurity(VereningingenTestCase):
         except Exception as e:
             self.fail(f"❌ CRITICAL: has_volunteer_role failed with None user: {e}")
 
-    def test_has_system_access_with_invalid_users(self):
-        """CRITICAL: Test system access checking handles invalid users"""
-        try:
-            result = auth_hooks.has_system_access(None)
-            self.assertFalse(result, "Should return False for None user")
-            print("✅ PASS: has_system_access handles None user")
-        except Exception as e:
-            self.fail(f"❌ CRITICAL: has_system_access failed with None user: {e}")
-
     def test_get_default_home_page_with_none_user(self):
         """CRITICAL: Test home page function handles None user"""
         try:

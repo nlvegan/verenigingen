@@ -409,6 +409,12 @@ class TestSEPAMandateManagerLockErrors2869(EnhancedTestCase):
         with self._notifier_raising("send_mandate_created_notification"):
             with self.assertRaises(frappe.QueryDeadlockError):
                 service.handle_mandate_creation(mandate)
+        # The update path mails only on a real transition from a stored status (#4257): an
+        # insert-shaped call with no doc-before-save is after_insert's to mail, not this one's.
+        mandate = self._saved_mandate()
+        mandate.load_doc_before_save()
+        self.assertNotEqual(mandate.get_doc_before_save().status, "Active")
+        mandate.status = "Active"
         with self._notifier_raising("send_mandate_created_notification"):
             with self.assertRaises(frappe.QueryDeadlockError):
                 service.handle_mandate_update(mandate)
