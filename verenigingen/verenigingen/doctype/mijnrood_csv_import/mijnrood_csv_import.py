@@ -43,6 +43,7 @@ from verenigingen.utils.security.api_security_framework import (
     critical_api,
     high_security_api,
 )
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 try:
@@ -1503,6 +1504,7 @@ class MijnroodCSVImport(Document):
             termination_doc.notes = (
                 f"Imported from CSV - Original type: {termination_data['membership_type']}"
             )
+            mark_doc_in_status_flow(termination_doc, "termination_approval")
             termination_doc.status = "Approved"  # Historical data is pre-approved
 
             # Set flags to bypass workflow for historical data

@@ -22,8 +22,9 @@
 {% block page_content %}
 <div class="max-w-3xl mx-auto px-4 py-8">
 {% if not door %}
-    <h1 class="text-3xl font-bold mb-2">{{ _("Become a member") }}</h1>
-    <p class="mb-6 wl-hint">{{ _("Choose the membership that suits you.") }}</p>
+    <h1 class="text-3xl font-bold mb-2">{{ title | e }}</h1>
+    {% if landing_intro_html %}<div class="mb-6">{{ landing_intro_html | safe }}</div>
+    {% else %}<p class="mb-6 wl-hint">{{ _("Choose the membership that suits you.") }}</p>{% endif %}
     <div class="grid gap-4 md:grid-cols-2">
     {% for d in doors %}
         <a href="/word-lid/{{ d.slug | e }}" class="wl-card block hover:shadow-lg">
