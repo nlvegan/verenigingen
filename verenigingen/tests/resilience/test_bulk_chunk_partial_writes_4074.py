@@ -25,6 +25,7 @@ from verenigingen.services.billing.bulk_invoice_generation_service import (
     process_invoice_chunk,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.member_financial_history_manager import MemberFinancialHistoryManager
 
 
 def _run_chunk_4074(schedules):
@@ -172,3 +173,107 @@ class TestBulkChunkPartialWrites4074(EnhancedTestCase):
 
     def test_sequential_successful_run_commits_all_invoices(self):
         self._assert_success_commits_all(_run_sequential_4074)
+
+    # ---- (3) #4095: a 1213/1205 in the PAYMENT-HISTORY step aborts the run ----------------
+    # Only _process_sequential writes history per schedule (process_invoice_chunk leaves it
+    # to the invoice's on-submit hook), so the history seam exists on the sequential path only.
+    def _run_history_faulting(self, target, attr, error_class, message, fault_on_call=2):
+        """Run the sequential path with ``target.attr`` raising on its Nth call.
+
+        A QueryDeadlockError rolls the uncommitted transaction back first, as the server does
+        (earlier schedules are already committed by the loop). Returns
+        (calls, commits_after_fault, raised_or_result)."""
+        real = getattr(target, attr)
+        calls, commits_after_fault = [], []
+        real_commit = frappe.db.commit
+
+        def faulting(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == fault_on_call:
+                if issubclass(error_class, frappe.QueryDeadlockError):
+                    frappe.db.rollback()
+                raise error_class(message)
+            return real(*args, **kwargs)
+
+        def recording_commit(*args, **kwargs):
+            if len(calls) >= fault_on_call:
+                commits_after_fault.append(len(calls))
+            return real_commit(*args, **kwargs)
+
+        outcome = None
+        with patch.object(target, attr, faulting), patch.object(
+            frappe.db, "commit", side_effect=recording_commit
+        ):
+            try:
+                outcome = _run_sequential_4074(self.schedules)
+            except BaseException as e:  # the test inspects exactly what escaped
+                outcome = e
+        return calls, commits_after_fault, outcome
+
+    def _history_seams_4095(self):
+        service_class = type(get_bulk_invoice_generation_service())
+        return {
+            "service": (service_class, "bulk_update_payment_history"),
+            "manager": (MemberFinancialHistoryManager, "add_or_update_entry"),
+        }
+
+    def _assert_history_fault_aborts(self, seam, error_class, label):
+        target, attr = self._history_seams_4095()[seam]
+        calls, commits_after, outcome = self._run_history_faulting(
+            target, attr, error_class, f"injected {label} in history (#4095)"
+        )
+        self.assertIsInstance(outcome, error_class, f"the run must abort with the DB error, got {outcome!r}")
+        self.assertEqual(len(calls), 2, "the run carried on past the faulted history update")
+        self.assertEqual(commits_after, [], "the run committed after the history fault")
+        self.assertEqual(self._invoices_of(2), [], "schedule 3 was reached and committed")
+        self.assertEqual([i.docstatus for i in self._invoices_of(0)], [1])
+        return outcome
+
+    def test_history_deadlock_in_service_aborts_sequential_run(self):
+        self._assert_history_fault_aborts("service", frappe.QueryDeadlockError, "1213")
+        self.assertEqual(self._invoices_of(1), [], "the rolled-back schedule's invoice was committed")
+
+    def test_history_deadlock_in_manager_aborts_sequential_run(self):
+        self._assert_history_fault_aborts("manager", frappe.QueryDeadlockError, "1213")
+
+    def test_history_lock_wait_timeout_aborts_sequential_run(self):
+        """Pins the NON_RESUMABLE tuple on this path too: 1205 (one run per test: a second
+        run on the same schedules would skip the already-covered first one)."""
+        self._assert_history_fault_aborts("service", frappe.QueryTimeoutError, "1205")
+
+    def test_history_lock_wait_timeout_in_manager_aborts_sequential_run(self):
+        self._assert_history_fault_aborts("manager", frappe.QueryTimeoutError, "1205")
+
+    def test_history_ordinary_error_is_logged_and_run_continues(self):
+        """CONTROL (#2446): an ordinary history failure is recorded, not fatal. Real rows:
+        schedules 1 and 3 still get their invoices committed."""
+        target, attr = self._history_seams_4095()["service"]
+        with self.assertErrorLog("Bulk Payment History Update Error"):
+            calls, _, outcome = self._run_history_faulting(
+                target, attr, frappe.ValidationError, "injected ordinary history failure (#4095)"
+            )
+        self.assertNotIsInstance(outcome, BaseException, outcome)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(any("injected ordinary history failure" in e for e in outcome.errors))
+        for index in range(3):
+            self.assertEqual([i.docstatus for i in self._invoices_of(index)], [1])
+
+    def test_history_ordinary_error_in_manager_is_swallowed_per_invoice(self):
+        """CONTROL for the per-invoice / per-member handlers: a non-DB error there is logged
+        (Error Log) and the run continues."""
+        self.expectErrorLog("Individual Invoice Payment History Update")
+        target, attr = self._history_seams_4095()["manager"]
+        calls, _, outcome = self._run_history_faulting(
+            target, attr, frappe.ValidationError, "injected ordinary manager failure (#4095)"
+        )
+        self.assertNotIsInstance(outcome, BaseException, outcome)
+        self.assertEqual(len(calls), 3)
+
+    def test_chunk_path_never_writes_history_itself(self):
+        """The chunk path leaves history to the on-submit hook, so it has no history seam
+        to fault: this pins that fact so a future change adding one must add its guard."""
+        with patch.object(
+            type(get_bulk_invoice_generation_service()), "bulk_update_payment_history"
+        ) as history:
+            _run_chunk_4074(self.schedules)
+        history.assert_not_called()

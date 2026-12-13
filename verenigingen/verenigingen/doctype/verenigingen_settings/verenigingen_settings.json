@@ -91,6 +91,9 @@
   "application_payment_methods",
   "volunteer_skills_section",
   "volunteer_skill_categories",
+  "application_retention_section",
+  "application_confirmation_days",
+  "application_purge_days",
   "donation_settings_tab",
   "donations_section",
   "automate_donation_payment_entries",
@@ -755,6 +758,25 @@
    "fieldtype": "Table",
    "label": "Volunteer Skill Categories",
    "options": "Volunteer Skill Category"
+  },
+  {
+   "fieldname": "application_retention_section",
+   "fieldtype": "Section Break",
+   "label": "Application Confirmation and Retention"
+  },
+  {
+   "default": "7",
+   "description": "Days an applicant has to click the confirmation link from the moment it was (re)sent, between 1 and 30. The confirmation email states this number.",
+   "fieldname": "application_confirmation_days",
+   "fieldtype": "Int",
+   "label": "Application Confirmation Window (days)"
+  },
+  {
+   "default": "30",
+   "description": "Days after which unconfirmed, expired, rejected and superseded applications (with the applicant's personal data) are deleted, between 1 and 90. Keep this as short as your retention policy allows.",
+   "fieldname": "application_purge_days",
+   "fieldtype": "Int",
+   "label": "Application Purge Age (days)"
   },
   {
    "fieldname": "donation_settings_tab",

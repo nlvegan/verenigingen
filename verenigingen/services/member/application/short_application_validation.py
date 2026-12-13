@@ -100,7 +100,7 @@ def _normalise_code(value) -> bytes:
 
 
 def _record_access_code(cleaned, row):
-    """The payload keeps the row's name (never the code: payloads stay for 30 days) and its label."""
+    """The payload keeps the row's name (never the code: payloads outlive the code, up to the purge age) and its label."""
     if row:
         cleaned["access_code_row"] = row.name
         cleaned["application_access_code_label"] = row.label or ""

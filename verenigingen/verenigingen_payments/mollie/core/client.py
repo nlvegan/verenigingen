@@ -219,12 +219,14 @@ class MollieClient:
             frappe.log_error(error_msg, "Mollie Client")
             raise MolliePaymentError(error_msg, original_error=e)
 
-    def create_customer(self, customer_data: Dict[str, Any]) -> Any:
+    def create_customer(self, customer_data: Dict[str, Any], idempotency_key: Optional[str] = None) -> Any:
         """
         Create a new customer in Mollie.
 
         Args:
             customer_data: Customer creation data
+            idempotency_key: Optional Mollie Idempotency-Key; a caller-supplied key makes a repeated
+                create (a double submit) return the first customer instead of making another
 
         Returns:
             Created Mollie customer object
@@ -234,6 +236,8 @@ class MollieClient:
         """
         try:
             client = self._get_mollie_client()
+            if idempotency_key:
+                return client.customers.create(customer_data, idempotency_key=idempotency_key)
             return client.customers.create(customer_data)
         except Exception as e:
             error_msg = f"Failed to create customer in Mollie: {e}"
@@ -267,6 +271,30 @@ class MollieClient:
         except Exception as e:
             error_msg = f"Failed to create subscription for customer {customer_id}: {e}"
             frappe.log_error(error_msg, "Mollie Client")
+            raise MolliePaymentError(error_msg, original_error=e)
+
+    def list_subscriptions(self, customer_id: str) -> list:
+        """
+        List a customer's subscriptions (live and terminal), across every page (#4011).
+
+        Mirrors ``list_mandates``: the SDK's list iterates only the current page, so this walks
+        ``get_next()``. A pure read.
+
+        Raises:
+            MolliePaymentError: When the subscriptions cannot be listed (``original_error`` keeps the SDK error)
+        """
+        try:
+            client = self._get_mollie_client()
+            customer = client.customers.get(customer_id)
+            subscriptions = []
+            page = customer.subscriptions.list()
+            while page is not None:
+                subscriptions.extend(page)
+                page = page.get_next()
+            return subscriptions
+        except Exception as e:
+            error_msg = f"Failed to list subscriptions for customer {customer_id}: {e}"
+            frappe.log_error(title="Mollie Client", message=error_msg)
             raise MolliePaymentError(error_msg, original_error=e)
 
     def get_subscription(self, customer_id: str, subscription_id: str) -> Any:

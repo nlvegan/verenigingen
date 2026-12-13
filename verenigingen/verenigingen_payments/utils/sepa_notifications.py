@@ -7,6 +7,8 @@ from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
 
+EXPIRY_NOTICE_MARKER = "SEPA mandate expiring-soon notice sent"
+
 
 class SEPAMandateNotificationManager:
     """Manages notifications for SEPA mandate status changes"""
@@ -29,16 +31,59 @@ class SEPAMandateNotificationManager:
     def _get_template(self, template_name):
         """Get cached template"""
         if template_name not in self._template_cache:
-            template_path = f"verenigingen/verenigingen_payments/templates/emails/{template_name}.html"
-            try:
-                with open(
-                    frappe.get_app_path("verenigingen", template_path.replace("verenigingen/", ""))
-                ) as f:
-                    self._template_cache[template_name] = f.read()
-            except FileNotFoundError:
-                # Fallback to frappe.render_template for dynamic loading
-                self._template_cache[template_name] = None
+            self._template_cache[template_name] = None
+            # The SEPA mandate mails live under verenigingen_payments; the payment retry and
+            # success mails under verenigingen/templates/emails (#4129).
+            for folder in ("verenigingen_payments/templates/emails", "templates/emails"):
+                try:
+                    with open(frappe.get_app_path("verenigingen", folder, f"{template_name}.html")) as f:
+                        self._template_cache[template_name] = f.read()
+                    break
+                except FileNotFoundError:
+                    continue
         return self._template_cache[template_name]
+
+    def _deliver_single(self, failure_title, reference, **send_kwargs):
+        """Single-path send that leaves a trace when the mail is refused (#4129).
+
+        send_sepa_email never raises; it returns a failed OperationResult, which the
+        callers used to drop, so a refused mail (missing template, no outgoing account)
+        was invisible.
+        """
+        from verenigingen.services.communication.compatibility import send_sepa_email
+
+        result = send_sepa_email(**send_kwargs)
+        if not result.success:
+            frappe.log_error(
+                title=failure_title,
+                message=f"{reference}\nError: {result.error_message} ({result.error_code})",
+            )
+        return result
+
+    @staticmethod
+    def get_max_retries():
+        """The retry limit PaymentRetryManager enforces, so the mail cannot disagree with it."""
+        from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
+
+        return PaymentRetryManager().retry_config["max_retries"]
+
+    def _record_expiry_notice(self, mandate_name):
+        """Leave the marker the daily expiry scan dedupes on.
+
+        EmailService writes no Communication (only an Email Queue row referencing the
+        Member), so the scan's old Communication lookup never matched and every Active
+        mandate in the 30-day window was mailed daily. A Comment on the mandate is written
+        by this code, transactional with the send, and visible to staff.
+        """
+        frappe.get_doc(
+            {
+                "doctype": "Comment",
+                "comment_type": "Info",
+                "reference_doctype": "SEPA Mandate",
+                "reference_name": mandate_name,
+                "content": EXPIRY_NOTICE_MARKER,
+            }
+        ).insert(ignore_permissions=True)
 
     def _load_member_data_bulk(self, member_names):
         """Load member data in bulk to reduce queries"""
@@ -91,10 +136,10 @@ class SEPAMandateNotificationManager:
         # MIGRATED: Use unified EmailService instead of custom _send_email.
         # A notification failure (permission/email error) must NOT abort the
         # caller (e.g. mandate creation), so failures are logged and swallowed.
-        from verenigingen.services.communication.compatibility import send_sepa_email
-
         try:
-            send_sepa_email(
+            self._deliver_single(
+                "SEPA: mandate-created notification failed",
+                f"Mandate: {mandate.mandate_id}",
                 recipients=[member.email],
                 subject=_("SEPA Direct Debit Mandate Activated"),
                 template="sepa_mandate_created",
@@ -139,10 +184,10 @@ class SEPAMandateNotificationManager:
         # MIGRATED: Use unified EmailService instead of custom _send_email.
         # As with mandate-created, a notification failure must NOT abort the caller
         # (e.g. mandate cancellation); log and swallow.
-        from verenigingen.services.communication.compatibility import send_sepa_email
-
         try:
-            send_sepa_email(
+            self._deliver_single(
+                "SEPA: mandate-cancelled notification failed",
+                f"Mandate: {mandate.mandate_id}",
                 recipients=[member.email],
                 subject=_("SEPA Direct Debit Mandate Cancelled"),
                 template="sepa_mandate_cancelled",
@@ -188,16 +233,18 @@ class SEPAMandateNotificationManager:
         # A notification failure must NOT abort the caller (e.g. the expiry
         # scheduler scanning many mandates); log and swallow so one bad address
         # doesn't halt the batch.
-        from verenigingen.services.communication.compatibility import send_sepa_email
-
         try:
-            send_sepa_email(
+            result = self._deliver_single(
+                "SEPA: mandate-expiring notification failed",
+                f"Mandate: {mandate.mandate_id}",
                 recipients=[member.email],
                 subject=_("SEPA Mandate Expiring Soon - Action Required"),
                 template="sepa_mandate_expiring",
                 context=context,
                 member=member.name,
             )
+            if result.success and isinstance(result.data, dict) and result.data.get("queued"):
+                self._record_expiry_notice(mandate.name)
         except Exception as e:
             frappe.log_error(
                 title="SEPA: mandate-expiring notification failed",
@@ -232,16 +279,18 @@ class SEPAMandateNotificationManager:
             "amount": frappe.utils.fmt_money(retry_record.original_amount, currency="EUR"),
             "retry_date": frappe.utils.format_date(retry_record.next_retry_date),
             "retry_count": retry_record.retry_count,
+            "max_retries": self.get_max_retries(),
             "failure_reason": retry_record.last_failure_reason or _("Payment failed"),
             "company_name": self._get_settings().company_name,
             "payment_link": f"{frappe.utils.get_url()}/payment-dashboard",
         }
 
         # MIGRATED: Use unified EmailService instead of custom _send_email
-        from verenigingen.services.communication.compatibility import send_sepa_email
-
+        reference = f"Invoice: {invoice.name}\nMember: {member.name}"
         if retry_record.status == "Scheduled":
-            send_sepa_email(
+            self._deliver_single(
+                "SEPA: payment-retry-scheduled notification failed",
+                reference,
                 recipients=[member.email],
                 subject=_("Payment Retry Scheduled - {0}").format(invoice.name),
                 template="payment_retry_scheduled",
@@ -249,7 +298,9 @@ class SEPAMandateNotificationManager:
                 member=member.name,
             )
         elif retry_record.status == "Failed":
-            send_sepa_email(
+            self._deliver_single(
+                "SEPA: payment-retry-failed notification failed",
+                reference,
                 recipients=[member.email],
                 subject=_("Payment Failed - Action Required"),
                 template="payment_retry_failed",
@@ -284,9 +335,9 @@ class SEPAMandateNotificationManager:
         }
 
         # MIGRATED: Use unified EmailService instead of custom _send_email
-        from verenigingen.services.communication.compatibility import send_sepa_email
-
-        send_sepa_email(
+        self._deliver_single(
+            "SEPA: payment-success notification failed",
+            f"Payment: {payment_entry.name}\nMember: {member_doc.name}",
             recipients=[member_doc.email],
             subject=_("Payment Received - Thank You"),
             template="payment_success",
@@ -310,12 +361,12 @@ class SEPAMandateNotificationManager:
         for mandate_data in expiring_mandates:
             # Check if we already sent a notification recently
             last_notification = frappe.db.get_value(
-                "Communication",
+                "Comment",
                 {
                     "reference_doctype": "SEPA Mandate",
                     "reference_name": mandate_data.name,
-                    "communication_type": "Automated Message",
-                    "subject": ["like", "%Expiring Soon%"],
+                    "comment_type": "Info",
+                    "content": EXPIRY_NOTICE_MARKER,
                     "creation": [">", add_days(today(), -7)],
                 },
                 "name",

@@ -135,7 +135,7 @@ class TestRefundDoubleSubmit(_SdkBoundaryCase):
         ensure_mollie_reversal_accounts()
         self.payment_id = f"tr_dbl_{frappe.generate_hash(length=8)}"
         self.pe = self.create_test_payment_entry(
-            payment_type="Receive", paid_amount=100.0, reference_no=self.payment_id
+            payment_type="Receive", paid_amount=100.0, reference_no=self.payment_id, submit=True
         )
         self.session = _RecordingSession([None] * 6)
         self.mollie_client_over(self.session)
@@ -162,7 +162,7 @@ class TestRefundDoubleSubmit(_SdkBoundaryCase):
         # Same amount, reason and reversal state (0, 0) on two distinct Mollie payments.
         other_id = f"tr_oth_{frappe.generate_hash(length=8)}"
         other_pe = self.create_test_payment_entry(
-            payment_type="Receive", paid_amount=100.0, reference_no=other_id
+            payment_type="Receive", paid_amount=100.0, reference_no=other_id, submit=True
         )
         first = self._refund(40.0)
         result = initiate_refund(payment_entry_name=other_pe.name, amount=40.0, reason="double click")
@@ -184,6 +184,52 @@ class TestRefundDoubleSubmit(_SdkBoundaryCase):
             submit=True,
         )
         self.assertNotEqual(first, self._refund(40.0))
+
+
+class TestRefundRequiresSubmittedPaymentEntry(_SdkBoundaryCase):
+    """#4097: only booked money (docstatus 1) can be the refund basis."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._bank_company = get_eur_test_company()
+        get_eur_bank_account(cls._bank_company)
+
+    def setUp(self):
+        super().setUp()
+        ensure_mollie_reversal_accounts()
+        self.payment_id = f"tr_sub_{frappe.generate_hash(length=8)}"
+        self.session = _RecordingSession([None] * 4)
+        self.mollie_client_over(self.session)
+
+    def _pe(self, submit):
+        return self.create_test_payment_entry(
+            payment_type="Receive", paid_amount=100.0, reference_no=self.payment_id, submit=submit
+        )
+
+    def test_a_draft_payment_entry_is_refused_and_nothing_is_sent(self):
+        pe = self._pe(submit=False)
+        self.assertEqual(pe.docstatus, 0)
+        result = initiate_refund(payment_entry_name=pe.name, amount=80.0)
+        self.assertEqual(result["status"], "error", result)
+        self.assertEqual(result["error_code"], "PAYMENT_ENTRY_NOT_SUBMITTED", result)
+        self.assertEqual(self.session.post_keys, [], "a refund POST was sent against a draft PE")
+
+    def test_a_cancelled_payment_entry_is_refused_and_nothing_is_sent(self):
+        pe = self._pe(submit=True)
+        pe.cancel()
+        self.assertEqual(pe.docstatus, 2)
+        result = initiate_refund(payment_entry_name=pe.name, amount=80.0)
+        self.assertEqual(result["status"], "error", result)
+        self.assertEqual(result["error_code"], "PAYMENT_ENTRY_NOT_SUBMITTED", result)
+        self.assertEqual(self.session.post_keys, [])
+
+    def test_a_submitted_payment_entry_still_refunds(self):
+        pe = self._pe(submit=True)
+        self.assertEqual(pe.docstatus, 1)
+        result = initiate_refund(payment_entry_name=pe.name, amount=80.0)
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(len(self.session.post_keys), 1)
 
 
 def _supplier(test_case):

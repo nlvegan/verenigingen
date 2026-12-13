@@ -714,6 +714,11 @@ class BulkInvoiceGenerationService(StatefulService):
             if updated and member_id not in updated_members:
                 updated_members.add(member_id)
                 result.payment_history_updates += updated
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 after the invoice committed: the transaction is dead or half-applied.
+            # Logging it and returning would let _commit_schedule_progress commit over it and
+            # the loop run the next schedule (#4095, as #4074 does for generate_invoice).
+            raise
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             error_msg = f"Error in bulk payment history update: {str(e)[:100]}"
@@ -849,6 +854,8 @@ class BulkInvoiceGenerationService(StatefulService):
                                 return None
 
                             manager.add_or_update_entry(inv_data["invoice"], build_invoice_entry, "invoice")
+                        except NON_RESUMABLE_DB_ERRORS:
+                            raise  # 1213/1205: not a per-invoice problem (#4095)
                         except Exception as inv_error:
                             reraise_if_job_timeout(inv_error)  # #2235: a job timeout must propagate
                             frappe.log_error(
@@ -858,6 +865,8 @@ class BulkInvoiceGenerationService(StatefulService):
 
                     wrote_for_member = True
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # see the per-invoice handler above (#4095)
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 frappe.log_error(
