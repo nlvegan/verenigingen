@@ -9,7 +9,7 @@
         .header { background-color: #f8f9fa; padding: 20px; border-radius: 8px 8px 0 0; }
         .content { background-color: #ffffff; padding: 30px; border: 1px solid #e9ecef; }
         .footer { background-color: #f8f9fa; padding: 20px; text-align: center; font-size: 12px; color: #6c757d; border-radius: 0 0 8px 8px; }
-        .info-box { background-color: #cfe2ff; border-left: 4px solid: #0066cc; padding: 15px; margin: 20px 0; }
+        .info-box { background-color: #cfe2ff; border-left: 4px solid #0066cc; padding: 15px; margin: 20px 0; }
         .payment-details { background-color: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0; }
         .payment-details td { padding: 8px 0; }
         .button { display: inline-block; padding: 12px 24px; background-color: #0066cc; color: white; text-decoration: none; border-radius: 4px; margin: 20px 0; }
@@ -18,7 +18,7 @@
 <body>
     <div class="container">
         <div class="header">
-            <h2 style="margin: 0; color: #0066cc;">{{ company_name|e }}</h2>
+            {% if company_name %}<h2 style="margin: 0; color: #0066cc;">{{ company_name|e }}</h2>{% endif %}
         </div>
 
         <div class="content">
@@ -43,7 +43,7 @@
                     </tr>
                     <tr>
                         <td><strong>Retry Attempt:</strong></td>
-                        <td>{{ retry_count|e }} of 3</td>
+                        <td>{{ retry_count|e }}{% if max_retries %} of {{ max_retries|e }}{% endif %}</td>
                     </tr>
                 </table>
             </div>
@@ -68,13 +68,13 @@
             <p>If you have any questions or need assistance, please don't hesitate to contact us.</p>
 
             <p>Best regards,<br>
-            {{ company_name|e }} Membership Team</p>
+            {% if company_name %}{{ company_name|e }} {% endif %}Membership Team</p>
         </div>
 
         <div class="footer">
-            <p>This is an automated message from {{ company_name|e }}.<br>
+            <p>This is an automated message{% if company_name %} from {{ company_name|e }}{% endif %}.<br>
             Please do not reply to this email. For support, visit your member portal.<br>
-            © {{ current_year|e }} {{ company_name|e }}. All rights reserved.<br>
+            © {{ current_year|e }}{% if company_name %} {{ company_name|e }}{% endif %}. All rights reserved.<br>
             <a href="{{ unsubscribe_link|default('#')|e }}" style="color: #6c757d;">Manage email preferences</a></p>
         </div>
     </div>

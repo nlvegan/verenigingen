@@ -57,6 +57,11 @@ def pin_payments_settings(test_case, **fields) -> None:
     _pin_single(test_case, "Verenigingen Payments Settings", **fields)
 
 
+def pin_mollie_settings(test_case, **fields) -> None:
+    """Pin other ``Mollie Settings`` fields (e.g. ``payment_processing_fees_account``) for this test's duration."""
+    _pin_single(test_case, "Mollie Settings", **fields)
+
+
 def pin_mollie_settings_bank_account(test_case, account: str) -> None:
     """Point ``Mollie Settings.mollie_bank_account`` (the GL account Mollie writers book to) at ``account``.
 
