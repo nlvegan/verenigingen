@@ -26,7 +26,7 @@ class TestExpenseApproverRoutesNotCoveredBySeatRefresh2532(EnhancedTestCase):
         frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", None)
         self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "national_board_chapter", previous)
         self.token = frappe.generate_hash(length=6)
-        self.role = self.factory.ensure_chapter_role(
+        self.role = self.factory.ensure_throwaway_chapter_role(
             f"R2532Fin{self.token}", {"permissions_level": "Financial"}
         ).name
         self.chapter = self.ensure_test_chapter(f"R2532A{self.token}")
