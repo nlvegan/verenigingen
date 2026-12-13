@@ -11,6 +11,7 @@ from frappe import _
 from frappe.rate_limiter import rate_limit
 from frappe.utils import getdate, now_datetime, today
 
+from verenigingen.services.volunteer.account_deferral_service import defer_account_until_approval
 from verenigingen.utils.error_handling import handle_api_error
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, public_api
@@ -187,6 +188,8 @@ def submit_volunteer_application(**data) -> OperationResult[Dict[str, Any]]:
                     }
                 )
 
+                # No account for an unverified, unapproved applicant (#4245)
+                defer_account_until_approval(volunteer)
                 volunteer.insert()
 
                 # Add interest areas if selected

@@ -57,7 +57,6 @@ Author: Verenigingen Development Team
 License: MIT
 """
 
-from contextlib import nullcontext
 from typing import Any, Dict, List, Optional
 
 import frappe
@@ -67,6 +66,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.volunteer.account_deferral_service import account_is_deferred
 from verenigingen.services.volunteer.member_back_link_service import (
     clear_member_back_link,
     release_member_back_link_on_trash,
@@ -309,10 +309,11 @@ class Volunteer(Document):
                     frappe.logger().info(f"Linked volunteer {self.name} to existing user {existing_user}")
                 return  # Skip account creation since user already exists
 
-        # Queue secure account creation only if no existing user account
-        if self.email:
+        # Queue secure account creation only if no existing user account; a public application gets
+        # its account only once approved (#4245)
+        if self.email and not account_is_deferred(self):
             self.queue_secure_account_creation()
-        else:
+        elif not self.email:
             frappe.logger().warning(
                 f"No email provided for volunteer {self.name} - skipping account creation"
             )
@@ -647,16 +648,6 @@ class Volunteer(Document):
 
     # Removed assign_employee_role method - now handled by secure AccountCreationManager
 
-    @staticmethod
-    def _follow_on_scope_for_creation_user():
-        """`authorised_follow_on_steps()` when the session user IS the Settings creation user, else a no-op."""
-        from verenigingen.utils.secure_operations import authorised_follow_on_steps
-
-        creation_user = frappe.db.get_single_value("Verenigingen Settings", "creation_user")
-        if creation_user and frappe.session.user == creation_user:
-            return authorised_follow_on_steps()
-        return nullcontext()
-
     def queue_secure_account_creation(self):
         """Queue secure account creation through the AccountCreationManager"""
         try:
@@ -667,11 +658,7 @@ class Volunteer(Document):
 
             # Queue account creation with proper security validation
             # Returns OperationResult or dict (if decorated function serializes it)
-            # Only the configured creation user (who inserts a public application and may not hold
-            # User:create, #3544) is covered by authorised_follow_on_steps. Any other inserting user
-            # (desk Staff, Administrator) queues un-scoped, so the User:create gate still applies.
-            with self._follow_on_scope_for_creation_user():
-                result = queue_account_creation_for_volunteer(volunteer_name=self.name, priority="Normal")
+            result = queue_account_creation_for_volunteer(volunteer_name=self.name, priority="Normal")
 
             # The decorator serializes the OperationResult, so this is a dict here.
             request_name, refusal, expected_skip = _read_acr_queue_result(result)
