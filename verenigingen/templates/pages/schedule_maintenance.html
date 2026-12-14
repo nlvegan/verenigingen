@@ -156,19 +156,19 @@ function displayHealthReport(report) {
         <div class="row">
             <div class="col-md-3">
                 <div class="text-center">
-                    <h3 class="text-primary">${report.total_active_schedules}</h3>
+                    <h3 class="text-primary">${escapeHtml(report.total_active_schedules)}</h3>
                     <p class="text-muted">{{ _("Total Active Schedules") }}</p>
                 </div>
             </div>
             <div class="col-md-3">
                 <div class="text-center">
-                    <h3 class="text-success">${report.healthy_schedules}</h3>
+                    <h3 class="text-success">${escapeHtml(report.healthy_schedules)}</h3>
                     <p class="text-muted">{{ _("Healthy Schedules") }}</p>
                 </div>
             </div>
             <div class="col-md-3">
                 <div class="text-center">
-                    <h3 class="text-info">${report.template_schedules}</h3>
+                    <h3 class="text-info">${escapeHtml(report.template_schedules)}</h3>
                     <p class="text-muted">{{ _("Template Schedules") }}</p>
                 </div>
             </div>
@@ -235,13 +235,15 @@ function createIssueSection(issueType, title, count, alertType, description) {
         <div class="alert alert-${alertType}">
             <div class="d-flex justify-content-between align-items-center">
                 <div>
-                    <h6 class="mb-1">${title}</h6>
-                    <p class="mb-1">${description}</p>
-                    <small>${count} {{ _("schedules affected") }}</small>
+                    <h6 class="mb-1">${escapeHtml(title)}</h6>
+                    <p class="mb-1">${escapeHtml(description)}</p>
+                    <small>${escapeHtml(count)} {{ _("schedules affected") }}</small>
                 </div>
                 <div>
                     {% if can_cleanup %}
-                    <button class="btn btn-sm btn-outline-${alertType}" onclick="confirmCleanup('${issueType}', '${title}', ${count})">
+                    {# Values go in data attributes, not into the handler's JS source: escapeHtml'd text inside
+                       onclick="fn('...')" is decoded back to ' by the browser before the handler runs (#2586). #}
+                    <button class="btn btn-sm btn-outline-${alertType}" data-issue-type="${escapeHtml(issueType)}" data-title="${escapeHtml(title)}" data-count="${escapeHtml(count)}" onclick="confirmCleanup(this.dataset.issueType, this.dataset.title, Number(this.dataset.count))">
                         <i class="fa fa-trash"></i> {{ _("Clean Up") }}
                     </button>
                     {% else %}

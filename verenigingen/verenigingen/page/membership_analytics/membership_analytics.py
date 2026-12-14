@@ -19,7 +19,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -277,10 +277,14 @@ def get_current_year_revenue(year):
         # 2. Get direct dues payments not linked to invoices
         # Get dues keywords and income account from Payments Settings
         payments_settings = get_payments_settings()
+        if not payments_settings:
+            # Keyword filter and income account both come from settings; a figure built
+            # without them would be silently wrong, so report the documented error shape (#4165).
+            return _get_error_response(payments_settings_unavailable_message())
         dues_keywords = [
             kw.strip().lower() for kw in (payments_settings.dues_keywords or "contributie").split(",")
         ]
-        dues_income_account = payments_settings.dues_income_account if payments_settings else None
+        dues_income_account = payments_settings.dues_income_account
 
         # Build direct payment query considering both keywords and GL account allocation
         # Case 1: Payment Entry with dues keywords in remarks
@@ -654,7 +658,7 @@ def get_top_insights(year):
         JOIN `tabChapter Member` cm ON cm.member = m.name
         JOIN `tabChapter` c ON c.name = cm.parent
         WHERE m.member_since BETWEEN %s AND %s
-        AND cm.status = 'Active'
+        AND cm.enabled = 1 AND cm.status != 'Pending'
         GROUP BY c.name
         ORDER BY new_members DESC
         LIMIT 1
@@ -673,7 +677,7 @@ def get_top_insights(year):
                 JOIN `tabChapter Member` cm ON cm.member = m.name
                 JOIN `tabChapter` c ON c.name = cm.parent
                 WHERE m.member_since BETWEEN %s AND %s
-                AND cm.status = 'Active'
+                AND cm.enabled = 1 AND cm.status != 'Pending'
                 GROUP BY c.name
             ) as chapter_counts
         """,
@@ -810,7 +814,7 @@ def build_filter_conditions(filters):
 
     if filters.get("chapter"):
         conditions.append(
-            "EXISTS (SELECT 1 FROM `tabChapter Member` cm JOIN `tabChapter` c ON c.name = cm.parent WHERE cm.member = m.name AND c.name = %s AND cm.status = 'Active')"
+            "EXISTS (SELECT 1 FROM `tabChapter Member` cm JOIN `tabChapter` c ON c.name = cm.parent WHERE cm.member = m.name AND c.name = %s AND cm.enabled = 1 AND cm.status != 'Pending')"
         )
         params.append(filters["chapter"])
 
@@ -900,7 +904,11 @@ def get_chapter_segmentation(year, filter_conditions):
     query = (
         frappe.qb.from_(Member)
         .left_join(ChapterMember)
-        .on((ChapterMember.member == Member.name) & (ChapterMember.status == "Active"))
+        .on(
+            (ChapterMember.member == Member.name)
+            & (ChapterMember.enabled == 1)
+            & (ChapterMember.status != "Pending")
+        )
         .left_join(Chapter)
         .on(Chapter.name == ChapterMember.parent)
         .select(
@@ -1085,6 +1093,7 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
             COUNT(DISTINCT m.name) as total_members
         FROM `tabMember` m
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
+            AND cm.status != 'Pending'
         LEFT JOIN `tabVolunteer` v ON v.member = m.name AND v.status = 'Active'
         WHERE m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
@@ -1224,6 +1233,7 @@ def get_chapter_growth_over_time(year):
                 MIN(m.member_since) as establishment_date
             FROM `tabMember` m
             LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
+            AND cm.status != 'Pending'
             WHERE m.member_since <= %s
                 AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
             GROUP BY COALESCE(cm.parent, 'No Chapter')
@@ -1284,7 +1294,7 @@ def get_chapter_growth_over_time(year):
                     AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
                     AND NOT EXISTS (
                         SELECT 1 FROM `tabChapter Member` cm
-                        WHERE cm.member = m.name AND cm.enabled = 1
+                        WHERE cm.member = m.name AND cm.enabled = 1 AND cm.status != 'Pending'
                     )
                 WHERE dates.month_end <= %s
                 GROUP BY dates.month_end
@@ -1323,6 +1333,7 @@ def get_chapter_growth_over_time(year):
                 LEFT JOIN `tabChapter Member` cm ON cm.member = m.name
                     AND cm.parent = %s
                     AND cm.enabled = 1
+                    AND cm.status != 'Pending'
                 WHERE dates.month_end <= %s
                     AND cm.name IS NOT NULL
                 GROUP BY dates.month_end

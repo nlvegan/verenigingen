@@ -170,7 +170,8 @@ frappe.ui.form.on('Direct Debit Batch', {
 			});
 		}
 
-		if (frm.doc.docstatus === 1 && frm.doc.status === 'Submitted') {
+		const sent_shortfall = frm.doc.status === 'Partially Collected' && frm.doc.submitted_on;
+		if (frm.doc.docstatus === 1 && (frm.doc.status === 'Submitted' || sent_shortfall)) {
 			frm.add_custom_button(
 				__('Process Returns'),
 				() => {
@@ -303,7 +304,7 @@ frappe.ui.form.on('Direct Debit Batch Invoice', {
 		if (row.invoice) {
 			frappe.call({
 				method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
-				args: { invoice: row.invoice },
+				args: { invoice: row.invoice, batch_name: frm.is_new() ? undefined : frm.doc.name },
 				callback(r) {
 					// Unwrap OperationResult format
 					const data = unwrapOperationResult(r.message);
@@ -674,7 +675,9 @@ function validate_mandates(frm) {
 			method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.validate_invoice_mandate',
 			args: {
 				invoice: inv.invoice,
-				member: inv.member
+				// The server derives the member from the invoice (#1090); batch_name is
+				// omitted for an unsaved batch, which has no real name yet.
+				batch_name: frm.is_new() ? undefined : frm.doc.name
 			},
 			callback(r) {
 				processed++;
@@ -972,7 +975,10 @@ function format_currency(amount) {
 function set_field_properties(frm) {
 	// Disable editing fields after generation or submission
 	const is_generated =
-		frm.doc.status === 'Generated' || frm.doc.status === 'Submitted' || frm.doc.status === 'Processed';
+		frm.doc.status === 'Generated' ||
+		frm.doc.status === 'Submitted' ||
+		frm.doc.status === 'Processed' ||
+		(frm.doc.status === 'Partially Collected' && frm.doc.submitted_on);
 
 	// Fields to disable when batch is generated/submitted
 	const fields_to_disable = ['batch_date', 'batch_description', 'batch_type', 'sequence_type', 'currency'];

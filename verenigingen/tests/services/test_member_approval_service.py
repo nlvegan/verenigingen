@@ -60,12 +60,25 @@ class TestCreateMemberIbanHistory(EnhancedTestCase):
         )
 
     def test_creates_iban_history_row(self):
+        """Create branch: a member whose history is empty (legacy) gets an Application Approval row."""
+        frappe.db.delete("Member IBAN History", {"parent": self.member.name})
+        self.member.reload()
+        self.assertEqual(len(self.member.iban_history), 0)
         result = svc.create_member_iban_history(self.member)
         self.assertTrue(result.success)
         self.member.reload()
-        active = [h for h in self.member.iban_history if h.is_active]
-        self.assertGreaterEqual(len(active), 1)
-        self.assertEqual(active[-1].change_reason, "Application Approval")
+        self.assertEqual([(h.is_active, h.change_reason) for h in self.member.iban_history],
+                         [(1, "Application Approval")])
+
+    def test_approval_relabels_the_seeded_first_row(self):
+        """#4222 ruling: the row seeded at insert ("Other") is relabelled, not duplicated."""
+        self.member.reload()
+        self.assertEqual([h.change_reason for h in self.member.iban_history], ["Other"])
+        result = svc.create_member_iban_history(self.member)
+        self.assertTrue(result.success)
+        self.member.reload()
+        self.assertEqual([(h.is_active, h.change_reason) for h in self.member.iban_history],
+                         [(1, "Application Approval")])
 
     def test_dedups_existing_iban_history(self):
         """Second call with the same IBAN does NOT append a duplicate row."""

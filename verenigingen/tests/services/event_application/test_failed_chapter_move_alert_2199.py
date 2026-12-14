@@ -348,4 +348,5 @@ class TestFailedChapterMoveAlert2199(EnhancedTestCase):
         for name in ("apply_event", "approve_and_apply"):
             fn = getattr(MijnRoodSyncEvent, name)
             self.assertIn(fn, frappe.whitelisted, f"control: {name} stays whitelisted")
-            self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"], name)
+            # list(): frappe now registers a tuple (and adds QUERY after GET), so compare the content (#3823)
+            self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"], name)

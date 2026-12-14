@@ -26,6 +26,9 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.enhanced_validation import validate_with_schema
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import (  # one IBAN normaliser
+    _normalise_iban,
+)
 
 
 @frappe.whitelist()
@@ -642,26 +645,35 @@ def extract_iban_from_mt940_content(mt940_content):
 
 
 def find_bank_account_by_iban_improved(iban, company=None):
-    """Find bank account by IBAN"""
+    """Find bank account by IBAN (stored spacing and case do not matter, #3919)"""
+    iban = _normalise_iban(iban)
+    if not iban:
+        return None
     # First try with company filter if provided
     if company:
-        filters = {"bank_account_no": iban, "company": company}
-        bank_account = frappe.db.get_value("Bank Account", filters, "name")
-
-        if not bank_account:
-            filters = {"iban": iban, "company": company}
-            bank_account = frappe.db.get_value("Bank Account", filters, "name")
-
+        bank_account = _bank_account_by_compact_iban(iban, company)
         if bank_account:
             return bank_account
 
     # Fallback: search without company filter
-    bank_account = frappe.db.get_value("Bank Account", {"bank_account_no": iban}, "name")
+    return _bank_account_by_compact_iban(iban)
 
-    if not bank_account:
-        bank_account = frappe.db.get_value("Bank Account", {"iban": iban}, "name")
 
-    return bank_account
+def _bank_account_by_compact_iban(iban, company=None):
+    """bank_account_no match first, then iban, as before; both compared compact."""
+    for column in ("bank_account_no", "iban"):
+        rows = frappe.db.sql(
+            f"""
+            SELECT name FROM `tabBank Account`
+            WHERE REPLACE(UPPER({column}), ' ', '') = %(iban)s
+            AND (%(company)s IS NULL OR company = %(company)s)
+            LIMIT 1
+            """,
+            {"iban": iban, "company": company},
+        )
+        if rows:
+            return rows[0][0]
+    return None
 
 
 def _parse_mt940_amount(data):
@@ -742,7 +754,7 @@ def extract_transaction_data_improved(transaction):
     try:
         from frappe.utils import getdate
 
-        from verenigingen.utils.sepa_parser import parse_sepa_structured_data
+        from verenigingen.verenigingen_payments.utils.sepa_parser import parse_sepa_structured_data
 
         data = transaction.data if hasattr(transaction, "data") else {}
 

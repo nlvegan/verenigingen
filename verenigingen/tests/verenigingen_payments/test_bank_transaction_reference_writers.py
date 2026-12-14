@@ -25,6 +25,7 @@ from verenigingen.tests.services.test_bank_transaction_creator_coverage import (
     _BankTxnFixtureMixin,
 )
 from verenigingen.tests.utils.system_issued_reference_assertions import SystemIssuedReferenceAssertions
+from verenigingen.verenigingen_payments.core.models.base import Amount
 from verenigingen.verenigingen_payments.clients.bulk_transaction_importer import BulkTransactionImporter
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 from verenigingen.verenigingen_payments.mollie.services.payment_processors import DonationPaymentProcessor
@@ -86,7 +87,7 @@ class TestMollieBankTransactionWritersMarkTheirReferences(
 
     def test_balance_transaction_processor(self):
         balance_transaction_id = f"baltr_{frappe.generate_hash(length=10)}"
-        amount = SimpleNamespace(decimal_value="30.00", currency="EUR")
+        amount = Amount({"value": "30.00", "currency": "EUR"})
         transaction = SimpleNamespace(
             id=balance_transaction_id,
             type="payment",

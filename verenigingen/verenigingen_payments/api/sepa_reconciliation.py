@@ -99,7 +99,10 @@ from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_is_submitted,
+    row_left_out_of_file,
+)
 
 # ========================
 # PHASE 1: CONSERVATIVE APPROACH
@@ -281,10 +284,13 @@ def find_matching_sepa_batches(bank_transaction):
         filters={
             "batch_date": ["between", [date_range_start, date_range_end]],
             "docstatus": 1,  # Submitted batches only
-            "status": ["in", ["Submitted", "Processed"]],
+            # #3797: a shortfall batch keeps "Partially Collected" once submitted;
+            # submitted_on says it was sent (filtered below).
+            "status": ["in", ["Submitted", "Processed", "Partially Collected"]],
         },
-        fields=["name", "batch_date", "total_amount", "status", "entry_count"],
+        fields=["name", "batch_date", "total_amount", "status", "entry_count", "submitted_on"],
     )
+    potential_batches = [b for b in potential_batches if batch_is_submitted(b)]
 
     matches = []
     for batch in potential_batches:
@@ -893,11 +899,22 @@ def process_sepa_return_file(file_content, file_type="csv"):
         dunning_failed = sum(1 for result in processed_returns if result.get("dunning_failed"))
 
         # Read by the dashboard (getErrorMessage -> "message") to show a PARTIAL result.
-        partial = {}
+        # A "processed" row can equally carry row_update_failed (#4005): the reversal stands but
+        # the batch row / mandate usage were not marked returned.
+        row_update_failed = sum(1 for result in processed_returns if result.get("row_update_failed"))
+        partial_messages = []
         if dunning_failed:
             from verenigingen.services.billing.sepa_return_dunning_service import dunning_failed_message
 
-            partial["message"] = dunning_failed_message(dunning_failed)
+            partial_messages.append(dunning_failed_message(dunning_failed))
+        if row_update_failed:
+            partial_messages.append(
+                _(
+                    "{0} returns were reversed, but the batch row / mandate usage could not be "
+                    "marked returned; see Error Log 'SEPA Return Batch Row Update Failed'"
+                ).format(row_update_failed)
+            )
+        partial = {"message": " ".join(partial_messages)} if partial_messages else {}
 
         return {
             **partial,
@@ -912,8 +929,9 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # exactly why it may not be counted as a success. status_counts is what tells
             # the operator which of the four they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
-            "success": set(status_counts) <= {"processed"} and not dunning_failed,
+            "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
             "dunning_failed": dunning_failed,
+            "row_update_failed": row_update_failed,
             "processed_returns": processed_returns,
             "total_processed": len(processed_returns),
             "status_counts": status_counts,
@@ -1103,6 +1121,18 @@ def process_individual_return(return_item):
                     "action": "Matched invoice has no submitted SEPA Direct Debit payment to reverse",
                 }
 
+            # #4005: the batch row, the mandate usage and the batch status still say
+            # "collected"; record the return on them. The reversal stands either way, but a
+            # failure here cannot be retried by a repeat return (the PE is cancelled).
+            from verenigingen.verenigingen_payments.services.batch_processing_service import (
+                RETURN_RECORD_FAILED,
+                batch_processing_service,
+            )
+
+            row_outcome = batch_processing_service.record_returned_collection(
+                invoice_name, reversed_payment_entry, return_item
+            )
+
             # Dunning (#3347): keyed on the cancelled Payment Entry, so a return is counted once.
             from verenigingen.services.billing.sepa_return_dunning_service import record_failed_collection
 
@@ -1125,6 +1155,12 @@ def process_individual_return(return_item):
                 "status": "processed",
                 "action": "Payment reversed and member notified",
             }
+            if row_outcome == RETURN_RECORD_FAILED:
+                result["row_update_failed"] = True
+                result["action"] += (
+                    "; batch row / mandate usage NOT marked returned, "
+                    "see Error Log 'SEPA Return Batch Row Update Failed'"
+                )
             if dunning_outcome == "failed":
                 result["dunning_failed"] = True
                 result["action"] += "; dunning FAILED, see Error Log 'SEPA Return Dunning Failed'"
@@ -1364,8 +1400,9 @@ def find_original_sepa_batch_for_return(return_transaction):
             # taken to a bank, so it must not be offered as a return's
             # origin. Filtering on this Check field -- not a status
             # allowlist -- is deliberate: the sibling
-            # find_matching_sepa_batches() filters
-            # status in ("Submitted", "Processed") for FORWARD matching
+            # find_matching_sepa_batches() keeps only batches for which
+            # sepa_constants.batch_is_submitted() holds (status Submitted or
+            # Processed, or a shortfall batch with submitted_on set) for FORWARD matching
             # (which batch produced a successful deposit), but a return
             # correlates most plausibly to a batch that WAS sent and then
             # came back "Failed"/"Partially Failed" -- copying that allowlist

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch, MagicMock
 import frappe
 from frappe.utils import today, add_months, flt
-from verenigingen.utils.volunteer_statistics import (
+from verenigingen.services.volunteer.volunteer_statistics import (
     get_volunteer_expense_statistics,
     get_volunteer_expense_summary
 )

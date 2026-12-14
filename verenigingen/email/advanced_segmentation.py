@@ -180,6 +180,7 @@ class AdvancedSegmentationManager:
                     WHERE cm.member = m.name
                     AND cm.parent = %(chapter)s
                     AND cm.enabled = 1
+                    AND cm.status != 'Pending'
                 )
             """
             )
@@ -563,6 +564,7 @@ class AdvancedSegmentationManager:
                     INNER JOIN `tabChapter Member` cm ON cm.member = m.name
                     WHERE cm.parent = %(chapter)s
                         AND cm.enabled = 1
+                        AND cm.status != 'Pending'
                         AND m.status = 'Active'
                         AND m.accepts_optional_communications = 1
                 """,
