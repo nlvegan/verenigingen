@@ -22,7 +22,7 @@ Audit: Full logging of all processing activities
 """
 
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional
 
 import frappe
@@ -318,16 +318,24 @@ class BalanceTransactionProcessor:
 
             # Balance transactions need BOTH result_amount (net) and initial_amount (gross)
             # For now, extract manually since extractor doesn't support dual extraction yet
-            result_amount = (
-                float(transaction.result_amount.decimal_value)
-                if transaction.result_amount and hasattr(transaction.result_amount, "decimal_value")
-                else 0.0
+            strict_result = self._strict_amount(transaction.result_amount)
+            strict_initial = self._strict_amount(transaction.initial_amount)
+            booked_name, booked = (
+                ("resultAmount", strict_result) if is_settlement else ("initialAmount", strict_initial)
             )
-            initial_amount = (
-                float(transaction.initial_amount.decimal_value)
-                if transaction.initial_amount and hasattr(transaction.initial_amount, "decimal_value")
-                else 0.0
-            )
+            if booked is None:
+                # The amount that would be booked is missing or unparseable. That is NOT a zero: refuse it
+                # and leave it unprocessed so the next run retries it (#4212; ruling 2026-12-11, #4224).
+                result["status"] = "error"
+                result["error"] = f"Balance transaction {transaction_id} has no valid {booked_name}"
+                frappe.log_error(
+                    title="Balance Transaction Amount Invalid",
+                    message=f"{result['error']} (type {transaction_type}); nothing was booked.",
+                )
+                return result
+            # The other amount only feeds the description, so an absent one stays 0.0 there.
+            result_amount = strict_result if strict_result is not None else 0.0
+            initial_amount = strict_initial if strict_initial is not None else 0.0
 
             # A zero-amount transaction moves no money; booking it made an empty 0.00 Bank Transaction.
             if (result_amount if is_settlement else initial_amount) == 0:
@@ -473,6 +481,22 @@ class BalanceTransactionProcessor:
             )
 
         return result
+
+    @staticmethod
+    def _strict_amount(amount) -> Optional[float]:
+        """The amount as a float, or None when it is absent, unparseable or not finite.
+
+        Reads the raw ``value``: ``Amount.decimal_value`` is 0 for both a missing and a garbled
+        value, which cannot be told apart from a genuine 0.00.
+        """
+        raw = getattr(amount, "value", None)
+        if not isinstance(raw, str):
+            return None
+        try:
+            parsed = Decimal(raw)
+        except InvalidOperation:
+            return None
+        return float(parsed) if parsed.is_finite() else None
 
     @classmethod
     def _reversal_reference(
