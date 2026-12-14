@@ -131,6 +131,12 @@ class EBoekhoudenImportManager:
             except Exception as e:
                 results["errors"].append(f"Error updating {doc_info['name']}: {str(e)}")
 
+        if not force_update and any(d["doctype"] == "Journal Entry" for d in existing_docs):
+            results["log"].append(
+                "Journal Entries are never re-imported automatically (no change detection for them): "
+                "they were left as they are. Use force_update to re-import them."
+            )
+
         return results
 
     def _delete_existing_imports(self, from_date=None, to_date=None, mutation_types=None):
@@ -228,7 +234,13 @@ class EBoekhoudenImportManager:
         return existing_docs
 
     def _needs_update(self, doc_info, mutation_detail):
-        """Check if document needs updating based on E-Boekhouden data"""
+        """Check if document needs updating based on E-Boekhouden data.
+
+        Journal Entries are deliberately NEVER detected as changed (#3130): there is no
+        change rule for them, and a wrong one would cancel and re-import them in bulk (#3104).
+        They are only re-imported with ``force_update=True``; ``update_existing_imports``
+        says so in its log.
+        """
         if doc_info["doctype"] == "Payment Entry":
             return self._payment_entry_changed(doc_info, mutation_detail)
 
@@ -248,12 +260,33 @@ class EBoekhoudenImportManager:
                 checks.append(doc.remarks != mutation_detail["description"])
 
         # Check line items count
-        if "Regels" in mutation_detail:
+        if self._mutation_lines(mutation_detail):
             doc = frappe.get_doc(doc_info["doctype"], doc_info["name"])
-            if hasattr(doc, "items"):
-                checks.append(len(doc.items) != len(mutation_detail["Regels"]))
+            if hasattr(doc, "items") and not self._items_were_consolidated(doc):
+                checks.append(len(doc.items) != len(self._mutation_lines(mutation_detail)))
 
         return any(checks)
+
+    @staticmethod
+    def _mutation_lines(mutation_detail):
+        """The line list the invoice importer builds items from: REST ``rows`` (SOAP ``Regels`` as fallback).
+
+        Same precedence as ``_process_invoice_line_items``. REST ``rows`` was never read here
+        (#3130), only ``Regels``, so a changed REST line count was never detected. An empty
+        list means the importer wrote a single fallback line, so there is nothing to count.
+        """
+        return mutation_detail.get("Regels") or mutation_detail.get("rows") or []
+
+    @staticmethod
+    def _items_were_consolidated(doc):
+        """True for an invoice the importer collapsed to one line (mixed signs, negative total).
+
+        Its item count is 1 whatever the mutation's row count, so comparing counts would call
+        every unchanged consolidated invoice changed (the #3104 mass cancel+reimport).
+        """
+        return len(doc.items) == 1 and (doc.items[0].description or "").startswith(
+            "CONSOLIDATED MIXED INVOICE"
+        )
 
     def _payment_entry_changed(self, doc_info, mutation_detail):
         """Has the mutation moved away from what the importer stored on this Payment Entry?

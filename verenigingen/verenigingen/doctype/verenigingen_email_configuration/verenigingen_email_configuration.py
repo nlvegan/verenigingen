@@ -16,6 +16,7 @@ from frappe.utils import get_datetime, now_datetime
 from verenigingen.setup.notification_registry_setup import default_role_based_roles
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class VerenigingenEmailConfiguration(Document):
@@ -223,6 +224,9 @@ def send_test_email(recipient: str) -> dict:
             return {"success": True, "message": f"Test email queued for {recipient}"}
         return {"success": False, "error": result.error_message or "Unknown error"}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             title="Verenigingen Email Configuration Test", message=f"Test email failed: {str(e)}"

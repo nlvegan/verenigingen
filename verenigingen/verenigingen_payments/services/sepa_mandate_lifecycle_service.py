@@ -369,8 +369,9 @@ class SEPAMandateLifecycleService:
         cancellation_result = {"success": True, "warnings": [], "errors": [], "notifications_sent": []}
 
         try:
-            # Validate cancellation is allowed
-            if mandate_doc.status in ["Cancelled", "Expired"]:
+            # Validate cancellation is allowed. Expired -> Cancelled is the one allowed exit
+            # from Expired (maintainer ruling 2026-11-25, #3266), so only Cancelled is a no-op.
+            if mandate_doc.status == "Cancelled":
                 cancellation_result["warnings"].append(
                     _("Mandate is already {0}").format(mandate_doc.status.lower())
                 )
@@ -677,7 +678,10 @@ class SEPAMandateLifecycleService:
 
                     notification_manager = SEPAMandateNotificationManager()
 
-                    if mandate_doc.status == "Active" and old_status != "Active":
+                    # Frappe runs on_update on insert too, with no doc-before-save, so a new doc
+                    # reads as None -> Active; after_insert (handle_mandate_creation) has already
+                    # mailed that case (#4257). Only a real transition mails here.
+                    if mandate_doc.status == "Active" and old_status not in (None, "Active"):
                         # Mandate activated
                         notification_manager.send_mandate_created_notification(mandate_doc)
                         event_result["notifications_sent"].append("mandate_activated")

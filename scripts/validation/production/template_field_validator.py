@@ -33,7 +33,9 @@ from doctype_loader import load_doctypes_simple
 def load_doctype_fields() -> Dict[str, Set[str]]:
     """Load all valid fields for each doctype using unified loader"""
     # Use current app path to derive the unified loader
-    current_app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root); the old
+    # hardcoded bench path (a different user's home) exists on no bench here or in CI (#1062, #2955).
+    current_app_path = str(Path(__file__).resolve().parents[3])
     return load_doctypes_simple(current_app_path, verbose=False)
 
 
@@ -42,7 +44,9 @@ def load_doctypes_from_app(app_path: str) -> Dict[str, Set[str]]:
     """Load doctypes from a specific app (legacy compatibility)"""
     # This now uses the unified loader but filters to specific app if needed
     # For now, return full multi-app results since most validators expect this
-    current_app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root); the old
+    # hardcoded bench path (a different user's home) exists on no bench here or in CI (#1062, #2955).
+    current_app_path = str(Path(__file__).resolve().parents[3])
     return load_doctypes_simple(current_app_path, verbose=False)
 
 

@@ -37,9 +37,22 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
         self.submitted_failed2946 = self._submitted_failed_batch2946()
         self.live2946 = self._submitted_batch2946(days=9)
 
+    def _free_weekday2946(self, days):
+        """A weekday on/after today+days that no Direct Debit Batch uses yet (#3719).
+
+        `_next_weekday` rolls a weekend offset onto Monday, so two different offsets (here 9 and 10, and
+        10 and 11) land on the SAME date whenever today+10 is a Saturday/Sunday. The create endpoints
+        refuse a date that already has a batch BEFORE the per-invoice guard under test, so the date
+        must be free for the assertion to reach its own refusal. Calendar-dependent, not shard-order.
+        """
+        d = _next_weekday(add_days(today(), days))
+        while frappe.db.exists("Direct Debit Batch", {"batch_date": d}):
+            d = _next_weekday(add_days(d, 1))
+        return d
+
     def _new_batch2946(self, days):
         batch = self._factory2946.create_test_direct_debit_batch(
-            batch_date=_next_weekday(add_days(today(), days)), invoice_count=1
+            batch_date=self._free_weekday2946(days), invoice_count=1
         )
         return batch
 
@@ -183,7 +196,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
     def _create_for2946(self, create, batch, days):
         row = batch.invoices[0]
         return create(
-            batch_date=str(_next_weekday(add_days(today(), days))),
+            batch_date=str(self._free_weekday2946(days)),
             batch_type="CORE",
             invoice_list=[
                 {

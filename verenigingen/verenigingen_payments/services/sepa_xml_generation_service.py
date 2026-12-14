@@ -25,6 +25,20 @@ from verenigingen.verenigingen_payments.services.sepa_configuration_service impo
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
 from verenigingen.verenigingen_payments.utils.sepa_utilities import FileManagementUtilities, SEPAXMLValidator
 
+# Statuses a batch may be advanced to 'Generated' from. The doctype's status Select has only
+# 'Draft' before 'Generated'; 'Validated' is not an option today but authorization.py gates on it.
+PRE_GENERATION_STATUSES = ("Draft", "Validated")
+
+
+#: Prefix of the pain.008 MsgId. The bank-line matcher imports it to recognise the id (#4004).
+MESSAGE_ID_PREFIX = "BATCH-"
+MESSAGE_ID_SUFFIX_LENGTH = 8
+
+
+def build_message_id(batch_name):
+    """The MsgId minted for a batch's first generation: ``BATCH-<batch>-<rand8>``."""
+    return f"{MESSAGE_ID_PREFIX}{batch_name}-{random_string(MESSAGE_ID_SUFFIX_LENGTH)}"
+
 
 class SEPAXMLGenerationService:
     """Service for generating SEPA XML files for direct debit processing"""
@@ -69,7 +83,7 @@ class SEPAXMLGenerationService:
             # The id is namespaced by batch_doc.name (unique per batch), so reuse
             # can only ever return THIS batch's own previously-minted id, never one
             # a bank already received for a different batch.
-            message_id = batch_doc.get("sepa_message_id") or f"BATCH-{batch_doc.name}-{random_string(8)}"
+            message_id = batch_doc.get("sepa_message_id") or build_message_id(batch_doc.name)
             payment_info_id = (
                 batch_doc.get("sepa_payment_info_id") or f"PMT-{batch_doc.name}-{random_string(8)}"
             )
@@ -212,7 +226,13 @@ class SEPAXMLGenerationService:
                 # Update batch document
                 batch_doc.db_set("sepa_file", file_url)
                 batch_doc.db_set("sepa_file_generated", 1)
-                batch_doc.db_set("status", "Generated")
+                # #796 (maintainer ruling 2026-12-04): advance ONLY from a pre-generation
+                # status. 'Partially Collected' / 'Partially Failed' and every later status
+                # stay; sepa_file_generated above already records that the XML exists.
+                # Read the DB, not batch_doc: the other writers use db.set_value.
+                current_status = frappe.db.get_value("Direct Debit Batch", batch_doc.name, "status")
+                if current_status in PRE_GENERATION_STATUSES:
+                    batch_doc.db_set("status", "Generated")
 
                 # Optionally update the upload log with file info
                 # Find log by file_hash and set file_name

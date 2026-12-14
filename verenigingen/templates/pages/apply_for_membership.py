@@ -7,7 +7,10 @@ from frappe import _
 
 from verenigingen.utils.member_utils import get_member_name_for_user
 from verenigingen.utils.select_options import coerce_select_option
-from verenigingen.utils.settings_utils import populate_income_calculator_context
+from verenigingen.utils.settings_utils import (
+    is_chapter_management_enabled,
+    populate_income_calculator_context,
+)
 
 
 def get_context(context):
@@ -57,7 +60,7 @@ def get_context(context):
             context.member_name = existing_member
             return context
     context.settings = {
-        "enable_chapter_management": settings.enable_chapter_management,
+        "enable_chapter_management": is_chapter_management_enabled(),
         "company_name": frappe.get_value("Company", settings.company, "company_name"),
     }
 

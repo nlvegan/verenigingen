@@ -13,13 +13,20 @@ from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
+from verenigingen.verenigingen_payments.mollie.exceptions import is_payment_not_found
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
     CompletePaymentService,
 )
 from verenigingen.verenigingen_payments.mollie.services.subscription_description import (
     get_member_subscription_description,
 )
+from verenigingen.verenigingen_payments.mollie.utils.amount_helpers import paid_amount_in_eur
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     convert_frequency_to_mollie_interval,
     create_error_response,
@@ -38,6 +45,7 @@ from verenigingen.verenigingen_payments.mollie.utils.subscription_activation_rea
     MISSING_SUBSCRIPTION_DETAILS,
     MOLLIE_BAD_REQUEST,
 )
+from verenigingen.verenigingen_payments.utils import charge_amount
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -45,6 +53,9 @@ from verenigingen.verenigingen_payments.utils.invoice_candidates import (
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     cancel_active_mandates,
     carry_forward_purposes,
+)
+from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
+    split_mollie_customer_ids,
 )
 from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     refuse_staff_cancelled_forward_payment,
@@ -66,6 +77,24 @@ class PaymentGateway(ABC):
     @abstractmethod
     def get_payment_status(self, payment_id):
         """Get payment status from gateway"""
+
+
+def _first_real_error(errors, is_not_found=is_payment_not_found):
+    """The first error that is NOT a 404 "not this customer's subscription", else the first error.
+
+    Trying each listed customer id (#3251) yields a 404 from every non-owner; a real failure on the
+    owning id (outage, 5xx) must not be masked by a later non-owner's 404. ``errors`` are
+    exceptions, or gateway error dicts with ``is_not_found=lambda failure: failure.get("not_found")``.
+    """
+    for error in errors:
+        if not is_not_found(error):
+            return error
+    return errors[0]
+
+
+def _failure_is_not_found(failure):
+    """A gateway error dict's flag, set from the exception where it was caught."""
+    return bool(failure.get("not_found"))
 
 
 def _refuse_sales_invoice(ref_doc):
@@ -264,7 +293,7 @@ class MollieGateway(PaymentGateway):
                 # Note this method is NOT the public donation form's path: donate.html
                 # reaches Mollie through CompletePaymentService, which validates the same
                 # value at its own metadata write. This branch serves the mollie_checkout
-                # guest endpoint and PaymentService.create_recurring_first_payment.
+                # guest endpoint.
                 subscription_interval = validate_mollie_interval(
                     form_data.get("subscription_interval", "1 month"),
                     context=f"donation {donation.name}",
@@ -598,10 +627,7 @@ class MollieGateway(PaymentGateway):
         """
         if getattr(doc, "doctype", None) != "Sales Invoice":
             return doc.amount
-        if doc.docstatus != 1:
-            return None
-        outstanding = flt(doc.outstanding_amount)
-        return outstanding if outstanding > 0 else None
+        return charge_amount.sales_invoice_charge_amount(doc)
 
     @staticmethod
     def _has_field(doc, fieldname):
@@ -818,10 +844,10 @@ class MollieGateway(PaymentGateway):
             dict: Cancellation result
         """
         try:
-            customer_id = getattr(member, "mollie_customer_id", None)
+            customer_ids = split_mollie_customer_ids(getattr(member, "mollie_customer_id", None))
             subscription_id = getattr(member, "mollie_subscription_id", None)
 
-            if not (customer_id and subscription_id):
+            if not (customer_ids and subscription_id):
                 return create_error_response(_("No active subscription found for this member"))
 
             # Cancel via the consolidated service. It performs the Mollie
@@ -830,9 +856,18 @@ class MollieGateway(PaymentGateway):
             # passed explicitly so the service updates this Member directly
             # rather than reverse-resolving by the non-unique subscription id.
             # Its return value is the standard cancel result shape.
-            return CompletePaymentService().cancel_subscription(
-                customer_id, subscription_id, owner_doctype="Member", owner_name=member.name
-            )
+            #
+            # The field may hold a comma-separated list (#3251, #2675): the subscription lives
+            # under exactly one listed customer, so only the owner can succeed; first success wins.
+            errors = []
+            for customer_id in customer_ids:
+                try:
+                    return CompletePaymentService().cancel_subscription(
+                        customer_id, subscription_id, owner_doctype="Member", owner_name=member.name
+                    )
+                except Exception as cancel_error:
+                    errors.append(cancel_error)
+            raise _first_real_error(errors)
 
         except Exception as e:
             log_mollie_error("Subscription Cancellation", e, {"member": member.name})
@@ -879,7 +914,9 @@ class MollieGateway(PaymentGateway):
                 f"Error updating Mollie subscription {subscription_id}: {str(e)}",
                 "Mollie Subscription Update",
             )
-            return create_error_response(f"Error updating subscription: {str(e)}")
+            return create_error_response(
+                f"Error updating subscription: {str(e)}", {"not_found": is_payment_not_found(e)}
+            )
 
 
 class SEPAGateway(PaymentGateway):
@@ -991,32 +1028,60 @@ class SEPAGateway(PaymentGateway):
                 # member's membership collections.
                 # Donations only: a member's membership mandate is a different
                 # collection and must not be cancelled by donating (#584).
-                superseded = cancel_active_mandates(
-                    donor.member,
-                    f"Replaced by a donation mandate for donation {donation.name}",
-                    purposes=["used_for_donations"],
-                )
-                carry_forward_purposes(mandate, superseded["purposes"])
-                mandate.used_for_donations = 1
+                return self._supersede_and_insert_mandate(donation, donor, mandate, form_data)
 
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-            mandate_result = secure_document_operation(
-                operation="insert",
-                doc=mandate,
-                justification=f"Create SEPA mandate for donation {donation.name} - {mandate.mandate_type} mandate for donor {form_data.get('donor_name', donor.donor_name)}",
-                required_permissions=["SEPA Mandate:create"],
-            )
-            if not mandate_result.success:
-                frappe.log_error(
-                    f"Failed to create SEPA mandate for donation {donation.name}: {'; '.join(mandate_result.errors)}",
-                    "SEPA Gateway Error",
-                )
-                return None
-            return mandate
+            return self._insert_donation_mandate(donation, donor, mandate, form_data)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock/lock wait leaves no transaction to carry on in; returning None
+            # would report "Failed to create SEPA mandate" over discarded state.
+            raise
         except Exception as e:
             frappe.log_error(f"SEPA mandate creation failed: {str(e)}", "SEPA Gateway Error")
             return None
+
+    def _supersede_and_insert_mandate(self, donation, donor, mandate, form_data):
+        """Cancel the member's Active donation mandate and insert its replacement, or neither.
+
+        Cancel-first is deliberate (#584); the savepoint is what makes the pair atomic (#3252):
+        secure_document_operation reports a failed insert as success=False instead of raising,
+        so without the rollback the member kept a Cancelled mandate and no replacement.
+        """
+        save_point = safe_savepoint_name("sepa_donation_mandate", donation.name)
+        frappe.db.savepoint(save_point)
+        try:
+            superseded = cancel_active_mandates(
+                donor.member,
+                f"Replaced by a donation mandate for donation {donation.name}",
+                purposes=["used_for_donations"],
+            )
+            carry_forward_purposes(mandate, superseded["purposes"])
+            mandate.used_for_donations = 1
+            created = self._insert_donation_mandate(donation, donor, mandate, form_data)
+            if created is None:
+                rollback_to_savepoint(save_point)
+            return created
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            rollback_to_savepoint(save_point)
+            raise
+
+    def _insert_donation_mandate(self, donation, donor, mandate, form_data):
+        """Insert the mandate through the secure path; None (and a logged error) on refusal."""
+        mandate_result = secure_document_operation(
+            operation="insert",
+            doc=mandate,
+            justification=f"Create SEPA mandate for donation {donation.name} - {mandate.mandate_type} mandate for donor {form_data.get('donor_name', donor.donor_name)}",
+            required_permissions=["SEPA Mandate:create"],
+        )
+        if not mandate_result.success:
+            frappe.log_error(
+                title="SEPA Gateway Error",
+                message=f"Failed to create SEPA mandate for donation {donation.name}: {'; '.join(mandate_result.errors)}",
+            )
+            return None
+        return mandate
 
     def _calculate_collection_date(self, donation):
         """Calculate SEPA collection date (usually T+2 for first collection)"""
@@ -1278,6 +1343,16 @@ class PaymentGatewayFactory:
         return list(cls._gateways.keys())
 
 
+def member_has_active_mollie_subscription(subscription_id, subscription_status):
+    """True when a member already holds a live Mollie subscription.
+
+    Member.subscription_status is a Select whose options, and the value stored from
+    Mollie's own status, are lowercase ("active", "pending", ...). Three guards compared
+    it to "Active", so none could ever fire (#4010); they all go through here now.
+    """
+    return bool(subscription_id) and subscription_status == "active"
+
+
 def _activate_subscription_after_first_payment(gateway, member_name, member_customer, payment_id):
     """
     Activate subscription after first payment establishes a mandate
@@ -1296,7 +1371,7 @@ def _activate_subscription_after_first_payment(gateway, member_name, member_cust
         member = frappe.get_doc("Member", member_name)
 
         # Skip if member already has an active subscription
-        if member.mollie_subscription_id and member.subscription_status == "Active":
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {"status": "skipped", "reason": "Member already has active subscription"}
 
         # Find any Membership Dues Schedule for this member to determine subscription details
@@ -1409,7 +1484,9 @@ def retry_failed_subscription_activations():
             member = members[0]
 
             # Skip if member already has active subscription
-            if member["mollie_subscription_id"] and member["subscription_status"] == "Active":
+            if member_has_active_mollie_subscription(
+                member["mollie_subscription_id"], member["subscription_status"]
+            ):
                 continue
 
             retry_results["members_without_subscriptions"] += 1
@@ -1911,7 +1988,7 @@ def _create_webhook_processing_log(
 
         # Generate unique hash for deduplication
         payload_str = str(payload) if payload else ""
-        webhook_hash = hashlib.md5(
+        webhook_hash = hashlib.sha256(
             f"{webhook_id}_{payload_str}_{frappe.utils.now_datetime()}".encode()
         ).hexdigest()
 
@@ -2056,15 +2133,18 @@ def _authenticate_and_parse_subscription_payload():
             Success: ({"subscription_id": str, "payment_id": str|None}, None)
             Error/ping: (None, response_dict)
     """
-    from verenigingen.utils.webhook_security import (
-        authenticate_mollie_webhook,
-        log_webhook_security_event,
-    )
+    from verenigingen.utils.webhook_security import log_webhook_security_event
     from verenigingen.verenigingen_payments.mollie.utils.webhook_parser import MollieWebhookParser
+    from verenigingen.verenigingen_payments.mollie.utils.webhook_security import (
+        authenticate_mollie_webhook,
+    )
 
-    # Authenticate webhook
+    # Authenticate webhook. The failure event below is written on EVERY refusal, so the
+    # authenticator's own once-per-hour signature row is skipped: with both, the Error Log
+    # row count of a refusal depended on whether that window was open, and a non-ASCII and a
+    # wrong ASCII signature were told apart by call order alone (#1164, #3903).
     try:
-        payload = authenticate_mollie_webhook()
+        payload = authenticate_mollie_webhook(log_signature_failure=False)
         log_webhook_security_event(
             "success", {"event": "webhook_authenticated", "payload_length": len(payload)}
         )
@@ -2078,7 +2158,9 @@ def _authenticate_and_parse_subscription_payload():
                 "has_signature": bool(frappe.request.headers.get("X-Mollie-Signature")),
             },
         )
-        return None, create_error_response("Webhook authentication failed", {"details": str(auth_error)})
+        # No "details": the reason (limiter state, webhook-user configuration) is in the Error
+        # Log and the security event above; the caller gets one answer whatever refused it (#3903).
+        return None, create_error_response("Webhook authentication failed")
 
     frappe.logger().info("Mollie subscription webhook received and authenticated")
     frappe.logger().info(f"Payload length: {len(payload) if payload else 0}")
@@ -2251,6 +2333,11 @@ def _update_subscription_status(gateway, customer_id, subscription_id, member_na
         result["subscription_error"] = status_result["message"]
 
 
+def _live_payment_entry_for(payment_id):
+    """Name of the non-cancelled Payment Entry already booked for this Mollie payment id, else None."""
+    return frappe.db.exists("Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]})
+
+
 def _process_subscription_payment(gateway, member_name, member_customer, payment_id, subscription_id):
     """
     Process a subscription payment by creating Payment Entry for unpaid invoices
@@ -2279,6 +2366,25 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
         # is read before the candidate query rather than after it (#567).
         extractor = get_payment_data_extractor()
         payment_amount = extractor.extract_amount(payment, allow_zero=False)
+
+        # Only a EUR payment is booked: the Payment Entry below states its amount in the invoice
+        # currency and assumes rate 1.0, so a USD or blank-currency payment would be booked as the
+        # same number of euros (#4051). Same reader and same refusal as the plan finalizer (#3355).
+        if paid_amount_in_eur(payment) is None:
+            return _refuse_non_eur_subscription_payment(payment, payment_id, member_name)
+
+        # A redelivery of a payment that already paid its invoice in full finds that invoice Paid, so
+        # the candidate filter below would call it "no_invoice" and log an Unmatched error for a
+        # harmless retry (#4057). Ask first. Lock-free on purpose: nothing is held yet, so there is
+        # nothing to release; the locked re-check further down still closes the concurrent race.
+        already_booked = _live_payment_entry_for(payment_id)
+        if already_booked:
+            return {
+                "status": "duplicate",
+                "payment_entry": already_booked,
+                "payment_id": payment_id,
+                "reason": "Payment already processed for this Mollie payment ID",
+            }
 
         # Which of the member's open invoices this payment is for.
         #
@@ -2444,9 +2550,7 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
             # lock contention. This stays a cheap fast-path pre-check; the
             # actual, indexed safety net is `custom_mollie_idempotency_key`
             # (see the recovery around insert() below).
-            existing_payment = frappe.db.exists(
-                "Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]}
-            )
+            existing_payment = _live_payment_entry_for(payment_id)
             if existing_payment:
                 frappe.db.commit()  # release the lock
                 return {
@@ -2593,9 +2697,7 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
                 frappe.db.rollback()
                 return {
                     "status": "duplicate",
-                    "payment_entry": frappe.db.exists(
-                        "Payment Entry", {"reference_no": payment_id, "docstatus": ["!=", 2]}
-                    ),
+                    "payment_entry": _live_payment_entry_for(payment_id),
                     "payment_id": payment_id,
                     "reason": "Payment already processed for this Mollie payment ID",
                 }
@@ -2683,6 +2785,29 @@ def _process_subscription_payment(gateway, member_name, member_customer, payment
         raise e
 
 
+def _refuse_non_eur_subscription_payment(payment, payment_id, member_name):
+    """Do not book a subscription payment that is not in EUR; tell staff via the Error Log (#4051).
+
+    Deterministic, so the webhook is acknowledged (a retry cannot change the currency) and the money
+    stays unallocated at Mollie until staff place it.
+    """
+    amount = getattr(payment, "amount", None)
+    reported = amount.get("currency") if isinstance(amount, dict) else None
+    frappe.log_error(
+        title="Mollie Subscription Payment Not EUR",
+        message=(
+            f"Mollie payment {payment_id} for member {member_name} reported currency "
+            f"{reported or '(none)'}, not EUR. NOT BOOKED -> MANUAL REVIEW NEEDED."
+        ),
+    )
+    return {
+        "status": "refused",
+        "payment_entry": None,
+        "payment_id": payment_id,
+        "reason": f"Payment currency is {reported or '(none)'}, not EUR; not booked",
+    }
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def process_donation_payment(donation_id, payment_method: str, form_data):
@@ -2731,10 +2856,8 @@ def create_member_subscription(member_id: str, amount, interval="1 month", descr
     try:
         member = frappe.get_doc("Member", member_id)
 
-        # Check if member already has an active subscription. The
-        # subscription_status Select field stores lowercase values
-        # ("active"/"pending"/...), so the comparison must be lowercase too.
-        if member.mollie_subscription_id and member.subscription_status == "active":
+        # Check if member already has an active subscription
+        if member_has_active_mollie_subscription(member.mollie_subscription_id, member.subscription_status):
             return {
                 "status": "error",
                 "message": _(
@@ -2843,16 +2966,21 @@ def get_member_subscription_status(member_id: str):
     try:
         member = frappe.get_doc("Member", member_id)
 
-        customer_id = getattr(member, "mollie_customer_id", None)
+        customer_ids = split_mollie_customer_ids(getattr(member, "mollie_customer_id", None))
         subscription_id = getattr(member, "mollie_subscription_id", None)
 
-        if not (customer_id and subscription_id):
+        if not (customer_ids and subscription_id):
             return {"status": "no_subscription", "message": "No active subscription found"}
 
         gateway = PaymentGatewayFactory.get_gateway("Mollie", "Default")
-        result = gateway.get_subscription_status(customer_id, subscription_id)
-
-        return result
+        # A comma-separated list is supported (#3251, #2675): only the owning customer can answer.
+        failures = []
+        for customer_id in customer_ids:
+            result = gateway.get_subscription_status(customer_id, subscription_id)
+            if result.get("status") == "success":
+                return result
+            failures.append(result)
+        return _first_real_error(failures, _failure_is_not_found)
 
     except Exception as e:
         frappe.log_error(
@@ -2967,18 +3095,26 @@ def update_mollie_subscription_amount(subscription_id, new_amount):
             allow_admin=True,
         )
 
-        customer_id = member_data["mollie_customer_id"]
+        customer_ids = split_mollie_customer_ids(member_data["mollie_customer_id"])
 
-        if not customer_id:
+        if not customer_ids:
             return create_error_response("No Mollie customer ID found")
 
         # Get Mollie gateway
         gateway = PaymentGatewayFactory.get_gateway("Mollie", "Default")
 
-        # Update subscription amount via Mollie API
-        result = gateway.update_subscription(
-            customer_id, subscription_id, {"amount": format_mollie_amount(new_amount)}
-        )
+        # The field may hold a comma-separated list (#3251, #2675): the subscription lives under
+        # exactly one listed customer, so try each id and keep the first success (else the first real error).
+        failures = []
+        for customer_id in customer_ids:
+            result = gateway.update_subscription(
+                customer_id, subscription_id, {"amount": format_mollie_amount(new_amount)}
+            )
+            if result.get("status") == "success":
+                break
+            failures.append(result)
+        else:
+            result = _first_real_error(failures, _failure_is_not_found)
 
         if result.get("status") == "success":
             # Update related donation records.

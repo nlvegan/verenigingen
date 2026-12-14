@@ -277,9 +277,11 @@ class TestMultiChapterFinancialImpact(VereningingenTestCase):
 
         # Verify cost center would be chapter's cost center
         cost_center = self.get_chapter_cost_center(amsterdam.name)
-        if cost_center:
-            expense_data["cost_center"] = cost_center
-            self.assertEqual(expense_data["cost_center"], amsterdam.cost_center)
+        # Chapter creation provisions its cost center, so there is always one to use
+        self.assertIsNotNone(cost_center, "chapter was created without a cost center")
+        self.assertTrue(frappe.db.exists("Cost Center", cost_center))
+        expense_data["cost_center"] = cost_center
+        self.assertEqual(expense_data["cost_center"], amsterdam.cost_center)
 
     def test_chapter_finance_reporting_includes_multi_chapter_members(self):
         """Test that chapter finance reports correctly attribute multi-chapter members"""
@@ -473,9 +475,10 @@ class TestChapterTransferScenarios(VereningingenTestCase):
             ["enabled", "status"],
             as_dict=True,
         )
-        if amsterdam_membership:
-            self.assertEqual(amsterdam_membership.enabled, 0)
-            self.assertEqual(amsterdam_membership.status, "Inactive")
+        # The transfer disables the row, it does not delete it, so the row must exist
+        self.assertIsNotNone(amsterdam_membership, "Amsterdam membership row vanished after full transfer")
+        self.assertEqual(amsterdam_membership.enabled, 0)
+        self.assertEqual(amsterdam_membership.status, "Inactive")
 
         # Should be active in Rotterdam
         rotterdam_membership = frappe.db.get_value(
@@ -549,38 +552,6 @@ class TestChapterTransferScenarios(VereningingenTestCase):
         primary = self.get_primary_chapter(member.name)
         self.assertEqual(primary, rotterdam.name)
 
-    def test_relocation_transfer_workflow(self):
-        """Test complete relocation workflow (moving cities)"""
-        member = self.test_member
-        amsterdam = self.chapters["amsterdam"]
-        rotterdam = self.chapters["rotterdam"]
-
-        # Member relocates from Amsterdam to Rotterdam
-        original_postal_code = "1012AB"  # Amsterdam
-        new_postal_code = "3011AC"  # Rotterdam
-
-        # Initial setup in Amsterdam
-        self.assign_member_to_chapter(member.name, amsterdam.name, is_primary=True)
-
-        # Update member address
-        member.postal_code = new_postal_code
-        member.city = "Rotterdam"
-        member.save()
-
-        # System should suggest/perform transfer
-        suggested_chapter = self.get_chapter_for_postal_code(new_postal_code)
-        if suggested_chapter:
-            self.assertEqual(suggested_chapter, rotterdam.name)
-
-        # Perform relocation transfer
-        self.transfer_member_to_chapter(
-            member.name, rotterdam.name, full_transfer=True, transfer_reason="Member relocated"
-        )
-
-        # Verify final state
-        chapters = self.get_active_chapters(member.name)
-        self.assertEqual(len(chapters), 1)
-        self.assertEqual(chapters[0], rotterdam.name)
 
     # Helper methods
 
@@ -706,11 +677,6 @@ class TestChapterTransferScenarios(VereningingenTestCase):
             order_by="chapter_join_date asc, creation asc",
         )
         return chapters[0]["chapter"] if chapters else None
-
-    def get_chapter_for_postal_code(self, postal_code):
-        """Get chapter matching postal code"""
-        # Simplified - would need proper postal code range matching
-        return None
 
 
 class TestChapterHistoryTracking(VereningingenTestCase):

@@ -371,8 +371,10 @@ class TestStockReconciliationCreateIntegration(EnhancedTestCase):
         p = self._processor()
         account = p._get_difference_account(self.stock_account)
         self.assertNotEqual(account, self.stock_account)
-        if account:
-            self.assertNotEqual(frappe.db.get_value("Account", account, "account_type"), "Stock")
+        # The resolver falls through to ERPNext's defaults (see the sibling fallback test), so a
+        # None here would skip the type check below (#4202).
+        self.assertTrue(account, p.debug_info)
+        self.assertNotEqual(frappe.db.get_value("Account", account, "account_type"), "Stock")
 
     def test_difference_account_falls_back_when_no_counterparty(self):
         p = self._processor()

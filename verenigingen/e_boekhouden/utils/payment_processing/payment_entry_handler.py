@@ -18,7 +18,7 @@ from frappe.utils import flt, getdate, nowdate
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 from verenigingen.e_boekhouden.utils.security_helper import atomic_migration_operation, validate_and_insert
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 from verenigingen.verenigingen_payments.utils.bank_transaction_status import RECONCILED, record_pool_outcome
@@ -88,43 +88,41 @@ class PaymentEntryHandler:
             )
             return existing_payment[0]  # Return early without entering atomic operation
 
-        # Use atomic operation only for new payment entries with retry logic for lock timeouts
-        max_retries = 3
-        retry_delay = 0.5  # seconds
+        # Use atomic operation only for new payment entries. There is NO in-place retry of a lock
+        # error (#3904): a 1213 makes the server roll the WHOLE transaction back, savepoints
+        # included, so a retry would "succeed" on top of earlier work that is already gone
+        # (transaction_errors.py); a 1205 leaves the unit half-applied (atomic_migration_operation
+        # re-raises it without rolling its savepoint back). Retry belongs to the transaction owner:
+        # the migration aborts the batch and a rerun skips imported mutations.
+        try:
+            with atomic_migration_operation("payment_processing"):
+                return self._process_payment_mutation_internal(mutation)
+        except Exception as e:
+            reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
+            error_str = str(e)
+            self._log(f"ERROR processing mutation {mutation_id}: {error_str}")
+            frappe.log_error(
+                title="E-Boekhouden Payment Import",
+                message=f"Payment mutation processing failed: {error_str}\\nMutation: {json.dumps(mutation, indent=2)}\\n\\nTraceback:\\n{frappe.get_traceback()}",
+            )
+            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                # #958/#3904: returning None here made every `except NON_RESUMABLE_DB_ERRORS: raise`
+                # guard above this frame unreachable.
+                self._discard_half_applied_unit(e)
+                raise
+            return None
 
-        for attempt in range(max_retries):
-            try:
-                with atomic_migration_operation("payment_processing"):
-                    return self._process_payment_mutation_internal(mutation)
-            except Exception as e:
-                reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
-                error_str = str(e)
+    def _discard_half_applied_unit(self, error: Exception) -> None:
+        """Undo this unit's own writes after a 1205 so no half-applied Payment Entry is stranded.
 
-                # Check if this is a database lock timeout that we should retry
-                is_lock_timeout = "Lock wait timeout exceeded" in error_str or "1205" in error_str
-                is_deadlock = "Deadlock found" in error_str or "1213" in error_str
-                should_retry = (is_lock_timeout or is_deadlock) and attempt < max_retries - 1
-
-                if should_retry:
-                    import time
-
-                    wait_time = retry_delay * (attempt + 1)  # Exponential backoff
-                    self._log(
-                        f"Database lock detected for mutation {mutation_id}, retrying in {wait_time}s (attempt {attempt + 1}/{max_retries})"
-                    )
-                    time.sleep(wait_time)
-                    continue
-
-                # Final attempt failed or non-retryable error
-                self._log(f"ERROR processing mutation {mutation_id}: {error_str}")
-                frappe.log_error(
-                    title="E-Boekhouden Payment Import",
-                    message=f"Payment mutation processing failed: {error_str}\\nMutation: {json.dumps(mutation, indent=2)}\\n\\nTraceback:\\n{frappe.get_traceback()}",
-                )
-                return None
-
-        # Should never reach here, but return None as safety
-        return None
+        atomic_migration_operation re-raises a lock error without rolling its savepoint back. A 1213
+        needs nothing here (the server already discarded the whole transaction, savepoint included);
+        a 1205 only rolled back its failed statement, so the Payment Entry written before it, with
+        no GL Entry, would otherwise stay in the caller's transaction.
+        """
+        if not isinstance(error, frappe.QueryTimeoutError):
+            return
+        rollback_to_savepoint("atomic_migration")
 
     def _process_payment_mutation_internal(self, mutation: Dict) -> Optional[str]:
         """

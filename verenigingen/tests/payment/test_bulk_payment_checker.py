@@ -24,6 +24,7 @@ from verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker imp
     BulkPaymentChecker,
     BulkPaymentCheckerConfig,
 )
+from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 
 # ---------------------------------------------------------------------------
 # Fakes for the SDK boundary and the two checker collaborators.
@@ -335,7 +336,11 @@ class TestBatchAlreadyProcessed(EnhancedTestCase):
     def test_unprocessed_ids_pass_through(self):
         # Random ids that cannot exist as references -> all unprocessed.
         ids = [f"tr_{frappe.generate_hash(length=12)}" for _ in range(3)]
-        result = BulkPaymentChecker._batch_check_already_processed(ids)
+        # #3574: an unresolvable Mollie account now refuses; pin a resolvable one so the
+        # lookup answers "no row on this account" rather than "unknown".
+        config = {"bank_account": "TEST-3574-Account", "company": "TEST-3574-Company"}
+        with patch.object(BankTransactionCreator, "get_mollie_bank_account_config", return_value=config):
+            result = BulkPaymentChecker._batch_check_already_processed(ids)
         self.assertEqual(sorted(result), sorted(ids))
 
 

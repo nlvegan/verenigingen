@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import flt
 
 from verenigingen.services.billing.fixed_date_period_anchor import validate_fixed_date_plan
+from verenigingen.services.member.application.short_application_validation import MIN_ACCESS_CODE_LENGTH
 
 # Paths under /word-lid that are not doors.
 RESERVED_SLUGS = {"bevestig"}
@@ -21,6 +22,7 @@ class MembershipApplicationDoor(Document):
         self._validate_amount_options()
         self._validate_has_plan()
         self._validate_preset_referral_source()
+        self._validate_access_codes()
 
     def hidden(self) -> set[str]:
         return {row.question for row in self.hidden_questions}
@@ -75,6 +77,23 @@ class MembershipApplicationDoor(Document):
         preset = self.preset_referral_source
         if preset and not frappe.db.get_value("Membership Referral Source", {"name": preset, "enabled": 1}):
             frappe.throw(_("The preset referral source {0} is not an enabled source.").format(preset))
+
+    def _validate_access_codes(self):
+        """The code is a filter in front of a hand-approved application, but a guessable one filters nothing:
+        a floor on the length (the rate limit is per client and does not stop a distributed guess), and
+        one meaning per code, since the label recorded on the Member names the row that matched."""
+        seen = set()
+        for row in self.access_codes:
+            code = (row.code or "").strip().casefold()
+            if len(code) < MIN_ACCESS_CODE_LENGTH:
+                frappe.throw(
+                    _("Row {0}: an access code needs at least {1} characters.").format(
+                        row.idx, MIN_ACCESS_CODE_LENGTH
+                    )
+                )
+            if code in seen:
+                frappe.throw(_("Row {0}: this access code is already used on this door.").format(row.idx))
+            seen.add(code)
 
     def _validate_has_plan(self):
         if self.form_shape == "Regular" and not self.plans:

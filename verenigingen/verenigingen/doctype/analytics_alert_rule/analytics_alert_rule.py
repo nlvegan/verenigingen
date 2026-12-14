@@ -3,7 +3,7 @@
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import add_to_date, get_datetime, now_datetime
+from frappe.utils import add_to_date, escape_html, get_datetime, now_datetime
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
@@ -160,7 +160,8 @@ class AnalyticsAlertRule(Document):
 
             create_system_notification(
                 recipients,
-                f"Analytics Alert: {self.rule_name}",
+                # rendered unescaped (bell, mail body); the rule name is staff-typed (#2350)
+                f"Analytics Alert: {escape_html(self.rule_name)}",
                 message,
                 document_type="Analytics Alert Rule",
                 document_name=self.name,

@@ -67,32 +67,21 @@ class TestANBIDonationSummaryReport(VereningingenTestCase):
         
         This test ensures the report executes without database errors.
         """
-        try:
-            # This should not raise OperationalError about unknown columns
-            columns, data = execute({
-                "from_date": "2024-07-20",
-                "to_date": "2025-07-20"
-            })
-            
-            # Verify the function returns the expected structure
-            self.assertIsInstance(columns, list, "Report should return a list of columns")
-            self.assertIsInstance(data, list, "Report should return a list of data")
-            
-            # Verify columns structure
-            self.assertGreater(len(columns), 0, "Report should return column definitions")
-            for column in columns:
-                self.assertIn("label", column, "Each column should have a label")
-                self.assertIn("fieldname", column, "Each column should have a fieldname")
-                self.assertIn("fieldtype", column, "Each column should have a fieldtype")
-            
-        except Exception as e:
-            # Check for the specific database error that was fixed
-            if "Unknown column" in str(e) and ("bsn_encrypted" in str(e) or "rsin_encrypted" in str(e) or "anbi_consent_given" in str(e)):
-                self.fail(f"Regression: Database field name issue has returned: {e}")
-            else:
-                # Log other exceptions for debugging but don't fail the test
-                # as they might be environment-related (missing data, settings, etc.)
-                print(f"Note: Report execution encountered: {type(e).__name__}: {e}")
+        columns, data = execute({
+            "from_date": "2024-07-20",
+            "to_date": "2025-07-20"
+        })
+        
+        # Verify the function returns the expected structure
+        self.assertIsInstance(columns, list, "Report should return a list of columns")
+        self.assertIsInstance(data, list, "Report should return a list of data")
+        
+        # Verify columns structure
+        self.assertGreater(len(columns), 0, "Report should return column definitions")
+        for column in columns:
+            self.assertIn("label", column, "Each column should have a label")
+            self.assertIn("fieldname", column, "Each column should have a fieldname")
+            self.assertIn("fieldtype", column, "Each column should have a fieldtype")
 
     def test_execute_function_structure(self):
         """Test that execute function returns correct structure"""
@@ -380,39 +369,23 @@ class TestANBIDonationSummaryReportRegression(VereningingenTestCase):
         
         This test ensures the report can be imported and executed without database errors.
         """
-        try:
-            # Import the report module - this should not raise import errors
-            from verenigingen.verenigingen.report.donation_summary.donation_summary import execute
-            
-            # Execute the report with minimal filters - should not raise OperationalError
-            result = execute({
-                "from_date": "2024-07-20", 
-                "to_date": "2025-07-20"
-            })
-            
-            # Verify the function returns the expected structure
-            self.assertIsInstance(result, tuple, "Report should return a tuple")
-            self.assertEqual(len(result), 2, "Report should return 2 elements: columns, data")
-            
-            columns, data = result
-            
-            # Basic structure validation
-            self.assertIsInstance(columns, list, "Columns should be a list")
-            self.assertIsInstance(data, list, "Data should be a list")
-            
-        except Exception as e:
-            # Check for the specific database errors that were fixed
-            if "Unknown column" in str(e):
-                if any(field in str(e) for field in ["bsn_encrypted", "rsin_encrypted", "anbi_consent_given"]):
-                    self.fail(f"REGRESSION FAILURE: Database field name issue has returned: {e}")
-            
-            # Check for OperationalError specifically
-            if "OperationalError" in str(type(e)) and "1054" in str(e):
-                self.fail(f"REGRESSION FAILURE: SQL field reference error has returned: {e}")
-            
-            # For other exceptions, just log them but don't fail the test
-            # as they might be environment-related (missing settings, data, etc.)
-            print(f"Note: Report execution encountered non-critical error: {type(e).__name__}: {e}")
+        from verenigingen.verenigingen.report.donation_summary.donation_summary import execute
+        
+        # Execute the report with minimal filters - should not raise OperationalError
+        result = execute({
+            "from_date": "2024-07-20", 
+            "to_date": "2025-07-20"
+        })
+        
+        # Verify the function returns the expected structure
+        self.assertIsInstance(result, tuple, "Report should return a tuple")
+        self.assertEqual(len(result), 2, "Report should return 2 elements: columns, data")
+        
+        columns, data = result
+        
+        # Basic structure validation
+        self.assertIsInstance(columns, list, "Columns should be a list")
+        self.assertIsInstance(data, list, "Data should be a list")
 
     def test_report_module_imports_correctly(self):
         """Test that the report module can be imported without errors"""

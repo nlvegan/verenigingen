@@ -519,7 +519,7 @@ class BankTransactionCreator:
 
         Returns:
             dict: {
-                "already_processed": bool,  # True if found non-cancelled document
+                "already_processed": bool,  # True if found a submitted (or, for a Payment Entry, draft) document
                 "bank_transaction": str or None,  # Bank Transaction name if found
                 "payment_entry": str or None,  # Payment Entry name if found (when check_payment_entry=True)
                 "docstatus": int or None,  # 0=Draft, 1=Submitted, 2=Cancelled
@@ -601,7 +601,11 @@ class BankTransactionCreator:
             status_text = {0: "Draft", 1: "Submitted"}.get(bt.docstatus, "Unknown")
             result.update(
                 {
-                    "already_processed": True,
+                    # A DRAFT is an unfinished import (an earlier caller lacked submit permission,
+                    # #383), not a booking (#3379, as #822): it is reported, but not as processed,
+                    # so the callers that offer or process "unprocessed" payments pick it up and
+                    # the creator's resubmit completes it.
+                    "already_processed": bt.docstatus != 0,
                     "bank_transaction": bt.name,
                     "docstatus": bt.docstatus,
                     "document_type": "Bank Transaction",
@@ -615,15 +619,31 @@ class BankTransactionCreator:
         self, reference_number: str, check_payment_entry: bool = False
     ) -> Dict[str, any]:
         """``check_already_processed`` with the Bank Transaction check scoped to the Mollie
-        bank account (#2620). When that account cannot be resolved the check falls back to
-        the unscoped live-row lookup rather than raising (read-only callers)."""
+        bank account (#2620).
+
+        FAILS CLOSED (#2698): when that account cannot be resolved the answer is UNKNOWN, not
+        "look at every account". The result carries ``config_error`` and ``already_processed``
+        False, and every caller must treat a ``config_error`` as "do not book": the unscoped
+        lookup let another account's row (reference_number is unique per account only, #1267)
+        stand in for this payment's booking. The config error itself is already logged by
+        ``get_mollie_bank_account_config``."""
         config = self.get_mollie_bank_account_config()
-        scope = (
-            {}
-            if config.get("error")
-            else {"bank_account": config["bank_account"], "company": config["company"]}
+        if config.get("error"):
+            return {
+                "already_processed": False,
+                "bank_transaction": None,
+                "payment_entry": None,
+                "docstatus": None,
+                "document_type": None,
+                "details": "Mollie bank account configuration could not be resolved",
+                "config_error": config["error"],
+            }
+        return self.check_already_processed(
+            reference_number,
+            check_payment_entry,
+            bank_account=config["bank_account"],
+            company=config["company"],
         )
-        return self.check_already_processed(reference_number, check_payment_entry, **scope)
 
     def get_mollie_bank_account_config(self) -> Dict[str, any]:
         """

@@ -16,6 +16,7 @@ from verenigingen.utils.security.authorization import (
     require_sepa_permission,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 NO_RECIPIENTS_LOG_TITLE = "SEPA notification recipients"
@@ -49,8 +50,8 @@ def get_financial_admin_emails(notification_key=None, default_roles=None, includ
     4. enabled holders of ``default_roles`` (default: the admin roles, Roles.ADMIN_PAIR)
 
     The Administrator user is never a recipient (it is not in active use), and there is no
-    literal fallback address (#2002). Recipients are resolved whatever the key's enabled state (EmailService skips a
-    disabled key itself). When nobody resolves, or the lookup fails, one Error Log row per key per
+    literal fallback address (#2002). A disabled key resolves to nobody (#3717; EmailService skips a
+    disabled key itself too). When nobody resolves, or the lookup fails, one Error Log row per key per
     day is written (none for a disabled key) and the caller gets [], which every caller treats as "send nothing".
     """
     try:
@@ -76,7 +77,7 @@ def get_financial_admin_emails(notification_key=None, default_roles=None, includ
 
 def _is_enabled(notification_key):
     """False for a disabled key: nothing is sent for it (EmailService skips it), so a gap in
-    its recipients is not worth an Error Log row. Recipients are resolved regardless."""
+    its recipients is not worth an Error Log row."""
     config_service = _get_email_config_service()
     if not notification_key or not config_service:
         return True
@@ -400,6 +401,9 @@ def test_notification_system():
             "recipients": recipients,
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error testing notification system: {str(e)}", "Notification System")
         return {"success": False, "error": str(e)}

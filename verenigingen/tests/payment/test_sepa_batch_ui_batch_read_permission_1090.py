@@ -63,7 +63,7 @@ class TestSepaBatchUiBatchReadPermission1090(AuthorizationTestBase):
         env = EnvironBuilder(
             path=f"/api/method/{cmd}",
             query_string={"batch_name": batch_name},
-            method="GET",
+            method="POST",  # the endpoints are POST-only: a GET is refused at dispatch, before the check under test
             environ_overrides={"REMOTE_ADDR": "10.90.0.1"},
         ).get_environ()
         original_request = getattr(frappe.local, "request", None)

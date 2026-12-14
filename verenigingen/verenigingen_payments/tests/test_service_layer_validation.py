@@ -309,18 +309,13 @@ class TestServiceLayerValidation(unittest.TestCase):
         ]
 
         # Test validation (this should work without database dependencies)
-        try:
-            validation_result = batch_validation_service.validate_batch_creation(
-                valid_invoices, (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
-            )
+        validation_result = batch_validation_service.validate_batch_creation(
+            valid_invoices, (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
+        )
 
-            # Should return a ValidationResult object
-            self.assertIsNotNone(validation_result)
-            self.assertTrue(hasattr(validation_result, "is_valid"))
-
-        except Exception as e:
-            # If validation fails due to missing dependencies, that's expected
-            print(f"Validation test note: {str(e)}")
+        # Should return a ValidationResult object
+        self.assertIsNotNone(validation_result)
+        self.assertTrue(hasattr(validation_result, "is_valid"))
 
     def test_sepa_configuration_service_date_settings(self):
         """Test date settings functionality"""
