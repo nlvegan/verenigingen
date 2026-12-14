@@ -70,6 +70,11 @@ class TestMemberUserButtonsQueueAccount3544(EnhancedTestCase):
         self.track_doc("User", email)
         self.assertTrue(frappe.db.exists("User", email), "the queued job creates the account")
         self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), email)
+        self.assertEqual(
+            frappe.db.get_value("Member", self.member.name, "owner"),
+            email,
+            "a button-queued account owns the Member record, as the direct path made it",
+        )
 
     def test_create_member_user_account_queues_the_account(self):
         with self.as_user(self.treasurer.email):
@@ -148,6 +153,8 @@ class TestMemberUserButtonsQueueAccount3544(EnhancedTestCase):
         for profile, filed_by in (
             ("Verenigingen Member", "Administrator"),
             ("Verenigingen Administrator", self.treasurer.email),
+            # The job's docstring says member level; the approval job's wider profile set also admits this one.
+            ("Verenigingen Volunteer", self.treasurer.email),
         ):
             with self.as_user("Administrator"):
                 request = frappe.get_doc(
@@ -170,4 +177,33 @@ class TestMemberUserButtonsQueueAccount3544(EnhancedTestCase):
 
             self.assertFalse(result["success"], (profile, result))
             self.assertFalse(frappe.db.exists("User", self.member.email), profile)
+            # A refused request fails visibly; left Queued it would block the member's next request.
+            self.assertEqual(frappe.db.get_value(ACR, request.name, "status"), "Failed", profile)
+            self.assertTrue(frappe.db.get_value(ACR, request.name, "failure_reason"), profile)
             frappe.db.delete(ACR, {"name": request.name})
+
+    def test_an_approval_style_request_leaves_the_member_owner_alone(self):
+        """Only the buttons' job transfers ownership; a standard (approval-path) Member request does not."""
+        from verenigingen.services.member.account.account_creation_api import process_account_creation_request
+
+        frappe.db.set_value("Member", self.member.name, "owner", "Administrator", update_modified=False)
+        with self.as_user("Administrator"):
+            request = frappe.get_doc(
+                {
+                    "doctype": ACR,
+                    "request_type": "Member",
+                    "source_record": self.member.name,
+                    "email": self.member.email,
+                    "full_name": self.member.full_name,
+                    "role_profile": "Verenigingen Member",
+                    "business_justification": "approval-style probe",
+                    "requested_roles": [{"role": "Verenigingen Member"}],
+                }
+            ).insert()
+            self.track_doc(ACR, request.name)
+            result = process_account_creation_request(request_name=request.name)
+        self.track_doc("User", self.member.email)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), self.member.email)
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "owner"), "Administrator")

@@ -71,12 +71,15 @@ def create_workflow_action_masters():
                 action_doc = frappe.get_doc(
                     {"doctype": "Workflow Action Master", "workflow_action_name": action}
                 )
-                # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+                # WHY system_operation (#3544): same as the state masters above. The admin setup endpoint
+                # (critical tier, a Treasurer passes it) creates only the fixed action above, and the creation
+                # user may no longer hold System Manager to escalate to. (The old required_permissions named
+                # "Workflow Action", not this doctype.)
                 result = secure_document_operation(
                     operation="insert",
                     doc=action_doc,
                     justification=f"Create workflow action {action} for business process automation - workflow setup",
-                    required_permissions=["Workflow Action:create"],
+                    system_operation=True,
                 )
 
                 if not result.success:

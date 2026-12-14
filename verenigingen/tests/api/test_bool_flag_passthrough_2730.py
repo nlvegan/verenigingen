@@ -6,9 +6,9 @@ annotation is not applied to an internal call, so an unannotated entry point han
 "0" string (truthy in Python) on. The class guard for this lives in
 ``test_bool_flags_over_http_2448`` (``unguarded_bool_flags(..., passthrough=True)``).
 
-* ``TestDrivenEndpoints2730`` calls the real endpoints in-process. The welcome-mail pair was also
-  measured through the WSGI app on develop: both already honoured "false"/"0" because the service
-  converts with ``cbool`` (the issue's premise was not borne out); these tests pin that.
+* ``TestDrivenEndpoints2730`` calls the real endpoints in-process. The welcome-mail pair queues an Account
+  Creation Request since #3544 and stores the coerced flag on it (``send_welcome_email``); these tests
+  pin that the string reaches the request as the right 0/1.
   ``auto_create_missing_dues_schedules`` and ``update_existing_imports`` stub the callee and assert it
   receives a real bool; they are red on develop.
 * ``TestPassedThroughFlagsAreCoerced2730`` applies Frappe's own coercion
@@ -28,8 +28,6 @@ from frappe.utils.typing_validations import transform_parameter_types
 
 from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
-
-SEND_MAIL = "frappe.core.doctype.user.user.User.send_welcome_mail_to_user"
 
 # "module:function" -> flag parameters that an unannotated entry point used to hand on as a raw string.
 PASSED_THROUGH = {
@@ -96,20 +94,24 @@ class TestDrivenEndpoints2730(VereningingenTestCase):
         super().setUp()
         frappe.set_user("Administrator")
 
-    def _welcome_flag(self, email):
-        return frappe.db.get_value("User", email, "send_welcome_email")
+    def _requested_welcome_flag(self, member_name):
+        request = frappe.get_all("Account Creation Request", {"source_record": member_name}, pluck="name")
+        self.assertEqual(len(request), 1, member_name)
+        self.track_doc("Account Creation Request", request[0])
+        return frappe.db.get_value("Account Creation Request", request[0], "send_welcome_email")
 
     def test_member_account_honours_string_flags(self):
         from verenigingen.api.member.general_api import create_member_user_account
 
         for raw, expected in self.FLAGS:
             member = self.create_test_member(first_name="Passthrough", last_name=f"Mail{frappe.generate_hash()[:6]}")
-            with patch(SEND_MAIL), held_button_account_jobs():
+            with held_button_account_jobs():
                 response = create_member_user_account(member.name, send_welcome_email=raw)
-            # The button queues the account (#3544); the pipeline, not the button, decides the mail.
+            # The button queues the account (#3544) and the request carries the coerced flag.
             self.assertTrue(response["success"], (raw, response))
             self.assertEqual(response["meta"].get("action"), "queued", raw)
             self.assertFalse(frappe.db.exists("User", member.email), raw)
+            self.assertEqual(self._requested_welcome_flag(member.name), expected, raw)
 
     def test_organization_user_honours_string_flags(self):
         from verenigingen.verenigingen.doctype.member.member import create_organization_user
@@ -117,11 +119,12 @@ class TestDrivenEndpoints2730(VereningingenTestCase):
         for raw, expected in self.FLAGS:
             member = self.create_test_member(first_name="Passthrough", last_name=f"Org{frappe.generate_hash()[:6]}")
             email = f"org-{frappe.generate_hash()[:8]}@test.invalid"
-            with patch(SEND_MAIL), held_button_account_jobs():
+            with held_button_account_jobs():
                 response = create_organization_user(member.name, email, "Org", send_welcome_email=raw)
             self.assertTrue(response["success"], (raw, response))
-            self.assertEqual(response["action"], "queued", raw)  # queued (#3544); the pipeline sends no mail
+            self.assertEqual(response["action"], "queued", raw)
             self.assertFalse(frappe.db.exists("User", email), raw)
+            self.assertEqual(self._requested_welcome_flag(member.name), expected, raw)
 
     def test_auto_create_hands_the_callee_real_booleans(self):
         from verenigingen.services.billing import dues_schedule_auto_creator as module

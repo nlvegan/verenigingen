@@ -29,7 +29,14 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
-_ACCOUNT_CREATION_FLAGS = ("in_background_job", "bulk_account_creation", "in_import")
+# `button_account_request` marks the job of a Member-form button request (#3544): only that request transfers
+# the Member record's ownership to the new account, as the direct path did; an approval leaves it alone.
+_ACCOUNT_CREATION_FLAGS = (
+    "in_background_job",
+    "bulk_account_creation",
+    "in_import",
+    "button_account_request",
+)
 
 # Background job entry points
 
@@ -137,10 +144,11 @@ def process_button_account_creation_request(request_name: str) -> OperationResul
     from verenigingen.utils.secure_operations import authorised_follow_on_steps
 
     if not _is_own_member_level_request(request_name):
-        frappe.log_error(
-            title="Button Account Creation Refused",
-            message=f"{request_name}: not a member-level request filed by {frappe.session.user}; nothing processed",
-        )
+        reason = f"Not a member-level request filed by {frappe.session.user}; nothing processed."
+        frappe.log_error(title="Button Account Creation Refused", message=f"{request_name}: {reason}")
+        # Fail it visibly like the approval job does: left Queued, it would block the member's next request
+        # (_find_blocking_request).
+        frappe.get_doc("Account Creation Request", request_name).mark_failed(reason, "Validation")
         return OperationResult.fail(
             _("Account creation request needs staff processing."),
             errors=["Not authorised"],
@@ -149,6 +157,7 @@ def process_button_account_creation_request(request_name: str) -> OperationResul
                 "params": {"request_name": request_name},
             },
         )
+    frappe.flags.button_account_request = True
     with authorised_follow_on_steps():
         return _run_account_creation_job(request_name)
 
@@ -162,7 +171,7 @@ def _is_own_member_level_request(request_name) -> bool:
     )
     if not request or request.request_type != "Member" or request.requested_by != frappe.session.user:
         return False
-    if request.role_profile not in _APPROVAL_JOB_PROFILES or request.create_employee_record:
+    if request.role_profile != Roles.VERENIGINGEN_MEMBER or request.create_employee_record:
         return False
     roles = frappe.get_all("Account Creation Request Role", {"parent": request_name}, pluck="role")
     return set(roles) <= {Roles.VERENIGINGEN_MEMBER}

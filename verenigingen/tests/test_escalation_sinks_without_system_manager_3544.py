@@ -9,6 +9,7 @@ can no longer hold System Manager. Each test drives the real function as a Treas
 seeded creation user (no System Manager), and asserts the row was written.
 """
 
+from datetime import datetime
 from unittest.mock import patch
 
 import frappe
@@ -19,9 +20,18 @@ from verenigingen.api.email_template_manager import (
 )
 from verenigingen.e_boekhouden.utils.eboekhouden_cost_center_fix import add_eboekhouden_id_field
 from verenigingen.services.member.account.member_role_service import get_member_role_service
-from verenigingen.setup.workflow_setup import create_workflow_state_masters
+from verenigingen.setup.workflow_setup import (
+    create_workflow_action_masters,
+    create_workflow_state_masters,
+)
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+from verenigingen.verenigingen_payments.core.compliance.regulatory_reporter import (
+    RegulatoryReporter,
+    ReportFormat,
+    ReportType,
+)
+from verenigingen.verenigingen_payments.core.security.mollie_security_manager import MollieSecurityManager
 from verenigingen.verenigingen_payments.doctype.mollie_audit_log.mollie_audit_log import MollieAuditLog
 
 
@@ -105,19 +115,74 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
             frappe.db.delete("Role", {"name": snapshot.name})
         frappe.get_doc(snapshot).insert(ignore_permissions=True, ignore_if_duplicate=True)
 
-    def test_the_eboekhouden_cost_center_field_is_created_for_a_treasurer(self):
-        """The endpoint is ADMIN-tier; a Treasurer passes it but holds no Custom Field create right."""
+    def test_the_eboekhouden_cost_center_field_stays_system_manager_only(self):
+        """A Custom Field is a schema change. The endpoint's ADMIN operation type is security level HIGH, which
+        Staff and Chapter Board Member profiles also hold (authorization_policy), so no non-System-Manager
+        caller may create the field through it (#3544 review)."""
+        self.expectErrorLog("Secure Operation Failed: insert on Custom Field")
         field = "Cost Center-eboekhouden_id"
         if frappe.db.exists("Custom Field", field):
             with self.as_user("Administrator"):
                 frappe.delete_doc("Custom Field", field, force=True)
-        self.assertFalse(frappe.has_permission("Custom Field", "create", user=self.treasurer.email))
+        for profile in ("Verenigingen Staff", "Verenigingen Chapter Board Member", "Verenigingen Treasurer"):
+            caller = self.create_test_user_with_roles(
+                email=f"cf-{frappe.generate_hash(length=6).lower()}@example.com", roles=[profile]
+            )
+            grant_matching_role_profiles(caller.email, profile)
+            # Mock justified: Infrastructure - a column left by an earlier run (deleting a Custom Field keeps
+            # it, and dropping it is DDL) would make the endpoint take its "already exists" branch.
+            with patch.object(frappe.db, "has_column", return_value=False), self.as_user(caller.email):
+                self.assertFalse(frappe.has_permission("Custom Field", "create"), profile)
+                result = add_eboekhouden_id_field()
+            self.assertFalse(result, profile)
+            self.assertFalse(frappe.db.exists("Custom Field", field), profile)
 
-        # Mock justified: Infrastructure - a column left by an earlier run (deleting a Custom Field keeps it, and
-        # dropping it is DDL) would make the endpoint take its "already exists" branch; the field row is the
-        # observable under test.
-        with patch.object(frappe.db, "has_column", return_value=False), self.as_user(self.treasurer.email):
-            result = add_eboekhouden_id_field()
+    def test_the_workflow_action_masters_are_created_for_a_treasurer(self):
+        action = "Execute"  # the one custom action create_workflow_action_masters owns
+        self.assertTrue(frappe.db.exists("Workflow Action Master", action), "precondition: master present")
+        with self.as_user("Administrator"):
+            frappe.delete_doc("Workflow Action Master", action, force=True)
+        self.addCleanup(self._restore_workflow_actions)
 
-        self.assertEqual(result, {"success": True, "message": "Field added"})
-        self.assertTrue(frappe.db.exists("Custom Field", field))
+        with self.as_user(self.treasurer.email):
+            self.assertFalse(frappe.has_permission("Workflow Action Master", "create"))
+            created = create_workflow_action_masters()
+
+        self.assertEqual(created, 1)
+        self.assertTrue(frappe.db.exists("Workflow Action Master", action))
+
+    def _restore_workflow_actions(self):
+        with self.as_user("Administrator"):
+            create_workflow_action_masters()
+
+    def test_the_mollie_security_manager_audit_log_is_written_for_a_treasurer(self):
+        action = f"SECMGR_3544_{frappe.generate_hash(length=8)}"
+        # Bypasses __init__ (it derives an encryption key); _create_audit_log needs only the document.
+        manager = MollieSecurityManager.__new__(MollieSecurityManager)
+
+        with self.as_user(self.treasurer.email):
+            self.assertFalse(frappe.has_permission("Mollie Audit Log", "create"))
+            manager._create_audit_log(action, "success", {"probe": 1})
+
+        rows = frappe.get_all("Mollie Audit Log", {"action": action}, ["name", "user"])
+        self.assertEqual(len(rows), 1, "the security audit record is written whoever acts")
+        self.assertEqual(rows[0].user, self.treasurer.email)
+        self.track_doc("Mollie Audit Log", rows[0].name)
+
+    def test_the_regulatory_report_audit_log_is_written_for_a_treasurer(self):
+        start, end = datetime(2026, 1, 1), datetime(2026, 1, 31)
+
+        with self.as_user(self.treasurer.email):
+            self.assertFalse(frappe.has_permission("Mollie Audit Log", "create"))
+            report_id = RegulatoryReporter()._store_report(
+                ReportType.PCI_COMPLIANCE, {"probe": 1}, ReportFormat.JSON, start, end
+            )
+
+        rows = frappe.get_all(
+            "Mollie Audit Log",
+            {"action": "report_generated", "details": ["like", f"%{report_id}%"]},
+            ["name", "user"],
+        )
+        self.assertEqual(len(rows), 1, "the report-generation audit record is written whoever acts")
+        self.assertEqual(rows[0].user, self.treasurer.email)
+        self.track_doc("Mollie Audit Log", rows[0].name)

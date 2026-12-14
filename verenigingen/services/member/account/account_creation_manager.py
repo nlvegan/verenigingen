@@ -248,8 +248,9 @@ class AccountCreationManager:
     def _transfer_member_ownership(self):
         """A Member's own account owns the record, so the member can view and edit it (as the direct
         creation path does, member_user_account_service); the Member-form buttons queue this request (#3544).
+        Only their job (flag `button_account_request`) does it: an approval leaves the owner as it was.
         """
-        if self.request.request_type == "Member":
+        if self.request.request_type == "Member" and frappe.flags.get("button_account_request"):
             frappe.db.set_value(
                 "Member", self.request.source_record, "owner", self.created_user, update_modified=False
             )

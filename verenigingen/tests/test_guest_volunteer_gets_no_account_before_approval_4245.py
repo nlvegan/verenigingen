@@ -101,6 +101,12 @@ class TestGuestVolunteerGetsNoAccountBeforeApproval4245(approval_base.ApprovalCa
         self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), applicant.email)
         self.assertEqual(self._acr_rows(volunteer.email), [])
 
+    @staticmethod
+    def _restore_interest_category(category, snapshot):
+        frappe.db.delete("Volunteer Interest Category", {"name": category})
+        if snapshot:
+            frappe.get_doc(snapshot).insert(ignore_permissions=True)
+
     def test_a_guest_interest_tick_creates_its_category_under_a_creation_user_without_admin_rights(self):
         """#3544 side effect: the creation user holds no System Manager, so the category auto-create in
         `_add_interest_areas` needs its own narrow grant. The creation user here has only the Staff role."""
@@ -109,6 +115,13 @@ class TestGuestVolunteerGetsNoAccountBeforeApproval4245(approval_base.ApprovalCa
         )
         self._set_creation_user(creation_user.name)
         category = "Event Organization"  # interest_events maps to this label
+        # The category is shared master data: snapshot it, and put it back (or remove what the test made).
+        snapshot = (
+            frappe.get_doc("Volunteer Interest Category", category).as_dict()
+            if frappe.db.exists("Volunteer Interest Category", category)
+            else None
+        )
+        self.addCleanup(self._restore_interest_category, category, snapshot)
         frappe.db.delete("Volunteer Interest Category", {"name": category})
         with self.as_user(creation_user.name):
             self.assertFalse(frappe.has_permission("Volunteer Interest Category", "create"))

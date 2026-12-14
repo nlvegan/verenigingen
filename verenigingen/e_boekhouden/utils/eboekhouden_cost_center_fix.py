@@ -330,14 +330,14 @@ def add_eboekhouden_id_field():
         custom_field.fieldname = "eboekhouden_id"
         custom_field.fieldtype = "Data"
         custom_field.insert_after = "disabled"
-        # WHY system_operation (#3544): the field definition is fixed here and the endpoint is ADMIN-tier;
-        # a Treasurer passes that tier but holds no Custom Field create right, and the creation user may no
-        # longer hold System Manager to escalate to.
+        # A Custom Field is a schema change: kept System-Manager-only (#3544 review). The decorator's ADMIN
+        # operation type is security level HIGH, which Staff and Chapter Board Member profiles also hold, so
+        # the tier proves nothing here; the doctype permission does.
         result = secure_document_operation(
             operation="insert",
             doc=custom_field,
             justification=f"Create E-Boekhouden cost center custom field {custom_field.fieldname} - Dutch accounting integration",
-            system_operation=True,
+            required_permissions=["Custom Field:create"],
         )
 
         if not result.success:
