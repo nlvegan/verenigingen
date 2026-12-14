@@ -34,6 +34,7 @@ import unittest
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.verenigingen_payments.utils import payment_gateways as pg
 
@@ -372,6 +373,12 @@ class TestPontoGatewayProcessPayment(EnhancedTestCase):
 # Module-level subscription activation success paths
 # ===========================================================================
 class TestSubscriptionActivationSuccess(EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        # The activation helpers build a MollieClient, which refuses at test_mode=0 (no live key); pin it
+        # rather than rely on an earlier module leaving test_mode=1 (#4107).
+        pin_mollie_test_mode(self, 1)
+
     def test_activate_subscription_success_with_dues_schedule(self):
         member = self.create_test_member(first_name="ActivateOk", iban="NL39RABO0300065264")
         # Dues schedule creation requires an active membership for the member.

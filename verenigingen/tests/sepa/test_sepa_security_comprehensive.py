@@ -114,7 +114,7 @@ class TestAuthorization(EnhancedTestCase):
     def test_user_permissions_by_role(self):
         """Test user permissions based on roles"""
         # Create users with different roles
-        admin_user = self.create_test_user("admin@example.com", ["System Manager"])
+        admin_user = self.create_test_user("sepa-admin@example.com", ["System Manager"])
         staff_user = self.create_test_user("staff@example.com", ["Verenigingen Staff"])
 
         # Test permissions for each role
@@ -131,7 +131,7 @@ class TestAuthorization(EnhancedTestCase):
     def test_operation_permissions(self):
         """Test operation-specific permissions"""
         # Create test users
-        admin_user = self.create_test_user("admin@example.com", ["System Manager"])
+        admin_user = self.create_test_user("sepa-admin@example.com", ["System Manager"])
         staff_user = self.create_test_user("staff@example.com", ["Verenigingen Staff"])
 
         # Admin should have all operation permissions
@@ -280,14 +280,13 @@ class TestSecurityIntegration(EnhancedTestCase):
     def test_secure_api_endpoint_full_stack(self):
         """Test secure API endpoint with all security measures"""
         # Create test user with appropriate permissions
-        user = self.create_test_user("manager@example.com", ["Verenigingen Staff"])
-        # load_unpaid_invoices_secure is @high_security_api. After the audit #2
-        # Rule-5 cap, HIGH is grantable only via an assigned role PROFILE; the bare
-        # "Verenigingen Staff" role tops out at MEDIUM. Assign the matching profile
-        # so the auth layer passes and the "full stack" past auth is exercised.
+        user = self.create_test_user("manager@example.com", ["Verenigingen Treasurer"])
+        # load_unpaid_invoices_secure is @critical_api (#1244, matching its twin). After the
+        # audit #2 Rule-5 cap, CRITICAL is grantable only via an assigned role PROFILE, and
+        # the Staff profile tops out at HIGH, so use the Treasurer profile.
         from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
 
-        grant_matching_role_profiles(user.email, "Verenigingen Staff")
+        grant_matching_role_profiles(user.email, "Verenigingen Treasurer")
 
         with self.set_user(user.email):
             # Test that secure endpoints require proper setup

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/validation/docstatus_without_gl_validator.py (#382).
+
+Pure Python, no bench/site. Run: python -m unittest discover -s scripts/validation/tests
+"""
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_VALIDATION_DIR = Path(__file__).resolve().parents[1]
+_MOD_PATH = _VALIDATION_DIR / "docstatus_without_gl_validator.py"
+_spec = importlib.util.spec_from_file_location("docstatus_without_gl_validator", _MOD_PATH)
+dwg = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = dwg
+_spec.loader.exec_module(dwg)
+
+
+def _findings_in_dsgl(files: dict, unscannable=None):
+    """Build a temp tree under <tmp>/verenigingen and return find_findings()."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "verenigingen"
+        for rel, src in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(src)
+        return dwg.find_findings(root=root, unscannable=unscannable)
+
+
+def _one_test_dsgl(body: str) -> str:
+    return "class T:\n    def test_x(self):\n" + "".join(f"        {line}\n" for line in body.splitlines())
+
+
+def _keys_dsgl(body: str, name="tests/test_a.py"):
+    return [f.key() for f in _findings_in_dsgl({name: _one_test_dsgl(body)})]
+
+
+class DetectionTest(unittest.TestCase):
+    def test_assertEqual_attribute_on_journal_entry_is_flagged(self):
+        keys = _keys_dsgl('je = frappe.get_doc("Journal Entry", n)\nself.assertEqual(je.docstatus, 1)')
+        self.assertEqual(keys, ["verenigingen/tests/test_a.py::T.test_x"])
+
+    def test_get_value_docstatus_on_payment_entry_is_flagged(self):
+        keys = _keys_dsgl('self.assertEqual(frappe.db.get_value("Payment Entry", n, "docstatus"), 1)')
+        self.assertEqual(len(keys), 1)
+
+    def test_reversed_operands_and_bare_assert_are_flagged(self):
+        self.assertEqual(len(_keys_dsgl('x = "Journal Entry"\nself.assertEqual(1, je.docstatus)')), 1)
+        self.assertEqual(len(_keys_dsgl('x = "Journal Entry"\nassert je.docstatus == 1')), 1)
+        self.assertEqual(len(_keys_dsgl('x = "Payment Entry"\nself.assertTrue(pe.docstatus == 1)')), 1)
+
+    def test_one_key_per_unit_however_many_assertions(self):
+        keys = _keys_dsgl('x = "Journal Entry"\nself.assertEqual(a.docstatus, 1)\nself.assertEqual(b.docstatus, 1)')
+        self.assertEqual(len(keys), 1)
+
+    def test_nested_function_assertion_is_attributed_to_the_outer_test(self):
+        keys = _keys_dsgl('x = "Journal Entry"\ndef inner():\n    assert je.docstatus == 1\ninner()')
+        self.assertEqual(keys, ["verenigingen/tests/test_a.py::T.test_x"])
+
+
+class ControlTest(unittest.TestCase):
+    """Each control has a real docstatus == 1 assertion on a JE; only one thing differs."""
+
+    def test_gl_entry_query_in_same_test_clears_it(self):
+        body = (
+            'je = frappe.get_doc("Journal Entry", n)\n'
+            "self.assertEqual(je.docstatus, 1)\n"
+            'rows = frappe.get_all("GL Entry", filters={"voucher_no": n})'
+        )
+        self.assertEqual(_keys_dsgl(body), [])
+
+    def test_gl_named_helper_clears_it(self):
+        body = (
+            'x = "Journal Entry"\nself.assertEqual(je.docstatus, 1)\nself.assert_gl_entries_balance(n)'
+        )
+        self.assertEqual(_keys_dsgl(body), [])
+
+    def test_gl_check_in_a_different_test_does_not_clear_it(self):
+        src = (
+            "class T:\n"
+            "    def test_a(self):\n"
+            '        x = "Journal Entry"\n'
+            "        self.assertEqual(je.docstatus, 1)\n"
+            "    def test_b(self):\n"
+            '        frappe.get_all("GL Entry")\n'
+        )
+        keys = [f.key() for f in _findings_in_dsgl({"tests/test_a.py": src})]
+        self.assertEqual(keys, ["verenigingen/tests/test_a.py::T.test_a"])
+
+    def test_docstatus_zero_or_other_doctype_or_no_doctype_is_not_flagged(self):
+        self.assertEqual(_keys_dsgl('x = "Journal Entry"\nself.assertEqual(je.docstatus, 0)'), [])
+        self.assertEqual(_keys_dsgl('x = "Sales Invoice"\nself.assertEqual(si.docstatus, 1)'), [])
+        self.assertEqual(_keys_dsgl("self.assertEqual(doc.docstatus, 1)"), [])
+
+    def test_non_test_files_are_ignored(self):
+        src = _one_test_dsgl('x = "Journal Entry"\nself.assertEqual(je.docstatus, 1)')
+        self.assertEqual(_findings_in_dsgl({"utils/helper.py": src}), [])
+
+    def test_unparsable_file_is_reported_not_skipped(self):
+        bad: list = []
+        _findings_in_dsgl({"tests/test_bad.py": "docstatus = (\n"}, unscannable=bad)
+        self.assertEqual(len(bad), 1)
+
+
+class BaselineShrinkTest(unittest.TestCase):
+    def _run_dsgl(self, tree: dict, baseline_lines: list):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "verenigingen"
+            for rel, src in tree.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(src)
+            base = Path(d) / "baseline.txt"
+            base.write_text("\n".join(baseline_lines) + "\n")
+            code = (
+                "import sys; sys.path.insert(0, %r); import docstatus_without_gl_validator as m; "
+                "from pathlib import Path; "
+                "m.SCAN_ROOT = Path(%r); sys.argv = ['x', '--baseline', %r]; sys.exit(m.main())"
+            ) % (str(_VALIDATION_DIR), str(root), str(base))
+            return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    BAD = _one_test_dsgl('x = "Journal Entry"\nself.assertEqual(je.docstatus, 1)')
+    KEY = "verenigingen/tests/test_a.py::T.test_x"
+
+    def test_baselined_finding_passes(self):
+        r = self._run_dsgl({"tests/test_a.py": self.BAD}, [f"{self.KEY}  # docstatus-without-gl"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_new_finding_fails(self):
+        r = self._run_dsgl({"tests/test_a.py": self.BAD}, [])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NEW", r.stdout)
+
+    def test_fixed_unit_with_stale_baseline_entry_fails_so_baseline_shrinks(self):
+        fixed = _one_test_dsgl(
+            'x = "Journal Entry"\nself.assertEqual(je.docstatus, 1)\nfrappe.get_all("GL Entry")'
+        )
+        r = self._run_dsgl({"tests/test_a.py": fixed}, [f"{self.KEY}  # docstatus-without-gl"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no longer match", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -199,7 +199,10 @@ def get_eligible_invoices_for_batching():
             mds.membership as membership,
             mem.name as member,
             mem.full_name as member_name,
-            mem.iban,
+            -- The row's bank data comes from its mandate, never `Member.iban` (#3048): a
+            -- mandate authorises ONE account, and `DirectDebitBatch.validate` refuses a row
+            -- whose IBAN is not its mandate's.
+            sm.iban as iban,
             mem.payment_method,
             sm.mandate_id as mandate_reference,
             mem.member_since,
@@ -274,6 +277,8 @@ def get_eligible_invoices_for_batching():
             AND mem.iban != ''
             AND mem.customer IS NOT NULL
             AND sm.mandate_id IS NOT NULL
+            AND sm.iban IS NOT NULL
+            AND sm.iban != ''
             -- ⚠️ CRITICAL VALIDATION: Exclude terminated/inactive members
             AND mem.status NOT IN ('Quit', 'Expelled', 'Deceased', 'Suspended', 'Quit')
             -- The dues schedule's status, not a membership's (#616): it is what

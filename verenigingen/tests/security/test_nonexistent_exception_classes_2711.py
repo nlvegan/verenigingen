@@ -28,9 +28,12 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.services.member.chapter.chapter_management_service import ChapterManagementService
-from verenigingen.services.payment.sepa_mandate_manager import SEPAMandateManager
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.verenigingen.doctype.member import member_utils
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
+)
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -61,42 +64,28 @@ class _LoggedErrors:
 
 
 class TestChapterManagementEnabledCheck(EnhancedTestCase):
-    """member_utils.py:68 and chapter_management_service.py:77 -- both default to enabled."""
+    """settings_utils.is_chapter_management_enabled -- the one reader (#3906).
 
-    def _callers(self):
-        service = ChapterManagementService()
-        return {
-            "member_utils": member_utils._chapter_management_enabled,
-            "service": service.is_chapter_management_enabled,
-        }
+    #2711 asserted the two former copies defaulted to ENABLED on a SQL error and rethrew a
+    non-database error. The maintainer ruled on 2026-12-05 that every reader fails CLOSED and
+    logs on any failed read (matching #733), so those two premises are superseded; what #2711
+    protects is kept: a deadlock or lock-wait timeout still escapes with its own class and is
+    not logged as a settings failure.
+    """
 
-    def test_sql_error_defaults_to_enabled(self):
-        for name, fn in self._callers().items():
-            with self.subTest(name), _LoggedErrors():
-                with patch.object(frappe.db, "get_single_value", side_effect=_driver_sql_error_2711()):
-                    self.assertIs(fn(), True)
-
-    def test_member_utils_logs_the_database_branch(self):
-        with patch.object(frappe.db, "get_single_value", side_effect=_driver_sql_error_2711()), _LoggedErrors() as logged:
-            member_utils._chapter_management_enabled()
-        self.assertTrue(any("Database error" in m for m in logged.messages), logged.messages)
+    def test_sql_error_defaults_to_disabled_and_logs(self):
+        with _LoggedErrors() as logged:
+            with patch.object(frappe.db, "get_single_value", side_effect=_driver_sql_error_2711()):
+                self.assertIs(is_chapter_management_enabled(), False)
+        self.assertEqual(len(logged.messages), 1, logged.messages)
 
     def test_deadlock_and_timeout_escape_with_their_own_class(self):
         for exc in NON_RESUMABLE:
-            for name, fn in self._callers().items():
-                with self.subTest(name, exc=type(exc).__name__), _LoggedErrors() as logged:
-                    with patch.object(frappe.db, "get_single_value", side_effect=exc):
-                        with self.assertRaises(type(exc)):
-                            fn()
-                    self.assertEqual(logged.messages, [])
-
-    def test_a_non_database_error_is_not_swallowed(self):
-        """Control: this is a DB-error handler, not a catch-all."""
-        for name, fn in self._callers().items():
-            with self.subTest(name):
-                with patch.object(frappe.db, "get_single_value", side_effect=ValueError("not a db error")):
-                    with self.assertRaises(ValueError):
-                        fn()
+            with self.subTest(type(exc).__name__), _LoggedErrors() as logged:
+                with patch.object(frappe.db, "get_single_value", side_effect=exc):
+                    with self.assertRaises(type(exc)):
+                        is_chapter_management_enabled()
+                self.assertEqual(logged.messages, [])
 
 
 class TestOptimizedChapterQueryFallback(EnhancedTestCase):
@@ -198,25 +187,32 @@ class TestPaymentHistoryHooks(EnhancedTestCase):
 
 
 class TestMandateReferenceDbErrors(EnhancedTestCase):
-    """sepa_mandate_manager.py:506 -- the reference generator's FOR UPDATE sequence lookup."""
+    """The mandate id allocator's FOR UPDATE counter lookup (moved here from the #624 manager
+    generator by #4031)."""
 
     def setUp(self):
         super().setUp()
-        self.manager = SEPAMandateManager()
+        self.service = sepa_mandate_identity_service
         self.sql_calls = 0
 
     def _generate(self, exc):
-        def failing(*args, **kwargs):
+        real_sql = frappe.db.sql
+
+        def failing(query, *args, **kwargs):
+            # Only the allocator's own counter lookup fails: the refusal path logs to the Error
+            # Log through the same connection, and that write must still work.
+            if "tabSeries" not in str(query) and "tabSEPA Mandate" not in str(query):
+                return real_sql(query, *args, **kwargs)
             self.sql_calls += 1
             raise exc
 
         with patch.object(frappe.db, "sql", side_effect=failing):
-            return self.manager.generate_mandate_reference("MEM-2711", member_id="2711")
+            return self.service.generate_mandate_id()
 
     def test_sql_error_becomes_the_documented_validation_error(self):
         with self.assertRaises(frappe.ValidationError) as ctx:
             self._generate(_driver_sql_error_2711())
-        self.assertIn("Please try again", str(ctx.exception))
+        self.assertIn("please try again", str(ctx.exception).lower())
         self.assertNotIn("1064", str(ctx.exception))
 
     def test_real_server_side_sql_error_becomes_the_documented_validation_error(self):
@@ -224,11 +220,13 @@ class TestMandateReferenceDbErrors(EnhancedTestCase):
         real_sql = frappe.db.sql
 
         def broken(query, *args, **kwargs):
-            return real_sql(query.replace("SELECT", "SELEC", 1), *args, **kwargs)
+            if "tabSeries" in str(query):
+                query = query.replace("INSERT", "INSER", 1)
+            return real_sql(query, *args, **kwargs)
 
         with patch.object(frappe.db, "sql", broken), self.assertRaises(frappe.ValidationError) as ctx:
-            self.manager.generate_mandate_reference("MEM-2711", member_id="2711")
-        self.assertIn("Please try again", str(ctx.exception))
+            self.service.generate_mandate_id()
+        self.assertIn("please try again", str(ctx.exception).lower())
 
     def test_deadlock_and_timeout_propagate_without_an_in_place_retry(self):
         """A 1213 rolls the whole transaction back, so retrying the lookup on the fresh one
@@ -242,10 +240,11 @@ class TestMandateReferenceDbErrors(EnhancedTestCase):
                 self.assertEqual(self.sql_calls, 1)
 
     def test_a_non_database_error_is_still_wrapped(self):
-        """Control: the trailing ``except Exception`` is unchanged for everything else."""
-        with self.assertRaises(frappe.ValidationError) as ctx:
+        """Control: any other error is refused as a ValidationError (the allocator refuses rather
+        than substituting an id, #2627) and its cause goes to the Error Log, not the user."""
+        with self.assertRaises(frappe.ValidationError):
             self._generate(ValueError("boom-2711"))
-        self.assertIn("boom-2711", str(ctx.exception))
+        self.assertTrue(frappe.get_all("Error Log", filters={"error": ["like", "%boom-2711%"]}, limit=1))
 
 
 class TestNoExceptClauseNamesAMissingAttribute(EnhancedTestCase):

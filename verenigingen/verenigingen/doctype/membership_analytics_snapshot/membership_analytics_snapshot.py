@@ -185,6 +185,7 @@ def calculate_segmentation_data(snapshot, period):
             SUM(CASE WHEN m.member_since BETWEEN %s AND %s THEN 1 ELSE 0 END) as new_members
         FROM `tabMember` m
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.parenttype = 'Chapter'
+            AND cm.enabled = 1 AND cm.status != 'Pending'
         WHERE m.status = 'Active'
         GROUP BY cm.parent
     """,
@@ -367,25 +368,25 @@ def calculate_cohort_data(snapshot, period):
 
 def create_scheduled_snapshots():
     """Create snapshots based on schedule (called by scheduler)"""
-    today_date = today()
+    # today() is a str; the weekday/day/month gates below need a date (#4025).
+    today_date = getdate(today())
 
-    # Daily snapshot
-    create_snapshot("Daily", today_date)
-
-    # Weekly snapshot (on Sundays)
+    types = ["Daily"]
     if today_date.weekday() == 6:
-        create_snapshot("Weekly", today_date)
-
-    # Monthly snapshot (on first day of month)
+        types.append("Weekly")
     if today_date.day == 1:
-        create_snapshot("Monthly", today_date)
-
-        # Quarterly snapshot (on first day of quarter)
+        types.append("Monthly")
         if today_date.month in [1, 4, 7, 10]:
-            create_snapshot("Quarterly", today_date)
-
-        # Yearly snapshot (on January 1st)
+            types.append("Quarterly")
         if today_date.month == 1:
-            create_snapshot("Yearly", today_date)
+            types.append("Yearly")
+
+    for snapshot_type in types:
+        # Skip a type already taken so a re-run (or a manual Daily) cannot abort
+        # the types after it; create_snapshot throws on a duplicate.
+        if not frappe.db.exists(
+            "Membership Analytics Snapshot", {"snapshot_date": today_date, "snapshot_type": snapshot_type}
+        ):
+            create_snapshot(snapshot_type, today_date)
 
     frappe.db.commit()

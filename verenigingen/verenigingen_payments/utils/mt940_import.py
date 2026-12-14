@@ -8,6 +8,7 @@ import traceback
 import frappe
 from frappe.utils import getdate, today
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
@@ -15,6 +16,9 @@ from verenigingen.utils.transaction_errors import (
     insert_and_submit_atomically,
     release_savepoint_if_present,
     rollback_to_savepoint,
+)
+from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import (  # one IBAN normaliser
+    _normalise_iban,
 )
 
 # =============================================================================
@@ -206,8 +210,9 @@ def batch_preload_party_lookups(ibans: list) -> dict:
     if not ibans:
         return {"member_by_iban": {}, "mandate_by_iban": {}, "bank_account_by_iban": {}}
 
-    # Filter out empty IBANs
-    valid_ibans = [i for i in ibans if i]
+    # Filter out empty IBANs. Stored IBANs may be grouped (Member and SEPA Mandate saves format
+    # them), so both sides are compared compact and every dict is keyed by the compact form (#3919).
+    valid_ibans = [_normalise_iban(i) for i in ibans if i]
     if not valid_ibans:
         return {"member_by_iban": {}, "mandate_by_iban": {}, "bank_account_by_iban": {}}
 
@@ -216,14 +221,14 @@ def batch_preload_party_lookups(ibans: list) -> dict:
         """
         SELECT m.iban, m.name as member_name, m.customer
         FROM `tabMember` m
-        WHERE m.iban IN %(ibans)s
+        WHERE REPLACE(UPPER(m.iban), ' ', '') IN %(ibans)s
         AND m.customer IS NOT NULL
         AND m.customer != ''
         """,
         {"ibans": valid_ibans},
         as_dict=True,
     )
-    member_by_iban = {r["iban"]: r for r in member_results}
+    member_by_iban = {_normalise_iban(r["iban"]): r for r in member_results}
 
     # Batch load SEPA Mandate -> Member -> Customer mappings by IBAN
     try:
@@ -232,14 +237,14 @@ def batch_preload_party_lookups(ibans: list) -> dict:
             SELECT sm.iban, sm.member, m.customer
             FROM `tabSEPA Mandate` sm
             JOIN `tabMember` m ON sm.member = m.name
-            WHERE sm.iban IN %(ibans)s
+            WHERE REPLACE(UPPER(sm.iban), ' ', '') IN %(ibans)s
             AND m.customer IS NOT NULL
             AND m.customer != ''
             """,
             {"ibans": valid_ibans},
             as_dict=True,
         )
-        mandate_by_iban = {r["iban"]: r for r in mandate_results}
+        mandate_by_iban = {_normalise_iban(r["iban"]): r for r in mandate_results}
     except Exception:
         # SEPA Mandate table might not exist
         mandate_by_iban = {}
@@ -249,18 +254,20 @@ def batch_preload_party_lookups(ibans: list) -> dict:
         """
         SELECT iban, bank_account_no, party, party_type
         FROM `tabBank Account`
-        WHERE (bank_account_no IN %(ibans)s OR iban IN %(ibans)s)
+        WHERE (REPLACE(UPPER(bank_account_no), ' ', '') IN %(ibans)s
+               OR REPLACE(UPPER(iban), ' ', '') IN %(ibans)s)
         AND party IS NOT NULL
         AND party != ''
         """,
         {"ibans": valid_ibans},
         as_dict=True,
     )
-    bank_account_by_iban = {r["iban"]: r for r in bank_account_results if r.get("iban")}
+    bank_account_by_iban = {_normalise_iban(r["iban"]): r for r in bank_account_results if r.get("iban")}
     # Also index by bank_account_no for those stored there
     for r in bank_account_results:
-        if r.get("bank_account_no") and r["bank_account_no"] not in bank_account_by_iban:
-            bank_account_by_iban[r["bank_account_no"]] = r
+        account_no = _normalise_iban(r.get("bank_account_no"))
+        if account_no and account_no not in bank_account_by_iban:
+            bank_account_by_iban[account_no] = r
 
     return {
         "member_by_iban": member_by_iban,
@@ -303,6 +310,7 @@ def find_party_by_iban_or_name(
         - internal_bank_account: Bank Account name if internal transfer
     """
     result = {"party_type": None, "party": None, "is_internal_transfer": False, "internal_bank_account": None}
+    iban = _normalise_iban(iban)  # stored IBANs may be grouped; compare compact on both sides (#3919)
 
     # Determine expected party type based on transaction direction
     # Incoming payments (deposits) are typically from Customers
@@ -347,7 +355,7 @@ def find_party_by_iban_or_name(
                 """
                 SELECT m.name as member_name, m.customer
                 FROM `tabMember` m
-                WHERE m.iban = %s
+                WHERE REPLACE(UPPER(m.iban), ' ', '') = %s
                 AND m.customer IS NOT NULL
                 AND m.customer != ''
                 LIMIT 1
@@ -383,7 +391,7 @@ def find_party_by_iban_or_name(
                     SELECT sm.member, m.customer
                     FROM `tabSEPA Mandate` sm
                     JOIN `tabMember` m ON sm.member = m.name
-                    WHERE sm.iban = %s
+                    WHERE REPLACE(UPPER(sm.iban), ' ', '') = %s
                     AND m.customer IS NOT NULL
                     AND m.customer != ''
                     LIMIT 1
@@ -418,7 +426,8 @@ def find_party_by_iban_or_name(
                 """
                 SELECT party, party_type
                 FROM `tabBank Account`
-                WHERE (bank_account_no = %s OR iban = %s)
+                WHERE (REPLACE(UPPER(bank_account_no), ' ', '') = %s
+                       OR REPLACE(UPPER(iban), ' ', '') = %s)
                 AND party IS NOT NULL
                 AND party != ''
                 LIMIT 1
@@ -492,12 +501,16 @@ def _ensure_bank_account_link(iban: str, party: str, party_type: str) -> None:
 
     try:
         # Check if Bank Account already exists for this IBAN
-        existing = frappe.db.exists("Bank Account", {"iban": iban})
-        if existing:
-            return
-
-        # Also check by bank_account_no field
-        existing = frappe.db.exists("Bank Account", {"bank_account_no": iban})
+        # Stored IBANs may be grouped; compare compact on both sides (#3919)
+        existing = frappe.db.sql(
+            """
+            SELECT name FROM `tabBank Account`
+            WHERE REPLACE(UPPER(iban), ' ', '') = %s
+               OR REPLACE(UPPER(bank_account_no), ' ', '') = %s
+            LIMIT 1
+            """,
+            (_normalise_iban(iban), _normalise_iban(iban)),
+        )
         if existing:
             return
 
@@ -690,6 +703,18 @@ def extract_sepa_data_enhanced(mt940_transaction):
         "raw_sepa": sepa_data,  # Keep raw SEPA data for debugging
         "parsed_sepa": parsed_sepa,  # Include parsed structured data
     }
+
+
+def get_mt940_transaction_reference(sepa_data, transaction_data):
+    """Per-transaction reference: the SEPA EREF, else the :61: bank reference, else "".
+
+    Never ``transaction_reference`` (the :20: statement reference, identical for every
+    transaction of a statement). Shared by the import path and the CSV converter (#3839).
+    """
+    reference = sepa_data["eref"]
+    if not reference or reference == "NONREF":
+        reference = transaction_data.get("bank_reference", "")
+    return reference if reference and reference != "NONREF" else ""
 
 
 def get_enhanced_transaction_type(mt940_transaction):
@@ -1154,11 +1179,7 @@ def create_enhanced_bank_transaction_from_mt940(
 
         # Enhanced reference using SEPA EREF, then bank_reference as fallback
         # Avoid using transaction_reference as it may be the statement reference
-        reference = sepa_data["eref"]
-        if not reference or reference == "NONREF":
-            # Use bank_reference from :61: field as fallback
-            reference = transaction_data.get("bank_reference", "")
-        bt.reference_number = reference if reference and reference != "NONREF" else ""
+        bt.reference_number = get_mt940_transaction_reference(sepa_data, transaction_data)
         bt.transaction_id = transaction_id
 
         # Enhanced party information using SEPA ABWA field
@@ -1426,45 +1447,43 @@ def convert_mt940_to_csv(file_content, bank_account):
                 ]
             )
 
-            # Write transaction rows
-            for statement in transactions:
-                statement_transactions = []
-                if hasattr(statement, "transactions"):
-                    statement_transactions = statement.transactions
-                elif hasattr(statement, "__iter__"):
-                    try:
-                        statement_transactions = list(statement)
-                    except Exception:
-                        statement_transactions = [statement]
-                else:
-                    statement_transactions = [statement]
+            # Write transaction rows. Iterate the parsed container directly: it already
+            # yields each Transaction once. Each yielded Transaction's `.transactions` is
+            # the whole parent container, so descending into it re-emitted every row N
+            # times (#3839).
+            for transaction in transactions:
+                transaction_data = transaction.data
+                # mt940 exposes parsed fields via .data, not as attributes
+                # (transaction.amount / transaction.date raise AttributeError
+                # on a real Transaction object).
+                amount_obj = transaction_data.get("amount")
+                amount = float(getattr(amount_obj, "amount", 0) or 0)
+                trans_date = transaction_data.get("date")
+                date_str = (
+                    trans_date.strftime("%Y-%m-%d")
+                    if hasattr(trans_date, "strftime")
+                    else str(trans_date or "")
+                )
 
-                for transaction in statement_transactions:
-                    transaction_data = transaction.data
-                    # mt940 exposes parsed fields via .data, not as attributes
-                    # (transaction.amount / transaction.date raise AttributeError
-                    # on a real Transaction object).
-                    amount_obj = transaction_data.get("amount")
-                    amount = float(getattr(amount_obj, "amount", 0) or 0)
-                    trans_date = transaction_data.get("date")
-                    date_str = (
-                        trans_date.strftime("%Y-%m-%d")
-                        if hasattr(trans_date, "strftime")
-                        else str(trans_date or "")
-                    )
+                # #3833: the library has no purpose/counterparty_* keys; the party and
+                # remittance text live in the structured :86: blob, which the main import
+                # path already parses. Reuse that parser; blank when :86: has no structure.
+                sepa_data = extract_sepa_data_enhanced(transaction)
 
-                    csv_writer.writerow(
-                        [
-                            date_str,
-                            transaction_data.get("purpose", "MT940 Transaction"),
-                            transaction_data.get("transaction_reference", ""),
-                            max(amount, 0),  # Deposit (positive amounts)
-                            abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
-                            bank_account,
-                            transaction_data.get("counterparty_name", ""),
-                            transaction_data.get("counterparty_account", ""),
-                        ]
-                    )
+                # Text cells come from the uploaded bank file (external source):
+                # neutralise formulas (#3831). Amounts stay numeric.
+                csv_writer.writerow(
+                    [
+                        date_str,
+                        neutralise_csv_cell(sepa_data["svwz"] or DEFAULT_TRANSACTION_DESCRIPTION),
+                        neutralise_csv_cell(get_mt940_transaction_reference(sepa_data, transaction_data)),
+                        max(amount, 0),  # Deposit (positive amounts)
+                        abs(min(amount, 0)),  # Withdrawal (negative amounts as positive)
+                        bank_account,  # a link name: an apostrophe would corrupt a re-import
+                        neutralise_csv_cell(sepa_data["counterparty"]),
+                        neutralise_csv_cell(sepa_data["counterparty_iban"]),
+                    ]
+                )
 
             csv_content = output.getvalue()
             output.close()
