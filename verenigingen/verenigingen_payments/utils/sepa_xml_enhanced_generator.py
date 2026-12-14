@@ -22,7 +22,7 @@ from frappe.utils import format_datetime, getdate, today
 from verenigingen.utils.error_handling import SEPAError, ValidationError, handle_api_error
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation.iban_validator import (
     derive_bic_from_iban,
     validate_bic as _canonical_validate_bic,
@@ -726,6 +726,9 @@ def create_sepa_creditor_from_settings() -> SEPACreditor:
     """Create SEPA creditor from Verenigingen Payments Settings"""
     # Get payment settings for SEPA configuration
     payment_settings = get_payments_settings()
+    if not payment_settings:
+        # Never emit a creditor with an empty name/IBAN/creditor id (#4165)
+        frappe.throw(payments_settings_unavailable_message())
     # Get general settings for company reference
     general_settings = frappe.get_single("Verenigingen Settings")
 

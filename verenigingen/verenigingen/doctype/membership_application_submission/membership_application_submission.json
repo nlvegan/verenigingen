@@ -14,6 +14,9 @@
   "chapter",
   "application_id",
   "confirmed_on",
+  "confirmation_sent_on",
+  "manually_confirmed_by",
+  "manual_confirmation_reason",
   "member",
   "reviewed_by",
   "review_date",
@@ -90,6 +93,27 @@
    "fieldname": "confirmed_on",
    "fieldtype": "Datetime",
    "label": "Confirmed on",
+   "read_only": 1
+  },
+  {
+   "description": "Set when staff resend the confirmation link: the confirmation window counts from here instead of from creation.",
+   "fieldname": "confirmation_sent_on",
+   "fieldtype": "Datetime",
+   "label": "Confirmation link resent on",
+   "read_only": 1
+  },
+  {
+   "description": "Set when staff confirmed the application without the applicant proving the email.",
+   "fieldname": "manually_confirmed_by",
+   "fieldtype": "Link",
+   "label": "Manually confirmed by",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "manual_confirmation_reason",
+   "fieldtype": "Small Text",
+   "label": "Manual confirmation reason",
    "read_only": 1
   },
   {
