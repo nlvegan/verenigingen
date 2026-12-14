@@ -1,6 +1,8 @@
 import frappe
 from frappe import _
 
+PERIODIC_AGREEMENT_FORM = "periodic-donation-agreement-form"
+
 
 def get_context(context):
     """Get campaign page context"""
@@ -45,6 +47,11 @@ def get_context(context):
 
     # Check if ANBI is enabled
     context.anbi_enabled = frappe.db.get_single_value("Verenigingen Settings", "enable_anbi_functionality")
+
+    # The notice links to the agreement web form, which 404s while unpublished (#2287).
+    context.periodic_agreement_form_available = bool(
+        context.anbi_enabled and frappe.db.get_value("Web Form", PERIODIC_AGREEMENT_FORM, "published")
+    )
 
     context.no_cache = 1
     return context

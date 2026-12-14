@@ -9,6 +9,19 @@ from typing import Dict, List
 
 import frappe
 
+from verenigingen.services.member.utils.member_age_service import get_age_group
+
+
+def with_canonical_age_group(rows: List[Dict]) -> List[Dict]:
+    """Set each row's `age_group` from its birth_date via the canonical age owner (#672).
+
+    Done on the rows already fetched (LIMIT 20), so it adds no query. The SQL it
+    replaces used its own 3-bucket vocabulary and the DB clock (CURDATE()).
+    """
+    for row in rows:
+        row["age_group"] = get_age_group(row.get("birth_date")) or ""
+    return rows
+
 
 class SimpleOptimizedAddressMatcher:
     """Streamlined O(log N) address matcher with minimal overhead"""
@@ -47,7 +60,7 @@ class SimpleOptimizedAddressMatcher:
                     return SimpleOptimizedAddressMatcher._join_lookup_simple(member_doc)
 
             # Direct fingerprint lookup - this should be very fast
-            return frappe.db.sql(
+            rows = frappe.db.sql(
                 """
                 SELECT
                     m.name,
@@ -57,11 +70,6 @@ class SimpleOptimizedAddressMatcher:
                     m.member_since,
                     m.birth_date,
                     'Unknown' as relationship,
-                    CASE
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) < 18 THEN 'Minor'
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) >= 65 THEN 'Senior'
-                        ELSE 'Adult'
-                    END as age_group,
                     m.contact_number,
                     DATEDIFF(CURDATE(), m.member_since) as days_member
                 FROM `tabMember` m
@@ -74,6 +82,7 @@ class SimpleOptimizedAddressMatcher:
                 {"fingerprint": fingerprint, "exclude_member": member_doc.name},
                 as_dict=True,
             )
+            return with_canonical_age_group(rows)
 
         except Exception as e:
             frappe.log_error(f"Error in simple optimized address matching for {member_doc.name}: {e}")
@@ -96,7 +105,7 @@ class SimpleOptimizedAddressMatcher:
             normalized_line = address.address_line1.lower().strip()
             normalized_city = address.city.lower().strip()
 
-            return frappe.db.sql(
+            rows = frappe.db.sql(
                 """
                 SELECT DISTINCT
                     m.name,
@@ -106,11 +115,6 @@ class SimpleOptimizedAddressMatcher:
                     m.member_since,
                     m.birth_date,
                     'Unknown' as relationship,
-                    CASE
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) < 18 THEN 'Minor'
-                        WHEN TIMESTAMPDIFF(YEAR, m.birth_date, CURDATE()) >= 65 THEN 'Senior'
-                        ELSE 'Adult'
-                    END as age_group,
                     m.contact_number,
                     DATEDIFF(CURDATE(), m.member_since) as days_member
                 FROM `tabMember` m
@@ -129,6 +133,7 @@ class SimpleOptimizedAddressMatcher:
                 },
                 as_dict=True,
             )
+            return with_canonical_age_group(rows)
 
         except Exception as e:
             frappe.log_error(f"Error in simple JOIN lookup: {e}")

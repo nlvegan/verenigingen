@@ -184,7 +184,10 @@ class DuesSchedulePermissionService(StatelessService):
         - uses_custom_amount
         - custom_amount_reason
         - notes
-        - status
+
+        `status` is deliberately NOT editable: pausing/cancelling is a lifecycle
+        decision and lifting a dunning state (Grace Period/Suspended) would undo
+        the SEPA return service's outcome.
 
         Args:
             schedule_doc: The dues schedule document being edited
@@ -200,7 +203,6 @@ class DuesSchedulePermissionService(StatelessService):
             "uses_custom_amount",
             "custom_amount_reason",
             "notes",
-            "status",
         ]
 
         # New documents are always allowed

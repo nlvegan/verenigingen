@@ -51,7 +51,7 @@ class TestGetDocInLoops2909(EnhancedTestCase):
 
     def _role(self, level):
         name = f"G2909{level}{frappe.generate_hash(length=6)}"
-        return self.factory.ensure_chapter_role(name, {"permissions_level": level}).name
+        return self.factory.ensure_throwaway_chapter_role(name, {"permissions_level": level}).name
 
     def _add_board_seat_2909(self, chapter_name, volunteer_name, role, active=1):
         chapter = frappe.get_doc("Chapter", chapter_name)

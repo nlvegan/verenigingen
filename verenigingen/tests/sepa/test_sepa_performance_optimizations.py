@@ -553,6 +553,9 @@ class TestSEPAProcessorIntegration(EnhancedTestCase):
         # Set up invoice for SEPA processing
         invoice.db_set("membership_dues_schedule_display", schedule.name)
         
+        # The monthly selector keys on the member's payment method (#1465), not on the
+        # schedule's payment_terms_template; set it AFTER the member saves above (Member.validate demands an IBAN on the member for this method; the mandate row carries it here); direct write (db.set_value skips the Link check).
+        frappe.db.set_value("Member", member.name, "payment_method", "SEPA Direct Debit")
         processor = SEPAProcessor()
         
         # Monitor the batch creation performance

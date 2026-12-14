@@ -128,18 +128,18 @@ class TestDDBatchAPIIntegration(EnhancedTestCase):
                 AND si.outstanding_amount > 0
                 AND sm.status = 'Active'
                 AND sm.mandate_id IS NOT NULL
+                AND sm.member = %s
             LIMIT 10
         """
         
         try:
-            results = frappe.db.sql(query, as_dict=True)
-            # Should not raise an error
+            # #4202: scoped to the member whose invoice and mandate setUp/this test built,
+            # so an empty result is a failure, not a skipped check.
+            results = frappe.db.sql(query, (self.test_member.name,), as_dict=True)
             self.assertIsInstance(results, list, "Query should return a list")
-            
-            # If we have results, verify the mandate_reference is populated
-            if results:
-                self.assertIn('mandate_reference', results[0], 
-                             "Result should have mandate_reference aliased from mandate_id")
+            self.assertEqual(len(results), 1, "The seeded invoice/mandate pair should be returned")
+            self.assertEqual(results[0]['mandate_reference'], self.test_mandate.mandate_id,
+                             "mandate_reference should be aliased from mandate_id")
                 
         except Exception as e:
             self.fail(f"Query failed with mandate_id field: {str(e)}")
@@ -159,16 +159,16 @@ class TestDDBatchAPIIntegration(EnhancedTestCase):
             FROM `tabSEPA Mandate`
             WHERE status = 'Active'
                 AND mandate_id IS NOT NULL
+                AND member = %s
             LIMIT 5
         """
         
         try:
-            mandates = frappe.db.sql(mandate_query, as_dict=True)
+            # #4202: scoped to setUp's own mandate so the row must exist.
+            mandates = frappe.db.sql(mandate_query, (self.test_member.name,), as_dict=True)
             self.assertIsInstance(mandates, list, "Should retrieve mandates successfully")
-            
-            # Verify we can access mandate_id field
-            if mandates:
-                self.assertIn('mandate_id', mandates[0], "Mandate should have mandate_id field")
+            self.assertEqual(len(mandates), 1, "setUp's Active mandate should be returned")
+            self.assertEqual(mandates[0]['mandate_id'], self.test_mandate.mandate_id)
                 
         except Exception as e:
             self.fail(f"Failed to query mandates with mandate_id: {str(e)}")

@@ -218,7 +218,7 @@ import frappe
 from frappe import _
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def has_permission(doctype: str, docname: str, perm_type: str = "read"):
     """Same contract as frappe.client.has_permission, without the existence oracle.
 
@@ -243,7 +243,7 @@ def has_permission(doctype: str, docname: str, perm_type: str = "read"):
     return {"has_permission": allowed}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_doc_permissions(doctype: str, docname: str):
     """Answers only for documents the caller can READ; refuses identically
     (frappe.PermissionError, no distinguishing message-log residue) for an

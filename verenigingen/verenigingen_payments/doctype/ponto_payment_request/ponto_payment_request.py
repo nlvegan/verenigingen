@@ -102,11 +102,18 @@ class PontoPaymentRequest(PontoSubmitCompensation, Document):
                 title=_("Missing IBAN"),
             )
 
-        # Basic format check (should start with 2 letters)
+        # Same rule as ING Checkout Mandate: a re-save of a legacy row must not trip on an unchanged IBAN.
+        if not (self.is_new() or self.has_value_changed("creditor_iban")):
+            return
+
+        # Canonical validator (country length, BBAN shape, mod-97): money is sent to this IBAN (#3900)
+        from verenigingen.utils.validation.iban_validator import validate_iban
+
         iban = self.creditor_iban.replace(" ", "").upper()
-        if len(iban) < 15 or not iban[:2].isalpha():
+        result = validate_iban(iban)
+        if not result["valid"]:
             frappe.throw(
-                _("Invalid IBAN format: {0}").format(self.creditor_iban),
+                _("Invalid IBAN {0}: {1}").format(self.creditor_iban, result["message"]),
                 title=_("Invalid IBAN"),
             )
 
