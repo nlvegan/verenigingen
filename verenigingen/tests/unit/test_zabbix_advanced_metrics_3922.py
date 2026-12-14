@@ -26,7 +26,24 @@ if _SCRIPTS_MONITORING not in sys.path:
 import zabbix_integration  # noqa: E402
 
 
+PROBE_TITLE_3922 = "zbx3922 probe"
+
+
+def _delete_probe_rows_3922():
+    # tabError Log is MyISAM: a rollback keeps the rows, so delete them by marker.
+    frappe.db.delete("Error Log", {"method": PROBE_TITLE_3922})
+
+
 class TestZabbixAdvancedMetrics3922(EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        _delete_probe_rows_3922()
+        self.addCleanup(_delete_probe_rows_3922)
+
+    def _log_probe_3922(self):
+        with self.assertErrorLog(PROBE_TITLE_3922):
+            frappe.log_error(title=PROBE_TITLE_3922, message="ValidationError zbx3922")
+
     def _endpoint_metrics_3922(self, advanced):
         # Mock justified: execution-context config (the flag is site_config), not business logic.
         with patch.dict(frappe.conf, {"enable_advanced_metrics": advanced}):
@@ -40,14 +57,14 @@ class TestZabbixAdvancedMetrics3922(EnhancedTestCase):
 
     def test_advanced_metrics_still_report_error_breakdown(self):
         """Control: the other advanced collector keeps working, from a real Error Log row."""
-        with self.assertErrorLog("zbx3922 probe"):
-            frappe.log_error(title="zbx3922 probe", message="ValidationError zbx3922")
-        metrics = self._endpoint_metrics_3922(True)
-        self.assertGreaterEqual(metrics.get("frappe.errors.validation", 0), 1)
+        before = self._endpoint_metrics_3922(True).get("frappe.errors.validation", 0)
+        self._log_probe_3922()
+        self._log_probe_3922()
+        after = self._endpoint_metrics_3922(True).get("frappe.errors.validation", 0)
+        self.assertEqual(after - before, 2)
 
     def test_endpoint_with_advanced_metrics_off_has_no_error_breakdown(self):
         """Control: the flag still gates the advanced collectors."""
-        with self.assertErrorLog("zbx3922 probe"):
-            frappe.log_error(title="zbx3922 probe", message="ValidationError zbx3922")
+        self._log_probe_3922()
         metrics = self._endpoint_metrics_3922(False)
         self.assertEqual([k for k in metrics if k.startswith("frappe.errors.")], [])
