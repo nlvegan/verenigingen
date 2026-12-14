@@ -94,12 +94,57 @@ class TestMemberUserButtonsQueueAccount3544(EnhancedTestCase):
         self.assertEqual(result["action"], "queued")
         self._assert_queued_and_creatable(org_email)
 
+    def _run_job_and_count_welcome_mail(self, email):
+        """Run the queued job as the Treasurer; return how many mails EnhancedTestCase captured for `email`
+        (frappe.sendmail is the harness's stub, so the Email Queue holds no row)."""
+        request = self._requests()[0]
+        with self.as_user(self.treasurer.email):
+            frappe.get_attr(self.enqueue.call_args.args[0])(request_name=request.name)
+        self.track_doc("User", email)
+        self.assertTrue(frappe.db.exists("User", email))
+        return sum(1 for mail in self.captured_emails if email in (mail["recipients"] or []))
+
+    def test_member_account_button_sends_the_welcome_mail_when_asked(self):
+        """Maintainer ruling 2026-12-14: the queued account still gets its welcome email."""
+        with self.as_user(self.treasurer.email):
+            create_member_user_account(self.member.name, send_welcome_email=True)
+        self.assertGreater(self._run_job_and_count_welcome_mail(self.member.email), 0)
+
+    def test_member_account_button_sends_no_welcome_mail_when_declined(self):
+        with self.as_user(self.treasurer.email):
+            create_member_user_account(self.member.name, send_welcome_email=False)
+        self.assertEqual(self._run_job_and_count_welcome_mail(self.member.email), 0)
+
+    def test_member_create_user_button_sends_the_welcome_mail_by_default(self):
+        with self.as_user(self.treasurer.email):
+            create_user(doc={"name": self.member.name})
+        self.assertGreater(self._run_job_and_count_welcome_mail(self.member.email), 0)
+
+    def _organization_account_mail_count(self, send_welcome_email):
+        org_email = f"org3544.{frappe.generate_hash(length=8).lower()}@example.com"
+        with self.as_user(self.treasurer.email):
+            create_organization_user(
+                member=self.member.name,
+                email=org_email,
+                first_name="Org",
+                last_name="Person",
+                send_welcome_email=send_welcome_email,
+            )
+        return self._run_job_and_count_welcome_mail(org_email)
+
+    def test_organization_user_button_sends_the_welcome_mail_when_asked(self):
+        self.assertGreater(self._organization_account_mail_count(True), 0)
+
+    def test_organization_user_button_sends_no_welcome_mail_when_declined(self):
+        self.assertEqual(self._organization_account_mail_count(False), 0)
+
     def test_the_button_job_refuses_a_request_it_cannot_prove_is_the_callers_own_member_level_one(self):
         """Control with real rows: a request filed by someone else, and one above member level, are refused."""
         from verenigingen.services.member.account.account_creation_api import (
             process_button_account_creation_request,
         )
 
+        self.expectErrorLog("Button Account Creation Refused")
         for profile, filed_by in (
             ("Verenigingen Member", "Administrator"),
             ("Verenigingen Administrator", self.treasurer.email),

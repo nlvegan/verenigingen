@@ -45,8 +45,8 @@ def create_member_user_account(member_name: str, send_welcome_email: bool = True
         get_member_user_account_service,
     )
 
-    # Queues the account (#3544); send_welcome_email is kept for the wire contract, the job decides mail.
-    return get_member_user_account_service().request_member_user_account(member_name)
+    # Queues the account (#3544); the request carries send_welcome_email for the job.
+    return get_member_user_account_service().request_member_user_account(member_name, send_welcome_email)
 
 
 @frappe.whitelist()

@@ -490,6 +490,7 @@ class MemberUserAccountService(StatelessService):
         email: str | None = None,
         first_name: str | None = None,
         last_name: str = "",
+        send_welcome_email: bool = True,
     ) -> tuple:
         """The Member form's user-account buttons (#3544): link an existing user, else QUEUE the account.
 
@@ -505,6 +506,7 @@ class MemberUserAccountService(StatelessService):
         from verenigingen.services.member.account.account_creation_api import (
             queue_member_account_from_admin_button,
         )
+        from verenigingen.utils.boolean_utils import cbool
 
         if member_doc.user:
             return self.create_user_for_member(member_doc, silent=True)  # "already_exists"
@@ -525,7 +527,9 @@ class MemberUserAccountService(StatelessService):
                 )
             return self.create_user_for_member(member_doc, silent=True)
         full_name = f"{first_name} {last_name}".strip() if organization else None
-        result = queue_member_account_from_admin_button(member_doc.name, email=email, full_name=full_name)
+        result = queue_member_account_from_admin_button(
+            member_doc.name, email=email, full_name=full_name, send_welcome_email=cbool(send_welcome_email)
+        )
         if not result.success:
             frappe.throw(_("Failed to queue the user account: {0}").format("; ".join(result.errors or [])))
         return result.data["request_name"], "queued"
@@ -602,11 +606,15 @@ class MemberUserAccountService(StatelessService):
                 member=member_name,
             )
 
-    def request_member_user_account(self, member_name: str) -> OperationResult[str]:
+    def request_member_user_account(
+        self, member_name: str, send_welcome_email: bool = True
+    ) -> OperationResult[str]:
         """`create_member_user_account` for the Member form's button (#3544): queues the account request
         rather than creating the User in the request. Never throws."""
         try:
-            username, action = self.request_user_for_member(frappe.get_doc("Member", member_name))
+            username, action = self.request_user_for_member(
+                frappe.get_doc("Member", member_name), send_welcome_email=send_welcome_email
+            )
             if action == "already_exists":
                 return OperationResult.fail(
                     _("User account already exists for this member"),

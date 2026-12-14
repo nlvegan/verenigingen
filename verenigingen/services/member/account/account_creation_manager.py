@@ -38,6 +38,7 @@ from contextlib import contextmanager
 
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.dutch_name_utils import get_full_last_name
@@ -560,7 +561,7 @@ class AccountCreationManager:
             user_data = self._prepare_user_data(first_name, last_name, is_bulk_operation)
             user_doc = frappe.get_doc(user_data)
 
-            with self._bulk_import_flags(is_bulk_operation):
+            with self._bulk_import_flags(is_bulk_operation and not self._wants_welcome_mail()):
                 try:
                     user_doc = self._insert_user_with_deadlock_retry(user_doc, user_data)
                 except frappe.exceptions.UniqueValidationError as e:
@@ -669,6 +670,12 @@ class AccountCreationManager:
             last_name = " ".join(name_parts[1:]) if len(name_parts) > 1 else ""
         return first_name, last_name
 
+    def _wants_welcome_mail(self):
+        """A request filed by the Member form's user-account buttons carries their send_welcome_email flag
+        (#3544, maintainer ruling 2026-12-14: a queued account still gets its welcome email). The job runs
+        as a bulk import, which mutes mail for every other request; only this one is exempted."""
+        return bool(cint(self.request.get("send_welcome_email")))
+
     def _prepare_user_data(self, first_name, last_name, is_bulk_operation):
         """Build user document data dict.
 
@@ -685,6 +692,8 @@ class AccountCreationManager:
         send_welcome = (
             0 if (is_bulk_operation or frappe.flags.in_import or frappe.flags.in_bulk_import) else 1
         )
+        if self._wants_welcome_mail():
+            send_welcome = 1
 
         user_data = {
             "doctype": "User",

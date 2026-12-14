@@ -330,12 +330,14 @@ def add_eboekhouden_id_field():
         custom_field.fieldname = "eboekhouden_id"
         custom_field.fieldtype = "Data"
         custom_field.insert_after = "disabled"
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+        # WHY system_operation (#3544): the field definition is fixed here and the endpoint is ADMIN-tier;
+        # a Treasurer passes that tier but holds no Custom Field create right, and the creation user may no
+        # longer hold System Manager to escalate to.
         result = secure_document_operation(
             operation="insert",
             doc=custom_field,
             justification=f"Create E-Boekhouden cost center custom field {custom_field.fieldname} - Dutch accounting integration",
-            required_permissions=["Custom Field:create"],
+            system_operation=True,
         )
 
         if not result.success:

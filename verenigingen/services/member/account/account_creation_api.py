@@ -20,7 +20,7 @@ from typing import Any, Dict
 
 import frappe
 from frappe import _
-from frappe.utils import now
+from frappe.utils import cint, now
 
 from verenigingen.services.member.account.account_creation_manager import AccountCreationManager
 from verenigingen.utils.constants import Roles
@@ -369,7 +369,9 @@ def queue_account_creation_for_member(
     return _queue_member_account_request(member_name, roles, role_profile, priority)
 
 
-def queue_member_account_from_admin_button(member_name: str, email=None, full_name=None) -> OperationResult:
+def queue_member_account_from_admin_button(
+    member_name: str, email=None, full_name=None, send_welcome_email=True
+) -> OperationResult:
     """Queue the account request of a Member-form user-account button (#3544). NOT whitelisted.
 
     Callable only from the three button endpoints (`create_member_user_account`, `Member.create_user`,
@@ -388,15 +390,23 @@ def queue_member_account_from_admin_button(member_name: str, email=None, full_na
 
     with authorised_follow_on_steps():
         return _queue_member_account_request(
-            member_name, None, None, "Normal", job=BUTTON_ACCOUNT_JOB, email=email, full_name=full_name
+            member_name,
+            None,
+            None,
+            "Normal",
+            job=BUTTON_ACCOUNT_JOB,
+            email=email,
+            full_name=full_name,
+            send_welcome_email=send_welcome_email,
         )
 
 
 def _queue_member_account_request(
-    member_name, roles, role_profile, priority, job=None, email=None, full_name=None
+    member_name, roles, role_profile, priority, job=None, email=None, full_name=None, send_welcome_email=False
 ) -> OperationResult[Dict[str, Any]]:
     """The queueing itself, once the caller has been admitted. `email` / `full_name` override the member's
-    (an organization account); `job` names the job to enqueue (default: the standard one for the scope)."""
+    (an organization account); `job` names the job to enqueue (default: the standard one for the scope);
+    `send_welcome_email` is carried on the request for the job (the buttons' flag, #3544)."""
     try:
         # Get member details
         if not frappe.db.exists("Member", member_name):
@@ -468,6 +478,7 @@ def _queue_member_account_request(
                 "source_record": member_name,
                 "email": email or member.email,
                 "full_name": full_name or member.full_name,
+                "send_welcome_email": cint(send_welcome_email),
                 "priority": priority,
                 "role_profile": role_profile,
                 "business_justification": "Member account creation for portal access",

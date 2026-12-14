@@ -15,6 +15,8 @@ from verenigingen.api.email_template_manager import (
     _load_shipped_email_templates,
     create_comprehensive_email_templates,
 )
+from verenigingen.e_boekhouden.utils.eboekhouden_cost_center_fix import add_eboekhouden_id_field
+from verenigingen.services.member.account.member_role_service import get_member_role_service
 from verenigingen.setup.workflow_setup import create_workflow_state_masters
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
@@ -80,3 +82,38 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
     def _restore_workflow_states(self):
         with self.as_user("Administrator"):
             create_workflow_state_masters()
+
+    def test_the_member_role_is_recreated_for_a_treasurer_when_it_is_missing(self):
+        """create_verenigingen_member_role runs when the shipped fixture role was deleted. The role is a
+        fixture other tests rely on, so its row is snapshotted, deleted, and put back by the cleanup."""
+        role = "Verenigingen Member"
+        self.assertTrue(frappe.db.exists("Role", role), "precondition: the shipped role is present")
+        self.assertFalse(frappe.has_permission("Role", "create", user=self.treasurer.email))
+        snapshot = frappe.get_doc("Role", role).as_dict()
+        self.addCleanup(self._restore_role, snapshot)
+        frappe.db.delete("Role", {"name": role})
+
+        with self.as_user(self.treasurer.email):
+            get_member_role_service().create_verenigingen_member_role()
+
+        self.assertTrue(frappe.db.exists("Role", role), "the missing shipped role is created")
+
+    def _restore_role(self, snapshot):
+        if frappe.db.exists("Role", snapshot.name):
+            frappe.db.delete("Role", {"name": snapshot.name})
+        frappe.get_doc(snapshot).insert(ignore_permissions=True, ignore_if_duplicate=True)
+
+    def test_the_eboekhouden_cost_center_field_is_created_for_a_treasurer(self):
+        """The endpoint is ADMIN-tier; a Treasurer passes it but holds no Custom Field create right."""
+        field = "Cost Center-eboekhouden_id"
+        if frappe.db.exists("Custom Field", field):
+            with self.as_user("Administrator"):
+                frappe.delete_doc("Custom Field", field, force=True)
+        self.assertFalse(frappe.db.has_column("Cost Center", "eboekhouden_id"), "precondition: no column")
+        self.assertFalse(frappe.has_permission("Custom Field", "create", user=self.treasurer.email))
+
+        with self.as_user(self.treasurer.email):
+            result = add_eboekhouden_id_field()
+
+        self.assertEqual(result, {"success": True, "message": "Field added"})
+        self.assertTrue(frappe.db.has_column("Cost Center", "eboekhouden_id"))

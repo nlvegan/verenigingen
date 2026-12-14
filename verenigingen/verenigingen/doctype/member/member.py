@@ -970,7 +970,11 @@ def create_organization_user(
     member_doc.check_permission("write")
     # Queues the account (#3544); the Account Creation Request job creates the User.
     username, action = get_member_user_account_service().request_user_for_member(
-        member_doc, email=email, first_name=first_name, last_name=last_name
+        member_doc,
+        email=email,
+        first_name=first_name,
+        last_name=last_name,
+        send_welcome_email=send_welcome_email,
     )
     return {"success": True, "user": username, "action": action}
 
