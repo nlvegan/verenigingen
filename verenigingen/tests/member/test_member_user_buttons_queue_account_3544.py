@@ -1,0 +1,128 @@
+# Copyright (c) 2026, Verenigingen and Contributors
+# See license.txt
+
+"""
+#3544 review ruling (2026-12-14): the Member form's three user-account buttons queue an Account Creation
+Request instead of inserting the User through `secure_document_operation` escalation, which needs a creation
+user holding System Manager (forbidden since #3544).
+
+Driven through the real endpoints as a Treasurer-profile user: it passes the endpoints' ADMIN security tier
+but has no User:create, and the creation user (seeded, no System Manager) cannot create a User either. The
+queued request is then run through the job the button enqueued, as that same user.
+"""
+
+from unittest.mock import patch
+
+import frappe
+
+from verenigingen.api.member.general_api import create_member_user_account
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+from verenigingen.verenigingen.doctype.member.member import create_organization_user, create_user
+
+ACR = "Account Creation Request"
+USER_INSERT_ERROR = "Secure Operation Failed: insert on User"
+
+
+class TestMemberUserButtonsQueueAccount3544(EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        tag = frappe.generate_hash(length=8).lower()
+        self.treasurer = self.create_test_user_with_roles(
+            email=f"treas3544.{tag}@example.com", roles=["Verenigingen Treasurer"]
+        )
+        grant_matching_role_profiles(self.treasurer.email, "Verenigingen Treasurer")
+        self.member = self.create_test_member(
+            first_name="Button", last_name=f"Member{tag}", email=f"button3544.{tag}@example.com"
+        )
+        frappe.db.set_value("Member", self.member.name, "user", None)
+        self.member.reload()
+        creation_user = frappe.db.get_single_value("Verenigingen Settings", "creation_user")
+        # Preconditions, not assumptions: the shape this regression is about.
+        self.assertNotIn("System Manager", frappe.get_roles(creation_user))
+        self.assertFalse(frappe.has_permission("User", "create", user=self.treasurer.email))
+        self.assertFalse(frappe.has_permission("User", "create", user=creation_user))
+        # Mock justified: Infrastructure - the RQ push; the job is run explicitly below.
+        patcher = patch("frappe.enqueue")
+        self.enqueue = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.errors_before = frappe.db.count("Error Log", {"method": USER_INSERT_ERROR})
+
+    def _requests(self):
+        rows = frappe.get_all(
+            ACR, {"source_record": self.member.name}, ["name", "email", "requested_by", "status"]
+        )
+        for row in rows:
+            self.track_doc(ACR, row.name)
+        return rows
+
+    def _assert_queued_and_creatable(self, email):
+        requests = self._requests()
+        self.assertEqual(len(requests), 1, "the button queues exactly one request")
+        self.assertEqual(requests[0].email, email)
+        self.assertEqual(requests[0].requested_by, self.treasurer.email)
+        self.assertFalse(frappe.db.exists("User", email), "nothing is created in the request itself")
+        self.assertEqual(frappe.db.count("Error Log", {"method": USER_INSERT_ERROR}), self.errors_before)
+        self.assertTrue(self.enqueue.called, "the account job was enqueued")
+        job = self.enqueue.call_args.args[0]
+        with self.as_user(self.treasurer.email):
+            frappe.get_attr(job)(request_name=requests[0].name)
+        self.track_doc("User", email)
+        self.assertTrue(frappe.db.exists("User", email), "the queued job creates the account")
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), email)
+
+    def test_create_member_user_account_queues_the_account(self):
+        with self.as_user(self.treasurer.email):
+            result = create_member_user_account(self.member.name, send_welcome_email=False)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["meta"].get("action"), "queued")
+        self._assert_queued_and_creatable(self.member.email)
+
+    def test_member_create_user_queues_the_account(self):
+        with self.as_user(self.treasurer.email):
+            result = create_user(doc={"name": self.member.name})
+        self.assertEqual(result[1], "queued")
+        self._assert_queued_and_creatable(self.member.email)
+
+    def test_create_organization_user_queues_the_account(self):
+        org_email = f"org3544.{frappe.generate_hash(length=8).lower()}@example.com"
+        with self.as_user(self.treasurer.email):
+            result = create_organization_user(
+                member=self.member.name, email=org_email, first_name="Org", last_name="Person"
+            )
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["action"], "queued")
+        self._assert_queued_and_creatable(org_email)
+
+    def test_the_button_job_refuses_a_request_it_cannot_prove_is_the_callers_own_member_level_one(self):
+        """Control with real rows: a request filed by someone else, and one above member level, are refused."""
+        from verenigingen.services.member.account.account_creation_api import (
+            process_button_account_creation_request,
+        )
+
+        for profile, filed_by in (
+            ("Verenigingen Member", "Administrator"),
+            ("Verenigingen Administrator", self.treasurer.email),
+        ):
+            with self.as_user("Administrator"):
+                request = frappe.get_doc(
+                    {
+                        "doctype": ACR,
+                        "request_type": "Member",
+                        "source_record": self.member.name,
+                        "email": self.member.email,
+                        "full_name": self.member.full_name,
+                        "role_profile": profile,
+                        "business_justification": "probe",
+                        "requested_roles": [{"role": "Verenigingen Member"}],
+                    }
+                ).insert()
+            frappe.db.set_value(ACR, request.name, "requested_by", filed_by)  # who filed it, as the job reads it
+            self.track_doc(ACR, request.name)
+
+            with self.as_user(self.treasurer.email):
+                result = process_button_account_creation_request(request_name=request.name)
+
+            self.assertFalse(result["success"], (profile, result))
+            self.assertFalse(frappe.db.exists("User", self.member.email), profile)
+            frappe.db.delete(ACR, {"name": request.name})

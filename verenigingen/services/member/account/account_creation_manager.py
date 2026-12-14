@@ -52,6 +52,7 @@ from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resy
 from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
     ACCOUNT_JOB,
     APPROVED_ACCOUNT_JOB,
+    BUTTON_ACCOUNT_JOB,
     AccountCreationCancelled,
 )
 
@@ -243,6 +244,15 @@ class AccountCreationManager:
         if errors:
             self.phase1_errors = errors
 
+    def _transfer_member_ownership(self):
+        """A Member's own account owns the record, so the member can view and edit it (as the direct
+        creation path does, member_user_account_service); the Member-form buttons queue this request (#3544).
+        """
+        if self.request.request_type == "Member":
+            frappe.db.set_value(
+                "Member", self.request.source_record, "owner", self.created_user, update_modified=False
+            )
+
     def _link_records_phase(self):
         """Phase 2: Link all records together - tries all links even if some fail (partial success model)"""
         frappe.logger().info(
@@ -270,6 +280,7 @@ class AccountCreationManager:
                             self.created_user,
                             update_modified=False,
                         )
+                        self._transfer_member_ownership()
                         links_succeeded += 1
                         frappe.logger().info(
                             f"[ACR PIPELINE] ✓ Linked user {self.created_user} to {self.request.request_type} {self.request.source_record}"
@@ -642,7 +653,11 @@ class AccountCreationManager:
         Returns:
             tuple: (first_name, last_name)
         """
-        if self.request.request_type == "Member" and self.source_doc:
+        # An organization account (a request whose email is not the member's own, #3544) carries its own name.
+        own_account = (self.request.email or "").lower() == (
+            getattr(self.source_doc, "email", "") or ""
+        ).lower()
+        if self.request.request_type == "Member" and self.source_doc and own_account:
             first_name = self.source_doc.first_name or "User"
             if hasattr(self.source_doc, "tussenvoegsel") and self.source_doc.tussenvoegsel:
                 last_name = get_full_last_name(self.source_doc.last_name or "", self.source_doc.tussenvoegsel)
@@ -1279,6 +1294,17 @@ class AccountCreationManager:
         error_str = str(error).lower()
         return any(keyword in error_str for keyword in retryable_errors)
 
+    def _retry_job(self):
+        """The job a retry re-enqueues: inside a follow-on scope, the approval's own job for an approved
+        member's request, else the Member-form button's job (#3544); outside one, the standard job."""
+        if not follow_on_ignore_permissions():
+            return ACCOUNT_JOB
+        from verenigingen.services.member.account.account_creation_api import _is_own_approved_member_request
+
+        if _is_own_approved_member_request(self.request_name):
+            return APPROVED_ACCOUNT_JOB
+        return BUTTON_ACCOUNT_JOB
+
     def schedule_retry(self):
         """Schedule retry for failed request"""
         # A cancelled request must not be reset to Requested and re-run (#1709).
@@ -1334,7 +1360,7 @@ class AccountCreationManager:
         # applied either.
         try:
             frappe.enqueue(
-                APPROVED_ACCOUNT_JOB if follow_on_ignore_permissions() else ACCOUNT_JOB,
+                self._retry_job(),
                 request_name=self.request_name,
                 queue="long",
                 timeout=600,

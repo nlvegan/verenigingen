@@ -26,6 +26,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils.typing_validations import transform_parameter_types
 
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 SEND_MAIL = "frappe.core.doctype.user.user.User.send_welcome_mail_to_user"
@@ -103,10 +104,12 @@ class TestDrivenEndpoints2730(VereningingenTestCase):
 
         for raw, expected in self.FLAGS:
             member = self.create_test_member(first_name="Passthrough", last_name=f"Mail{frappe.generate_hash()[:6]}")
-            with patch(SEND_MAIL):
+            with patch(SEND_MAIL), held_button_account_jobs():
                 response = create_member_user_account(member.name, send_welcome_email=raw)
+            # The button queues the account (#3544); the pipeline, not the button, decides the mail.
             self.assertTrue(response["success"], (raw, response))
-            self.assertEqual(self._welcome_flag(member.email), expected, raw)
+            self.assertEqual(response["meta"].get("action"), "queued", raw)
+            self.assertFalse(frappe.db.exists("User", member.email), raw)
 
     def test_organization_user_honours_string_flags(self):
         from verenigingen.verenigingen.doctype.member.member import create_organization_user
@@ -114,10 +117,11 @@ class TestDrivenEndpoints2730(VereningingenTestCase):
         for raw, expected in self.FLAGS:
             member = self.create_test_member(first_name="Passthrough", last_name=f"Org{frappe.generate_hash()[:6]}")
             email = f"org-{frappe.generate_hash()[:8]}@test.invalid"
-            with patch(SEND_MAIL):
+            with patch(SEND_MAIL), held_button_account_jobs():
                 response = create_organization_user(member.name, email, "Org", send_welcome_email=raw)
             self.assertTrue(response["success"], (raw, response))
-            self.assertEqual(self._welcome_flag(email), expected, raw)
+            self.assertEqual(response["action"], "queued", raw)  # queued (#3544); the pipeline sends no mail
+            self.assertFalse(frappe.db.exists("User", email), raw)
 
     def test_auto_create_hands_the_callee_real_booleans(self):
         from verenigingen.services.billing import dues_schedule_auto_creator as module

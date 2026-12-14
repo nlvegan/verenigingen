@@ -19,12 +19,14 @@ def create_workflow_state_masters():
         if not frappe.db.exists("Workflow State", state):
             try:
                 state_doc = frappe.get_doc({"doctype": "Workflow State", "workflow_state_name": state})
-                # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+                # WHY system_operation (#3544): the admin setup endpoint is ADMIN-tier (a Treasurer passes it)
+                # and creates only the fixed state above; the creation user may no longer hold System Manager
+                # to escalate to. Only this insert skips the DocPerm check.
                 result = secure_document_operation(
                     operation="insert",
                     doc=state_doc,
                     justification=f"Create workflow state {state} for business process automation - workflow setup",
-                    required_permissions=["Workflow State:create"],
+                    system_operation=True,
                 )
 
                 if not result.success:

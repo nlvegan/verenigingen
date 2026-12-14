@@ -24,6 +24,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 import unittest
 
 
@@ -120,11 +121,14 @@ class TestMemberDoctypePhase3Security(EnhancedTestCase):
             
             # create_user() delegates to MemberUserAccountService and returns a
             # (username, action) tuple; action is "created_new" on first creation.
-            user_id, action = self.test_member.create_user()
+            # The button queues the account (#3544); the Account Creation Request job creates the user.
+            with held_button_account_jobs() as jobs:
+                request_name, action = self.test_member.create_user()
+                self.assertEqual(action, "queued")
+                user_id = jobs.run(self.test_member.name)
 
             self.assertIsNotNone(user_id, "User creation should succeed with secure context")
             self.assertEqual(user_id, self.test_member.email)
-            self.assertEqual(action, "created_new")
             
             # Verify user was created with correct details
             user_doc = frappe.get_doc("User", user_id)

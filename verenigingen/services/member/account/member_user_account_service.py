@@ -484,6 +484,52 @@ class MemberUserAccountService(StatelessService):
         frappe.msgprint(_("Organization user {0} created successfully").format(user.name))
         return user.name, "created_new"
 
+    def request_user_for_member(
+        self,
+        member_doc: "Document",
+        email: str | None = None,
+        first_name: str | None = None,
+        last_name: str = "",
+    ) -> tuple:
+        """The Member form's user-account buttons (#3544): link an existing user, else QUEUE the account.
+
+        Creating the User in the request needs `secure_document_operation` to escalate to a creation user
+        with System Manager, which #3544 forbids; the Account Creation Request job creates it instead
+        (`queue_member_account_from_admin_button`). With `email` / `first_name` this is the organization
+        account of `create_organization_user_for_member`.
+
+        Returns:
+            tuple: (username or request name, action) with action "already_exists", "linked_existing" or
+            "queued".
+        """
+        from verenigingen.services.member.account.account_creation_api import (
+            queue_member_account_from_admin_button,
+        )
+
+        if member_doc.user:
+            return self.create_user_for_member(member_doc, silent=True)  # "already_exists"
+        organization = email is not None
+        for value, label in (
+            (email if organization else member_doc.email, _("Email")),
+            (first_name if organization else member_doc.first_name, _("First name")),
+            ("x" if organization else member_doc.last_name, _("Last name")),
+        ):
+            if not value:
+                frappe.throw(_("{0} is required to create a user").format(label))
+        account_email = email if organization else member_doc.email
+        if frappe.db.exists("User", account_email or ""):
+            # Linking an existing user creates none; the established paths do exactly that.
+            if organization:
+                return self.create_organization_user_for_member(
+                    member_doc, email, first_name or "", last_name
+                )
+            return self.create_user_for_member(member_doc, silent=True)
+        full_name = f"{first_name} {last_name}".strip() if organization else None
+        result = queue_member_account_from_admin_button(member_doc.name, email=email, full_name=full_name)
+        if not result.success:
+            frappe.throw(_("Failed to queue the user account: {0}").format("; ".join(result.errors or [])))
+        return result.data["request_name"], "queued"
+
     def create_member_user_account(
         self, member_name: str, send_welcome_email: bool = True
     ) -> OperationResult[str]:
@@ -554,6 +600,30 @@ class MemberUserAccountService(StatelessService):
                 _("Failed to create user account: {0}").format(str(e)),
                 errors=[str(e)],
                 member=member_name,
+            )
+
+    def request_member_user_account(self, member_name: str) -> OperationResult[str]:
+        """`create_member_user_account` for the Member form's button (#3544): queues the account request
+        rather than creating the User in the request. Never throws."""
+        try:
+            username, action = self.request_user_for_member(frappe.get_doc("Member", member_name))
+            if action == "already_exists":
+                return OperationResult.fail(
+                    _("User account already exists for this member"),
+                    errors=["User already exists"],
+                    user=username,
+                    action=action,
+                )
+            message = (
+                _("Linked existing user account to member")
+                if action == "linked_existing"
+                else _("User account creation has been queued")
+            )
+            return OperationResult.ok(username, message=message, action=action)
+        except Exception as e:
+            self.logger.error(f"Error queueing user account for member {member_name}: {e}", exc_info=True)
+            return OperationResult.fail(
+                _("Failed to create user account: {0}").format(str(e)), errors=[str(e)], member=member_name
             )
 
     def create_user_account_if_needed(self, member_doc: "Document") -> None:
