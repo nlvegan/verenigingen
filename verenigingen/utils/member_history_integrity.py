@@ -422,17 +422,15 @@ class HistoryIntegrityManager:
         if not ref_values:
             return {}
 
-        try:
-            ref_data = frappe.db.get_all(
-                reference_doctype, filters={"name": ["in", ref_values]}, fields=["name", "docstatus"]
-            )
+        # Fail CLOSED (#3986): an empty map means "no reference exists" to the callers, which
+        # then delete history rows. A failed lookup is "unknown", so let it raise (1213/1205
+        # included); both callers log it and re-raise before anything is removed.
+        ref_data = frappe.db.get_all(
+            reference_doctype, filters={"name": ["in", ref_values]}, fields=["name", "docstatus"]
+        )
 
-            # Return dict mapping name -> docstatus (exclude cancelled docs)
-            return {doc["name"]: doc["docstatus"] for doc in ref_data if doc.get("docstatus") != 2}
-
-        except Exception as e:
-            logger.error(f"Error batch validating {reference_doctype} references: {str(e)}")
-            return {}
+        # Return dict mapping name -> docstatus (exclude cancelled docs)
+        return {doc["name"]: doc["docstatus"] for doc in ref_data if doc.get("docstatus") != 2}
 
     def _is_within_grace_period(self, entry, date_field: str, grace_days: int = 7) -> bool:
         """
