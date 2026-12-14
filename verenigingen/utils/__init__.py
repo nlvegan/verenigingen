@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (  # noqa: F401
     high_security_api,
 )
 from verenigingen.utils.sql_like import escape_sql_like_wildcards  # noqa: F401
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync  # noqa: F401
 
 utils_dir = str(Path(__file__).parent)
@@ -712,6 +713,11 @@ def apply_tax_exemption_from_source(doc, method=None):
             )
             handler.apply_exemption_to_invoice(doc, default_exemption)
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 means the transaction is dead or half-applied: propagate it to
+        # save()'s caller instead of logging it and falling back (#4141). Nothing has
+        # been written yet at before_validate, so there is no half-state to unwind.
+        raise
     except Exception as e:
         # Log error but don't fail invoice creation
         frappe.log_error(f"Error in BTW tax exemption for {doc.name}: {str(e)}", "BTW Tax Exemption Error")

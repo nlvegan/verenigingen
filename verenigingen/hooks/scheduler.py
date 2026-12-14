@@ -24,7 +24,6 @@ scheduler_events = {
         "verenigingen.verenigingen.doctype.member.scheduler.refresh_all_member_financial_histories",
         # Email system integration
         "verenigingen.email.email_group_sync.scheduled_email_group_sync",
-        "verenigingen.email.automated_campaigns.process_scheduled_campaigns",
         # Core membership system
         "verenigingen.verenigingen.doctype.membership.scheduler.process_expired_memberships",
         "verenigingen.verenigingen.doctype.membership.scheduler.send_renewal_reminders",
@@ -61,8 +60,10 @@ scheduler_events = {
         # Reset SEPA return failure counts for collections never returned (#3347)
         "verenigingen.services.billing.sepa_return_dunning_service.reset_failures_after_clean_window",
         "verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor.create_monthly_dues_collection_batch",
-        # Membership applications: expire unconfirmed ones, purge finished ones after 30 days
+        # Membership applications: expire unconfirmed ones, purge finished ones (both ages in Verenigingen Settings)
         "verenigingen.services.member.application.application_record.expire_and_purge_applications",
+        # Dormant volunteers' re-applications whose emailed link has expired (#3067)
+        "verenigingen.services.volunteer.volunteer_reapplication_service.purge_expired_requests",
         # Analytics
         "verenigingen.verenigingen.doctype.membership_analytics_snapshot.membership_analytics_snapshot.create_scheduled_snapshots",
         # Payment plans

@@ -18,6 +18,13 @@ frappe.pages['bulk-operations-monitor'].on_page_load = function (wrapper) {
 	frappe.bulk_operations_monitor = new BulkOperationsMonitor(page);
 };
 
+// Server text is rendered into HTML strings and raw-HTML dialogs below, so it goes through bulk_monitor_esc()
+// (#2586). Tracker names reach the retry handler through a data attribute: escaped text inside
+// onclick="fn('...')" is decoded back to ' by the browser before the handler runs.
+function bulk_monitor_esc(value) {
+	return frappe.utils.escape_html(value == null ? '' : String(value));
+}
+
 class BulkOperationsMonitor {
 	constructor(page) {
 		this.page = page;
@@ -160,7 +167,7 @@ class BulkOperationsMonitor {
 			$('#performance-metrics').html(`
 				<div class="alert alert-danger">
 					<i class="fa fa-exclamation-circle"></i>
-					Failed to load performance data: ${data.error || 'Unknown error'}
+					Failed to load performance data: ${bulk_monitor_esc(data.error || 'Unknown error')}
 				</div>
 			`);
 			return;
@@ -175,19 +182,19 @@ class BulkOperationsMonitor {
 			<div class="row">
 				<div class="col-md-3">
 					<div class="metric-box text-center">
-						<h4 class="text-primary">${metrics.total_operations || 0}</h4>
+						<h4 class="text-primary">${bulk_monitor_esc(metrics.total_operations || 0)}</h4>
 						<small class="text-muted">Total Operations (7 days)</small>
 					</div>
 				</div>
 				<div class="col-md-3">
 					<div class="metric-box text-center">
-						<h4 class="text-success">${metrics.success_rate_percentage || 0}%</h4>
+						<h4 class="text-success">${bulk_monitor_esc(metrics.success_rate_percentage || 0)}%</h4>
 						<small class="text-muted">Success Rate</small>
 					</div>
 				</div>
 				<div class="col-md-3">
 					<div class="metric-box text-center">
-						<h4 class="text-info">${metrics.average_processing_rate || 0}/min</h4>
+						<h4 class="text-info">${bulk_monitor_esc(metrics.average_processing_rate || 0)}/min</h4>
 						<small class="text-muted">Processing Rate</small>
 					</div>
 				</div>
@@ -206,19 +213,19 @@ class BulkOperationsMonitor {
 				<div class="d-flex justify-content-between">
 					<span>Bulk Queue Length:</span>
 					<span class="badge badge-${queue_status.length > 20 ? 'danger' : 'success'}">
-						${queue_status.length || 0}
+						${bulk_monitor_esc(queue_status.length || 0)}
 					</span>
 				</div>
 				<div class="d-flex justify-content-between mt-2">
 					<span>Active Workers:</span>
 					<span class="badge badge-${queue_status.workers > 0 ? 'success' : 'danger'}">
-						${queue_status.workers || 0}
+						${bulk_monitor_esc(queue_status.workers || 0)}
 					</span>
 				</div>
 				<div class="d-flex justify-content-between mt-2">
 					<span>Failed Jobs:</span>
 					<span class="badge badge-${queue_status.failed_count > 0 ? 'danger' : 'success'}">
-						${queue_status.failed_count || 0}
+						${bulk_monitor_esc(queue_status.failed_count || 0)}
 					</span>
 				</div>
 			</div>
@@ -246,8 +253,8 @@ class BulkOperationsMonitor {
 			.map(
 				(alert) => `
 			<div class="alert alert-${this.get_alert_class(alert.severity)} alert-sm">
-				<strong>${alert.type.replace('_', ' ').toUpperCase()}:</strong>
-				${alert.message}
+				<strong>${bulk_monitor_esc(alert.type.replace('_', ' ').toUpperCase())}:</strong>
+				${bulk_monitor_esc(alert.message)}
 			</div>
 		`
 			)
@@ -272,12 +279,12 @@ class BulkOperationsMonitor {
 				(op) => `
 			<div class="operation-item border-bottom pb-2 mb-2">
 				<div class="d-flex justify-content-between">
-					<strong>${op.name}</strong>
-					<span class="badge badge-${this.get_status_class(op.status)}">${op.status}</span>
+					<strong>${bulk_monitor_esc(op.name)}</strong>
+					<span class="badge badge-${this.get_status_class(op.status)}">${bulk_monitor_esc(op.status)}</span>
 				</div>
 				<small class="text-muted">
-					${op.successful}/${op.records} completed (${op.progress_percentage}%)
-					${op.failed > 0 ? ` • ${op.failed} failed` : ''}
+					${bulk_monitor_esc(op.successful)}/${bulk_monitor_esc(op.records)} completed (${bulk_monitor_esc(op.progress_percentage)}%)
+					${op.failed > 0 ? ` • ${bulk_monitor_esc(op.failed)} failed` : ''}
 				</small>
 			</div>
 		`
@@ -316,9 +323,9 @@ class BulkOperationsMonitor {
 							.map(
 								(queue) => `
 							<tr>
-								<td>${queue.tracker_name}</td>
-								<td>${queue.operation_type}</td>
-								<td>${queue.retry_queue_count}</td>
+								<td>${bulk_monitor_esc(queue.tracker_name)}</td>
+								<td>${bulk_monitor_esc(queue.operation_type)}</td>
+								<td>${bulk_monitor_esc(queue.retry_queue_count)}</td>
 								<td>
 									<span class="badge badge-${queue.should_retry ? 'warning' : 'secondary'}">
 										${queue.should_retry ? 'Yes' : 'No'}
@@ -326,7 +333,7 @@ class BulkOperationsMonitor {
 								</td>
 								<td>${queue.age_hours.toFixed(1)}</td>
 								<td>
-									<button class="btn btn-sm btn-primary" onclick="frappe.bulk_operations_monitor.retry_tracker('${queue.tracker_name}')">
+									<button class="btn btn-sm btn-primary" data-tracker-name="${bulk_monitor_esc(queue.tracker_name)}" onclick="frappe.bulk_operations_monitor.retry_tracker(this.dataset.trackerName)">
 										Retry Now
 									</button>
 								</td>
@@ -380,7 +387,7 @@ class BulkOperationsMonitor {
 	}
 
 	async retry_tracker(tracker_name) {
-		frappe.confirm(`Retry failed requests for ${tracker_name}?`, () => {
+		frappe.confirm(`Retry failed requests for ${bulk_monitor_esc(tracker_name)}?`, () => {
 			frappe.call({
 				method: 'verenigingen.utils.bulk_retry_processor.manual_retry_failed_requests',
 				args: { tracker_name },

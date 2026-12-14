@@ -13,6 +13,7 @@ from frappe.utils import now_datetime
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def log_auth_error(error_type, details, user=None):
@@ -219,6 +220,9 @@ def alert_if_auth_issues():
         if failed_logins < FAILED_LOGIN_ALERT_THRESHOLD:
             return
         _send_failed_login_alert(failed_logins)
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 mean the unit of work is gone (#3002 ruling); an Error Log row would hide that
+        raise
     except Exception:
         frappe.log_error(title="auth_monitoring: failed-login alert crashed", message=frappe.get_traceback())
 

@@ -22,7 +22,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.cost_center_resolver import (
     get_organization_cost_center_from_dict as get_organization_cost_center,
 )
-from verenigingen.utils.volunteer_expense_setup import (
+from verenigingen.services.volunteer.volunteer_expense_setup import (
     get_or_create_expense_type,
 )
 

@@ -63,10 +63,6 @@ class TestOverduePaymentsReportRegression(VereningingenTestCase):
                 raise
         except ImportError as e:
             self.fail(f"Import error in report module: {e}")
-        except Exception as e:
-            # For other exceptions, just log them but don't fail the test
-            # as they might be environment-related (missing data, etc.)
-            print(f"Note: Report execution encountered non-critical error: {type(e).__name__}: {e}")
 
     def test_report_module_imports_correctly(self):
         """Test that the report module can be imported without errors"""

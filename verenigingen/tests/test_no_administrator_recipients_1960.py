@@ -80,22 +80,21 @@ class TestNoAdministratorRecipients(EnhancedTestCase):
         self.assertIn(self.staff, self._logged_for(subject))
         self.assertNotIn("Administrator", self._logged_for(subject))
 
-    def test_shared_email_staff_user_still_receives_it(self):
-        """Administrator's email is the staff user's: the staff user is reached, Administrator is not."""
-        frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
-        self.assertEqual(self.service.get_recipients_for_notification(KEY).count(self.staff), 1)
-        subject = f"1960 shared {frappe.generate_hash(length=6)}"
-        # exclude_users=["Administrator"] is what the Ponto alert and 15 siblings pass.
-        notify_administrators(
-            subject=subject, message="x", notification_key=KEY, exclude_users=["Administrator"]
-        )
-        self.assertIn(self.staff, self._logged_for(subject))
-        self.assertNotIn("Administrator", self._logged_for(subject))
+    # frappe version-16 (d27c529430) made User.email unique, so Administrator and a staff user can never
+    # share an address: the state the two tests that used to live here covered is now refused (#3823).
+    def test_administrator_cannot_take_the_staff_users_email(self):
+        administrator = frappe.get_doc("User", "Administrator")
+        administrator.email = self.staff
+        with self.assertRaises(frappe.UniqueValidationError):
+            administrator.save()
+        self.assertEqual(frappe.db.get_value("User", "Administrator", "email"), self.admin_email)
 
-    def test_shared_email_resolver_keeps_the_staff_address(self):
-        frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
-        recipients = resolve_admin_recipients(notification_key=KEY, exclude_users=["Administrator"])
-        self.assertIn(self.staff, recipients)
+    def test_a_direct_write_of_the_shared_email_hits_the_unique_index(self):
+        import MySQLdb
+
+        with self.assertRaises(MySQLdb.IntegrityError):
+            frappe.db.set_value("User", "Administrator", "email", self.staff, update_modified=False)
+        self.assertEqual(frappe.db.get_value("User", "Administrator", "email"), self.admin_email)
 
     def test_control_administrator_only_email_is_still_excluded(self):
         """An excluded Administrator with its own email is dropped from a Fixed list by exclude_users."""

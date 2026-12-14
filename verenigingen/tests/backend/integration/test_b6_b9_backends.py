@@ -23,6 +23,7 @@ import frappe
 from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.expense_notifications import send_overdue_reminders
 from verenigingen.verenigingen.doctype.member.member import create_organization_user
@@ -39,8 +40,9 @@ class TestCreateOrganizationUser(VereningingenTestCase):
         self.assertFalse(member.user, "factory member should start without a user")
         email = self._unique_email()
 
+        # The button queues the account (#3544); the Account Creation Request job creates the user.
         # Mock justified: External Service - email service, not business logic
-        with patch("frappe.sendmail"):
+        with patch("frappe.sendmail"), held_button_account_jobs() as jobs:
             result = create_organization_user(
                 member=member.name,
                 email=email,
@@ -48,12 +50,11 @@ class TestCreateOrganizationUser(VereningingenTestCase):
                 last_name="Account",
                 send_welcome_email=False,
             )
+            # Return contract
+            self.assertTrue(result["success"])
+            self.assertEqual(result["action"], "queued")
+            self.assertEqual(jobs.run(member.name), email)
         self.track_doc("User", email)
-
-        # Return contract
-        self.assertTrue(result["success"])
-        self.assertEqual(result["action"], "created_new")
-        self.assertEqual(result["user"], email)
 
         # A real user was created. It only gets the member roles (a portal login for an
         # organisation member), none of which has desk access since #2860, so Frappe
@@ -102,10 +103,11 @@ class TestCreateOrganizationUser(VereningingenTestCase):
         member = self.create_test_member()
         email = self._unique_email()
         # Mock justified: External Service - email service, not business logic
-        with patch("frappe.sendmail"):
+        with patch("frappe.sendmail"), held_button_account_jobs() as jobs:
             create_organization_user(
                 member=member.name, email=email, first_name="Org", send_welcome_email=False
             )
+            jobs.run(member.name)  # the queued account (#3544) now exists and is linked
         self.track_doc("User", email)
 
         # Second call must not create another user

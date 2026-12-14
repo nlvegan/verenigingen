@@ -26,6 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
     development_only_api,
     high_security_api,
 )
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.sepa_memory_optimizer import SEPAMemoryMonitor
 
 
@@ -37,7 +38,8 @@ class SEPAOperationMetric:
     execution_time_ms: float
     success: bool
     record_count: int
-    memory_usage_mb: float
+    # None when the memory reading failed (#3513): a failed reading is not 0 MB.
+    memory_usage_mb: Optional[float]
     error_message: Optional[str] = None
     timestamp: datetime = None
 
@@ -88,7 +90,7 @@ class SEPAMonitoringDashboard:
             execution_time_ms=execution_time_ms,
             success=success,
             record_count=record_count,
-            memory_usage_mb=memory_snapshot.process_memory_mb,
+            memory_usage_mb=memory_snapshot.process_memory_mb if memory_snapshot.valid else None,
             error_message=error_message,
         )
 
@@ -522,7 +524,8 @@ class SEPAMonitoringDashboard:
 
         # Check memory usage
         current_memory = self.memory_monitor.take_snapshot()
-        if current_memory.process_memory_mb > 1024:  # More than 1GB
+        # A failed reading (valid=False, #3513) is not a 0 MB reading; no alert on it.
+        if current_memory.valid and current_memory.process_memory_mb > 1024:  # More than 1GB
             alerts.append(
                 {
                     "type": "high_memory_usage",
@@ -543,10 +546,10 @@ class SEPAMonitoringDashboard:
         # silently drop out of this alert just because it isn't literally 'Draft'.
         stuck_batches = (
             frappe.db.sql(
-                """
+                f"""
             SELECT COUNT(*) as count
             FROM `tabDirect Debit Batch`
-            WHERE status IN ('Draft', 'Partially Collected')
+            WHERE (status = 'Draft' OR (status = 'Partially Collected' AND NOT {batch_submitted_sql_condition('')}))
             AND creation < DATE_SUB(NOW(), INTERVAL 2 HOUR)
         """
             )[0][0]
@@ -576,6 +579,7 @@ class SEPAMonitoringDashboard:
         Returns:
             Comprehensive monitoring report
         """
+        memory_snapshot = self.memory_monitor.take_snapshot()
         return {
             "report_period_days": days,
             "generated_at": get_datetime().isoformat(),
@@ -585,7 +589,9 @@ class SEPAMonitoringDashboard:
             "financial_metrics": self.get_financial_metrics(days=days),
             "system_alerts": self.get_system_alerts(),
             "memory_usage": {
-                "current_usage_mb": self.memory_monitor.take_snapshot().process_memory_mb,
+                # None + reading_valid False when the reading failed (#3513), never 0.
+                "current_usage_mb": memory_snapshot.process_memory_mb if memory_snapshot.valid else None,
+                "reading_valid": memory_snapshot.valid,
                 "usage_trend": self.memory_monitor.get_memory_trend(minutes=60),
             },
             "recommendations": self._generate_sepa_recommendations(),
@@ -635,7 +641,7 @@ class SEPAMonitoringDashboard:
 
         # Memory optimization recommendations
         current_memory = self.memory_monitor.take_snapshot()
-        if current_memory.process_memory_mb > 512:
+        if current_memory.valid and current_memory.process_memory_mb > 512:
             recommendations.append(
                 f"Memory usage is elevated ({current_memory.process_memory_mb:.1f}MB). "
                 "Consider enabling adaptive pagination and more frequent cleanup."

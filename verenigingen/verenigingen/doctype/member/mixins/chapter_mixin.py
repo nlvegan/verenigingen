@@ -1,5 +1,7 @@
 import frappe
 
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
+
 
 class ChapterMixin:
     """
@@ -38,7 +40,7 @@ class ChapterMixin:
         Returns:
             List of dicts with chapter details
         """
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return []
 
         try:
@@ -61,7 +63,7 @@ class ChapterMixin:
         Returns:
             Boolean indicating board membership
         """
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return False
 
         try:
@@ -87,7 +89,7 @@ class ChapterMixin:
         Returns:
             List of dicts with chapter and role information
         """
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return []
 
         try:
@@ -101,15 +103,3 @@ class ChapterMixin:
         except Exception as e:
             frappe.log_error(f"Error getting board roles for {self.name}: {str(e)}", "ChapterMixin")
             return []
-
-    def _is_chapter_management_enabled(self):
-        """Check if chapter management is enabled (delegates to service)"""
-        try:
-            from verenigingen.services.member.chapter.chapter_management_service import (
-                get_chapter_management_service,
-            )
-
-            return get_chapter_management_service().is_chapter_management_enabled()
-        except Exception:
-            # Default to enabled for backward compatibility
-            return True
