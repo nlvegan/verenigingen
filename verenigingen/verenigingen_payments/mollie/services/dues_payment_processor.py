@@ -787,6 +787,16 @@ class DuesPaymentProcessor:
                 check_payment_entry=True,  # Dual mode: check both Payment Entry and Bank Transaction
             )
 
+            # #2698: unknown is not "not processed" -- booking now could duplicate or skip.
+            # status "error" makes the webhook answer 5xx so Mollie redelivers once fixed.
+            if idempotency_check.get("config_error"):
+                result["status"] = "error"
+                result["error"] = (
+                    f"Mollie bank account config error, payment not booked: "
+                    f"{idempotency_check['config_error']}"
+                )
+                return result
+
             # Detect partial processing scenarios
             has_payment_entry = bool(idempotency_check.get("payment_entry"))
             has_bank_transaction = bool(idempotency_check.get("bank_transaction"))
@@ -927,7 +937,15 @@ class DuesPaymentProcessor:
                 bt_name = self._create_bank_transaction_for_dues(member_name, payment)
                 record_type = "Bank Transaction"
 
-                if bt_name:
+                if bt_name and frappe.db.get_value("Bank Transaction", bt_name, "docstatus") == 0:
+                    # The creator's resubmit was refused or failed: a draft is not a booking.
+                    # Same answer as the orchestrator (#822, "still a draft"); "error" makes the
+                    # webhook answer 5xx so Mollie redelivers and a permitted caller resubmits.
+                    result["status"] = "error"
+                    result["bank_transaction"] = bt_name
+                    result["error"] = f"Bank Transaction {bt_name} is still a draft (submit refused)"
+                    return result
+                elif bt_name:
                     # A draft BT the creator just resubmitted is work done, not a skip.
                     already_complete = has_bank_transaction and idempotency_check.get("docstatus") != 0
                     result["status"] = "already_processed" if already_complete else "success"

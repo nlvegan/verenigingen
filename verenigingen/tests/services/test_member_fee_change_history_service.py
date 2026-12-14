@@ -13,6 +13,7 @@ from unittest.mock import Mock, MagicMock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_days
 
 from verenigingen.services.member.history.member_fee_change_history_service import (
     MemberFeeChangeHistoryService,
@@ -146,6 +147,7 @@ class TestMemberFeeChangeHistoryService(FrappeTestCase):
             entry = Mock()
             entry.dues_schedule = f"Schedule-{i:03d}"
             entry.amendment_request = None
+            entry.change_date = add_days("2023-01-01", i)  # the trim ranks rows by date (#3437)
             existing_entries.append(entry)
 
         member_doc.fee_change_history = existing_entries
@@ -161,10 +163,15 @@ class TestMemberFeeChangeHistoryService(FrappeTestCase):
             "changed_by": "Administrator",
         }
 
-        # Mock the list to allow slicing
-        member_doc.append = lambda table_name, entry_data: member_doc.fee_change_history.append(
-            entry_data
-        )
+        # Like Document.append: store the row and return it (the shared trim re-appends rows).
+        def _append(table_name, entry_data):
+            row = Mock()
+            for key, value in (entry_data if isinstance(entry_data, dict) else vars(entry_data)).items():
+                setattr(row, key, value)
+            member_doc.fee_change_history.append(row)
+            return row
+
+        member_doc.append = _append
 
         get_member_fee_change_history_service().add_fee_change_to_history(member_doc, schedule_data)
 
@@ -174,6 +181,10 @@ class TestMemberFeeChangeHistoryService(FrappeTestCase):
             50,
             "History should be limited to 50 entries",
         )
+        # ... and it is the OLDEST row that went, not the entry just added (#3437).
+        schedules = [r.dues_schedule for r in member_doc.fee_change_history]
+        self.assertIn("Schedule-NEW", schedules)
+        self.assertNotIn("Schedule-000", schedules)
 
     def test_update_fee_change_calls_add_if_not_found(self):
         """Test that update calls add if entry not found"""

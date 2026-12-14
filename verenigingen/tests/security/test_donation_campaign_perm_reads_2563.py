@@ -167,7 +167,8 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
 
     def test_permitted_caller_still_gets_everything(self):
         recent = self._dispatch_2563(self.strong, "get_recent_donations")
-        self.assertEqual([d["name"] for d in recent if d["name"] == self.donation.name], [self.donation.name])
+        # #3546: rows carry display fields only (no Donation id), so the live donation is found by amount/name
+        self.assertEqual([d["display_name"] for d in recent if d["amount"] == 100], [self.donor.donor_name])
         top = self._dispatch_2563(self.strong, "get_top_donors")
         self.assertEqual([d["donor"] for d in top], [self.donor.name], "anonymous donor excluded")
         self.assertEqual(float(top[0]["total_amount"]), 100.0)
@@ -201,14 +202,14 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
         other_donor = self._doc_2563(
             {"doctype": "Donor", "donor_name": f"O2563 {self.token}", "donor_type": "Individual",
              "donor_email": f"o2563-{self.token}@example.com"}, 5)
-        other_donation = self._donation_2563(other_donor, 50)
-        self.assertIn(other_donation.name, [d["name"] for d in self._dispatch_2563(self.strong, "get_recent_donations")],
+        self._donation_2563(other_donor, 50)
+        self.assertIn(other_donor.donor_name, [d["display_name"] for d in self._dispatch_2563(self.strong, "get_recent_donations")],
                       "control: unrestricted, the other donation is visible")
         self._doc_2563({"doctype": "User Permission", "user": self.strong.name, "allow": "Donor",
                         "for_value": self.donor.name}, 3)
         frappe.clear_cache(user=self.strong.name)
-        recent = [d["name"] for d in self._dispatch_2563(self.strong, "get_recent_donations")]
-        self.assertEqual(recent, [self.donation.name])
+        recent = [d["display_name"] for d in self._dispatch_2563(self.strong, "get_recent_donations")]
+        self.assertEqual(recent, [self.donor.donor_name])
         self.assertEqual([d["donor"] for d in self._dispatch_2563(self.strong, "get_top_donors")], [self.donor.name])
 
     def test_top_donors_ties_are_ordered_by_name_and_bad_limit_gives_empty(self):

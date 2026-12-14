@@ -60,6 +60,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_call_name import call_name as _call_name  # noqa: E402  (#2932)
+
 # Calls that switch user (each also clears the request-local perm caches).
 SWITCH_NAMES = {"set_user", "as_user", "as_role"}
 # Calls that READ Frappe permission/role/cache state.
@@ -87,15 +90,6 @@ class Finding:
     switch_line: int
     suppressed: bool
     bad_reason: str | None = None
-
-
-def _call_name(node: ast.Call) -> str | None:
-    f = node.func
-    if isinstance(f, ast.Attribute):
-        return f.attr
-    if isinstance(f, ast.Name):
-        return f.id
-    return None
 
 
 def _own_nodes(fn: ast.AST):

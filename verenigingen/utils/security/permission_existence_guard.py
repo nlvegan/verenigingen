@@ -32,6 +32,19 @@ the equivalent core RPCs (#1430/#1436). Extracted here so every other
 caller-supplied-name site in the app (#1411's census) shares one
 implementation instead of a fourth copy of the same few lines.
 
+KNOWN RESIDUAL (#1947, accepted as won't-fix by the maintainer 2026-12-04):
+the number of SQL queries still differs between the two cases. An unknown
+name stops at the existence lookup (1 query); a real forbidden name goes on
+to load the document and run the permission tables plus the doctype's own
+``has_permission`` hook (3 vs 1 for Chapter and Member on Frappe 16.63.1;
+up to 5-6 vs 1 counted as MariaDB ``Questions`` for hook-heavy doctypes).
+The gap is data- and caller-dependent, so padding cannot equalise it, and
+the alternatives (synthetic empty doc, doctype-level check first) change the
+allow/deny decision. It is about 1 ms, below HTTP jitter, and a caller with
+blanket read learns nothing from it. The return value, the exception and
+``message_log`` ARE equal. Pinned by
+``tests/security/test_permission_existence_guard_query_residual_1947.py``.
+
 Does NOT change behaviour for the literal "Administrator" user:
 ``frappe.permissions.has_permission`` short-circuits to ``True`` for
 Administrator before ever touching the document, so it never raises here

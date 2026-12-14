@@ -59,6 +59,7 @@ class Team(Document):
             # Emit events for significant changes to trigger background operations
             if hasattr(self, "_doc_before_save") and self._doc_before_save:
                 self._emit_team_change_events(self._doc_before_save)
+                self._refresh_expense_approvers(self._doc_before_save)
 
         finally:
             if hasattr(self, "_team_member_changes_processed"):
@@ -66,6 +67,12 @@ class Team(Document):
             # NOTE: Do NOT delete _doc_before_save here. Frappe manages this attribute,
             # and doc_event hooks (on_team_lead_change, on_team_members_change) run AFTER
             # the controller's on_update() and need it for has_value_changed().
+
+    def _refresh_expense_approvers(self, old_doc):
+        """A member leaving the team, or a new Team.chapter, can strand an approver (#2532)."""
+        from verenigingen.services.volunteer.expense_approver_route_refresh import refresh_after_team_change
+
+        refresh_after_team_change(self, old_doc)
 
     def after_insert(self):
         """Handle initial team member assignments"""

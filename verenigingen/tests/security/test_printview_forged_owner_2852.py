@@ -40,8 +40,8 @@ def user(email, roles):
     return {"email":email,"hdr":{"Authorization":f"token {u.api_key}:{sec}","X-Frappe-Site-Name":SITE}}
 out={}
 try:
-    att=user(f"pv-a-{tag}@test.invalid",["Verenigingen Volunteer","Verenigingen Member"])
-    staff=user(f"pv-s-{tag}@test.invalid",["System Manager","Accounts User","Verenigingen Administrator"])
+    att=user(f"pv-a-{tag}@example.org",["Verenigingen Volunteer","Verenigingen Member"])
+    staff=user(f"pv-s-{tag}@example.org",["System Manager","Accounts User","Verenigingen Administrator"])
     camp=mk({"doctype":"Donation Campaign","campaign_name":"PV "+tag,"campaign_type":"Other","status":"Active","start_date":"2026-01-01"})
     owned=mk({"doctype":"Donation Campaign","campaign_name":"PVO "+tag,"campaign_type":"Other","status":"Active","start_date":"2026-01-01"})
     frappe.db.set_value("Donation Campaign",owned.name,"owner",att["email"],update_modified=False)

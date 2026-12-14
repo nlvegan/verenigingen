@@ -6,7 +6,7 @@ Recalculate opening balance totals correctly
 import frappe
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def recalculate_opening_balance_totals():
     """Recalculate opening balance totals correctly"""
 

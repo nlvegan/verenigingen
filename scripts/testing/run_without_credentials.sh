@@ -34,7 +34,7 @@
 #   scripts/testing/run_without_credentials.sh test_site_1 \
 #       verenigingen.tests.payment.test_mollie_subscription_service_coverage
 #
-# Only ever run this against a disposable test site (test_site_1-13, test_site_fresh).
+# Only ever run this against a disposable test site (test_site_1-23, test_site_fresh).
 # NEVER against veg11.veganisme.org: it carries a production data copy, and
 # this script mutates site config and clears stored gateway Password fields.
 
@@ -50,17 +50,23 @@ if [[ -z "$SITE" || $# -eq 0 ]]; then
 fi
 
 case "$SITE" in
-    # test_site_1..13. Enumerated by pattern rather than by name so that adding
+    # test_site_1..23. Enumerated by pattern rather than by name so that adding
     # a disposable site does not silently fall through to the refusal -- which is
     # what happened when sites 6-13 were created and every agent on them got
     # "REFUSING" instead of a credential check.
-    test_site_[1-9]|test_site_1[0-3]|test_site_fresh) ;;
+    test_site_[1-9]|test_site_1[0-9]|test_site_2[0-3]|test_site_fresh) ;;
     *)
-        echo "REFUSING: '$SITE' is not a disposable test site (test_site_1-13, test_site_fresh)." >&2
+        echo "REFUSING: '$SITE' is not a disposable test site (test_site_1-23, test_site_fresh)." >&2
         echo "This script mutates site config and gateway settings; never point it at a live site." >&2
         exit 2
         ;;
 esac
+
+# Test hook: stop after the allowlist so it can be tested without touching a site.
+if [[ "${RWC_CHECK_ONLY:-}" == "1" ]]; then
+    echo "[run_without_credentials] RWC_CHECK_ONLY=1: site allowlist passed for $SITE, nothing run" >&2
+    exit 0
+fi
 
 SITE_CONFIG="$BENCH/sites/$SITE/site_config.json"
 BACKUP="$(mktemp "${TMPDIR:-/tmp}/site_config.$SITE.XXXXXX.json")"

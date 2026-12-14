@@ -28,7 +28,6 @@ from verenigingen.utils.secure_operations import SecureOperationResult
 from verenigingen.services.communication.compatibility import (
     send_sepa_email,
     send_member_notification,
-    get_segment_recipients,
 )
 import unittest
 
@@ -414,20 +413,6 @@ class TestEmailSystemEdgeCases(EnhancedTestCase):
         self.assertFalse(result.success)
         self.assertIsNotNone(result.error_message)
 
-    def test_segment_recipients_edge_cases(self):
-        """Test get_segment_recipients with edge cases"""
-        # Test with non-existent chapter
-        recipients = get_segment_recipients("all", "NON_EXISTENT_CHAPTER")
-        self.assertIsInstance(recipients, list)
-
-        # Test with invalid segment
-        recipients = get_segment_recipients("invalid_segment", None)
-        self.assertIsInstance(recipients, list)
-
-        # Test with board segment when no board members exist
-        recipients = get_segment_recipients("board", None)
-        self.assertIsInstance(recipients, list)
-
     def test_large_template_handling(self):
         """Test handling of very large templates"""
         # Create template with large content
@@ -469,9 +454,9 @@ class TestEmailSystemEdgeCases(EnhancedTestCase):
                 cache.set(key, value)
                 retrieved = cache.get(key)
 
-                # Should get back what we just set
-                if retrieved is not None:  # Might be evicted immediately in small cache
-                    self.assertEqual(retrieved, value)
+                # Should get back what we just set: it is the most recently used key and the TTL is
+                # 60s, so it cannot have been evicted. A None here is a broken cache (#4202).
+                self.assertEqual(retrieved, value)
 
         # Cache should remain consistent and bounded
         self.assertLessEqual(cache.size(), 10)

@@ -16,13 +16,9 @@ Field mapping (campaign form name -> service field name):
   donation_message   -> donation_notes     (service field; the form's own name would
                                              otherwise be silently dropped)
 
-`create_periodic_agreement` is accepted but not yet acted on: the campaign form
-offers it (gated on `anbi_enabled`), but wiring a public donation to a Periodic
-Donation Agreement is a separate, currently-unpublished web form
-(`verenigingen/verenigingen/web_form/periodic_donation_agreement_form`) -- out of
-scope for #430, which is about calls that don't resolve rather than an incomplete
-downstream feature. Left as a known follow-up rather than silently dropping the
-checkbox from the form.
+The campaign page no longer sends `create_periodic_agreement` (#2287): plain recurring
+donations need no agreement, and a Periodic Donation Agreement is a separate,
+sign-in-only web form that the page now links to instead.
 """
 
 import frappe

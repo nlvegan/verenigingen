@@ -690,7 +690,9 @@ class TestShrinkOnPullRequest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name)
-        _git("init", "-q", "-b", "develop", cwd=self.repo)
+        # `git init -b` needs git >= 2.28; the self-hosted runners have 2.25 (#4118).
+        _git("init", "-q", cwd=self.repo)
+        _git("symbolic-ref", "HEAD", "refs/heads/develop", cwd=self.repo)
         _git("config", "user.email", "t@example.com", cwd=self.repo)
         _git("config", "user.name", "t", cwd=self.repo)
         (self.repo / "census.py").write_text(self.CENSUS, encoding="utf-8")

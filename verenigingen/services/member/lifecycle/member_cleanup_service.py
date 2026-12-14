@@ -26,16 +26,15 @@ Architecture:
 
 Security:
 - Uses ignore_permissions for Customer/Address unlinking (justified: system operation)
-- Child table whitelist prevents SQL injection
 - Force deletion for cascade cleanup
 - Comprehensive error logging
 
 Dependencies:
 - Frappe ORM for document operations
-- Direct SQL for child table cleanup
+- Frappe's delete_doc removes Member's child tables (#3351)
 """
 
-from typing import TYPE_CHECKING, Dict, List, Set
+from typing import TYPE_CHECKING, Dict, List
 
 import frappe
 from frappe import _
@@ -138,20 +137,6 @@ class MemberCleanupService(StatelessService):
             ),
         )
 
-    # SECURITY: Whitelist of valid child tables to prevent SQL injection
-    VALID_CHILD_TABLES: Set[str] = {
-        "tabMember Volunteer Expenses",
-        "tabMember Payment History",
-        "tabMember IBAN History",
-        "tabMember SEPA Mandate Link",
-        "tabChapter Membership History",
-        "tabVolunteer Assignment",
-        "tabMember Fee Change History",
-        "tabMember Contact Request",
-        "tabMember CSV Import",
-        "tabMember Subscription History",
-    }
-
     def handle_member_deletion(self, member_doc: "Document") -> None:
         """
         Handle cascade deletion of related records when a Member is deleted.
@@ -169,7 +154,7 @@ class MemberCleanupService(StatelessService):
             1. Delete critical child records (Memberships, Chapter Members)
             2. Handle Customer intelligently (preserve if has transactions)
             3. Unlink Addresses (preserve for historical reference)
-            4. Clean up all child table records (prevents orphaned data)
+            4. Member's own child tables are removed by Frappe's delete_doc (#3351)
 
         Security:
             - Uses force=True for cascade deletion
@@ -184,7 +169,7 @@ class MemberCleanupService(StatelessService):
             - Chapter Members: Force delete
             - Customer: Delete if no transactions, otherwise unlink
             - Addresses: Unlink but preserve records
-            - Child tables: Direct SQL deletion for performance
+            - Child tables: left to Frappe's delete_doc (#3351)
         """
         from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule_hooks import (
             delete_dues_schedule_with_backlink_cleanup,
@@ -397,29 +382,6 @@ class MemberCleanupService(StatelessService):
                 raise
             except Exception as e:
                 self.logger.error(f"Error unlinking Address {member_doc.primary_address}: {str(e)}")
-
-        # Clean up all child table records to prevent orphaned data
-        # These are display/cache tables that should be removed with the parent
-        for table_name in self.VALID_CHILD_TABLES:
-            try:
-                # Verify table exists before attempting deletion
-                if not frappe.db.table_exists(table_name):
-                    continue
-
-                frappe.db.sql(
-                    f"""
-                    DELETE FROM `{table_name}`
-                    WHERE parent = %s
-                    """,
-                    member_doc.name,
-                )
-                self.logger.info(f"Cleaned up {table_name} records for {member_doc.name}")
-            except NON_RESUMABLE_DB_ERRORS:
-                # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete
-                raise
-            except Exception as e:
-                # Some tables might not exist in all installations, so just log and continue
-                self.logger.debug(f"Could not clean up {table_name}: {str(e)}")
 
     def _find_blocked_schedules(self, member_name: str, schedule_names: List[str]) -> Dict[str, list]:
         """Read-only: which of `schedule_names` would Frappe's own
