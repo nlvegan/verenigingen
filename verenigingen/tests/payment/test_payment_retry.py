@@ -352,6 +352,9 @@ class TestScheduleRetryNotification(RetryBase):
 
     def _schedule(self, invoice):
         email_service = MagicMock()
+        # A bare MagicMock answers every question truthily, including "are notifications
+        # suppressed?" (#4129); say the real answer for a normal, non-import run.
+        email_service._get_config_service.return_value._is_suppressed.return_value = False
         with patch("frappe.enqueue", return_value=None), patch(
             "verenigingen.services.communication.compatibility.get_email_service",
             return_value=email_service,
@@ -374,6 +377,7 @@ class TestScheduleRetryNotification(RetryBase):
         self.assertEqual(rec.retry_count, 1)
         # No member means no mandate to debit, so promising the payer a retry is wrong.
         email_service.send_templated_email.assert_not_called()
+        email_service._send_email_internal.assert_not_called()
         comments = frappe.get_all(
             "Comment",
             filters={"reference_doctype": "SEPA Payment Retry", "reference_name": rec.name},
@@ -392,9 +396,14 @@ class TestScheduleRetryNotification(RetryBase):
         result, email_service = self._schedule(invoice)
 
         self.assertTrue(result["scheduled"])
-        email_service.send_templated_email.assert_called_once()
-        kwargs = email_service.send_templated_email.call_args.kwargs
+        # #4129: the single path renders the shipped html (no Email Template row exists for
+        # payment_retry_scheduled), so it sends through _send_email_internal, not
+        # send_templated_email, which could only ever return TEMPLATE_NOT_FOUND here.
+        email_service._send_email_internal.assert_called_once()
+        email_service.send_templated_email.assert_not_called()
+        kwargs = email_service._send_email_internal.call_args.kwargs
         self.assertEqual(kwargs["reference_name"], member.name)
+        self.assertEqual(kwargs["recipients"], [member.email])
 
 
 # =============================================================================

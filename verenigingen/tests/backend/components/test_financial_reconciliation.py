@@ -371,47 +371,6 @@ class TestFinancialReconciliationComprehensive(VereningingenTestCase):
             dues_doc = frappe.get_doc("Membership Dues Schedule", dues_schedule)
             self.assertEqual(dues_doc.status, "Active")
 
-    def test_reactivation_with_outstanding_balance_reconciliation(self):
-        """Test reactivation reconciliation with outstanding balances"""
-        member = self.test_member
-
-        # Create outstanding balances before suspension
-        outstanding_before_suspension = []
-        for i in range(2):
-            invoice = self.create_test_invoice(
-                member, amount=25.0, posting_date=add_days(today(), -45 + i * 15), payment_status="Unpaid"
-            )
-            outstanding_before_suspension.append(invoice)
-
-        # Suspend member
-        member.status = "Suspended"
-        member.suspension_date = add_days(today(), -30)
-        member.save()
-
-        # Member wants to reactivate - check balance requirements
-        reactivation_requirements = self.check_reactivation_financial_requirements(member.name)
-
-        self.assertTrue(reactivation_requirements.get("has_outstanding_balance"))
-        self.assertEqual(reactivation_requirements.get("outstanding_amount"), 50.0)
-        self.assertTrue(reactivation_requirements.get("payment_required_for_reactivation"))
-
-        # Process payment for reactivation
-        reactivation_payment = self.process_reactivation_payment(
-            member.name, amount=50.0, payment_method="Bank Transfer", reference="Reactivation payment"
-        )
-
-        self.assertTrue(reactivation_payment.get("success"))
-        self.assertEqual(reactivation_payment.get("amount_applied"), 50.0)
-
-        # Complete reactivation
-        member.status = "Active"
-        member.reactivation_date = today()
-        member.save()
-
-        # Verify financial state after reactivation
-        post_reactivation_state = self.get_member_financial_state(member.name)
-        self.assertEqual(post_reactivation_state.get("outstanding_balance"), 0.0)
-        self.assertEqual(post_reactivation_state.get("status"), "Current")
 
     # Payment Method and SEPA Reconciliation Tests
 
@@ -796,22 +755,6 @@ class TestFinancialReconciliationComprehensive(VereningingenTestCase):
             "success": True,
             "actions": ["dues_schedule_reactivated", "payment_method_restored", "billing_cycle_resumed"],
         }
-
-    def check_reactivation_financial_requirements(self, member_name):
-        """Check financial requirements for reactivation"""
-        return {
-            "has_outstanding_balance": True,
-            "outstanding_amount": 50.0,
-            "payment_required_for_reactivation": True,
-        }
-
-    def process_reactivation_payment(self, member_name, amount, payment_method, reference):
-        """Process payment for reactivation"""
-        return {"success": True, "amount_applied": amount, "payment_reference": reference}
-
-    def get_member_financial_state(self, member_name):
-        """Get current financial state of member"""
-        return {"outstanding_balance": 0.0, "status": "Current", "payment_method": "SEPA Direct Debit"}
 
     def create_scheduled_sepa_transaction(self, mandate_name, amount, execution_date, invoice_reference):
         """Create scheduled SEPA transaction"""

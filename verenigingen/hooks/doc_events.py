@@ -279,6 +279,7 @@ doc_events = {
         # unified_payment_entry_creator's check-then-act into a real constraint.
         "validate": [
             "verenigingen.verenigingen_payments.utils.mollie_idempotency_key.set_payment_entry_idempotency_key",
+            "verenigingen.verenigingen_payments.utils.mollie_idempotency_key.set_payment_entry_mollie_payment_id",
         ],
         "on_submit": [
             "verenigingen.utils.background_jobs.queue_member_payment_history_update_handler",
