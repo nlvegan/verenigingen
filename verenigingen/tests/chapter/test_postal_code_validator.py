@@ -136,6 +136,33 @@ class TestPostalCodeValidator(VereningingenTestCase):
         self.assertTrue(self.v.test_postal_code_match("1234", ["1234"]))
         self.assertFalse(self.v.test_postal_code_match("1234", ["1235"]))
 
+    # #3934: any run of whitespace (double space, tab, NBSP) between the digits and
+    # the letters of a full NL code must give the same candidates as one space.
+    _WHITESPACE_VARIANTS = ("1234 AB", "1234  AB", "1234\tAB", "1234\u00a0AB", "1234 \u00a0\t AB", "1234AB")
+
+    def test_match_full_code_with_any_whitespace_run_3934(self):
+        for code in self._WHITESPACE_VARIANTS:
+            for pattern in ("1234", "1000-1234", "1234AB", "12*", "1*-2*"):
+                with self.subTest(code=code, pattern=pattern):
+                    self.assertTrue(self.v.test_postal_code_match(code, [pattern]))
+
+    def test_match_6533_double_space_against_issue_range_3934(self):
+        self.assertTrue(self.v.test_postal_code_match("6533  DW", ["6000-6533"]))
+
+    def test_control_whitespace_variants_still_miss_other_patterns_3934(self):
+        for code in self._WHITESPACE_VARIANTS:
+            for pattern in ("1235", "1000-1233", "1235-1300", "1234XX", "13*"):
+                with self.subTest(code=code, pattern=pattern):
+                    self.assertFalse(self.v.test_postal_code_match(code, [pattern]))
+
+    def test_candidates_of_whitespace_variants_equal_single_space_3934(self):
+        # [0] is the input as given (differs by design); the derived forms must agree.
+        expected = self.v._postal_code_candidates("1234 AB")[1:]
+        self.assertEqual(expected, ["1234AB", "1234"])
+        for code in self._WHITESPACE_VARIANTS:
+            with self.subTest(code=code):
+                self.assertEqual(self.v._postal_code_candidates(code)[1:], expected)
+
     def test_match_empty_inputs_return_false(self):
         self.assertFalse(self.v.test_postal_code_match("", ["1234"]))
         self.assertFalse(self.v.test_postal_code_match("1234", []))
