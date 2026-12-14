@@ -247,6 +247,7 @@ def atomic_status_transition(savepoint_prefix: str):
     """
     savepoint = f"{savepoint_prefix}_{frappe.generate_hash(length=10)}"
     frappe.db.savepoint(savepoint)
+    logged = len(frappe.local.message_log)
     try:
         yield
     except NON_RESUMABLE_DB_ERRORS:
@@ -256,6 +257,12 @@ def atomic_status_transition(savepoint_prefix: str):
         raise
     except Exception:
         rollback_to_savepoint(savepoint)
+        # Success toasts (msgprint alert=1, e.g. ERPNext's "Item Price added for ...") announce
+        # writes this rollback just undid (#4213). Dialogs and thrown errors stay: they are
+        # what the caller's own failure handling may still want the user to see.
+        frappe.local.message_log[logged:] = [
+            m for m in frappe.local.message_log[logged:] if not (isinstance(m, dict) and m.get("alert"))
+        ]
         raise
     else:
         frappe.db.release_savepoint(savepoint)
