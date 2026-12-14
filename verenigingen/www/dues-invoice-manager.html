@@ -530,7 +530,8 @@ function checkMemberStatus() {
                 // Check if this is an OperationResult error response
                 let errorMsg = 'Failed to retrieve member status data.';
                 if (r.message && r.message.success === false) {
-                    errorMsg = r.message.error || r.message.message || errorMsg;
+                    // nested envelope: the text is error.message, and `error` is an object (#3381)
+                    errorMsg = getErrorMessage(r.message, errorMsg);
                 }
                 showResults('Error', escapeHtml(errorMsg), 'error');
             }
@@ -583,7 +584,7 @@ function generateMissingInvoices() {
                 const jobId = data.job_id;
                 const checkUrl = data.check_status_at;
                 const note = data.note || '';
-                const successMsg = r.message.message || 'Job queued successfully';
+                const successMsg = getSuccessMessage(r.message, 'Job queued successfully');
 
                 let content = `
                     <div class="space-y-3">
@@ -607,11 +608,15 @@ function generateMissingInvoices() {
 
                 showResults('Job Queued', content, 'success');
             } else {
-                const errors = r.message?.errors || [];
+                // nested failure envelope: {error: {message, errors}} (#3381); flat {message, errors} tolerated
+                const failure = (r.message && r.message.error && typeof r.message.error === 'object')
+                    ? r.message.error
+                    : (r.message || {});
+                const errors = failure.errors || [];
                 const errorList = errors.length > 0
                     ? `<ul class="list-disc list-inside mt-2">${errors.slice(0, 5).map(e => `<li class="text-sm">${escapeHtml(e)}</li>`).join('')}</ul>`
                     : '';
-                showResults('Generation Failed', escapeHtml(r.message?.message || 'Failed to queue invoice generation.') + errorList, 'error');
+                showResults('Generation Failed', escapeHtml(failure.message || 'Failed to queue invoice generation.') + errorList, 'error');
             }
         },
         error: function(r) {
@@ -644,7 +649,7 @@ function validateSepaEligibility() {
                     'success'
                 );
             } else if (r.message && r.message.success === false) {
-                showResults('Error', escapeHtml(r.message.error || 'SEPA validation failed.'), 'error');
+                showResults('Error', escapeHtml(getErrorMessage(r.message, 'SEPA validation failed.')), 'error');
             } else if (r.message) {
                 // Legacy format fallback
                 const summary = r.message.summary || {};

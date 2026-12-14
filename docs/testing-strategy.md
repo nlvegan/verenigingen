@@ -80,7 +80,6 @@ cd /home/frappe/frappe-bench/apps/verenigingen
 - Code formatting (Black, isort)
 - Linting (Flake8)
 - File validation
-- Quick validation tests
 
 **Skip hooks when needed:**
 

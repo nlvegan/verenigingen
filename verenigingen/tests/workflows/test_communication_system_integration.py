@@ -465,33 +465,34 @@ class TestCommunicationSystemIntegration(EnhancedTestCase):
             # Get appropriate template for member's language
             template_name = self._get_template_for_language("Welcome New Member", lang_code)
 
-            if template_name:
-                template = frappe.get_doc("Email Template", template_name)
+            # The templates were created just above, so no name must fail, not skip (#4202)
+            self.assertIsNotNone(template_name, f"no template resolved for {lang_code}")
+            template = frappe.get_doc("Email Template", template_name)
 
-                context = {
-                    "member_name": f"{member.first_name} {member.last_name}",
-                    "organization_name": "Test Organization"
-                }
+            context = {
+                "member_name": f"{member.first_name} {member.last_name}",
+                "organization_name": "Test Organization"
+            }
 
-                rendered_subject = frappe.render_template(template.subject, context)
-                rendered_message = frappe.render_template(template.response, context)
+            rendered_subject = frappe.render_template(template.subject, context)
+            rendered_message = frappe.render_template(template.response, context)
 
-                # Verify language-appropriate content
-                if lang_code == "nl":
-                    self.assertIn("Welkom", rendered_subject)
-                    self.assertIn("Beste", rendered_message)
-                elif lang_code == "de":
-                    self.assertIn("Willkommen", rendered_subject)
-                    self.assertIn("Liebe", rendered_message)
-                elif lang_code == "fr":
-                    self.assertIn("Bienvenue", rendered_subject)
-                    self.assertIn("Cher", rendered_message)
-                else:  # English default
-                    self.assertIn("Welcome", rendered_subject)
-                    self.assertIn("Dear", rendered_message)
+            # Verify language-appropriate content
+            if lang_code == "nl":
+                self.assertIn("Welkom", rendered_subject)
+                self.assertIn("Beste", rendered_message)
+            elif lang_code == "de":
+                self.assertIn("Willkommen", rendered_subject)
+                self.assertIn("Liebe", rendered_message)
+            elif lang_code == "fr":
+                self.assertIn("Bienvenue", rendered_subject)
+                self.assertIn("Cher", rendered_message)
+            else:  # English default
+                self.assertIn("Welcome", rendered_subject)
+                self.assertIn("Dear", rendered_message)
 
-                # Verify member name is correctly inserted
-                self.assertIn(f"{member.first_name} {member.last_name}", rendered_message)
+            # Verify member name is correctly inserted
+            self.assertIn(f"{member.first_name} {member.last_name}", rendered_message)
 
     def _get_template_for_language(self, base_template_name, lang_code):
         """Get language-specific template name"""

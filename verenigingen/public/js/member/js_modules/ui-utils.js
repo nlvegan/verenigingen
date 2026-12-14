@@ -284,7 +284,10 @@ function create_organization_user(frm) {
 								frm.refresh();
 								frappe.show_alert(
 									{
-										message: __('User account created successfully'),
+										message:
+											userResponse.message.action === 'queued'
+												? __('The user account has been queued and will be created shortly')
+												: __('User account created successfully'),
 										indicator: 'green'
 									},
 									5

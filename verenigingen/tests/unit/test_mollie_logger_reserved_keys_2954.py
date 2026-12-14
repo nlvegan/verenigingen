@@ -13,10 +13,8 @@ import unittest
 
 import frappe
 
-from verenigingen.verenigingen_payments.mollie.utils.logging import (
-    _LOG_RECORD_RESERVED_KEYS,
-    MollieLogger,
-)
+from verenigingen.utils.logging_reserved_keys import LOG_RECORD_RESERVED_KEYS as _LOG_RECORD_RESERVED_KEYS
+from verenigingen.verenigingen_payments.mollie.utils.logging import MollieLogger
 
 
 class _2954ListHandler(logging.Handler):

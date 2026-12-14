@@ -40,7 +40,14 @@ def handle_sales_invoice_payment(payment_id: str, payment) -> dict:
     reason = _unbookable_reason(payment_id, invoice_name)
     if reason:
         _report_unbookable(payment_id, invoice_name, payment, reason)
-        return {"status": "skipped", "message": "not booked; staff alerted", "payment_id": payment_id}
+        return {
+            "status": "skipped",
+            "message": "not booked; staff alerted",
+            "payment_id": payment_id,
+            # a refund of this payment has no Payment Entry to reverse: the webhook holds it (#3090)
+            "unbookable": True,
+            "invoice_name": invoice_name,
+        }
 
     member = frappe.db.get_value("Sales Invoice", invoice_name, "member")
     from .dues_payment_processor import DuesPaymentProcessor

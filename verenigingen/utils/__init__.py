@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (  # noqa: F401
     high_security_api,
 )
 from verenigingen.utils.sql_like import escape_sql_like_wildcards  # noqa: F401
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync  # noqa: F401
 
 utils_dir = str(Path(__file__).parent)
@@ -128,41 +129,6 @@ def append_to_text_field(doc, field_name: str, text: str, separator: str = "\n\n
         return
     current = getattr(doc, field_name, None) or ""
     setattr(doc, field_name, f"{current}{separator}{text}" if current else text)
-
-
-# Jinja methods
-#
-# NOTE: this function is intentionally NOT named `jinja_methods` to avoid a name
-# collision with the sibling submodule `verenigingen/utils/jinja_methods.py`.
-# Once that submodule is imported anywhere in the process, Python binds the
-# package attribute `verenigingen.utils.jinja_methods` to the *module*, which
-# would shadow a same-named function here (making it unreachable and, under
-# `from verenigingen.utils import jinja_methods`, non-callable). The app's
-# hooks.py wires jinja "methods" to the submodule, so this registry is a
-# standalone helper kept under an unshadowed name.
-def jinja_methods_registry():
-    """
-    Methods available in jinja templates
-    """
-    return {
-        "format_address": format_address,
-        "get_membership_status": get_membership_status,
-        "format_date_range": format_date_range,
-    }
-
-
-# Backwards-compatible alias. Resolving `jinja_methods` via the package attribute
-# may yield the submodule depending on import order; callers wanting the registry
-# should use `jinja_methods_registry`.
-jinja_methods = jinja_methods_registry
-
-
-# Jinja filters
-def jinja_filters():
-    """
-    Filters available in jinja templates
-    """
-    return {"format_currency": format_currency, "status_color": status_color}
 
 
 # Helper functions for jinja methods
@@ -747,6 +713,11 @@ def apply_tax_exemption_from_source(doc, method=None):
             )
             handler.apply_exemption_to_invoice(doc, default_exemption)
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 means the transaction is dead or half-applied: propagate it to
+        # save()'s caller instead of logging it and falling back (#4141). Nothing has
+        # been written yet at before_validate, so there is no half-state to unwind.
+        raise
     except Exception as e:
         # Log error but don't fail invoice creation
         frappe.log_error(f"Error in BTW tax exemption for {doc.name}: {str(e)}", "BTW Tax Exemption Error")

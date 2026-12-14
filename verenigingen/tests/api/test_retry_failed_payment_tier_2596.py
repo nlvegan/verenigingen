@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
 from verenigingen.utils.constants import Roles
 
@@ -269,7 +269,8 @@ class TestRetryFailedPaymentTier2596(EnhancedTestCase):
         for old in (5000, 5):
             frappe.db.delete("Critical Operation Rule", {"operation_name": self_op})
             frappe.db.set_value("Critical Operation Rule", staff_row, "rate_limit_calls", old)
-            execute()
+            with suspend_insert_capture():  # #3488: see _apply_cor_split_2596
+                execute()
             self.assertEqual(frappe.db.get_value("Critical Operation Rule", staff_row, "rate_limit_calls"), 30)
             self_row = frappe.db.get_value(
                 "Critical Operation Rule",
@@ -378,7 +379,11 @@ class TestRetryFailedPaymentTier2596(EnhancedTestCase):
         self.addCleanup(restore)
         frappe.db.set_value("Critical Operation Rule", staff_row, "rate_limit_calls", 5000)
         frappe.db.delete("Critical Operation Rule", {"operation_name": "retry_failed_payment_self"})
-        execute()
+        # #3488: execute() re-inserts the self row under the SAME name as the shipped row that
+        # rollback restores. The captured-insert drain would claim that insert and delete the
+        # shipped row at teardown, and commit the delete (rollback cannot reach it).
+        with suspend_insert_capture():
+            execute()
 
     def _arm_live_limits_2596(self):
         self._teardown_rate_limit_mocking()  # lifts the harness's rate-limit stub

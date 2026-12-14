@@ -62,6 +62,7 @@ Date: 2025-08-02
 Version: 1.0
 """
 
+import inspect
 import re
 import time
 import traceback
@@ -72,6 +73,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.logging_reserved_keys import merge_ctx_prefixed
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -392,6 +394,20 @@ def scrub_metadata(value: Any) -> Any:
     return value
 
 
+# Context keys log_error discards instead of prefixing. This is its long-standing list, narrower
+# than LOG_RECORD_RESERVED_KEYS (it lacks exc_text, exc_info, stack_info, message, asctime and
+# taskName): those are kept as ``ctx_<key>`` and cannot collide, so the gap raises nothing (#2977).
+# Do not widen it without deciding to drop that context from the log.
+_LOG_ERROR_DROPPED_KEYS = frozenset(
+    {
+        "name", "msg", "args", "levelname", "levelno", "pathname", "filename", "module", "lineno",
+        "funcName", "created", "msecs", "relativeCreated", "thread", "threadName", "processName",
+        "process",
+        "trace_id",  # Already added by log_error itself
+    }
+)  # fmt: skip
+
+
 def log_error(error: Exception, context: Dict[str, Any] = None, module: str = None) -> str:
     """
     Log an error with standardized formatting, context, and trace ID.
@@ -423,29 +439,7 @@ def log_error(error: Exception, context: Dict[str, Any] = None, module: str = No
     }
 
     # Add context without overwriting logging's reserved fields
-    for key, value in safe_context.items():
-        # Avoid reserved logging fields that could cause conflicts
-        if key not in [
-            "name",
-            "msg",
-            "args",
-            "levelname",
-            "levelno",
-            "pathname",
-            "filename",
-            "module",
-            "lineno",
-            "funcName",
-            "created",
-            "msecs",
-            "relativeCreated",
-            "thread",
-            "threadName",
-            "processName",
-            "process",
-            "trace_id",  # Already added above
-        ]:
-            error_context[f"ctx_{key}"] = value
+    merge_ctx_prefixed(error_context, safe_context, _LOG_ERROR_DROPPED_KEYS)
 
     # Log the error with safe context
     logger.error(
@@ -461,6 +455,25 @@ def log_error(error: Exception, context: Dict[str, Any] = None, module: str = No
     )
 
     return trace_id
+
+
+def _loggable_call_arguments(func: Callable, args: tuple, kwargs: dict) -> str:
+    """The call's arguments as a short string that is safe to write to the Error Log (#4030).
+
+    Positional and keyword arguments are bound to the parameter NAMES first and scrubbed by
+    name afterwards. Scrubbing ``str(kwargs)`` cannot work: once the dict is a string the key
+    ``token`` is just text, and a guest's emailed confirm token was stored verbatim. Binding
+    also covers the in-process positional call ``confirm_short_application(name, token)``,
+    which has no key at all until it is bound.
+    """
+    try:
+        named = dict(inspect.signature(func).bind_partial(*args, **kwargs).arguments)
+        return str(scrub_metadata(named))[:200]
+    except Exception:
+        # Runs inside the caller's except handler, so it must never raise (scrub_metadata
+        # calls key.lower() and fails on a non-string nested key). Cannot name or scrub the
+        # values, so log none of them: names only.
+        return f"{len(args)} positional, keyword names: {sorted(map(str, kwargs))}"
 
 
 def handle_api_error(func: Callable) -> Callable:
@@ -524,8 +537,7 @@ def handle_api_error(func: Callable) -> Callable:
                 e,
                 context={
                     "function": func.__name__,
-                    "args": str(args)[:200],
-                    "kwargs": str(kwargs)[:200],
+                    "arguments": _loggable_call_arguments(func, args, kwargs),
                     "traceback": traceback.format_exc(),
                 },
                 module=func.__module__,
@@ -577,8 +589,7 @@ def handle_api_error(func: Callable) -> Callable:
                 e,
                 context={
                     "function": func.__name__,
-                    "args": str(args)[:200],  # Limit arg length
-                    "kwargs": str(kwargs)[:200],
+                    "arguments": _loggable_call_arguments(func, args, kwargs),
                     "traceback": traceback.format_exc(),
                 },
                 module=func.__module__,
@@ -746,7 +757,7 @@ ERROR_HANDLING_CONFIG = {
     "max_error_message_length": 1000,
     "log_sensitive_data": False,
     "include_stack_trace": True,
-    "error_notification_roles": [Roles.SYSTEM_MANAGER, "Verenigingen System Admin"],
+    "error_notification_roles": [Roles.SYSTEM_MANAGER],
     "critical_error_threshold": 10,  # Number of errors before alerting
 }
 
@@ -820,7 +831,11 @@ def cache_with_ttl(ttl=300, per_user=True):
                 user = _cache_session_segment()
             else:
                 user = "__shared__"
-            cache_key = f"{func.__name__}:{user}:{hash(str(args) + str(sorted(kwargs.items())))}"
+            # The site belongs in the key too: this dict is process-wide, one worker
+            # can serve several sites, and args such as an Address name repeat across
+            # them (#1935). Read via frappe.local so an unbound context degrades.
+            site = getattr(frappe.local, "site", None) or "__no_site__"
+            cache_key = f"{site}:{func.__name__}:{user}:{hash(str(args) + str(sorted(kwargs.items())))}"
             current_time = time.time()
 
             # Check if we have a cached result that's still valid

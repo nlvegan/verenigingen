@@ -31,6 +31,19 @@ class ChapterRole(Document):
                     alert=True,
                 )
 
+    def on_trash(self):
+        """Refuse while any row still names this role: board rows, role mappings (#3480).
+
+        ``on_trash`` also runs under ``force=1``, which skips Frappe's own link checks and
+        leaves a dangling ``chapter_role`` on the board row; Frappe's link validation then
+        refuses every later save of that Chapter. So the two checks run here
+        unconditionally, as for Chapter (#2745). Remove or reassign the seats first.
+        """
+        from frappe.model.delete_doc import check_if_doc_is_dynamically_linked, check_if_doc_is_linked
+
+        check_if_doc_is_linked(self)
+        check_if_doc_is_dynamically_linked(self)
+
     def on_update(self):
         """Update chapter heads if this is a chair role.
 
@@ -180,12 +193,15 @@ def update_chapters_with_role(role):
                         }
                     )
 
-                    # Secure comment creation with explicit permission validation
+                    # WHY system_operation: governance audit sink, written only after the chapter_head
+                    # save above succeeded for this caller. Without it an actor lacking Comment:create
+                    # was dropped or recorded as the shared system user (#2572, ruling #2218). Only
+                    # this insert skips the DocPerm check; the Comment stays owned by the actor.
                     comment_result = secure_document_operation(
                         operation="insert",
                         doc=comment_doc,
                         justification=f"Governance audit trail for chapter head change in {chapter.name}",
-                        required_permissions=["Comment:create"],
+                        system_operation=True,
                     )
 
                     if not comment_result.success:

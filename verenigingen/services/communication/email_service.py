@@ -12,12 +12,14 @@ from typing import Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.translate import print_language
 from frappe.utils import get_datetime, get_formatted_email
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class BoundedLRUCache:
@@ -81,6 +83,15 @@ class BoundedLRUCache:
         return len(self._cache)
 
 
+def get_member_mail_language(member) -> str:
+    """Language a member's mail renders in (#3757 ruling): the linked User's language,
+    else the site default (System Settings language), else English. Deliberately skips
+    ``frappe.local.lang`` in the fallback: that is the acting user's language, not the member's."""
+    user = member.get("user") if member else None
+    language = frappe.db.get_value("User", user, "language") if user else None
+    return language or frappe.get_system_settings("language") or "en"
+
+
 class EmailService(StatelessService):
     """
     Centralized email service that replaces scattered email implementations.
@@ -109,6 +120,7 @@ class EmailService(StatelessService):
         reference_name: str = None,
         create_communication: bool = True,
         notification_key: str = None,
+        language: str = None,
         **options,
     ) -> OperationResult:
         """
@@ -124,6 +136,8 @@ class EmailService(StatelessService):
             create_communication: Whether to create Communication record
             notification_key: Optional key for Verenigingen Email Configuration lookup.
                              Enables per-notification settings and cooldown tracking.
+            language: Optional language code; subject and body render under it
+                      (see get_member_mail_language). None keeps the current language.
             **options: Additional email options
 
         Returns:
@@ -168,7 +182,8 @@ class EmailService(StatelessService):
             email_context.update(self._get_default_context())
 
             # Render template
-            rendered_content = self._render_template(template, email_context)
+            with print_language(language):
+                rendered_content = self._render_template(template, email_context)
             subject = subject_override or rendered_content.get(
                 "subject", f"Message from {self.settings.get('organization_name') or 'Your Organization'}"
             )
@@ -207,12 +222,12 @@ class EmailService(StatelessService):
                     errors=result.errors,
                 )
 
-        # A deadlock (1213) has rolled the whole transaction back: returning a failure result lets
-        # the caller carry on and commit a partial unit of work (#2996). Deadlock ONLY, not
-        # NON_RESUMABLE_DB_ERRORS: a lock timeout (1205) undoes just the failed statement, the
-        # transaction is intact, and ~100 best-effort callers already handle a failure result.
-        # Every `except Exception` on the send path below carries the same clause.
-        except frappe.QueryDeadlockError:
+        # A deadlock (1213) has rolled the whole transaction back and a lock timeout (1205) has
+        # half-applied the unit of work: returning a failure result lets the caller carry on and
+        # commit it (#2996). The maintainer ruled on #3659 (2026-12-02) that 1205 propagates too,
+        # the uniform #3002 rule. Every `except Exception` on the send path below carries the
+        # same clause.
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             handle_service_error(
@@ -224,7 +239,6 @@ class EmailService(StatelessService):
                     "recipients_count": len(recipients) if isinstance(recipients, list) else 1,
                 },
                 raise_error=False,
-                propagate_non_resumable=False,  # 1205 keeps the failure result (#2996)
             )
             return OperationResult.from_exception(e)
 
@@ -294,7 +308,7 @@ class EmailService(StatelessService):
                 **options,
             )
 
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             handle_service_error(
@@ -303,7 +317,6 @@ class EmailService(StatelessService):
                 "Send notification",
                 {"notification_type": notification_type},
                 raise_error=False,
-                propagate_non_resumable=False,  # 1205 keeps the failure result (#2996)
             )
             return OperationResult.from_exception(e)
 
@@ -362,7 +375,7 @@ class EmailService(StatelessService):
                             failed_count += 1
                         results.append(result)
 
-                    except frappe.QueryDeadlockError:
+                    except NON_RESUMABLE_DB_ERRORS:
                         raise
                     except Exception as e:
                         failed_count += 1
@@ -382,7 +395,7 @@ class EmailService(StatelessService):
                 }
             )
 
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             handle_service_error(
@@ -391,7 +404,6 @@ class EmailService(StatelessService):
                 "Send bulk emails",
                 {"batch_size": len(email_batch)},
                 raise_error=False,
-                propagate_non_resumable=False,  # 1205 keeps the failure result (#2996)
             )
             return OperationResult.from_exception(e)
 
@@ -443,7 +455,7 @@ class EmailService(StatelessService):
                 **options,
             )
 
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             handle_service_error(
@@ -455,7 +467,6 @@ class EmailService(StatelessService):
                     "recipient_count": len(recipients) if isinstance(recipients, list) else 1,
                 },
                 raise_error=False,
-                propagate_non_resumable=False,  # 1205 keeps the failure result (#2996)
             )
             return OperationResult.from_exception(e)
 
@@ -626,7 +637,7 @@ class EmailService(StatelessService):
                 }
             )
 
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             self.logger.error(
@@ -691,7 +702,7 @@ class EmailService(StatelessService):
                 self.logger.warning(f"Failed to create communication record: {'; '.join(result.errors)}")
                 return None
 
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             self.logger.error(f"Communication record creation failed: {str(e)}")
@@ -750,7 +761,7 @@ class EmailService(StatelessService):
                     "reference_name": reference_name,
                 }
             )
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             self.logger.error(f"Frappe Notification delegation failed ({notification_name}): {str(e)}")
@@ -775,7 +786,7 @@ class EmailService(StatelessService):
             if config_service and notification_key:
                 for recipient in recipients:
                     config_service.record_send(notification_key, self._cooldown_id(recipient, cooldown_scope))
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             self.logger.debug(f"Cooldown recording failed: {e}")
@@ -828,7 +839,7 @@ class EmailService(StatelessService):
                 return template_data
             return None
 
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             self.logger.error(f"Template loading failed for {template_name}: {str(e)}")
@@ -870,7 +881,7 @@ class EmailService(StatelessService):
                 "brand_primary_color": getattr(brand, "primary_color", "#007bff"),
                 "brand_secondary_color": getattr(brand, "secondary_color", "#6c757d"),
             }
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:
             return {
@@ -889,7 +900,7 @@ class EmailService(StatelessService):
                 "default_sender": getattr(settings, "default_email_sender", "noreply@verenigingen.org"),
                 "contact_email": getattr(settings, "contact_email", ""),
             }
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:
             return {
@@ -905,7 +916,7 @@ class EmailService(StatelessService):
                 "Email Account", filters={"enable_outgoing": 1, "default_outgoing": 1}, limit=1
             )
             return len(active_accounts) > 0
-        except frappe.QueryDeadlockError:
+        except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
             self.logger.error(f"Error checking email accounts: {str(e)}")

@@ -448,6 +448,7 @@ def _send_board_role_changed_notification(chapter, volunteer, old_role, new_role
                 reference_doctype="Chapter",
                 reference_name=chapter.name,
                 notification_key="chapter_board_role_changed",
+                cooldown_scope=f"{chapter.name}:{new_role}",
             )
 
 
@@ -475,6 +476,7 @@ def _send_member_welcome_notification(chapter, member_doc):
             reference_doctype="Chapter",
             reference_name=chapter.name,
             notification_key="chapter_member_joined",
+            cooldown_scope=chapter.name,
         )
 
 
@@ -509,6 +511,7 @@ def _send_member_farewell_notification(chapter, member_doc, reason):
             reference_doctype="Chapter",
             reference_name=chapter.name,
             notification_key="chapter_member_left",
+            cooldown_scope=chapter.name,
         )
 
 

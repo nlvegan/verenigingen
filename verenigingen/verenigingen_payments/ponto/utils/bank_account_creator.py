@@ -318,7 +318,9 @@ def resolve_bank_account_for_ponto_account(
     iban = _normalise_iban(ponto_account.iban)
     currency = ponto_account.currency or "EUR"
     if iban and not shared_iban:
-        candidates = frappe.get_all("Bank Account", filters={"iban": iban}, pluck="name")
+        candidates = frappe.db.sql_list(  # stored IBANs may be grouped (#3919)
+            "SELECT name FROM `tabBank Account` WHERE REPLACE(UPPER(iban), ' ', '') = %s", iban
+        )
         if candidates:
             return _adopt_or_pause(candidates, iban, currency, company, claimed)
     result = create_ponto_bank_account(ponto_account, company, record_iban=bool(iban) and not shared_iban)

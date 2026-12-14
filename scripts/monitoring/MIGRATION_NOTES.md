@@ -84,7 +84,6 @@ The monitoring implementation has been consolidated from two locations into a si
 
 The Zabbix template should be updated to include:
 
-- New performance metrics (response_time_p50, p95, p99)
 - Error breakdown metrics (errors_permission, errors_validation, etc.)
 - Enhanced health check triggers
 - Auto-remediation tags for specific alerts

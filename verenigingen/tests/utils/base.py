@@ -45,10 +45,17 @@ from verenigingen.tests.utils.error_log_guard import ErrorLogGuardMixin
 from verenigingen.tests.utils.force_delete import (
     chapters_last,
     delete_role_and_grants,
+    delete_side_rows,
     release_single_links_to_chapter,
+    side_rows_of,
+    vacate_board_rows_naming_3480,
 )
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
@@ -115,6 +122,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #1758: CI's site config provides an outgoing mail account; local sites may not.
         ensure_outgoing_mail_account(cls)
+        deliver_to_reserved_test_domains(cls)  # #3823: frappe drops .invalid recipients since f387e07ca4
 
         cls._ensure_test_environment()
         cls._track_created_docs = []
@@ -237,6 +245,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         guard_form_dict(self)
         # #1983: frappe.local.response too (a bare `_dict()` has no `docs`).
         guard_local_response(self)
+        # #3478: pending MijnRood staff alerts left by a test that skipped apply_event.
+        discard_pending_mijnrood_alerts()
+        self.addCleanup(discard_pending_mijnrood_alerts)
         # #2256: Frappe's User-creation throttle (>60/hour) is armed unless raised; see throttle_guard.
         raise_throttle_user_limit(self)
 
@@ -577,7 +588,10 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doc_info["doctype"] == "Chapter":
                             release_single_links_to_chapter(doc_info["name"])
+                        vacate_board_rows_naming_3480(doc_info["doctype"], doc_info["name"])
+                        side_rows = side_rows_of(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
+                        delete_side_rows(side_rows)  # #2209
                     # Commit the deletion to release locks
                     frappe.db.commit()
                     doc_info["cleanup_status"] = "success"
@@ -1074,7 +1088,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doctype == "Chapter":
                             release_single_links_to_chapter(name)
+                        side_rows = side_rows_of(doctype, name)
                         frappe.delete_doc(doctype, name, force=True)
+                        delete_side_rows(side_rows)  # #2209
             except (frappe.DoesNotExistError, frappe.ValidationError, frappe.LinkExistsError) as e:
                 print(f"Error cleaning up {doc_info['doctype']} {doc_info['name']}: {e}")
 
@@ -1298,7 +1314,23 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
+        self._track_membership_type_templates(membership_type)
         return membership_type
+
+    def _track_membership_type_templates(self, membership_type):
+        """Track the dues-schedule template(s) MembershipType.after_insert auto-created.
+
+        Once anything commits (e.g. generate_invoice()) they survive the rollback and
+        nothing else deletes them: one orphan template per use otherwise (#4056).
+        """
+        for template in frappe.get_all(
+            "Membership Dues Schedule",
+            filters={"is_template": 1, "membership_type": membership_type.name},
+            pluck="name",
+        ):
+            self.track_doc(
+                "Membership Dues Schedule", template, depends_on=("Membership Type", membership_type.name)
+            )
 
     def ensure_test_membership_type(self, type_name, **kwargs):
         """Idempotently ensure a Membership Type with a specific `name` exists.
@@ -1329,6 +1361,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             setattr(membership_type, key, value)
         membership_type.insert(ignore_permissions=True)
         self.track_doc("Membership Type", membership_type.name)
+        self._track_membership_type_templates(membership_type)
         return membership_type
 
     def ensure_team_roles(self):

@@ -8,6 +8,7 @@ from typing import Any, Dict
 import frappe
 from frappe import _
 
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -451,7 +452,11 @@ def export_skills_data(format_type="json") -> OperationResult[Dict[str, Any]]:
             if skills_data:
                 writer = csv.DictWriter(output, fieldnames=skills_data[0].keys())
                 writer.writeheader()
-                writer.writerows(skills_data)
+                # Volunteer-entered text (name, skill, certifications) can start
+                # with a formula character; numbers and dates pass through (#3831).
+                writer.writerows(
+                    {key: neutralise_csv_cell(value) for key, value in row.items()} for row in skills_data
+                )
 
             return OperationResult.ok(
                 data={

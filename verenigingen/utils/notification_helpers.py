@@ -46,6 +46,7 @@ import frappe
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.staff_alert_events import begin_event, finish_event
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def _get_email_config_service():
@@ -72,6 +73,7 @@ def send_volunteer_email(
     extra_context: Optional[dict] = None,
     reference_doctype: Optional[str] = None,
     reference_name: Optional[str] = None,
+    cooldown_scope: Optional[str] = None,
 ) -> OperationResult:
     """
     Send email to a volunteer via their linked member's email address.
@@ -90,6 +92,8 @@ def send_volunteer_email(
         extra_context: Additional context variables for the template
         reference_doctype: DocType to link the email to
         reference_name: Document name to link the email to
+        cooldown_scope: Narrows the per-recipient cooldown to one incident (e.g. the chapter), so a
+                       second, different incident for the same volunteer is not suppressed
 
     Returns:
         OperationResult: The EmailService result on send or skip (a disabled key,
@@ -147,15 +151,16 @@ def send_volunteer_email(
             reference_doctype=reference_doctype,
             reference_name=reference_name,
             notification_key=notification_key,
+            cooldown_scope=cooldown_scope,
         )
 
         return result
 
-    except frappe.QueryDeadlockError:
+    except NON_RESUMABLE_DB_ERRORS:
         # The only callers are ChapterBoardMember.after_insert / on_trash, which discard the
         # result: a returned failure would let the hook carry on after the server rolled the
-        # transaction back (#2996). 1213 ONLY, as in EmailService: a 1205 undoes just the failed
-        # statement, so a lock wait on a notification lookup is not worth aborting the insert.
+        # transaction back (1213) or half-applied it (1205) (#2996). Both propagate, as in
+        # EmailService (maintainer ruling on #3659, 2026-12-02).
         raise
     except frappe.DoesNotExistError as e:
         frappe.logger().warning(f"send_volunteer_email: Document not found - {str(e)}")
@@ -657,6 +662,16 @@ def resolve_admin_recipients(
             return None
         return key_tier()
 
+    def own_row_disabled():
+        # Maintainer ruling on #3717: a disabled row means NOBODY for this audience, not a fall-through
+        # to the admin emails or default roles. An enabled row with no recipients still falls through.
+        config = (
+            config_service.get_notification_config(notification_key)
+            if config_service and notification_key
+            else None
+        )
+        return bool(config) and not config.get("enabled")
+
     def configured_admin_tier():
         config = config_service._get_config() if config_service else None
         emails = getattr(config, "admin_notification_emails", None) if config else None
@@ -672,6 +687,8 @@ def resolve_admin_recipients(
         )
 
     if key_first:
+        if own_row_disabled():
+            return []
         tiers = (own_key_tier, configured_admin_tier, extra_tier, legacy_tier)
     else:
         # The service's fallback for an unknown key is the category fallback under another name, so

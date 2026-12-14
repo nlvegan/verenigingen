@@ -249,8 +249,8 @@ def handle_leadership_notifications(event_name, event_data, **kwargs):
 
         frappe.logger("events").info(f"Sent leadership notifications for {team_name}")
 
-    except frappe.QueryDeadlockError:
-        # #2996: 1213 rolled the transaction back; do not report success / carry on.
+    except NON_RESUMABLE_DB_ERRORS:
+        # #2996/#3002: 1213/1205 are not resumable; do not report success / carry on.
         raise
     except Exception as e:
         frappe.log_error(
@@ -363,6 +363,7 @@ def _send_team_member_added_notification(team, volunteer_doc, role):
                 reference_doctype="Team",
                 reference_name=team.name,
                 notification_key="team_member_added",
+                cooldown_scope=team.name,
             )
 
 
@@ -393,6 +394,7 @@ def _send_team_member_removed_notification(team, volunteer_doc, role):
                 reference_doctype="Team",
                 reference_name=team.name,
                 notification_key="team_member_removed",
+                cooldown_scope=team.name,
             )
 
 
@@ -423,6 +425,7 @@ def _send_team_role_changed_notification(team, volunteer_doc, old_role, new_role
                 reference_doctype="Team",
                 reference_name=team.name,
                 notification_key="team_role_changed",
+                cooldown_scope=f"{team.name}:{new_role}",
             )
 
 
@@ -459,6 +462,7 @@ def _send_team_settings_notification(team, changed_fields):
                         reference_doctype="Team",
                         reference_name=team.name,
                         notification_key="team_settings_changed",
+                        cooldown_scope=f"{team.name}:{','.join(sorted(changed_fields))}",
                     )
 
 
@@ -546,12 +550,13 @@ def _send_leadership_change_notification(team, old_lead, new_lead):
                             reference_doctype="Team",
                             reference_name=team.name,
                             notification_key="team_leadership_changed",
+                            cooldown_scope=f"{team.name}:{old_lead}>{new_lead}",
                         )
 
         frappe.logger("events").info(f"Sent leadership change notifications for {team.name}")
 
-    except frappe.QueryDeadlockError:
-        # #2996: 1213 rolled the transaction back; do not report success / carry on.
+    except NON_RESUMABLE_DB_ERRORS:
+        # #2996/#3002: 1213/1205 are not resumable; do not report success / carry on.
         raise
     except Exception as e:
         frappe.logger("events").warning(f"Failed to send leadership notifications: {str(e)}")
