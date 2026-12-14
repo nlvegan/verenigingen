@@ -5,8 +5,9 @@ Company named by Settings.company (or the global default company), else "". Read
 
 * EmailService ``_get_default_context`` / ``_load_email_settings``: an unset field reads None
   (the attribute exists, so ``getattr(..., "")`` never applies its default).
-* The two SEPA XML preview endpoints: ``creditor_name`` was None when unset; with no name
-  anywhere they now refuse instead of previewing a nameless creditor.
+* The two SEPA XML preview endpoints: ``creditor_name`` was None when unset, and read a different
+  source than the export (Settings.company_name vs the Company). They now show what the export
+  carries and refuse when it would have no creditor name.
 * The shipped amendment/Mollie-sync templates printed a hard-coded "Verenigingen" (they read
   ``company_name``, a key no caller passes; EmailService supplies ``organization_name``).
 
@@ -27,6 +28,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.utils.email_utils import get_association_name
 from verenigingen.verenigingen_payments.api import sepa_batch_ui as ui, sepa_batch_ui_secure as secure
+from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 
 SETTINGS = "Verenigingen Settings"
 SETTING_NAME = "Setting Association 4150"
@@ -163,26 +165,42 @@ class TestCompanyNameResolver4150(EnhancedTestCase):
             self.assertIn(SETTING_NAME, html, label)
             self.assertNotIn(self.company_display_name, html, label)
 
-    # --- the SEPA XML previews ---------------------------------------------------------
+    # --- the SEPA XML previews: what the export carries ---------------------------------
 
-    def test_previews_name_the_creditor_via_the_company_when_unset(self):
-        """Red before: creditor_name was None."""
+    def _export_creditor_4150(self):
+        """The creditor name the real export builds, by its own two calls."""
+        from verenigingen.verenigingen_payments.services.sepa_xml_adapter import _sanitize_sepa_name
+
+        settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+        return _sanitize_sepa_name(settings["organization_name"], "creditorName")
+
+    def test_previews_show_the_creditor_the_export_carries(self):
+        """Red before: the preview read Settings.company_name, the export reads the Company."""
         batch = self._batch_4150()
-        self._configure_4150(name=None, settings_company=self.company)
+        self._configure_4150(name=SETTING_NAME, settings_company=self.company)
+        self.addCleanup(setattr, sepa_config_service, "_settings_cache", None)
+        exported = self._export_creditor_4150()
+        self.assertNotEqual(exported, SETTING_NAME)  # control: the two sources really differ
+        self.assertTrue(exported)
         for endpoint, call in self._previews_4150(batch.name).items():
-            self.assertEqual(call()["payment_info"]["creditor_name"], self.company_display_name, endpoint)
+            self.assertEqual(call()["payment_info"]["creditor_name"], exported, endpoint)
 
-    def test_previews_refuse_when_no_creditor_name_is_configured(self):
-        """Red before: the preview returned creditor_name None. Fail loud, never a nameless creditor."""
+    def test_previews_refuse_when_the_export_would_have_no_creditor(self):
+        """No Settings.company: the export has no Company to name; a Settings.company_name must not paper over it."""
         batch = self._batch_4150()
-        self._configure_4150()
+        self._configure_4150(name=SETTING_NAME, settings_company=None)
+        self.addCleanup(setattr, sepa_config_service, "_settings_cache", None)
         for endpoint, call in self._previews_4150(batch.name).items():
             with self.assertRaises(frappe.ValidationError, msg=endpoint) as ctx:
                 call()
             self.assertIn("creditor name", str(ctx.exception).lower(), endpoint)
 
-    def test_control_previews_use_the_setting_name(self):
-        batch = self._batch_4150()
-        self._configure_4150(name=SETTING_NAME, settings_company=self.company)
-        for endpoint, call in self._previews_4150(batch.name).items():
-            self.assertEqual(call()["payment_info"]["creditor_name"], SETTING_NAME, endpoint)
+    # --- escaping ----------------------------------------------------------------------
+
+    def test_markup_in_the_name_is_escaped_exactly_once(self):
+        """`|e` escapes the typed name once: dropping it prints raw markup, doubling it prints &amp;amp;."""
+        self._configure_4150(name="Vegan & Co <b>", settings_company=self.company)
+        for label, html in self._render_shipped_4150().items():
+            self.assertIn("Vegan &amp; Co &lt;b&gt;", html, label)
+            self.assertNotIn("<b>", html, label)
+            self.assertNotIn("&amp;amp;", html, label)

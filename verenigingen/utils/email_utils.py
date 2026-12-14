@@ -47,8 +47,9 @@ def get_member_contact_email() -> str:
 
 def get_association_name(settings=None) -> str:
     """
-    Get the association name for notice headers, signatures and SEPA creditor
-    names: the ONE resolver for "who is this mail / batch from" (#4130, #4150).
+    Get the association name for notice and email headers and signatures: the ONE
+    resolver for "who is this mail from" (#4130, #4150). Not for SEPA creditor names:
+    the SEPA file takes Company.company_name of Settings.company (sepa_config_service).
 
     Source order:
       1. Verenigingen Settings.company_name

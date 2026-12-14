@@ -2,7 +2,6 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
-from verenigingen.utils.email_utils import get_association_name
 from verenigingen.utils.error_handling import SEPAError, handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -744,17 +743,26 @@ def preview_message_id(batch):
 
 
 def require_creditor_name():
-    """The creditor name a preview shows, refusing when none is configured (#4150).
+    """The creditor name a preview shows: exactly what the generated SEPA file carries (#4150).
 
-    Same resolver as the notices (Settings.company_name, then the Company); an unset field
-    used to preview ``creditor_name: None``. Shared by the ``_secure`` twin.
+    The export names the creditor from ``Company.company_name`` of Settings.company
+    (``sepa_config_service``) and sanitises it (``_sanitize_sepa_name``); the preview reads the
+    same source through the same two calls, so it never shows a name the bank will not receive.
+    Refuses when there is none. Shared by the ``_secure`` twin.
     """
-    name = get_association_name()
+    from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+    from verenigingen.verenigingen_payments.services.sepa_xml_adapter import _sanitize_sepa_name
+
+    name = ""
+    if frappe.db.get_single_value("Verenigingen Settings", "company"):
+        name = _sanitize_sepa_name(
+            sepa_config_service.get_sepa_settings()["organization_name"], "creditorName"
+        )
     if not name:
         frappe.throw(
             _(
-                "No creditor name is configured. Set the organization name in Verenigingen Settings "
-                "(or its company) before generating SEPA files."
+                "No creditor name is configured. Set the company in Verenigingen Settings "
+                "before generating SEPA files."
             ),
             title=_("Creditor name missing"),
         )
