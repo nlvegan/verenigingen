@@ -84,7 +84,7 @@ def create_period_closing_vouchers():
     return "\n".join(results)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def check_p_and_l_impact():
     """Check the impact on P&L accounts after creating Period Closing Vouchers"""
     return _check_p_and_l_impact("Ned Ver Vegan")

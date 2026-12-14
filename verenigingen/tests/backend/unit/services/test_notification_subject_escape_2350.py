@@ -9,6 +9,7 @@ the stored Notification Log back; nothing is injected. Controls: an ordinary val
 """
 
 import json
+import string
 
 import frappe
 from frappe.utils import escape_html
@@ -152,3 +153,96 @@ class TestDisabledTypeAlertEscapesTheTypeName(DoorAlertCase):
     def test_an_ordinary_type_name_is_unchanged(self):
         [subject] = self._staff_alert_subjects("Gewoon lid")
         self.assertTrue(subject.endswith(": Gewoon lid"), subject)
+
+
+class TestSepaContextIsEscapedInTheBody(DoorAlertCase):
+    """#3588: the body half of #2350. Drives the whitelisted sender and reads the stored Notification Log back.
+
+    The placeholders are derived from the real templates with string.Formatter, so a new placeholder is
+    covered without anyone remembering to list it. A placeholder with a numeric format spec (total_amount)
+    is fed a real number instead: a str there raises ValueError, which fails closed.
+    """
+
+    def _templates(self):
+        from verenigingen.verenigingen_payments.utils.sepa_notification_manager import SEPANotificationManager
+
+        return SEPANotificationManager().templates
+
+    def _placeholders(self, template):
+        """{name: format_spec} over the subject and the body."""
+        found = {}
+        for text in (template.subject_template, template.message_template):
+            for _lit, name, spec, _conv in string.Formatter().parse(text):
+                if name and name != "timestamp":
+                    found[name] = spec
+        return found
+
+    def _templates_with_a_rule(self):
+        """rollback_initiated has no notification rule, so the API refuses it ("No applicable rules") and
+        nothing can be delivered; it is checked at the escape step only."""
+        from verenigingen.verenigingen_payments.utils.sepa_notification_manager import SEPANotificationManager
+
+        return {rule.template_id for rule in SEPANotificationManager().rules if rule.enabled}
+
+    def _assert_entry_escapes_without_delivery(self, placeholders, name):
+        from verenigingen.verenigingen_payments.utils.sepa_notification_manager import (
+            _escape_subject_values,
+        )
+
+        escaped = _escape_subject_values(self._context(placeholders, marked=name))
+        self.assertNotIn("<img", escaped[name])
+        self.assertIn("&lt;img", escaped[name])
+
+    def _send(self, template_id, context):
+        from verenigingen.verenigingen_payments.utils.sepa_notification_manager import send_sepa_notification
+
+        frappe.db.delete("Notification Log", {"for_user": self.staff})
+        frappe.get_doc("User", self.staff).add_roles("System Manager")  # performance_alert goes to these
+        result = send_sepa_notification(template_id, json.dumps(context))
+        self.assertTrue(result.get("success"), result)
+        logs = frappe.get_all(
+            "Notification Log", {"for_user": self.staff}, ["subject", "email_content"], order_by="creation desc"
+        )
+        self.assertTrue(logs, "control: the notification reached the staff user")
+        return logs[0]
+
+    def _context(self, placeholders, marked=None, value=MARKUP):
+        return {
+            name: (10 if spec else (value if name == marked else "ok"))
+            for name, spec in placeholders.items()
+        }
+
+    def test_markup_in_every_placeholder_of_every_template_is_not_live(self):
+        for template_id, template in self._templates().items():
+            placeholders = self._placeholders(template)
+            for name, spec in placeholders.items():
+                if spec:
+                    continue
+                with self.subTest(template=template_id, placeholder=name):
+                    if template_id not in self._templates_with_a_rule():
+                        self._assert_entry_escapes_without_delivery(placeholders, name)
+                        continue
+                    log = self._send(template_id, self._context(placeholders, marked=name))
+                    for text in (log.subject, log.email_content):
+                        self.assertNotIn("<img", text)
+                        self.assertNotIn("<a ", text)
+                    self.assertIn("&lt;img", log.email_content, "control: shown as text, not dropped")
+
+    def test_a_list_or_dict_value_is_not_live_in_the_body(self):
+        placeholders = self._placeholders(self._templates()["batch_failure"])
+        for value in ([MARKUP], {"k": MARKUP}):
+            with self.subTest(type=type(value).__name__):
+                context = self._context(placeholders, marked="error_message", value=value)
+                log = self._send("batch_failure", context)
+                self.assertNotIn("<img", log.email_content)
+                self.assertIn("&lt;img", log.email_content)
+
+    def test_real_numbers_stay_numeric_and_an_ordinary_body_is_unchanged(self):
+        placeholders = self._placeholders(self._templates()["batch_failure"])
+        context = self._context(placeholders)
+        context["error_message"] = "boom"
+        context["transaction_count"] = 7
+        log = self._send("batch_failure", context)
+        self.assertIn("- Error Message: boom", log.email_content)
+        self.assertIn("€10.00", log.email_content, "control: a numeric placeholder still formats")
+        self.assertIn("- Transaction Count: 7", log.email_content)

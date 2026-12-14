@@ -75,16 +75,18 @@ try:
         return {"status": r.status_code, "headers": {k: v for k, v in r.headers}, "body": body}
 
     guest = Client(frappe.app.application, use_cookies=False)
-    out["guest_first"] = shape(guest.get(GUEST, headers=H))
+    # The decorated endpoints are POST-only (a GET is refused at dispatch, before the decorator runs);
+    # /ping and the www pages are plain GET routes.
+    out["guest_first"] = shape(guest.post(GUEST, headers=H))
     out["plain_after_guest"] = shape(guest.get(PLAIN, headers=H))
-    out["guest_v2"] = shape(guest.get(GUEST.replace("/api/method/", "/api/v2/method/"), headers=H))
+    out["guest_v2"] = shape(guest.post(GUEST.replace("/api/method/", "/api/v2/method/"), headers=H))
     # a www page whose controller calls a decorated function in-process (dutch_name_utils)
     out["page_guest"] = shape(guest.get("/apply_for_membership", headers=H))
 
     member = Client(frappe.app.application, use_cookies=True)
     login = member.post("/api/method/login", data={"usr": EMAIL, "pwd": PWD}, headers=H)
     out["login_status"] = login.status_code
-    out["high"] = shape(member.get("/api/method/verenigingen.probe_2732_api.high_probe", headers=H))
+    out["high"] = shape(member.post("/api/method/verenigingen.probe_2732_api.high_probe", headers=H))
     out["plain_after_high"] = shape(member.get(PLAIN, headers=H))
     out["page_admin"] = shape(member.get("/monitoring_dashboard", headers=H))
     print("RESULT" + json.dumps(out))

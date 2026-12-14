@@ -22,6 +22,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
 from verenigingen.utils.security.types import SecurityLevel
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
 
 
@@ -57,7 +58,11 @@ def _authorize_member_access(explicit_member_id: str | None, resolved_member: st
     """
     if not explicit_member_id:
         return
-    if resolved_member == get_member_from_user():
+    # `own_member is not None`: a caller with NO Member record resolves to None, and an
+    # unknown explicit id also resolves to None -- None == None would pass the unknown id
+    # straight through to "Member not found" while a real foreign id is refused (#966).
+    own_member = get_member_from_user()
+    if own_member is not None and resolved_member == own_member:
         return
     if set(frappe.get_roles()) & Roles.ADMIN_ROLES:
         return
@@ -756,6 +761,9 @@ def _retry_failed_payment(invoice_id):
     except frappe.DoesNotExistError:
         frappe.log_error(title=_("Invoice Not Found"), message=traceback.format_exc())
         return OperationResult.fail(_("Invoice not found"))
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(title=_("Payment Retry Error"), message=traceback.format_exc())
         return OperationResult.fail(_("Failed to retry payment: {0}").format(str(e)))

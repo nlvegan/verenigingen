@@ -851,9 +851,9 @@ class TestBypassValidationAllowedRolesConfiguration(unittest.TestCase):
         """Test that System Manager is in bypass allowed roles"""
         self.assertIn("System Manager", BYPASS_VALIDATION_ALLOWED_ROLES)
 
-    def test_verenigingen_system_administrator_in_bypass_roles(self):
-        """Test that Verenigingen System Administrator is in bypass allowed roles"""
-        self.assertIn("Verenigingen System Administrator", BYPASS_VALIDATION_ALLOWED_ROLES)
+    def test_verenigingen_system_administrator_not_in_bypass_roles(self):
+        """#1512: Verenigingen System Administrator is a Role Profile, not a Role, so it is not listed"""
+        self.assertNotIn("Verenigingen System Administrator", BYPASS_VALIDATION_ALLOWED_ROLES)
 
     def test_guest_not_in_bypass_roles(self):
         """Test that Guest is NOT in bypass allowed roles"""

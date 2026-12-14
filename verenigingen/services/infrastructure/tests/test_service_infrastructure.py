@@ -22,19 +22,12 @@ from verenigingen.services.infrastructure.production_readiness import (
     ProductionReadinessValidator,
     validate_production_readiness,
 )
-from verenigingen.services.infrastructure.service_factory import get_service_factory
 from verenigingen.services.infrastructure.service_metrics import get_health_monitor, get_metrics_collector
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
 class ServiceInfrastructureEnhancedTests(EnhancedTestCase):
     """Enhanced test suite for service infrastructure using realistic test data."""
-
-    @classmethod
-    def setUpClass(cls):
-        """Set up test environment with Enhanced Test Factory."""
-        super().setUpClass()
-        cls.factory = get_service_factory()
 
     def setUp(self):
         """Set up individual test with query monitoring."""
@@ -202,31 +195,6 @@ class ServiceInfrastructureEnhancedTests(EnhancedTestCase):
         member_exists = frappe.db.exists("Member", member_name)
         self.assertTrue(member_exists)
 
-    def test_service_factory_integration_with_enhanced_data(self):
-        """Test service factory with Enhanced Test Factory data."""
-        factory = get_service_factory()
-
-        # Register and create example services
-        factory.register_service("calc_service", ExampleCalculationService, singleton=True)
-        factory.register_service("data_service", ExampleDataService, singleton=False)
-
-        calc_service = factory.get_service("calc_service")
-        data_service = factory.create_service("data_service")
-
-        self.test_services.extend([calc_service, data_service])
-
-        # Test singleton behavior
-        calc_service2 = factory.get_service("calc_service")
-        self.assertIs(calc_service, calc_service2)
-
-        # Test non-singleton behavior
-        data_service2 = factory.create_service("data_service")
-        self.assertIsNot(data_service, data_service2)
-
-        # Test metrics collection
-        factory_metrics = factory.get_service_metrics()
-        self.assertIn("calc_service", factory_metrics)
-
     def test_health_monitoring_with_realistic_scenarios(self):
         """Test health monitoring system with realistic service loads."""
         health_monitor = get_health_monitor()
@@ -265,7 +233,6 @@ class ServiceInfrastructureEnhancedTests(EnhancedTestCase):
 
         # Check critical validation steps
         required_steps = [
-            "Service Factory",
             "Core Services",
             "Database Access",
             "Configuration",

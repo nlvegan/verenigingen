@@ -26,7 +26,7 @@ class AuthHookRoleCheckTests(EnhancedTestCase):
     """The auth hooks must fail closed rather than raise on malformed users."""
 
     def test_role_checks_reject_malformed_users(self):
-        """has_member_role / has_volunteer_role / has_system_access must return False.
+        """has_member_role / has_volunteer_role must return False.
 
         These take a user from session or request context, so they must tolerate every
         shape that context can produce — including the whitespace-only and junk-string
@@ -34,24 +34,23 @@ class AuthHookRoleCheckTests(EnhancedTestCase):
         themselves. Each hook pre-validates its input, so retiring the wrapper cannot
         change these outcomes; this test is what proves that.
         """
-        from verenigingen.auth_hooks import has_member_role, has_system_access, has_volunteer_role
+        from verenigingen.auth_hooks import has_member_role, has_volunteer_role
 
         malformed = [None, "", "   ", "None", "null", "undefined", "Guest", 123, [], {}, "x" * 300]
 
-        for check in (has_member_role, has_volunteer_role, has_system_access):
+        for check in (has_member_role, has_volunteer_role):
             for user in malformed:
                 with self.subTest(check=check.__name__, user=repr(user)):
                     self.assertFalse(check(user), f"{check.__name__}({user!r}) must be False")
 
     def test_role_checks_return_false_for_real_user_without_the_role(self):
         """A real user lacking the role gets False — not an exception, not True."""
-        from verenigingen.auth_hooks import has_member_role, has_system_access, has_volunteer_role
+        from verenigingen.auth_hooks import has_member_role, has_volunteer_role
 
         test_member = self.create_test_member("Security", "Test")
 
         self.assertFalse(has_member_role(test_member.user))
         self.assertFalse(has_volunteer_role(test_member.user))
-        self.assertFalse(has_system_access(test_member.user))
 
     def test_nonexistent_user_resolves_to_no_privileged_role(self):
         """The security property that actually matters.

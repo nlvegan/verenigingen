@@ -102,4 +102,36 @@ describe('short application delivery questions', () => {
 		expect(form.elements.magazine_delivery.value).toBe('');
 		expect(form.elements.starter_guide_delivery.value).toBe('');
 	});
+	describe('paper delivery follows the home country the page was rendered with (#3438)', () => {
+		function renderWithHome(home, country) {
+			document.body.innerHTML = `
+				<form id="f" data-home-country="${home}">
+					<input name="country" value="${country}">
+					<select name="magazine_delivery" class="delivery-select">
+						<option value="">Choose</option>
+						<option value="Digitaal">Digital</option><option value="Papier" selected>Paper</option>
+					</select>
+				</form>`;
+			const form = document.getElementById('f');
+			refreshDeliveryOptions(form);
+			return form.elements.magazine_delivery;
+		}
+
+		test('a Belgian association keeps paper for a Belgian address and refuses it for a Dutch one', () => {
+			expect(renderWithHome('Belgium', 'Belgium').value).toBe('Papier');
+			const abroad = renderWithHome('Belgium', 'Netherlands');
+			expect(abroad.value).toBe('');
+			expect(abroad.querySelector('option[value="Papier"]').disabled).toBe(true);
+		});
+
+		test('Netherlands as home country behaves as before', () => {
+			expect(renderWithHome('Netherlands', 'Netherlands').value).toBe('Papier');
+			expect(renderWithHome('Netherlands', 'Belgium').value).toBe('');
+		});
+
+		test('with no home country configured paper is unavailable everywhere', () => {
+			expect(renderWithHome('', 'Netherlands').value).toBe('');
+			expect(renderWithHome('', 'Belgium').value).toBe('');
+		});
+	});
 });

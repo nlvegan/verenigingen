@@ -439,7 +439,57 @@ class DonationReportingService(StatelessService):
         }
 
 
-# Whitelisted API methods that delegate to the service
+# Whitelisted API methods that delegate to the service.
+#
+# The same six report names are also whitelisted on
+# ``verenigingen.verenigingen.doctype.donation.donation`` (raw dict/list, exceptions
+# escape). Both dotted paths stay, as external REST clients may use either (#3911).
+# They share ONE date rule (``validate_report_dates``) and ONE service call each; only
+# the response shape differs.
+def validate_report_dates(*dates) -> None:
+    """Raise frappe.ValidationError if any supplied date is unparseable.
+
+    Raises without msgprint so the OperationResult adapters, which promise never to
+    throw, can turn it into a failed result without leaving a dialog in message_log.
+    An unparseable date used to reach the service's ``between`` filter and silently
+    produce an empty or unfiltered report.
+    """
+    for value in dates:
+        if not value:
+            continue
+        # getdate() frappe.throws, which appends the raw input to message_log before
+        # raising; trim back so only our own refusal reaches the client.
+        logged = len(frappe.local.message_log)
+        try:
+            getdate(value)
+        except Exception:
+            del frappe.local.message_log[logged:]
+            raise frappe.ValidationError(_("Invalid date format. Please use YYYY-MM-DD format."))
+
+
+def _report_operation_result(
+    operation: str, params: Dict[str, Any], call, ok_message, failure_message: str
+) -> OperationResult:
+    """Run one service report and wrap it in an OperationResult (never raises)."""
+    context = {"operation": operation, "params": params}
+    try:
+        validate_report_dates(params.get("from_date"), params.get("to_date"))
+    except frappe.ValidationError:
+        return OperationResult.fail(
+            _("Invalid date format. Please use YYYY-MM-DD format."),
+            errors=["Invalid date format provided"],
+            context=context,
+        )
+
+    service = DonationReportingService()
+    try:
+        data = call(service)
+        return OperationResult.ok(data, message=ok_message(data))
+    except Exception as e:
+        service.logger.error(f"Error in donation report {operation}: {str(e)}")
+        return OperationResult.fail(failure_message, errors=[str(e)], context=context)
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_anbi_donations_for_reporting(from_date: str, to_date: str) -> OperationResult[List[Dict[str, Any]]]:
@@ -453,28 +503,13 @@ def get_anbi_donations_for_reporting(from_date: str, to_date: str) -> OperationR
         - Never throws exceptions (returns failed OperationResult)
         - High security API with REPORTING operation classification
     """
-    # Validate date parameters
-    try:
-        getdate(from_date)
-        getdate(to_date)
-    except Exception:
-        return OperationResult.fail(
-            _("Invalid date format. Please use YYYY-MM-DD format."),
-            errors=["Invalid date format provided"],
-            context={"operation": "anbi_reporting", "params": {"from_date": from_date, "to_date": to_date}},
-        )
-
-    service = DonationReportingService()
-    try:
-        donations = service.get_anbi_donations_for_reporting(from_date, to_date)
-        return OperationResult.ok(donations, message=f"Retrieved {len(donations)} ANBI donations")
-    except Exception as e:
-        service.logger.error(f"Error retrieving ANBI donations: {str(e)}")
-        return OperationResult.fail(
-            _("Unable to retrieve ANBI donations. Please contact support."),
-            errors=[str(e)],
-            context={"operation": "anbi_reporting", "params": {"from_date": from_date, "to_date": to_date}},
-        )
+    return _report_operation_result(
+        "anbi_reporting",
+        {"from_date": from_date, "to_date": to_date},
+        lambda service: service.get_anbi_donations_for_reporting(from_date, to_date),
+        lambda donations: f"Retrieved {len(donations)} ANBI donations",
+        _("Unable to retrieve ANBI donations. Please contact support."),
+    )
 
 
 @frappe.whitelist()
@@ -492,37 +527,13 @@ def get_donations_by_chapter(
         - Never throws exceptions (returns failed OperationResult)
         - High security API with REPORTING operation classification
     """
-    # Validate date parameters if provided
-    if from_date or to_date:
-        try:
-            if from_date:
-                getdate(from_date)
-            if to_date:
-                getdate(to_date)
-        except Exception:
-            return OperationResult.fail(
-                _("Invalid date format. Please use YYYY-MM-DD format."),
-                errors=["Invalid date format provided"],
-                context={
-                    "operation": "chapter_donations",
-                    "params": {"chapter": chapter, "from_date": from_date, "to_date": to_date},
-                },
-            )
-
-    service = DonationReportingService()
-    try:
-        donations = service.get_donations_by_chapter(chapter, from_date, to_date)
-        return OperationResult.ok(donations, message=f"Retrieved {donations['count']} donations for chapter")
-    except Exception as e:
-        service.logger.error(f"Error retrieving chapter donations: {str(e)}")
-        return OperationResult.fail(
-            _("Unable to retrieve chapter donations. Please contact support."),
-            errors=[str(e)],
-            context={
-                "operation": "chapter_donations",
-                "params": {"chapter": chapter, "from_date": from_date, "to_date": to_date},
-            },
-        )
+    return _report_operation_result(
+        "chapter_donations",
+        {"chapter": chapter, "from_date": from_date, "to_date": to_date},
+        lambda service: service.get_donations_by_chapter(chapter, from_date, to_date),
+        lambda donations: f"Retrieved {donations['count']} donations for chapter",
+        _("Unable to retrieve chapter donations. Please contact support."),
+    )
 
 
 @frappe.whitelist()
@@ -540,37 +551,13 @@ def get_donations_by_campaign(
         - Never throws exceptions (returns failed OperationResult)
         - High security API with REPORTING operation classification
     """
-    # Validate date parameters if provided
-    if from_date or to_date:
-        try:
-            if from_date:
-                getdate(from_date)
-            if to_date:
-                getdate(to_date)
-        except Exception:
-            return OperationResult.fail(
-                _("Invalid date format. Please use YYYY-MM-DD format."),
-                errors=["Invalid date format provided"],
-                context={
-                    "operation": "campaign_donations",
-                    "params": {"campaign": campaign, "from_date": from_date, "to_date": to_date},
-                },
-            )
-
-    service = DonationReportingService()
-    try:
-        donations = service.get_donations_by_campaign(campaign, from_date, to_date)
-        return OperationResult.ok(donations, message=f"Retrieved {donations['count']} donations for campaign")
-    except Exception as e:
-        service.logger.error(f"Error retrieving campaign donations: {str(e)}")
-        return OperationResult.fail(
-            _("Unable to retrieve campaign donations. Please contact support."),
-            errors=[str(e)],
-            context={
-                "operation": "campaign_donations",
-                "params": {"campaign": campaign, "from_date": from_date, "to_date": to_date},
-            },
-        )
+    return _report_operation_result(
+        "campaign_donations",
+        {"campaign": campaign, "from_date": from_date, "to_date": to_date},
+        lambda service: service.get_donations_by_campaign(campaign, from_date, to_date),
+        lambda donations: f"Retrieved {donations['count']} donations for campaign",
+        _("Unable to retrieve campaign donations. Please contact support."),
+    )
 
 
 @frappe.whitelist()
@@ -588,37 +575,13 @@ def get_donation_summary_by_purpose(
         - Never throws exceptions (returns failed OperationResult)
         - High security API with REPORTING operation classification
     """
-    # Validate date parameters if provided
-    if from_date or to_date:
-        try:
-            if from_date:
-                getdate(from_date)
-            if to_date:
-                getdate(to_date)
-        except Exception:
-            return OperationResult.fail(
-                _("Invalid date format. Please use YYYY-MM-DD format."),
-                errors=["Invalid date format provided"],
-                context={
-                    "operation": "summary_by_purpose",
-                    "params": {"from_date": from_date, "to_date": to_date},
-                },
-            )
-
-    service = DonationReportingService()
-    try:
-        summary = service.get_donation_summary_by_purpose(from_date, to_date)
-        return OperationResult.ok(summary, message="Retrieved donation summary by purpose")
-    except Exception as e:
-        service.logger.error(f"Error retrieving donation summary: {str(e)}")
-        return OperationResult.fail(
-            _("Unable to retrieve donation summary. Please contact support."),
-            errors=[str(e)],
-            context={
-                "operation": "summary_by_purpose",
-                "params": {"from_date": from_date, "to_date": to_date},
-            },
-        )
+    return _report_operation_result(
+        "summary_by_purpose",
+        {"from_date": from_date, "to_date": to_date},
+        lambda service: service.get_donation_summary_by_purpose(from_date, to_date),
+        lambda summary: "Retrieved donation summary by purpose",
+        _("Unable to retrieve donation summary. Please contact support."),
+    )
 
 
 @frappe.whitelist()
@@ -636,37 +599,13 @@ def get_donation_accounting_summary(
         - Never throws exceptions (returns failed OperationResult)
         - High security API with REPORTING operation classification
     """
-    # Validate date parameters if provided
-    if from_date or to_date:
-        try:
-            if from_date:
-                getdate(from_date)
-            if to_date:
-                getdate(to_date)
-        except Exception:
-            return OperationResult.fail(
-                _("Invalid date format. Please use YYYY-MM-DD format."),
-                errors=["Invalid date format provided"],
-                context={
-                    "operation": "accounting_summary",
-                    "params": {"from_date": from_date, "to_date": to_date},
-                },
-            )
-
-    service = DonationReportingService()
-    try:
-        summary = service.get_donation_accounting_summary(from_date, to_date)
-        return OperationResult.ok(summary, message="Retrieved donation accounting summary")
-    except Exception as e:
-        service.logger.error(f"Error retrieving accounting summary: {str(e)}")
-        return OperationResult.fail(
-            _("Unable to retrieve accounting summary. Please contact support."),
-            errors=[str(e)],
-            context={
-                "operation": "accounting_summary",
-                "params": {"from_date": from_date, "to_date": to_date},
-            },
-        )
+    return _report_operation_result(
+        "accounting_summary",
+        {"from_date": from_date, "to_date": to_date},
+        lambda service: service.get_donation_accounting_summary(from_date, to_date),
+        lambda summary: "Retrieved donation accounting summary",
+        _("Unable to retrieve accounting summary. Please contact support."),
+    )
 
 
 @frappe.whitelist()
@@ -684,34 +623,10 @@ def create_donation_allocation_report(
         - Never throws exceptions (returns failed OperationResult)
         - High security API with REPORTING operation classification
     """
-    # Validate date parameters if provided
-    if from_date or to_date:
-        try:
-            if from_date:
-                getdate(from_date)
-            if to_date:
-                getdate(to_date)
-        except Exception:
-            return OperationResult.fail(
-                _("Invalid date format. Please use YYYY-MM-DD format."),
-                errors=["Invalid date format provided"],
-                context={
-                    "operation": "allocation_report",
-                    "params": {"chapter": chapter, "from_date": from_date, "to_date": to_date},
-                },
-            )
-
-    service = DonationReportingService()
-    try:
-        report = service.create_donation_allocation_report(chapter, from_date, to_date)
-        return OperationResult.ok(report, message="Created donation allocation report")
-    except Exception as e:
-        service.logger.error(f"Error creating allocation report: {str(e)}")
-        return OperationResult.fail(
-            _("Unable to create allocation report. Please contact support."),
-            errors=[str(e)],
-            context={
-                "operation": "allocation_report",
-                "params": {"chapter": chapter, "from_date": from_date, "to_date": to_date},
-            },
-        )
+    return _report_operation_result(
+        "allocation_report",
+        {"chapter": chapter, "from_date": from_date, "to_date": to_date},
+        lambda service: service.create_donation_allocation_report(chapter, from_date, to_date),
+        lambda report: "Created donation allocation report",
+        _("Unable to create allocation report. Please contact support."),
+    )
