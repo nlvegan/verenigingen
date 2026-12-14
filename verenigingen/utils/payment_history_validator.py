@@ -256,7 +256,15 @@ Please review the Payment History Validator logs for details.
             alert_doc.insert()
 
     except Exception as e:
-        frappe.logger("payment_history_validator").error(f"Failed to create payment history alert: {e}")
+        # frappe.logger() goes to a rotating file nobody reads; an Error Log row is what staff see (#4238).
+        frappe.log_error(
+            title="Payment History Alert Creation Failed",
+            message=(
+                f"Could not create the System Alert for {missing_count} missing payment history "
+                f"entries (repaired {repaired_count}, repair errors {error_count}): {e}\n\n"
+                f"{frappe.get_traceback()}"
+            ),
+        )
 
 
 @frappe.whitelist()
