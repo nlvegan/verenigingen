@@ -127,7 +127,7 @@ class FinancialControllerTestBuilder {
 				this.controllerTest.mockForm.doc.status = 'Active';
 				this.controllerTest.mockForm.doc.iban = 'NL91ABNA0417164300';
 				this.controllerTest.mockForm.doc.account_holder_name = 'Jan van der Berg';
-				this.controllerTest.mockForm.doc.mandate_date = '2024-01-15';
+				this.controllerTest.mockForm.doc.sign_date = '2024-01-15';
 
 				expect(() => {
 					this.controllerTest.testEvent('refresh');
@@ -216,16 +216,9 @@ class AssociationControllerTestBuilder {
 				});
 			},
 
-			'should handle membership types': () => {
-				const membershipTypes = ['Regular', 'Student', 'Senior', 'Family', 'Honorary'];
-
-				membershipTypes.forEach((type) => {
-					this.controllerTest.mockForm.doc.membership_type = type;
-					expect(() => {
-						this.controllerTest.testEvent('refresh');
-					}).not.toThrow();
-				});
-			},
+			// TODO(#3292): removed 'should handle membership types'. It set
+			// doc.membership_type, which is not a Member field, and asserted only that
+			// refresh() does not throw, so it exercised nothing.
 
 			'should validate required fields for active members': () => {
 				this.controllerTest.mockForm.doc.status = 'Active';

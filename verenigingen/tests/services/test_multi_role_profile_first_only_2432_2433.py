@@ -29,9 +29,13 @@ from verenigingen.services.member.account.user_role_profile_calculator import (
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.user_desk_settings import (
     DESK_ENABLED_PROFILES,
-    DESK_PROPERTIES,
     ensure_desk_settings_for_role_profile,
+    existing_desk_properties,
 )
+
+
+# The columns the User table has: version-16 dropped list_sidebar (#3820).
+DESK_PROPS = existing_desk_properties()
 
 
 class TestFirstRoleProfileOnly(VereningingenTestCase):
@@ -77,11 +81,11 @@ class TestFirstRoleProfileOnly(VereningingenTestCase):
         return user, member
 
     def _disable_desk(self, user):
-        for prop in DESK_PROPERTIES:
+        for prop in DESK_PROPS:
             frappe.db.set_value("User", user, prop, 0, update_modified=False)
 
     def _desk_state(self, user):
-        return [frappe.db.get_value("User", user, p) for p in DESK_PROPERTIES]
+        return [frappe.db.get_value("User", user, p) for p in DESK_PROPS]
 
     # ------------------------------------------------------------------ #2432
 
@@ -99,7 +103,7 @@ class TestFirstRoleProfileOnly(VereningingenTestCase):
         # Real flow: the sync appends Volunteer and saves the User (on_update hook).
         sync_user_role_profile(user, dry_run=False)
         self.assertEqual(frappe.db.get_value("User", user, "role_profile_name"), manual)
-        self.assertEqual(self._desk_state(user), [1] * len(DESK_PROPERTIES))
+        self.assertEqual(self._desk_state(user), [1] * len(DESK_PROPS))
 
     def test_desk_settings_enabled_when_desk_profile_is_second_on_insert(self):
         manual = self._make_manual_profile()
@@ -111,13 +115,13 @@ class TestFirstRoleProfileOnly(VereningingenTestCase):
                 "first_name": "Ins",
                 "send_welcome_email": 0,
                 # The User defaults are 1, which would make this test vacuous.
-                **{prop: 0 for prop in DESK_PROPERTIES},
+                **{prop: 0 for prop in DESK_PROPS},
                 "role_profiles": [{"role_profile": manual}, {"role_profile": PROFILE_VOLUNTEER}],
             }
         ).insert()
         self.track_doc("User", doc.name)
         self.assertEqual(frappe.db.get_value("User", email, "role_profile_name"), manual)
-        self.assertEqual(self._desk_state(email), [1] * len(DESK_PROPERTIES))
+        self.assertEqual(self._desk_state(email), [1] * len(DESK_PROPS))
 
     def test_desk_settings_untouched_when_no_profile_is_desk_enabled(self):
         """Control: a Member-only user keeps disabled desk settings (a real, disabled row)."""
@@ -128,7 +132,7 @@ class TestFirstRoleProfileOnly(VereningingenTestCase):
         doc = frappe.get_doc("User", user)
         doc.first_name = "Renamed"
         doc.save()
-        self.assertEqual(self._desk_state(user), [0] * len(DESK_PROPERTIES))
+        self.assertEqual(self._desk_state(user), [0] * len(DESK_PROPS))
 
     def test_unrelated_save_does_not_re_enable_deliberately_disabled_settings(self):
         """Control: the hook still acts only when the profile set changes."""
@@ -137,7 +141,7 @@ class TestFirstRoleProfileOnly(VereningingenTestCase):
         doc = frappe.get_doc("User", user)
         doc.first_name = "Renamed"
         doc.save()
-        self.assertEqual(self._desk_state(user), [0] * len(DESK_PROPERTIES))
+        self.assertEqual(self._desk_state(user), [0] * len(DESK_PROPS))
 
     def test_hook_acts_for_stacked_user_when_there_is_no_before_doc(self):
         """Direct call with no before-doc (the insert shape) acts for a stacked user."""
@@ -145,7 +149,7 @@ class TestFirstRoleProfileOnly(VereningingenTestCase):
         self._disable_desk(user)
         doc = frappe.get_doc("User", user)
         ensure_desk_settings_for_role_profile(doc, "on_update")  # no before-doc: counts as changed
-        self.assertEqual(self._desk_state(user), [1] * len(DESK_PROPERTIES))
+        self.assertEqual(self._desk_state(user), [1] * len(DESK_PROPS))
 
     # ------------------------------------------------------------------ #2433
 

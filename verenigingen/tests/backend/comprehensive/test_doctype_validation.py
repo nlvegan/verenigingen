@@ -165,21 +165,23 @@ class TestDoctypeValidationComprehensive(EnhancedTestCase):
 
         volunteer = create_volunteer_record(member)
 
-        if volunteer:
-            # Verify the volunteer was created with correct status
-            self.assertEqual(volunteer.status, "New", "Volunteer should be created with 'New' status")
-            # The volunteer's `email` is the ORGANIZATION email, which is intentionally
-            # NOT set at creation (create_volunteer_from_member assigns it later when a
-            # system account is provisioned). So it should be empty here, not the
-            # member's personal email.
-            self.assertIn(volunteer.email, (None, ""), "Volunteer org email is assigned later, not at creation")
-            # The volunteer is linked back to the member.
-            self.assertEqual(volunteer.member, member.name)
+        self.assertIsNotNone(
+            volunteer, "create_volunteer_record returned None for a member interested in volunteering"
+        )
+        # Verify the volunteer was created with correct status
+        self.assertEqual(volunteer.status, "New", "Volunteer should be created with 'New' status")
+        # The volunteer's `email` is the ORGANIZATION email, which is intentionally
+        # NOT set at creation (create_volunteer_from_member assigns it later when a
+        # system account is provisioned). So it should be empty here, not the
+        # member's personal email.
+        self.assertIn(volunteer.email, (None, ""), "Volunteer org email is assigned later, not at creation")
+        # The volunteer is linked back to the member.
+        self.assertEqual(volunteer.member, member.name)
 
-            # Clean up: clear the member's volunteer_record link first, otherwise
-            # deleting the volunteer raises LinkExistsError.
-            frappe.db.set_value("Member", member.name, "volunteer_record", None, update_modified=False)
-            volunteer.delete()
+        # Clean up: clear the member's volunteer_record link first, otherwise
+        # deleting the volunteer raises LinkExistsError.
+        frappe.db.set_value("Member", member.name, "volunteer_record", None, update_modified=False)
+        volunteer.delete()
 
         member.delete()
 

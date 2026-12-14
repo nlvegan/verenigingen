@@ -403,6 +403,13 @@ class MolliePaymentOrchestrator:
             status.status = "unprocessed"
             status.missing_documents = ["Bank Transaction", "Payment Entry", "Sales Invoice"]
 
+        # A DRAFT Bank Transaction is not a booking (#3379, as #822). Without this a pair the
+        # pre-#822 flow left (draft BT + linked submitted PE) reads "complete", and process_payment
+        # answers already_processed before its draft guard can resubmit the row.
+        if bt and bt.docstatus == 0:
+            status.status = "partial"
+            status.missing_documents.append("Bank Transaction (still a draft)")
+
         return status
 
     def find_matching_invoice(

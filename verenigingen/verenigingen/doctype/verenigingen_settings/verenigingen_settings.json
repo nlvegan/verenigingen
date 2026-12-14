@@ -86,10 +86,17 @@
   "volunteer_step_label",
   "column_break_application_form",
   "available_countries",
+  "home_country",
+  "landing_page_section",
+  "landing_title",
+  "landing_intro",
   "payment_methods_section",
   "application_payment_methods",
   "volunteer_skills_section",
   "volunteer_skill_categories",
+  "application_retention_section",
+  "application_confirmation_days",
+  "application_purge_days",
   "donation_settings_tab",
   "donations_section",
   "automate_donation_payment_entries",
@@ -725,6 +732,31 @@
    "label": "Available Countries"
   },
   {
+   "description": "The association's own country. Paper delivery (magazine, starter guide) on /word-lid is only offered to addresses in this country, and it is preselected in the country dropdown. Leave empty and paper delivery is refused for everyone.",
+   "fieldname": "home_country",
+   "fieldtype": "Link",
+   "label": "Home Country",
+   "options": "Country"
+  },
+  {
+   "description": "Heading and introduction on the /word-lid page that lists the membership doors. Leave a field empty to keep the built-in text.",
+   "fieldname": "landing_page_section",
+   "fieldtype": "Section Break",
+   "label": "Application Landing Page"
+  },
+  {
+   "description": "Plain text. Used as the page heading and the browser title. Empty: \"Become a member\".",
+   "fieldname": "landing_title",
+   "fieldtype": "Data",
+   "label": "Landing Title"
+  },
+  {
+   "description": "Shown under the heading. Empty: \"Choose the membership that suits you.\"",
+   "fieldname": "landing_intro",
+   "fieldtype": "Text Editor",
+   "label": "Landing Intro"
+  },
+  {
    "fieldname": "payment_methods_section",
    "fieldtype": "Section Break",
    "label": "Payment Methods",
@@ -747,6 +779,25 @@
    "fieldtype": "Table",
    "label": "Volunteer Skill Categories",
    "options": "Volunteer Skill Category"
+  },
+  {
+   "fieldname": "application_retention_section",
+   "fieldtype": "Section Break",
+   "label": "Application Confirmation and Retention"
+  },
+  {
+   "default": "7",
+   "description": "Days an applicant has to click the confirmation link from the moment it was (re)sent, between 1 and 30. The confirmation email states this number.",
+   "fieldname": "application_confirmation_days",
+   "fieldtype": "Int",
+   "label": "Application Confirmation Window (days)"
+  },
+  {
+   "default": "30",
+   "description": "Days after which unconfirmed, expired, rejected and superseded applications (with the applicant's personal data) are deleted, between 1 and 90. Keep this as short as your retention policy allows.",
+   "fieldname": "application_purge_days",
+   "fieldtype": "Int",
+   "label": "Application Purge Age (days)"
   },
   {
    "fieldname": "donation_settings_tab",
@@ -794,7 +845,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2025-10-07 17:34:19.151252",
+ "modified": "2026-12-03 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Verenigingen Settings",

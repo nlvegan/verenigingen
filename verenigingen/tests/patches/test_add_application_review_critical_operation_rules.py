@@ -15,7 +15,6 @@ STALE = {
     "security_level": "low",
     "rate_limit_calls": 180,
     "audit_level": "minimal",
-    "alert_on_execution": 0,
     "required_roles": "System Manager",
 }
 
@@ -28,7 +27,7 @@ class TestAddApplicationReviewRules(FrappeTestCase):
 
     def _current_rule_row(self):
         return frappe.db.get_value(
-            "Critical Operation Rule", RULE, ["rate_limit_calls", "security_level", "alert_on_execution"], as_dict=True
+            "Critical Operation Rule", RULE, ["rate_limit_calls", "security_level"], as_dict=True
         )
 
     def test_a_missing_rule_is_created(self):
@@ -40,7 +39,7 @@ class TestAddApplicationReviewRules(FrappeTestCase):
         frappe.db.set_value("Critical Operation Rule", RULE, STALE)
         execute()
         row = self._current_rule_row()
-        self.assertEqual((row.rate_limit_calls, row.security_level, int(row.alert_on_execution)), (20, "high", 1))
+        self.assertEqual((row.rate_limit_calls, row.security_level), (20, "high"))
 
     def test_a_tuned_reject_row_is_left_alone(self):
         frappe.db.set_value("Critical Operation Rule", RULE, {**STALE, "rate_limit_calls": 7})

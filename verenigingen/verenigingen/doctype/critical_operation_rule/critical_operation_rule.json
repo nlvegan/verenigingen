@@ -44,8 +44,6 @@
     "audit_level",
     "requires_justification",
     "column_break_22",
-    "alert_on_execution",
-    "notification_recipients",
     "monitoring_section",
     "monitor_execution_time",
     "execution_time_threshold_ms",
@@ -276,19 +274,6 @@
       "fieldtype": "Column Break"
     },
     {
-      "default": "0",
-      "fieldname": "alert_on_execution",
-      "fieldtype": "Check",
-      "label": "Alert on Execution"
-    },
-    {
-      "depends_on": "alert_on_execution",
-      "fieldname": "notification_recipients",
-      "fieldtype": "Small Text",
-      "label": "Notification Recipients",
-      "description": "Comma-separated list of email addresses"
-    },
-    {
       "fieldname": "monitoring_section",
       "fieldtype": "Section Break",
       "label": "Monitoring"
@@ -327,7 +312,7 @@
   "index_web_pages_for_search": 1,
   "is_submittable": 0,
   "links": [],
-  "modified": "2024-09-14 17:45:00.000000",
+  "modified": "2026-12-02 17:55:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Critical Operation Rule",

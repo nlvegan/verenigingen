@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import add_days, add_months, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +340,7 @@ class TestChapterManagementService(EnhancedTestCase):
     def test_is_chapter_management_enabled(self):
         """Returns bool from settings."""
         svc = self._get_service()
-        result = svc.is_chapter_management_enabled()
+        result = is_chapter_management_enabled()
         self.assertIsInstance(result, bool)
 
     # --- get_board_memberships ---
@@ -358,7 +359,7 @@ class TestChapterManagementService(EnhancedTestCase):
     def test_get_board_memberships_nonexistent_member(self):
         """Throws or returns empty for non-existent member (depends on chapter mgmt setting)."""
         svc = self._get_service()
-        if svc.is_chapter_management_enabled():
+        if is_chapter_management_enabled():
             with self.assertRaises(frappe.ValidationError):
                 svc.get_board_memberships("NONEXISTENT-MEMBER-XYZ")
         else:
@@ -912,20 +913,21 @@ class TestMemberItemService(EnhancedTestCase):
 
     # --- get_or_create_membership_item ---
     def test_get_or_create_item(self):
-        """Returns an Item document or None."""
+        """Returns the MEMBERSHIP-FEE Item document."""
         svc = self._get_service()
         item = svc.get_or_create_membership_item(self.member)
-        if item:
-            self.assertEqual(item.item_code, "MEMBERSHIP-FEE")
-            self.assertEqual(item.is_sales_item, 1)
+        self.assertIsNotNone(item, "get_or_create_membership_item returned None (swallowed error)")
+        self.assertEqual(item.item_code, "MEMBERSHIP-FEE")
+        self.assertEqual(item.is_sales_item, 1)
 
     def test_get_item_idempotent(self):
         """Second call returns same item."""
         svc = self._get_service()
         item1 = svc.get_or_create_membership_item(self.member)
         item2 = svc.get_or_create_membership_item(self.member)
-        if item1 and item2:
-            self.assertEqual(item1.name, item2.name)
+        self.assertIsNotNone(item1, "first call returned None (swallowed error)")
+        self.assertIsNotNone(item2, "second call returned None (swallowed error)")
+        self.assertEqual(item1.name, item2.name)
 
     # --- _get_default_item_group ---
     def test_default_item_group(self):

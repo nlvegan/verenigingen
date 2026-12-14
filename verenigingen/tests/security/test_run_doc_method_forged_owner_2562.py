@@ -54,10 +54,10 @@ def user(email, roles):
     return {"email":email,"hdr":{"Authorization":f"token {u.api_key}:{sec}","X-Frappe-Site-Name":SITE}}
 out={}
 try:
-    attacker=user(f"forge-a-{tag}@test.invalid",["Verenigingen Volunteer","Verenigingen Member"])
-    staff=user(f"forge-s-{tag}@test.invalid",["System Manager","Accounts User","Verenigingen Administrator"])
-    vstaff=user(f"forge-v-{tag}@test.invalid",["Verenigingen Staff"])
-    sysmgr=user(f"forge-m-{tag}@test.invalid",["System Manager"])
+    attacker=user(f"forge-a-{tag}@example.org",["Verenigingen Volunteer","Verenigingen Member"])
+    staff=user(f"forge-s-{tag}@example.org",["System Manager","Accounts User","Verenigingen Administrator"])
+    vstaff=user(f"forge-v-{tag}@example.org",["Verenigingen Staff"])
+    sysmgr=user(f"forge-m-{tag}@example.org",["System Manager"])
     camp=mk({"doctype":"Donation Campaign","campaign_name":"Forge "+tag,"campaign_type":"Other","status":"Active","start_date":"2026-01-01"})
     member=mk({"doctype":"Member","first_name":"Forge","last_name":tag,"email":f"fm-{tag}@test.invalid"}, ignore_customer_sync=True)
     mt=frappe.db.get_value("Membership Type",{}) or mk({"doctype":"Membership Type","membership_type_name":"Forge "+tag,"amount":10,"billing_period":"Annual"},ignore_mandatory=True,ignore_links=True).name
@@ -129,7 +129,7 @@ try:
     role_a="Forge A "+tag; role_b="Forge B "+tag
     for r in (role_a, role_b):
         mk({"doctype":"Role","role_name":r,"desk_access":1})
-    uno=user(f"forge-ro-{tag}@test.invalid",[role_a,"Verenigingen Volunteer","Verenigingen Member"]); uall=user(f"forge-rw-{tag}@test.invalid",[role_b,"Verenigingen Volunteer","Verenigingen Member"])
+    uno=user(f"forge-ro-{tag}@example.org",[role_a,"Verenigingen Volunteer","Verenigingen Member"]); uall=user(f"forge-rw-{tag}@example.org",[role_b,"Verenigingen Volunteer","Verenigingen Member"])
     def perm_row(role, **rights):
         return mk({"doctype":"Custom DocPerm","parent":"Donation Campaign","parenttype":"DocType","parentfield":"permissions","role":role,"permlevel":0,**rights})
     perm_row(role_a, read=1); perm_row(role_a, write=1, if_owner=1); perm_row(role_b, read=1, write=1)

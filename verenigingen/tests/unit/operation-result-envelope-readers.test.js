@@ -61,7 +61,11 @@ function loadReal1485Functions(file, fnNames) {
 			},
 			utils: { escape_html: (s) => s },
 			show_alert: (a) => alerts.push(a),
-			msgprint: (m) => msgprints.push(m),
+			// real frappe.msgprint returns the shared dialog; show_anbi_report binds its download button on it
+			msgprint: (m) => {
+				msgprints.push(m);
+				return { $wrapper: { find: () => ({ on: () => {} }) } };
+			},
 			call: (opts) => calls.push(opts),
 			set_route: () => {},
 			confirm: () => {}
