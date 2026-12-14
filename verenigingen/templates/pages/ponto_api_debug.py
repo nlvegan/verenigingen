@@ -9,7 +9,8 @@ from frappe import _
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 
 
 def get_context(context):
@@ -49,8 +50,11 @@ def get_context(context):
 
         # Get default creditor info from Verenigingen Payments Settings
         payments_settings = get_payments_settings()
-        context.default_creditor_name = payments_settings.company_account_holder or ""
-        context.default_creditor_iban = payments_settings.company_iban or ""
+        # Display-only defaults for a debug form: blank when the read failed (#4165)
+        context.default_creditor_name = (
+            payments_settings.company_account_holder if payments_settings else None
+        ) or ""
+        context.default_creditor_iban = (payments_settings.company_iban if payments_settings else None) or ""
         # ponto_payment_description_template now in Verenigingen Payments Settings
         context.description_template = (
             payments_settings.ponto_payment_description_template if payments_settings else None
@@ -88,15 +92,7 @@ def get_context(context):
 
 def has_ponto_debug_access():
     """Check if current user has access to Ponto debug page"""
-    user_roles = frappe.get_roles(frappe.session.user)
-    allowed_roles = [
-        Roles.SYSTEM_MANAGER,
-        "Administrator",
-        Roles.VERENIGINGEN_ADMIN,
-        Roles.VERENIGINGEN_STAFF,
-        "Treasurer",
-    ]
-    return any(role in user_roles for role in allowed_roles)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 @frappe.whitelist(allow_guest=False)
@@ -142,6 +138,8 @@ def create_payment_link(
         # Get defaults if not provided
         if not creditor_name or not creditor_iban:
             payments_settings = get_payments_settings()
+            if not payments_settings:
+                frappe.throw(payments_settings_unavailable_message())
             if not creditor_name:
                 creditor_name = payments_settings.company_account_holder
             if not creditor_iban:

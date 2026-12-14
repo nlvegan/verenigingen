@@ -259,10 +259,11 @@
                 } else {
                     statusBadge = `<span class="px-3 py-1 rounded-full text-sm font-medium badge-available">Available</span>`;
                     if (isLoggedIn) {
-                        // Use encodeURIComponent for safe JS string interpolation
-                        const safeName = encodeURIComponent(chapter.name);
+                        // The name goes in a data attribute, not into the handler's JS source:
+                        // encodeURIComponent leaves ' unescaped, so a name containing ' broke out of
+                        // the quoted string (#2586). Attribute-escaped, the browser hands it back verbatim.
                         actionButton = `
-                            <button onclick="joinChapter(decodeURIComponent('${safeName}'))" class="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium">
+                            <button data-chapter-name="${escapeHtml(chapter.name)}" onclick="joinChapter(this.dataset.chapterName)" class="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors text-sm font-medium">
                                 Request to Join
                             </button>
                         `;

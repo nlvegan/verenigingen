@@ -93,7 +93,8 @@ class TestReviewerChosenChapterRowAtApproval(ApprovalCase):
         The refusal is injected at the manager boundary (a real chapter that refuses is not reachable
         at approval); the nonexistent-chapter case is deliberately not tested here (#1860).
         #2943: the reviewer's row is now written Pending before the core, so the test fails THAT write too
-        (create_pending_chapter_membership returns None, as it does when it logs and gives up); the
+        (create_pending_chapter_membership returns None, as it does for a chapter that no longer exists; a write
+        that fails raises since #3204, see test_approval_chapter_row_write_fails_3204); the
         post-core assignment is then the fallback that is pinned, exactly as before."""
         chapter = self.create_test_chapter(published=1)
         application = self._stage_without_chapter()

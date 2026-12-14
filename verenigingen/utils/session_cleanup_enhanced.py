@@ -8,13 +8,11 @@ These utilities are designed to be safe to run in production and include
 comprehensive logging for monitoring and debugging.
 """
 
-from datetime import timedelta
-
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def cleanup_corrupted_sessions():
@@ -28,90 +26,82 @@ def cleanup_corrupted_sessions():
         dict: Summary of cleanup results
     """
     try:
-        frappe.logger().info("Starting session cleanup process")
+        return _purge_corrupted_sessions()
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is gone or half-applied; hand it to the caller (#958)
+        raise
+    except Exception as e:
+        # frappe.logger() writes only to logs/frappe.log, so the 1054 that broke the weekly job
+        # (#4025) left no row anywhere an operator looks. An Error Log row is the durable trace;
+        # the failure dict stays because run_session_cleanup turns it into a user-facing throw.
+        frappe.log_error(
+            title="Session cleanup failed",
+            message=frappe.get_traceback(),
+        )
+        return {"success": False, "error": str(e)}
 
-        # Count invalid sessions before cleanup
-        invalid_sessions = frappe.db.sql(
+
+def _purge_corrupted_sessions():
+    """Delete corrupted sessions and return the summary; raises on any failure."""
+    frappe.logger().info("Starting session cleanup process")
+
+    # Count invalid sessions before cleanup
+    invalid_sessions = frappe.db.sql(
+        """
+        SELECT sid, user, lastupdate
+        FROM tabSessions
+        WHERE user IS NULL
+           OR user = ''
+           OR user = 'None'
+           OR user = 'null'
+           OR user = 'undefined'
+           OR LENGTH(TRIM(user)) = 0
+    """,
+        as_dict=True,
+    )
+
+    invalid_count = len(invalid_sessions)
+
+    if invalid_count > 0:
+        frappe.logger().warning(f"Found {invalid_count} corrupted sessions")
+
+        # Log details of corrupted sessions for debugging
+        for session in invalid_sessions[:5]:  # Log first 5 for analysis
+            frappe.logger().warning(
+                f"Corrupted session: sid={session.sid}, user={repr(session.user)}, lastupdate={session.lastupdate}"
+            )
+
+        # Delete invalid sessions
+        frappe.db.sql(
             """
-            SELECT sid, user, creation, modified
-            FROM tabSessions
+            DELETE FROM tabSessions
             WHERE user IS NULL
                OR user = ''
                OR user = 'None'
                OR user = 'null'
                OR user = 'undefined'
                OR LENGTH(TRIM(user)) = 0
-        """,
-            as_dict=True,
+        """
         )
 
-        invalid_count = len(invalid_sessions)
+        frappe.logger().info(f"Deleted {invalid_count} corrupted sessions")
+    else:
+        frappe.logger().info("No corrupted sessions found")
 
-        if invalid_count > 0:
-            frappe.logger().warning(f"Found {invalid_count} corrupted sessions")
+    # Expired sessions are NOT purged here: frappe.sessions.clear_expired_sessions (core's
+    # daily job) honours System Settings.session_expiry. A fixed 7-day cutoff would log out
+    # users whose configured expiry is longer, and the old query read tabSessions.creation,
+    # a column that table does not have (#4025).
+    frappe.db.commit()
 
-            # Log details of corrupted sessions for debugging
-            for session in invalid_sessions[:5]:  # Log first 5 for analysis
-                frappe.logger().warning(
-                    f"Corrupted session: sid={session.sid}, user={repr(session.user)}, created={session.creation}"
-                )
+    result = {
+        "success": True,
+        "invalid_sessions_deleted": invalid_count,
+        "total_deleted": invalid_count,
+    }
 
-            # Delete invalid sessions
-            frappe.db.sql(
-                """
-                DELETE FROM tabSessions
-                WHERE user IS NULL
-                   OR user = ''
-                   OR user = 'None'
-                   OR user = 'null'
-                   OR user = 'undefined'
-                   OR LENGTH(TRIM(user)) = 0
-            """
-            )
-
-            frappe.logger().info(f"Deleted {invalid_count} corrupted sessions")
-        else:
-            frappe.logger().info("No corrupted sessions found")
-
-        # Clean up old sessions (older than 7 days) to prevent accumulation
-        # Site-tz clock: `tabSessions.creation` is written by Frappe on the SITE
-        # clock, so a process-clock cutoff makes this DELETE's retention window the
-        # full clock offset too long or too short -- at every instant (#637).
-        cutoff_date = now_datetime() - timedelta(days=7)
-        old_sessions_count = frappe.db.sql(
-            """
-            SELECT COUNT(*) as count FROM tabSessions
-            WHERE creation < %s
-        """,
-            (cutoff_date,),
-        )[0][0]
-
-        if old_sessions_count > 0:
-            frappe.db.sql(
-                """
-                DELETE FROM tabSessions
-                WHERE creation < %s
-            """,
-                (cutoff_date,),
-            )
-
-            frappe.logger().info(f"Deleted {old_sessions_count} old sessions")
-
-        frappe.db.commit()
-
-        result = {
-            "success": True,
-            "invalid_sessions_deleted": invalid_count,
-            "old_sessions_deleted": old_sessions_count,
-            "total_deleted": invalid_count + old_sessions_count,
-        }
-
-        frappe.logger().info(f"Session cleanup completed: {result}")
-        return result
-
-    except Exception as e:
-        frappe.logger().error(f"Error during session cleanup: {str(e)}")
-        return {"success": False, "error": str(e)}
+    frappe.logger().info(f"Session cleanup completed: {result}")
+    return result
 
 
 def validate_current_session():
@@ -200,9 +190,9 @@ def run_session_cleanup():
 
     if result["success"]:
         frappe.msgprint(
-            _(
-                "Session cleanup completed successfully. Deleted {0} invalid sessions and {1} old sessions."
-            ).format(result["invalid_sessions_deleted"], result["old_sessions_deleted"])
+            _("Session cleanup completed successfully. Deleted {0} invalid sessions.").format(
+                result["invalid_sessions_deleted"]
+            )
         )
     else:
         frappe.throw(_("Session cleanup failed: {0}").format(result.get("error", "Unknown error")))
@@ -217,18 +207,16 @@ def scheduled_session_cleanup():
     This can be added to the hooks.py scheduler_events to run automatically.
     Recommended frequency: weekly
     """
-    try:
-        result = cleanup_corrupted_sessions()
+    # No try/except: Scheduled Job Type.execute() rolls back and records the run as Failed with the
+    # traceback in the Scheduled Job Log. Catching here made every run "Complete" (#4055), and a
+    # swallowed 1213/1205 would also have let execute() commit a half-applied delete.
+    result = _purge_corrupted_sessions()
 
-        # Only log warnings if there were actually corrupted sessions found
-        if result["success"] and result["total_deleted"] > 0:
-            frappe.logger().warning(f"Scheduled session cleanup: deleted {result['total_deleted']} sessions")
+    # Only log warnings if there were actually corrupted sessions found
+    if result["total_deleted"] > 0:
+        frappe.logger().warning(f"Scheduled session cleanup: deleted {result['total_deleted']} sessions")
 
-        return result
-
-    except Exception as e:
-        frappe.logger().error(f"Scheduled session cleanup failed: {str(e)}")
-        return {"success": False, "error": str(e)}
+    return result
 
 
 def emergency_session_reset():
@@ -265,6 +253,8 @@ def emergency_session_reset():
 
         return {"success": True, "sessions_deleted": deleted, "sessions_remaining": total_after}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
-        frappe.logger().error(f"Emergency session reset failed: {str(e)}")
+        frappe.log_error(title="Emergency session reset failed", message=frappe.get_traceback())
         return {"success": False, "error": str(e)}

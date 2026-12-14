@@ -8,6 +8,28 @@ from frappe.model.workflow import apply_workflow
 from frappe.utils import add_months, add_years, date_diff, flt, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, utility_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+INSTALMENTS_PER_YEAR = {"Monthly": 12, "Quarterly": 4, "Annually": 1}
+
+
+def compute_payment_amount(annual_amount, payment_frequency):
+    """The ONE annual-to-instalment rule (#3908): rounded to cents, None if undecidable.
+
+    The form JS asks this through ``calculate_payment_amount`` below instead of
+    dividing client-side, so the preview equals what validate() saves.
+    """
+    instalments = INSTALMENTS_PER_YEAR.get(payment_frequency)
+    if not annual_amount or not instalments:
+        return None
+    return flt(flt(annual_amount) / instalments, 2)
+
+
+@frappe.whitelist()
+@utility_api
+def calculate_payment_amount(annual_amount=None, payment_frequency: str = None):
+    """Instalment amount for the form's live preview; None leaves the field unchanged."""
+    return compute_payment_amount(annual_amount, payment_frequency)
 
 
 class PeriodicDonationAgreement(Document):
@@ -144,13 +166,9 @@ class PeriodicDonationAgreement(Document):
 
     def calculate_payment_amount(self):
         """Calculate payment amount based on annual amount and frequency"""
-        if self.annual_amount and self.payment_frequency:
-            if self.payment_frequency == "Monthly":
-                self.payment_amount = flt(self.annual_amount / 12, 2)
-            elif self.payment_frequency == "Quarterly":
-                self.payment_amount = flt(self.annual_amount / 4, 2)
-            elif self.payment_frequency == "Annually":
-                self.payment_amount = flt(self.annual_amount, 2)
+        amount = compute_payment_amount(self.annual_amount, self.payment_frequency)
+        if amount is not None:
+            self.payment_amount = amount
 
     def validate_dates(self):
         """Validate agreement dates"""
@@ -309,6 +327,9 @@ class PeriodicDonationAgreement(Document):
                 reference_name=self.name,
                 notification_key="periodic_donation_confirmation",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send agreement confirmation: {str(e)}", "Periodic Donation Agreement Email Error"
@@ -347,6 +368,9 @@ class PeriodicDonationAgreement(Document):
                 reference_name=self.name,
                 notification_key="periodic_donation_expiry",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send expiry notification: {str(e)}", "Periodic Donation Agreement Email Error"
@@ -550,6 +574,9 @@ class PeriodicDonationAgreement(Document):
             if result.success and not result.skip_reason:
                 self.db_set("cancellation_confirmation_sent", 1)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send cancellation confirmation: {str(e)}",

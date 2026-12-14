@@ -280,15 +280,13 @@ class TestCriticalOperationRuleFixtureData(FrappeTestCase):
 
         Each row is inserted under a throwaway operation_name (autoname is
         field:operation_name, and the real rows already exist on a test site) and
-        rolled back to a savepoint. frappe.flags.in_install is set because setup
-        runs from after_install, where validate_notification_settings()
-        deliberately skips the recipients check (34 alert_on_execution rows ship
-        without recipients); the rest of validate() is unaffected by the flag.
+        rolled back to a savepoint. frappe.flags.in_install is deliberately NOT set
+        (#1652): it used to be, because 34 alert_on_execution rows shipped without
+        recipients and validate() refused them outside install. A rule edited from
+        the desk saves under no such flag, so the rows must pass without it.
         """
-        # Execution-context flag (not a mock): reproduces the after_install context setup runs in.
-        previous = frappe.flags.in_install
-        frappe.flags.in_install = True
-        self.addCleanup(setattr, frappe.flags, "in_install", previous)
+        self.assertFalse(frappe.flags.in_install, "control: probing outside the install context")
+        self.assertGreater(len(self.rules), 100, "control: the probe covers the shipped rows")
 
         failures = []
         for fname, rule in self.rules:

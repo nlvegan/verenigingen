@@ -342,50 +342,9 @@ describe('Real Member Controller', () => {
 		});
 	});
 
-	describe('Membership Management', () => {
-		beforeEach(() => {
-			// Mock membership-related API calls
-			global.frappe.call.mockImplementation(({ method, callback }) => {
-				if (method === 'get_current_membership' && callback) {
-					callback({
-						message: {
-							name: 'MEMBERSHIP-2024-001',
-							start_date: '2024-01-15',
-							membership_type: 'Regular',
-							status: 'Active'
-						}
-					});
-				}
-			});
-		});
-
-		it('should link to current membership record', () => {
-			frm.doc.current_membership_plan = 'MEMBERSHIP-2024-001';
-			frm.doc.__islocal = 0;
-
-			testFormEvent('Member', 'refresh', frm, { Member: memberHandlers });
-
-			// Should maintain membership reference
-			expect(frm.doc.current_membership_plan).toBe('MEMBERSHIP-2024-001');
-		});
-
-		it('should handle membership type changes', () => {
-			const membershipTypes = ['Regular', 'Student', 'Senior', 'Family'];
-
-			membershipTypes.forEach((type) => {
-				frm.doc.selected_membership_type = type;
-
-				// Test membership_type handler if it exists
-				if (memberHandlers.membership_type) {
-					expect(() => {
-						testFormEvent('Member', 'membership_type', frm, {
-							Member: memberHandlers
-						});
-					}).not.toThrow();
-				}
-			});
-		});
-	});
+	// TODO(#3292): the 'Membership Management' block lost both its tests (a set-then-read-back
+	// and a 'membership_type' handler lookup, neither exercising member.js); no real
+	// membership assertions remain here yet.
 
 	describe('Form Button Management', () => {
 		it('should add member-specific action buttons for saved records', () => {
@@ -534,15 +493,7 @@ describe('Real Member Controller', () => {
 			expect(frm.doc.email).toBeDefined();
 		});
 
-		it('should validate member number format', () => {
-			frm.doc.member_id = 'MEM-2024-001';
-
-			expect(() => {
-				testFormEvent('Member', 'refresh', frm, { Member: memberHandlers });
-			}).not.toThrow();
-
-			expect(frm.doc.member_id).toBe('MEM-2024-001');
-		});
+		// TODO(#3292): removed 'should validate member number format': it set member_id, ran refresh and read the same value back (refresh does not reformat or validate it).
 	});
 });
 

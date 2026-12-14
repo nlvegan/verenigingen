@@ -160,7 +160,7 @@ class _StderrHandler(logging.StreamHandler):
     re-run. What follows is what the walk currently reports:
     **fourteen** ``tearDownClass`` bodies reach this logger (the two added since the count of twelve are the
     fifth and sixth ERROR sites below) -- ten through
-    ``SingletonBackup.restore()`` -> ``_restore_singleton``, one through
+    ``CommittingSingletonBackup.restore()`` / ``SingletonSnapshot.restore()`` -> ``_restore_singleton``, one through
     ``TestWebhookUserSetup._sweep_webhook_users``, and one through
     ``cls._test_instance.tearDown()`` (``test_chapter_permission_service_integration.py:182``),
     the only place in the repo where a class teardown invokes a per-test ``tearDown`` on a
@@ -174,8 +174,8 @@ class _StderrHandler(logging.StreamHandler):
     reset failed" (``enhanced_test_factory.py:2736``), promoted from WARNING to ERROR by
     #815 for the same reason: it is reachable from ``EnhancedTestCase.tearDown()``, which
     this same route drags onto a class-teardown path, so a WARNING there would have been
-    silently lost. The fourth is ``_remove_drained_record``'s "orphan sweep after a failed
-    Company delete ... itself failed" (#1154): reaching it means the Company row is gone
+    silently lost. The fourth is ``_remove_drained_record``'s "<ledger|Company orphan> sweep after a
+    failed <doctype> delete ... itself failed" (#1154, #1158): reaching it means the Company row is gone
     AND its orphan sweep did not run, so the next Company insert in the shard dies
     validating rows nothing will now remove -- the same "a failure that said so nowhere"
     argument as the first two. The fifth is ``TestContributionAmendmentRequestCoverage.tearDownClass``'s

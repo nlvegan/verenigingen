@@ -19,8 +19,11 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from mollie.api.objects.subscription import Subscription
+
 from verenigingen.templates.pages import mollie_bulk_payment_creation as bulk_page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
 from verenigingen.utils.constants import Roles
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
@@ -43,6 +46,13 @@ def _mollie_429_2778():
     return RequestError("429 Too Many Requests")
 
 
+class _Page2778(list):
+    """A one-page SDK list: the real ObjectList has get_next() (None on the last page, #3917)."""
+
+    def get_next(self):
+        return None
+
+
 class _FlakyList2778:
     """`<resource>.list(**kw)`: raises a 429 for the first `failures` calls, then returns `items`."""
 
@@ -53,7 +63,7 @@ class _FlakyList2778:
         self.calls += 1
         if self.calls <= self.failures:
             raise _mollie_429_2778()
-        return list(self.items)
+        return _Page2778(self.items)
 
 
 class _SdkWithCustomerList2778:
@@ -73,11 +83,15 @@ class _SdkWithCustomerList2778:
 
 
 def _sub_2778(charge_date):
-    return SimpleNamespace(
-        id="sub_existing_2778",
-        status="active",
-        startDate=charge_date,
-        amount={"value": "12.50", "currency": "EUR"},
+    # A REAL SDK Subscription (a dict): "startDate" is a key, not an attribute (#4010).
+    return Subscription(
+        {
+            "id": "sub_existing_2778",
+            "status": "active",
+            "startDate": charge_date,
+            "amount": {"value": "12.50", "currency": "EUR"},
+        },
+        None,
     )
 
 
@@ -89,6 +103,26 @@ class _RecordingService2778:
 
     def create_subscription(self, **kwargs):
         self.created = kwargs
+        return {"status": "success", "subscription_id": "sub_new"}
+
+
+class _SdkWithPerCustomerSubs3582:
+    """`client.customers.get(id)` -> customer whose `subscriptions` is the flaky list registered for that id."""
+
+    def __init__(self, subs_by_customer):
+        self.subs_by_customer = subs_by_customer
+        self.customers = self
+
+    def get(self, customer_id):
+        return SimpleNamespace(subscriptions=self.subs_by_customer[customer_id])
+
+
+class _MultiRecordingService3582:
+    def __init__(self):
+        self.created_for = []
+
+    def create_subscription(self, **kwargs):
+        self.created_for.append(kwargs["customer_id"])
         return {"status": "success", "subscription_id": "sub_new"}
 
 
@@ -141,12 +175,53 @@ class TestBulkSubscriptionDuplicateCheck2778(_ListRetry2778):
         self.assertEqual(result["summary"]["skipped"], 1)
         self.assertIsNone(created, "a duplicate subscription was created after a retryable 429 on get")
 
-    def test_persistent_failure_keeps_the_existing_fail_open_contract_after_three_attempts(self):
-        """Control: a duplicate check that keeps failing still falls through to creation (unchanged)."""
+    def test_persistent_failure_is_an_error_row_and_creates_nothing_after_three_attempts(self):
+        """#3582 (maintainer ruling 2026-12-05): a check that keeps failing marks the row as an error."""
         result, subs, created = self._create(failures=99)
         self.assertEqual(subs.calls, 3)
-        self.assertEqual(result["summary"]["success"], 1)
-        self.assertIsNotNone(created)
+        self.assertEqual(result["summary"]["errors"], 1)
+        self.assertEqual(result["summary"]["success"], 0)
+        self.assertEqual(result["results"][0]["status"], "error")
+        self.assertIn("duplicate", result["results"][0]["error"].lower())
+        self.assertIsNone(created, "a subscription was created although the duplicate check failed")
+
+    def test_persistent_failure_on_the_customer_get_is_an_error_row_too(self):
+        result, _subs, created = self._create(failures=0, get_failures=99)
+        self.assertEqual(result["results"][0]["status"], "error")
+        self.assertIsNone(created)
+
+    def test_one_bad_row_does_not_stop_the_others(self):
+        charge_date = (datetime.now() + timedelta(days=10)).strftime("%Y-%m-%d")
+        sdk = _SdkWithPerCustomerSubs3582(
+            {
+                "cst_bad_3582": _FlakyList2778([], 99),
+                "cst_dup_3582": _FlakyList2778([_sub_2778(charge_date)], 0),
+                "cst_good_3582": _FlakyList2778([], 0),
+            }
+        )
+        rows = [
+            {
+                "customer_id": cid,
+                "member_name": cid,
+                "amount": 12.5,
+                "charge_date": charge_date,
+                "mandate_id": "mdt_valid",
+                "interval": "1 month",
+                "times": 1,
+            }
+            for cid in ("cst_bad_3582", "cst_dup_3582", "cst_good_3582")
+        ]
+        service = _MultiRecordingService3582()
+        with self.as_role(Roles.VERENIGINGEN_ADMIN), patch.object(
+            bulk_page, "MollieDebugService", lambda: service
+        ), patch(_GET_SDK, return_value=sdk):
+            result = self.run_with_sleep(lambda: bulk_page.create_bulk_payments(json.dumps(rows)))
+        by_customer = {r["customer_id"]: r["status"] for r in result["results"]}
+        self.assertEqual(
+            by_customer,
+            {"cst_bad_3582": "error", "cst_dup_3582": "skipped", "cst_good_3582": "success"},
+        )
+        self.assertEqual(service.created_for, ["cst_good_3582"])
 
 
 class TestMandateSyncList2778(_ListRetry2778):
@@ -162,6 +237,9 @@ class TestMandateSyncList2778(_ListRetry2778):
         member = SimpleNamespace(
             name="MEM-2778", full_name="M 2778", mollie_customer_id="cst_2778", mollie_mandate_id=None
         )
+        # MandateSyncUtility() builds a MollieClient BEFORE the patches below, and that refuses at
+        # test_mode=0 (no live key); pin it rather than rely on an earlier module leaving 1 (#4107).
+        pin_mollie_test_mode(self, 1)
         util = MandateSyncUtility()
         with patch.object(MollieClient, "_get_api_key", return_value="test_dummy"), patch.object(
             MollieClient, "_get_mollie_client", return_value=_SdkWithCustomerList2778(mandates=mands)

@@ -8,6 +8,7 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
+from verenigingen.tests.utils.force_delete import vacate_board_rows_naming_3480
 
 
 class TestChapter(EnhancedTestCase):
@@ -276,6 +277,7 @@ class TestChapter(EnhancedTestCase):
         # Clean up. The Chapter is NOT force-deleted here: the board seat made its Member a
         # referrer (Chapter Membership History), which a Chapter delete refuses (#2745); the
         # harness drain removes the Member before the Chapter.
+        vacate_board_rows_naming_3480("Chapter Role", role.name)  # #3480: a seated role cannot be deleted
         frappe.delete_doc("Chapter Role", role.name, force=True)
         frappe.delete_doc("Volunteer", volunteer.name, force=True)
 
@@ -618,6 +620,7 @@ class TestChapter(EnhancedTestCase):
         # Clean up
         frappe.delete_doc("Volunteer", volunteer.name, force=True)
         if frappe.db.exists("Chapter Role", role_name):
+            vacate_board_rows_naming_3480("Chapter Role", role_name)  # #3480: the ended row still names it
             frappe.delete_doc("Chapter Role", role_name, force=True)
         # No Chapter force-delete: its Member still references it (#2745); the drain owns it.
 

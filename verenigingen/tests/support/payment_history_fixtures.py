@@ -58,6 +58,15 @@ class MemberPaymentHistoryFixture(EnhancedTestCase):
 
         drain_member_payment_history(self.member.name, self.member.customer)
 
+    def forget_drain_claims(self):
+        """Start a fresh 'transaction' for the drain dedupe (#648).
+
+        The handlers claim one drain per member per transaction, and a test never commits, so
+        the Payment Entry that fixture setup submits would otherwise swallow the enqueue the
+        test is about to assert on. Call this after setup, before the code under test.
+        """
+        frappe.local.flags.payment_history_drain_claims = None
+
     def drains_for_this_member(self, enqueue):
         """The (member, customer) PAIRS the handler asked to drain.
 
@@ -103,6 +112,7 @@ class PaidInvoiceFixture(MemberPaymentHistoryFixture):
 
         self.receivable = self.invoice.debit_to
         self.bank_gl_account = frappe.db.get_value("Company", self.company, "default_bank_account")
+        self.forget_drain_claims()
 
     def reversing_entry(self, amount, submit=True):
         """Debit the receivable against the invoice, credit the bank -- a refund.

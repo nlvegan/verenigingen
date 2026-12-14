@@ -39,6 +39,7 @@ from frappe.utils import now_datetime, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.security.api_security_framework import development_only_api
 
 
 class MemberTestUtilitiesService(StatelessService):
@@ -55,7 +56,19 @@ def _get_service() -> MemberTestUtilitiesService:
 
 
 @frappe.whitelist()
+@development_only_api()
 def test_member_form_functionality(member_name) -> OperationResult[Dict[str, Any]]:
+    """Raw dotted-path endpoint: development only (#3523).
+
+    The supported path is ``api.member.general_api.test_member_form_functionality``, which carries
+    ``high_security_api`` and calls ``run_member_form_functionality`` directly. The environment
+    guard wraps every call to the decorated function, internal ones included, so the wrapper must
+    not go through this function.
+    """
+    return run_member_form_functionality(member_name)
+
+
+def run_member_form_functionality(member_name) -> OperationResult[Dict[str, Any]]:
     """Test Member form loading and functionality.
 
     Extracted from member.py test method. Tests form loading, onload method,
@@ -181,6 +194,7 @@ def test_member_form_functionality(member_name) -> OperationResult[Dict[str, Any
 
 
 @frappe.whitelist()
+@development_only_api()
 def test_automatic_fee_history_update(
     member_name="Assoc-Member-2025-07-0017",
 ) -> OperationResult[Dict[str, Any]]:
@@ -301,6 +315,7 @@ def test_automatic_fee_history_update(
 
 
 @frappe.whitelist()
+@development_only_api()
 def test_fee_history_functionality(
     member_name="Assoc-Member-2025-07-0030",
 ) -> OperationResult[Dict[str, Any]]:
@@ -383,6 +398,7 @@ def test_fee_history_functionality(
 
 
 @frappe.whitelist()
+@development_only_api()
 def test_amendment_filtering() -> OperationResult[Dict[str, Any]]:
     """Test the new amendment filtering logic.
 
@@ -466,6 +482,7 @@ def test_amendment_filtering() -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
+@development_only_api()
 def test_dues_schedule_query(member_name) -> OperationResult[Dict[str, Any]]:
     """Test the exact query used in JavaScript.
 

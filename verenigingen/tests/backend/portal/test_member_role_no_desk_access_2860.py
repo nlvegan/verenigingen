@@ -398,7 +398,7 @@ WSGI_SCRIPT = textwrap.dedent(
     out = {{}}
     try:
         def make(label, roles):
-            email = f"wsgi2860-{{label}}-{{frappe.generate_hash(length=5)}}@test.invalid"
+            email = f"wsgi2860-{{label}}-{{frappe.generate_hash(length=5)}}@example.org"
             user = frappe.get_doc({{"doctype": "User", "email": email, "first_name": "Wsgi",
                                     "send_welcome_email": 0,
                                     "roles": [{{"role": r}} for r in roles]}})

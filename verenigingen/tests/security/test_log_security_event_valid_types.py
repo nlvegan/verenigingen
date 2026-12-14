@@ -52,6 +52,7 @@ from pathlib import Path
 
 from verenigingen.utils.security.audit_logging import SEPAAuditLogger
 from verenigingen.utils.security.types import AuditEventType
+from scripts.validation.ast_dotted_name import dotted_name as _dotted_name  # #1557: shared helper
 
 # verenigingen/tests/security/<this file> -> parents[2] is the inner
 # `verenigingen` package (the app's Python module root), matching the layout
@@ -135,19 +136,6 @@ def _module_aliases(tree, target_module):
                 if alias.name == leaf:
                     aliases.add(alias.asname or alias.name)
     return aliases
-
-
-def _dotted_name(node):
-    """Reconstruct a plain dotted-attribute chain (`a.b.c`) back to a string,
-    or None if `node` isn't purely Name/Attribute nodes."""
-    parts = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        parts.append(node.id)
-        return ".".join(reversed(parts))
-    return None
 
 
 def _event_type_arg(call):
