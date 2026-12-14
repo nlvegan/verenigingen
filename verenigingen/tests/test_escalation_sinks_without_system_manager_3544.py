@@ -101,7 +101,15 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         role = "Verenigingen Member"
         self.assertTrue(frappe.db.exists("Role", role), "precondition: the shipped role is present")
         snapshot = frappe.get_doc("Role", role).as_dict()
-        self.addCleanup(self._restore_role, snapshot)
+        # Deleting the Role through the drain runs Role.on_trash, which removes EVERY Has Role row naming it,
+        # including the shipped Role Profiles' rows. Re-inserting the Role does not bring them back, and every
+        # later user built from a profile then lacks the role (merge-group red, #3982 shard 11/12). Only the
+        # profile rows are put back: a User's row would be orphaned when the drain deletes that user.
+        has_role_rows = frappe.get_all(
+            "Has Role", filters={"role": role, "parenttype": "Role Profile"}, fields=["*"]
+        )
+        self.assertTrue(has_role_rows, "precondition: the shipped Role Profiles reference the shipped role")
+        self.addCleanup(self._restore_role, snapshot, has_role_rows)
         frappe.db.delete("Role", {"name": role})
 
         with self.as_user(self.treasurer.email):
@@ -110,10 +118,15 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
 
         self.assertTrue(frappe.db.exists("Role", role), "the missing shipped role is created")
 
-    def _restore_role(self, snapshot):
+    def _restore_role(self, snapshot, has_role_rows):
         if frappe.db.exists("Role", snapshot.name):
             frappe.db.delete("Role", {"name": snapshot.name})
         frappe.get_doc(snapshot).insert(ignore_permissions=True, ignore_if_duplicate=True)
+        for row in has_role_rows:
+            if not frappe.db.exists("Has Role", row.name):
+                frappe.get_doc({"doctype": "Has Role", **row}).db_insert()
+        restored = frappe.db.count("Has Role", {"role": snapshot.name, "parenttype": "Role Profile"})
+        self.assertEqual(restored, len(has_role_rows), "the role's Has Role references are put back")
 
     def test_the_eboekhouden_cost_center_field_stays_system_manager_only(self):
         """A Custom Field is a schema change. The endpoint's ADMIN operation type is security level HIGH, which
