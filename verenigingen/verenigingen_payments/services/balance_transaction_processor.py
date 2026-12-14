@@ -328,10 +328,7 @@ class BalanceTransactionProcessor:
                 # and leave it unprocessed so the next run retries it (#4212; ruling 2026-12-11, #4224).
                 result["status"] = "error"
                 result["error"] = f"Balance transaction {transaction_id} has no valid {booked_name}"
-                frappe.log_error(
-                    title="Balance Transaction Amount Invalid",
-                    message=f"{result['error']} (type {transaction_type}); nothing was booked.",
-                )
+                self._log_invalid_amount_once(transaction_id, result["error"], transaction_type)
                 return result
             # The other amount only feeds the description, so an absent one stays 0.0 there.
             result_amount = strict_result if strict_result is not None else 0.0
@@ -481,6 +478,22 @@ class BalanceTransactionProcessor:
             )
 
         return result
+
+    @staticmethod
+    def _log_invalid_amount_once(transaction_id: str, error: str, transaction_type) -> None:
+        """One Error Log row per balance transaction id, however many runs retry it.
+
+        Read from the table itself (MyISAM, so it survives a rollback) as
+        ``payment_classification._log_once`` does, so "once" holds across a cache expiry. The
+        trailing space in the pattern keeps ``baltr_1`` from matching ``baltr_10``. The id comes
+        from the authenticated Mollie API, not from a caller, so it is a safe dedupe key.
+        """
+        title = "Balance Transaction Amount Invalid"
+        if frappe.db.exists(
+            "Error Log", {"method": title, "error": ["like", f"%transaction {transaction_id} %"]}
+        ):
+            return
+        frappe.log_error(title=title, message=f"{error} (type {transaction_type}); nothing was booked.")
 
     @staticmethod
     def _strict_amount(amount) -> Optional[float]:

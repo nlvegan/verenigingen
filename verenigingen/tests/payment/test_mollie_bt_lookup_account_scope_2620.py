@@ -20,8 +20,8 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 
-from verenigingen.verenigingen_payments.core.models.base import Amount
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.core.models.base import Amount
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
     BankTransactionCreator,
     get_bank_transaction_creator,

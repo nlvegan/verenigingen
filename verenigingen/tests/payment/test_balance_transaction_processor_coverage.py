@@ -913,7 +913,7 @@ class TestMissingOrUnparseableAmountIsRefusedNotZero4212(EnhancedTestCase):
             pluck="name",
         )
 
-    def _error_rows_4212(self, tx_id):
+    def _error_log_rows_4212(self, tx_id):
         return frappe.get_all(
             "Error Log", filters={"method": self.ERROR_TITLE, "error": ["like", f"%{tx_id}%"]}, pluck="name"
         )
@@ -924,17 +924,37 @@ class TestMissingOrUnparseableAmountIsRefusedNotZero4212(EnhancedTestCase):
         self.assertEqual(result["status"], "error", result)
         self.assertFalse(result.get("bank_transaction"))
         self.assertEqual(self._bt_rows_4212(), [])
-        self.assertEqual(len(self._error_rows_4212(data["id"])), 1)
+        self.assertEqual(len(self._error_log_rows_4212(data["id"])), 1)
 
     def test_missing_initial_amount_is_an_error_not_a_skipped_zero(self):
         self._assert_refused_4212(self._payload_4212(initialAmount=_GONE_4212))
 
     def test_unparseable_initial_amount_is_an_error_not_a_skipped_zero(self):
-        for bad in ("abc", "", "NaN", "Infinity", None):
+        for bad in ("abc", "", "NaN", "Infinity", None, 10):
             with self.subTest(value=bad):
                 self._assert_refused_4212(
                     self._payload_4212(initialAmount={"value": bad, "currency": "EUR"})
                 )
+
+    def test_the_same_bad_transaction_retried_writes_one_error_log_row(self):
+        data = self._payload_4212(initialAmount=_GONE_4212)
+        self.expectErrorLog(self.ERROR_TITLE)
+        for run in (1, 2):
+            result = self.processor._process_single_transaction(BalanceTransaction(data))
+            # Still refused and unprocessed on every run; only the Error Log row is deduplicated.
+            self.assertEqual(result["status"], "error", f"run {run}: {result}")
+            self.assertEqual(self._bt_rows_4212(), [])
+        self.assertEqual(len(self._error_log_rows_4212(data["id"])), 1)
+
+    def test_different_bad_transactions_each_get_their_own_error_log_row(self):
+        # The LONGER id is logged first and the first id is its prefix: a loose LIKE would fold them.
+        first = self._payload_4212(initialAmount=_GONE_4212)
+        second = self._payload_4212(initialAmount=_GONE_4212, id=first["id"] + "9")
+        self.expectErrorLog(self.ERROR_TITLE)
+        for data in (second, first):
+            self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(len(self._error_log_rows_4212(first["id"] + " ")), 1)
+        self.assertEqual(len(self._error_log_rows_4212(second["id"])), 1)
 
     def test_missing_result_amount_on_a_settlement_is_an_error(self):
         data = self._payload_4212(
@@ -967,7 +987,7 @@ class TestMissingOrUnparseableAmountIsRefusedNotZero4212(EnhancedTestCase):
         )
         result = self.processor._process_single_transaction(BalanceTransaction(data))
         self.assertEqual(result["status"], "skipped_zero_amount")
-        self.assertEqual(self._error_rows_4212(data["id"]), [])
+        self.assertEqual(self._error_log_rows_4212(data["id"]), [])
 
     def test_a_real_amount_still_books(self):
         data = self._payload_4212()
