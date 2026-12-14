@@ -256,10 +256,8 @@ class TestApproveApplication(ApprovalCase):
     def test_approve_reapplication_applies_supplied_fields(self):
         member = self.create_test_member(email=self.email, iban=IBAN)
         member.reload()
-        # What the member's own first approval left behind: an active history row for IBAN A.
-        member.append("iban_history", {"iban": member.iban, "bank_account_name": "Old Holder", "from_date": today(), "is_active": 1})
-        member.save()
-        member.reload()
+        # The member's first IBAN is recorded by Member validation itself (#4222): an active row for IBAN A.
+        self.assertEqual([r.is_active for r in member.iban_history], [1])
         execute_real_termination(self, member.name, today())
         member.reload()
         new_last_name = f"Renamed{frappe.generate_hash(length=5)}"
