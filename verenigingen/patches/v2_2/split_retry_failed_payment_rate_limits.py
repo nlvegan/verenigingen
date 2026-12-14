@@ -70,6 +70,5 @@ def _create_self_rule():
             "rate_limit_period_seconds": staff.rate_limit_period_seconds,
             "rate_limit_scope": staff.rate_limit_scope,
             "audit_level": "standard",
-            "alert_on_execution": 0,
         }
     ).insert(ignore_permissions=True)

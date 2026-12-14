@@ -25,7 +25,7 @@ import frappe
 
 from verenigingen.hooks.lifecycle import after_install
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.payment.test_ponto_payment_request_paid_after_pe import (
     PAY_CLIENT_PATH,
     _PontoPaymentRequestFixtures,
@@ -58,7 +58,7 @@ class _OrphanChecks:
     def setUp(self):
         super().setUp()
         # A key with no row counts as disabled; a fresh CI site seeds rows in after_install.
-        backup = SingletonBackup(CONFIG)
+        backup = CommittingSingletonBackup(CONFIG)
         backup.backup()
         self.addCleanup(backup.restore)
         frappe.get_attr(next(h for h in after_install if h.endswith("ensure_notification_registry_rows")))()

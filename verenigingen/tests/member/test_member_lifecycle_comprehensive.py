@@ -226,9 +226,9 @@ class TestMemberLifecycleComprehensive(VereningingenTestCase):
 
         # Dues schedule is auto-created on membership submission
         dues_schedule_name = membership.get_dues_schedule()
-        if dues_schedule_name:
-            dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
-            self.assertEqual(dues_schedule.member, member.name)
+        self.assertTrue(dues_schedule_name, "Membership submission should auto-create a dues schedule")
+        dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
+        self.assertEqual(dues_schedule.member, member.name)
 
     def test_member_lifecycle_error_recovery(self):
         """Test error recovery scenarios in member lifecycle"""

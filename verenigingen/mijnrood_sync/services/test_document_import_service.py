@@ -380,7 +380,7 @@ class TestDocumentImportServiceImport(EnhancedTestCase):
 
         self.assertEqual(service._import_single_document(doc1, fake_sftp), "imported")
         # Same bytes -> same hash -> skipped
-        self.assertEqual(service._import_single_document(doc2, fake_sftp), "skipped")
+        self.assertEqual(service._import_single_document(doc2, fake_sftp), "skipped_duplicate")
 
     def test_import_single_document_no_mapping_skips(self):
         service = DocumentImportService()
@@ -388,14 +388,14 @@ class TestDocumentImportServiceImport(EnhancedTestCase):
         service.folder_tree = {1: {"id": 1, "parent_id": None}}
         fake_sftp = _FakeSFTPClient({"x.pdf": b"x"})
         doc = {"id": 1, "folder_id": 1, "upload_file_name": "x.pdf"}
-        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped")
+        self.assertEqual(service._import_single_document(doc, fake_sftp), "unmapped")
 
     def test_import_single_document_no_upload_filename_skips(self):
         chapter = self.create_test_chapter()
         service = self._build_service_with_mapping(chapter.name)
         fake_sftp = _FakeSFTPClient({})
         doc = {"id": 1, "folder_id": 1, "upload_file_name": ""}
-        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped")
+        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped_no_file")
 
     def test_import_single_document_nonexistent_org_skips(self):
         service = DocumentImportService()
@@ -411,7 +411,7 @@ class TestDocumentImportServiceImport(EnhancedTestCase):
         service.folder_tree = {1: {"id": 1, "parent_id": None}}
         fake_sftp = _FakeSFTPClient({"x.pdf": b"x"})
         doc = {"id": 1, "name": "x.pdf", "folder_id": 1, "upload_file_name": "x.pdf"}
-        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped")
+        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped_config")
 
     def test_import_single_document_mapping_missing_entity_skips(self):
         service = DocumentImportService()
@@ -427,7 +427,7 @@ class TestDocumentImportServiceImport(EnhancedTestCase):
         service.folder_tree = {1: {"id": 1, "parent_id": None}}
         fake_sftp = _FakeSFTPClient({"x.pdf": b"x"})
         doc = {"id": 1, "name": "x.pdf", "folder_id": 1, "upload_file_name": "x.pdf"}
-        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped")
+        self.assertEqual(service._import_single_document(doc, fake_sftp), "skipped_config")
 
     def test_import_all_no_mapping_returns_error(self):
         """import_all short-circuits when no folder mapping is configured."""

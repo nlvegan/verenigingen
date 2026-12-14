@@ -234,8 +234,22 @@ class DonationDonorService(StatelessService):
         Returns the donor DOCUMENT (not the name), matching the donate.py contract.
         Uses the public-donation secure_user_context framework for guest writes.
         """
-        existing_donor = get_donor_by_email(form_data.donor_email)
+        caller_member = self._caller_member_for_email(form_data.donor_email)
+        own_linked = self._callers_only_linked_donor(caller_member)
+        if own_linked:
+            # Ruling 3 (#3288): the session proves the member, so the gift goes to their one linked Donor
+            # whatever its e-mail. Accepted: the receipt goes to that Donor's e-mail.
+            return own_linked
+        existing_donor = self._resolve_public_form_donor(form_data.donor_email)
+        if caller_member and self._linked_donor_names(caller_member):
+            caller_member = None  # more than one linked Donor (legacy): never link another
         if existing_donor:
+            if caller_member and not existing_donor.member:
+                # The session proves this is the member (#3288 ruling 2): adopt their unlinked Donor.
+                frappe.db.set_value(
+                    "Donor", existing_donor.name, "member", caller_member, update_modified=False
+                )
+                existing_donor.member = caller_member
             if form_data.get("donor_phone") and not existing_donor.phone:
                 existing_donor.phone = form_data.donor_phone
                 try:
@@ -273,6 +287,8 @@ class DonationDonorService(StatelessService):
             contact_person=form_data.donor_name,
             donor_category="Regular Donor",
         )
+        if caller_member:
+            donor_doc.member = caller_member
         try:
             system_user = get_system_user_for_operation("public_donation_donor_creation")
             with secure_user_context(
@@ -292,6 +308,60 @@ class DonationDonorService(StatelessService):
                 "Public Donation - Donor Creation Error",
             )
             frappe.throw(_("Unable to process donation: Failed to create donor record"))
+
+    def _caller_member_for_email(self, email):
+        """The logged-in caller's Member name, only when they typed their OWN member e-mail (#3288)."""
+        from verenigingen.utils.member_utils import get_current_user_member_name
+
+        if frappe.session.user == "Guest":
+            return None
+        member_name = get_current_user_member_name()
+        if not member_name:
+            return None
+        member_email = frappe.db.get_value("Member", member_name, "email")
+        if (member_email or "").strip().lower() != (email or "").strip().lower():
+            return None
+        shared = frappe.db.sql(
+            "SELECT COUNT(*) FROM `tabMember` WHERE LOWER(TRIM(email)) = %s", (member_email.strip().lower(),)
+        )[0][0]
+        if shared > 1:
+            return None  # another Member shares the e-mail: the typed e-mail proves nothing (patch rule)
+        return member_name
+
+    def _linked_donor_names(self, member_name):
+        return frappe.get_all("Donor", filters={"member": member_name}, pluck="name")
+
+    def _callers_only_linked_donor(self, member_name):
+        """The Donor document when the member has exactly one linked Donor, else None (#3288 ruling 3).
+
+        A second link would make Donor.member match two Donors and the portal refuse the member,
+        so with a linked Donor nothing new is linked either way.
+        """
+        names = self._linked_donor_names(member_name) if member_name else []
+        return frappe.get_doc("Donor", names[0]) if len(names) == 1 else None
+
+    def _resolve_public_form_donor(self, email):
+        """The existing Donor a public-form gift for ``email`` may attach to, or None (#3288).
+
+        A typed e-mail proves nothing, so a MEMBER-LINKED Donor (``Donor.member`` set) is matched
+        only for the logged-in user who IS that member; everyone else is matched against the
+        non-member Donors only, so a guest never lands on, or writes to, a member's record.
+        Exactly one non-member Donor is reused (no proliferation). Non-member Donors keep the
+        e-mail match and its #1396 rule: more than one non-member match -> None (create new).
+        The caller sees the same result shape whether or not the e-mail belongs to a member.
+        """
+        from verenigingen.services.member.donor.donor_member_reconciliation import find_donors_by_field
+        from verenigingen.utils.member_utils import get_current_user_member_name
+
+        matches = find_donors_by_field("donor_email", email, fields=("name", "member"))
+        caller_member = get_current_user_member_name() if frappe.session.user != "Guest" else None
+        own = [d for d in matches if d.member and d.member == caller_member]
+        if len(own) == 1:
+            return frappe.get_doc("Donor", own[0].name)
+        non_member = [d for d in matches if not d.member]
+        if len(non_member) == 1:
+            return frappe.get_doc("Donor", non_member[0].name)
+        return None
 
     def update_donor_donation_history(self, donor_name: str) -> None:
         """Update donor's donation history with this donation"""

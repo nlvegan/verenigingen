@@ -235,22 +235,23 @@ class TestEmailNewsletterSystemSecurity(EnhancedTestCase):
                     "monthly_update", template_data
                 )
                 
+                # monthly_update is a built-in template, so rendering must produce output
+                self.assertIsNotNone(rendered, "monthly_update template failed to render")
                 # Verify output is sanitized (no script tags, etc.)
-                if rendered:
-                    content = rendered.get("content", "")
+                content = rendered.get("content", "")
                     
-                    # Check that dangerous content is properly escaped
-                    if malicious_input == "<script>alert('xss')</script>":
-                        self.assertNotIn("<script>", content)
-                        self.assertIn("&lt;script&gt;", content)  # Should be HTML escaped
-                    elif malicious_input == "'; SELECT * FROM tabUser; --":
-                        # SQL injection attempt should be HTML escaped (&#x27; is escaped single quote)
-                        self.assertTrue(
-                            "SELECT *" not in content or "&#x27;" in content,
-                            "SQL injection attempt should be escaped"
-                        )
-                    elif malicious_input == "{{7*7}}":
-                        self.assertNotIn("49", content)  # Template injection should not execute
+                # Check that dangerous content is properly escaped
+                if malicious_input == "<script>alert('xss')</script>":
+                    self.assertNotIn("<script>", content)
+                    self.assertIn("&lt;script&gt;", content)  # Should be HTML escaped
+                elif malicious_input == "'; SELECT * FROM tabUser; --":
+                    # SQL injection attempt should be HTML escaped (&#x27; is escaped single quote)
+                    self.assertTrue(
+                        "SELECT *" not in content or "&#x27;" in content,
+                        "SQL injection attempt should be escaped"
+                    )
+                elif malicious_input == "{{7*7}}":
+                    self.assertNotIn("49", content)  # Template injection should not execute
 
     def test_error_handling_without_information_leakage(self):
         """
@@ -935,12 +936,12 @@ class TestEmailNewsletterSystemErrorHandling(EnhancedTestCase):
         
         result = self.template_manager.render_template("monthly_update", incomplete_data)
         
-        # Should handle gracefully - either use defaults or return error
-        if result:
-            self.assertIn("content", result)
-            # Content should not contain unprocessed template variables like {{missing_var}}
-            content = result.get("content", "")
-            self.assertNotRegex(content, r"\{\{\w+\}\}")
+        # monthly_update is a built-in template, so missing variables must still render
+        self.assertIsNotNone(result, "monthly_update template failed to render with missing variables")
+        self.assertIn("content", result)
+        # Content should not contain unprocessed template variables like {{missing_var}}
+        content = result.get("content", "")
+        self.assertNotRegex(content, r"\{\{\w+\}\}")
 
     def test_database_connection_failure_resilience(self):
         """

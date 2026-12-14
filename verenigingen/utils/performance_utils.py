@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import frappe
 from frappe import _
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 class QueryOptimizer:
     """Utility class for optimizing database queries"""
@@ -328,6 +330,8 @@ def get_user_volunteer_record_optimized(user_email: str) -> Optional[Dict[str, A
 
         return volunteer_data[0] if volunteer_data else None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger("verenigingen.performance").error(
             f"Error in get_user_volunteer_record_optimized: {str(e)}"

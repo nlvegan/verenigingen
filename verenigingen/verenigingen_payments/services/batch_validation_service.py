@@ -146,9 +146,10 @@ class BatchValidationService:
                 invoice_errors.append(f"Invalid amount: {amount}")
 
             # Validate currency
-            currency = invoice.get("currency", "EUR")
+            # No default: an absent currency must fail, not become the one SEPA accepts (#1481, #1442).
+            currency = invoice.get("currency")
             if currency != "EUR":
-                invoice_errors.append(f"Unsupported currency: {currency}")
+                invoice_errors.append(f"Unsupported currency: {currency or 'not set'}")
 
             # Validate invoice status
             status = invoice.get("status")

@@ -13,7 +13,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_months, today, flt
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.payment_utils import (
+from verenigingen.verenigingen_payments.utils.payment_utils import (
     get_customer_payments_summary,
     get_payment_history_for_customer,
     get_payment_references_for_invoice,

@@ -14,6 +14,8 @@ import unittest
 
 import frappe
 from frappe.utils import today
+
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.tests.fixtures.enhanced_test_factory import (
     EnhancedTestCase,
     suspend_insert_capture,
@@ -102,9 +104,9 @@ class TestChapterManagementEnabled(ChapterServiceTestBase):
     def test_enabled_flag_reflects_setting(self):
         """is_chapter_management_enabled mirrors the Verenigingen Settings flag."""
         frappe.db.set_single_value("Verenigingen Settings", "enable_chapter_management", 1)
-        self.assertTrue(self.service.is_chapter_management_enabled())
+        self.assertTrue(is_chapter_management_enabled())
         frappe.db.set_single_value("Verenigingen Settings", "enable_chapter_management", 0)
-        self.assertFalse(self.service.is_chapter_management_enabled())
+        self.assertFalse(is_chapter_management_enabled())
         # restore
         frappe.db.set_single_value("Verenigingen Settings", "enable_chapter_management", 1)
 

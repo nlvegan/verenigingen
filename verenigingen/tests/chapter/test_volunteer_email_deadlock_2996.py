@@ -11,9 +11,9 @@ own dispatch wraps it into ``QueryDeadlockError`` / ``QueryTimeoutError`` exactl
 production. Nothing above the cursor is patched, so every swallowing layer on the path is live
 (dispatch rule 17: #1703's test patched one layer above the real swallow and proved nothing).
 
-Policy asserted for ``EmailService``: a 1213 propagates, a 1205 does NOT (it undoes only the
-failed statement, the transaction is intact, and the many best-effort callers already handle a
-failure result). ``send_volunteer_email`` propagates both, as #2700 prescribes.
+Policy asserted for ``EmailService`` and ``send_volunteer_email``: both NON_RESUMABLE codes
+propagate, 1213 (#2996) and 1205 (#3659, maintainer ruling 2026-12-02, which superseded the
+original #2996 choice to keep a failure result for a 1205).
 
 One stub, stated plainly: ``EmailService._has_active_email_account`` is forced True in the tests
 that must reach the Email Queue INSERT, so they do not depend on which Email Account the site
@@ -92,13 +92,27 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
         self.addCleanup(account.stop)
         self._account_stub = account
 
-    def _assert_deadlock_2996(self, call, fragment):
+    def _assert_non_resumable_2996(self, call, fragment):
+        """Both NON_RESUMABLE codes must escape: a 1213 as QueryDeadlockError and, per the
+        maintainer ruling on #3659 (2026-12-02), a 1205 as QueryTimeoutError. Each code is its
+        own subTest so a one-code regression names the code."""
+        for code, error in ((DEADLOCK, frappe.QueryDeadlockError), (LOCK_TIMEOUT, frappe.QueryTimeoutError)):
+            with self.subTest(code=code):
+                with _driver_error_on_2996(fragment, code) as state:
+                    with self.assertRaises(error) as caught:
+                        call()
+                self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
+                cause = caught.exception.__cause__
+                self.assertEqual(cause.args[0], code, "the driver error is what reached the caller")
+
+    def _assert_deadlock_only_2996(self, call, fragment):
+        """1213 only. For team_subscribers' own User reads, still 1213-only on develop; their
+        1205 re-raise belongs to #3002 batch 3 (PR #3675), which owns that file."""
         with _driver_error_on_2996(fragment, DEADLOCK) as state:
             with self.assertRaises(frappe.QueryDeadlockError) as caught:
                 call()
         self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
-        cause = caught.exception.__cause__
-        self.assertEqual(cause.args[0], DEADLOCK, "the driver error is what reached the caller")
+        self.assertEqual(caught.exception.__cause__.args[0], DEADLOCK)
 
     def _assert_failure_result_2996(self, call, fragment, code):
         with _driver_error_on_2996(fragment, code) as state:
@@ -115,40 +129,40 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
 
     def test_deadlock_on_the_email_queue_insert_escapes_send_templated_email(self):
         self._account_stub.start()
-        self._assert_deadlock_2996(self._send_2996, QUEUE_INSERT)
+        self._assert_non_resumable_2996(self._send_2996, QUEUE_INSERT)
 
     def test_deadlock_on_the_email_queue_insert_escapes_send_simple_email(self):
         self._account_stub.start()
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service.send_simple_email(self.recipient, "subject", "body"), QUEUE_INSERT
         )
 
     def test_deadlock_on_the_template_lookup_escapes_send_templated_email(self):
-        self._assert_deadlock_2996(self._send_2996, TEMPLATE_SELECT)
+        self._assert_non_resumable_2996(self._send_2996, TEMPLATE_SELECT)
 
     def test_deadlock_on_the_template_lookup_escapes_send_notification(self):
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service.send_notification("member_approval", [self.recipient], {}),
             TEMPLATE_SELECT,
         )
 
     def test_deadlock_on_the_template_lookup_escapes_send_bulk_emails(self):
         batch = [{"template_name": self.template, "recipients": [self.recipient]}]
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service.send_bulk_emails(batch, delay_between_batches=0), TEMPLATE_SELECT
         )
 
     def test_deadlock_on_the_email_account_check_escapes_send_templated_email(self):
         # real _has_active_email_account: the stub is not started
-        self._assert_deadlock_2996(self._send_2996, ACCOUNT_SELECT)
+        self._assert_non_resumable_2996(self._send_2996, ACCOUNT_SELECT)
 
     def test_deadlock_on_the_notification_delegation_escapes(self):
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service._delegate_to_frappe_notification("n2996", "ToDo", "x"), TODO_SELECT
         )
 
     def test_deadlock_on_the_default_context_read_escapes(self):
-        self._assert_deadlock_2996(self.service._get_default_context, SINGLES_SELECT)
+        self._assert_non_resumable_2996(self.service._get_default_context, SINGLES_SELECT)
 
     # ---------------------------------------------- EmailService controls (must stay failures)
 
@@ -162,12 +176,38 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
         result = self._assert_failure_result_2996(self._send_2996, TEMPLATE_SELECT, ORDINARY)
         self.assertFalse(result.success)
 
-    def test_a_lock_timeout_on_the_queue_insert_stays_a_failure_result(self):
-        """1205 undoes only the failed statement; a best-effort send must not abort its caller.
-        Pinned so that widening the EmailService clause to the whole tuple is a decision."""
+    def test_a_lock_timeout_on_the_queue_insert_escapes_every_send_method(self):
+        """#3659 (maintainer ruling 2026-12-02): 1205 propagates like 1213, replacing the #2996
+        premise that a best-effort send keeps a failure result for it. One subTest per public
+        send method, so fixing only some of the four outer handlers still reddens."""
         self._account_stub.start()
-        result = self._assert_failure_result_2996(self._send_2996, QUEUE_INSERT, LOCK_TIMEOUT)
+        batch = [{"template_name": self.template, "recipients": [self.recipient]}]
+        calls = {
+            "send_templated_email": self._send_2996,
+            "send_simple_email": lambda: self.service.send_simple_email(self.recipient, "s", "b"),
+            "send_bulk_emails": lambda: self.service.send_bulk_emails(batch, delay_between_batches=0),
+        }
+        for name, call in calls.items():
+            with self.subTest(method=name):
+                with _driver_error_on_2996(QUEUE_INSERT, LOCK_TIMEOUT) as state:
+                    with self.assertRaises(frappe.QueryTimeoutError):
+                        call()
+                self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
+
+    def test_a_lock_timeout_escapes_send_notification(self):
+        self._assert_non_resumable_2996(
+            lambda: self.service.send_notification("member_approval", [self.recipient], {}),
+            TEMPLATE_SELECT,
+        )
+
+    def test_control_the_ordinary_error_still_fails_where_the_lock_timeout_escapes(self):
+        """Control with a real row: same call, same query, only the code differs (1064 vs 1205)."""
+        self._account_stub.start()
+        result = self._assert_failure_result_2996(self._send_2996, QUEUE_INSERT, ORDINARY)
         self.assertFalse(result.success)
+        with _driver_error_on_2996(QUEUE_INSERT, LOCK_TIMEOUT):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._send_2996()
 
     # ------------------------------------------------------------ send_volunteer_email
 
@@ -187,22 +227,40 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
 
     def test_deadlock_on_the_volunteer_lookup_escapes_the_helper(self):
         volunteer = self._volunteer_2996()
-        self._assert_deadlock_2996(lambda: self._send_volunteer_2996(volunteer), VOLUNTEER_SELECT)
+        self._assert_non_resumable_2996(lambda: self._send_volunteer_2996(volunteer), VOLUNTEER_SELECT)
 
-    def test_lock_timeout_on_the_volunteer_lookup_stays_a_failure_result_in_the_helper(self):
-        """1205 leaves the transaction intact; not worth aborting a Chapter Board Member insert."""
+    def test_lock_timeout_on_the_volunteer_lookup_escapes_the_helper(self):
+        """#3659 (maintainer ruling 2026-12-02): flipped from "stays a failure result". The old
+        premise (a 1205 is not worth aborting a Chapter Board Member insert) is superseded."""
         volunteer = self._volunteer_2996()
-        self.expectErrorLog("Volunteer Email Error")
-        result = self._assert_failure_result_2996(
-            lambda: self._send_volunteer_2996(volunteer), VOLUNTEER_SELECT, LOCK_TIMEOUT
-        )
-        self.assertFalse(_succeeded_2996(result))
+        with _driver_error_on_2996(VOLUNTEER_SELECT, LOCK_TIMEOUT) as state:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._send_volunteer_2996(volunteer)
+        self.assertGreaterEqual(state["hits"], 1, "the injected query never ran")
+
+    def test_a_lock_timeout_in_the_board_added_mail_refuses_the_insert(self):
+        self._account_stub.start()
+        row = self._board_row_2996(self._chapter_2996(), self._volunteer_2996())
+        with _driver_error_on_2996(QUEUE_INSERT, LOCK_TIMEOUT) as state:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._create_row_2996(row)
+        self.assertGreaterEqual(state["hits"], 1, "the hook never reached the mail send")
+
+    def test_a_lock_timeout_in_the_board_removed_mail_refuses_the_delete(self):
+        self._account_stub.start()
+        row = self._board_row_2996(self._chapter_2996(), self._volunteer_2996())
+        created = self._create_row_2996(row)
+        name = created["name"] if isinstance(created, dict) else created.name
+        with _driver_error_on_2996(QUEUE_INSERT, LOCK_TIMEOUT) as state:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                frappe.delete_doc("Chapter Board Member", name, force=True)
+        self.assertGreaterEqual(state["hits"], 1)
 
     def test_deadlock_inside_the_email_service_escapes_the_helper(self):
         """Through the real stack: helper -> get_email_service -> send path -> queue INSERT."""
         self._account_stub.start()
         volunteer = self._volunteer_2996()
-        self._assert_deadlock_2996(lambda: self._send_volunteer_2996(volunteer), QUEUE_INSERT)
+        self._assert_non_resumable_2996(lambda: self._send_volunteer_2996(volunteer), QUEUE_INSERT)
 
     def test_an_ordinary_error_on_the_volunteer_lookup_is_still_a_failure_dict(self):
         volunteer = self._volunteer_2996()
@@ -277,17 +335,17 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
         """Before: _get_config swallowed it into None, which reads as 'enabled', so the send
         returned success/queued although the transaction was gone."""
         self._account_stub.start()
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service.send_simple_email(self.recipient, "subject", "body"), CONFIG_READ
         )
 
     def test_deadlock_on_the_cooldown_config_read_escapes_record_cooldown(self):
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service._record_cooldown("chapter_board_added", [self.recipient]), CONFIG_READ
         )
 
     def test_deadlock_on_the_settings_read_escapes_the_constructor(self):
-        self._assert_deadlock_2996(EmailService, SETTINGS_READ)
+        self._assert_non_resumable_2996(EmailService, SETTINGS_READ)
 
     def test_the_communication_record_is_really_created(self):
         """#3124: the audit-trail row used to be refused ("Email" is not a legal
@@ -303,7 +361,7 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
     def test_deadlock_on_the_communication_insert_escapes(self):
         """The injection is at the real INSERT (no longer a refused-insert read)."""
         self._as_administrator_2996()  # the insert goes through a permission-checked wrapper
-        self._assert_deadlock_2996(
+        self._assert_non_resumable_2996(
             lambda: self.service._create_communication_record([self.recipient], "s", "c"),
             "into `tabcommunication`",
         )
@@ -340,7 +398,7 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
         warm = refused_insert()
         self.assertFalse(warm.success, "premise: the insert is refused, so no INSERT can be the injection point")
         self.assertIn("Communication Type", "; ".join(warm.errors), "premise: refused by validation, not elsewhere")
-        self._assert_deadlock_2996(refused_insert, "from `tabcommunication`")
+        self._assert_non_resumable_2996(refused_insert, "from `tabcommunication`")
 
     def test_an_ordinary_config_read_error_still_degrades(self):
         """Control: an ordinary error on the config read keeps the fail-open behaviour."""
@@ -485,7 +543,7 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
 
     def test_a_deadlock_on_the_linked_notification_read_escapes(self):
         service = self._delegating_config_service_2996()
-        self._assert_deadlock_2996(lambda: service.get_frappe_notification_for("k"), "from `tabnotification`")
+        self._assert_non_resumable_2996(lambda: service.get_frappe_notification_for("k"), "from `tabnotification`")
 
     def test_an_ordinary_error_on_the_linked_notification_read_means_send_directly(self):
         service = self._delegating_config_service_2996()
@@ -500,7 +558,7 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
         self._account_stub.start()
         team = self._fake_team_2996(count=1)
         old_lead = "t2996-old@test.invalid"
-        self._assert_deadlock_2996(
+        self._assert_deadlock_only_2996(
             lambda: ts._send_leadership_change_notification(team, old_lead, None), old_lead
         )
 
@@ -511,7 +569,7 @@ class TestVolunteerEmailDeadlock2996(VereningingenTestCase):
         self._account_stub.start()
         team = self._fake_team_2996(count=1)
         new_lead = "t2996-new@test.invalid"
-        self._assert_deadlock_2996(
+        self._assert_deadlock_only_2996(
             lambda: ts._send_leadership_change_notification(team, None, new_lead), new_lead
         )
 

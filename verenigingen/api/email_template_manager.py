@@ -371,12 +371,15 @@ def _seed_comprehensive_email_templates(overwrite: bool = False) -> OperationRes
                             "enabled": 1,
                         }
                     )
-                    # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+                    # WHY system_operation (#3544): the stock templates are created by an ADMIN-tier caller
+                    # (a Treasurer) who holds no Email Template create right, and the creation user may no
+                    # longer hold System Manager to escalate to. The name and content come from the shipped
+                    # list, never from the caller; only this insert skips the DocPerm check.
                     result = secure_document_operation(
                         operation="insert",
                         doc=template_doc,
                         justification=f"Create email template {template_name} for system communications - template management",
-                        required_permissions=["Email Template:create"],
+                        system_operation=True,
                     )
 
                     if result.success:
@@ -459,7 +462,11 @@ def get_email_template(template_name, context=None, fallback_subject="", fallbac
 
         # Render with Jinja2
         subject = frappe.render_template(template_doc.subject, context)
-        message = frappe.render_template(template_doc.response, context)
+        # use_html=1 renders response_html, as Frappe's own send path does. The Text Editor field
+        # `response` is sanitised on save, which hoists a {% for %} out of its <tbody> (#3537).
+        # use_html=0 rows still render the sanitised `response`, so staff rich text is not trusted.
+        body = template_doc.response_html if template_doc.use_html else template_doc.response
+        message = frappe.render_template(body, context)
 
         return {"subject": subject, "message": message}
 

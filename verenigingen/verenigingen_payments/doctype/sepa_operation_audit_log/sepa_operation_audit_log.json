@@ -40,7 +40,7 @@
       "fieldtype": "Select",
       "in_list_view": 1,
       "label": "Operation Type",
-      "options": "sepa_mandate_link_update\nsepa_mandate_creation\nsepa_mandate_cancellation\nsepa_bulk_operation\nsepa_notification_send",
+      "options": "\nsepa_mandate_link_update\nsepa_mandate_creation\nsepa_mandate_cancellation\nsepa_bulk_operation\nsepa_notification_send",
       "reqd": 1
     },
     {
@@ -48,7 +48,7 @@
       "fieldtype": "Select",
       "in_list_view": 1,
       "label": "Status",
-      "options": "success\nfailed\npartial\nblocked",
+      "options": "\nsuccess\nfailed\npartial\nblocked",
       "reqd": 1
     },
     {

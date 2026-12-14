@@ -11,6 +11,7 @@ Tests the API endpoints that JavaScript calls
 import frappe
 from frappe.utils import add_days, random_string, today
 
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -97,13 +98,16 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
         # Test via API call
         # MemberUserAccountService.create_user_for_member returns (username, action)
         # where action is "already_exists" | "linked_existing" | "created_new".
-        user_name, action = frappe.call(
-            "verenigingen.verenigingen.doctype.member.member.create_user", doc=member.as_dict()
-        )
+        # The button queues the account (#3544); the Account Creation Request job creates the user.
+        with held_button_account_jobs() as jobs:
+            request_name, action = frappe.call(
+                "verenigingen.verenigingen.doctype.member.member.create_user", doc=member.as_dict()
+            )
+            self.assertEqual(action, "queued")
+            user_name = jobs.run(member.name)
 
         # Verify user was created
         self.assertTrue(user_name)
-        self.assertEqual(action, "created_new")
 
         # Reload member to verify link
         member.reload()
