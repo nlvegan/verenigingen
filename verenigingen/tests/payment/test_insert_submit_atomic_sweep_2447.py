@@ -30,7 +30,7 @@ from frappe.utils import today
 
 from verenigingen.api import sepa_duplicate_prevention as dup
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.payment.test_ponto_payment_request_paid_after_pe import (
     _PontoPaymentRequestFixtures,
 )
@@ -329,7 +329,7 @@ class TestPaymentPlanCreatePaymentEntryFailedSubmit(EnhancedTestCase):
         plan = self._make_plan_2447(member.name)
         reference = f"PLAN2447-{how}"
         filters = {"party": member.customer, "reference_no": reference}
-        with singleton_backup("Verenigingen Settings"):
+        with committing_singleton_backup("Verenigingen Settings"):
             settings = frappe.get_single("Verenigingen Settings")
             settings.company = self.company
             settings.save()

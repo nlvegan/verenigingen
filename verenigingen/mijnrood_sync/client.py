@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Optional
 
+import frappe
 import paramiko
 import pymysql
 import pymysql.cursors
@@ -23,6 +24,7 @@ from verenigingen.mijnrood_sync.field_mapping import (
     TABLE_COLUMNS,
     TABLE_PRIMARY_KEY,
 )
+from verenigingen.mijnrood_sync.services.error_log_once import log_error_once_per_day
 from verenigingen.mijnrood_sync.ssh_auth import (
     build_disabled_algorithms,
     build_host_key_types,
@@ -421,7 +423,7 @@ class MijnRoodDatabaseClient:
             all_rows.extend(self._serialize_row(row) for row in rows)
 
         if table == "admin_division":
-            self._resolve_division_emails(all_rows)
+            all_rows = self._resolve_division_emails(all_rows)
 
         return all_rows
 
@@ -505,7 +507,7 @@ class MijnRoodDatabaseClient:
             rows = cursor.fetchall()
         return [row["COLUMN_NAME"] for row in rows]
 
-    def _resolve_division_emails(self, rows: list[dict]) -> None:
+    def _resolve_division_emails(self, rows: list[dict]) -> list[dict]:
         """Resolve email_id FKs on admin_division rows to actual email addresses.
 
         MijnRood stores division emails as a FK chain:
@@ -515,10 +517,15 @@ class MijnRoodDatabaseClient:
 
         This method batch-resolves all email_id values in the given rows and
         replaces the numeric FK with the resolved email string (or None).
+
+        If the lookup itself fails, the rows that carry an email_id are DROPPED from the
+        returned list (#3430): the poller writes no event and no Sync State for a row it was
+        not handed, so the next run retries it, instead of storing the numeric id under the
+        live checksum where it would stick. Rows without an email_id need no lookup and stay.
         """
         email_ids = [r["email_id"] for r in rows if r.get("email_id")]
         if not email_ids:
-            return
+            return rows
 
         placeholders = ", ".join(["%s"] * len(email_ids))
         query = (
@@ -534,8 +541,10 @@ class MijnRoodDatabaseClient:
                 result = cursor.fetchall()
             email_map = {r["id"]: r["email_address"] for r in result}
         except Exception:
-            logger.warning("Failed to resolve division email_id FKs — leaving as numeric IDs", exc_info=True)
-            return
+            log_error_once_per_day(
+                "MijnRood division email lookup failed: admin_division", frappe.get_traceback()
+            )
+            return [r for r in rows if not r.get("email_id")]
 
         for row in rows:
             eid = row.get("email_id")
@@ -544,6 +553,7 @@ class MijnRoodDatabaseClient:
             elif eid:
                 # FK exists but no matching email record — clear rather than keep numeric ID
                 row["email_id"] = None
+        return rows
 
     def fetch_division_contacts(self) -> dict[int, list[int]]:
         """Fetch division_member join table, grouped by member_id.

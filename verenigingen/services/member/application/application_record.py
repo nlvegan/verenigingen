@@ -14,20 +14,21 @@ from urllib.parse import urlencode
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, get_url, now_datetime
+from frappe.query_builder.functions import Coalesce
+from frappe.utils import add_days, escape_html, get_url, now_datetime
 
 from verenigingen.api.membership_application import _handle_existing_member, _only_if_selectable_chapter
 from verenigingen.services.member.application.short_application_confirm import (
     CONFIRM_TOKEN_PURPOSE,
-    EXPIRY_DAYS,
-    PURGE_DAYS,
     SUBMISSION,
     access_code_refusal,
     access_code_still_enabled,
     chosen_plan_still_on_door,
     confirmable_submission,
+    confirmation_days,
     expire,
     plan_removed_refusal,
+    purge_days,
     refusal,
     submitted_template_still_valid,
     success,
@@ -104,6 +105,17 @@ def confirm_application(name, token) -> dict:
     submission = confirmable_submission(name, token)
     if not submission:
         return refusal()
+    refused = _confirm_locked(submission)
+    if refused:
+        return refused
+    return {**success(), "status_url": build_status_url(submission.name)}
+
+
+def _confirm_locked(submission, manual=None):
+    """Move a locked Unconfirmed application to Pending Review, or return the refusal to show (None on
+    success). The one confirmation path: the applicant's link and a staff member's manual confirmation (#4248)
+    both end here, so neither can skip a check the other makes. `manual` is the staff member's record (who
+    and why) stored with the confirmation."""
     payload = json.loads(submission.payload)
     # ruling R15: the door changed
     if not submitted_template_still_valid(submission.source, payload):
@@ -123,9 +135,78 @@ def confirm_application(name, token) -> dict:
         if blocked:  # ruling R10: became un-applyable since submit; same refusal, nothing created
             expire(submission.name)
             return refusal()
-    _record_confirmation(submission, payload)
+    _record_confirmation(submission, payload, extra=manual)
     supersede_older(submission.email, keep=submission.name)
-    return {**success(), "status_url": build_status_url(submission.name)}
+    return None
+
+
+def resend_confirmation(name) -> dict:
+    """Staff action (#4248): mail the applicant the confirmation link again and restart the confirmation
+    window from now. The caller has checked the role. A resend counts toward the daily mail cap, and unlike
+    the guest path a capped one is reported: the staff member must know no mail went out."""
+    submission = _locked_unconfirmed(name)
+    if not submission:
+        return _not_unconfirmed()
+    if not _within_daily_mail_cap(submission.email):
+        return {
+            "success": False,
+            "message": _("The daily limit of mails to this address is reached. Try again tomorrow."),
+        }
+    # confirmable_submission and the daily job count the window from here
+    submission.db_set("confirmation_sent_on", now_datetime())
+    submission.add_comment(
+        "Info", _("{0} resent the confirmation link.").format(escape_html(frappe.session.user))
+    )
+    _send_confirmation_email(submission.email, submission.name)
+    return {"success": True, "message": _("Confirmation link sent again.")}
+
+
+def confirm_application_manually(name, reason) -> dict:
+    """Staff action (#4248): confirm without the applicant proving the email. The caller has checked the
+    role. Goes through _confirm_locked, so a door that changed since submit or an email that became a member
+    refuses exactly as a real confirmation would, with the reason the staff member needs to see."""
+    reason = reason.strip() if isinstance(reason, str) else ""
+    if not reason:
+        frappe.throw(
+            _("Give the reason for confirming this application without the applicant's email proof.")
+        )
+    submission = _locked_unconfirmed(name)
+    if not submission:
+        return _not_unconfirmed()
+    refused = _confirm_locked(
+        submission,
+        manual={"manually_confirmed_by": frappe.session.user, "manual_confirmation_reason": reason},
+    )
+    if refused == refusal():  # the guest wording ("invalid or expired") would mislead staff
+        return {
+            "success": False,
+            "message": _(
+                "This application can no longer be confirmed: the form's options changed or the applicant "
+                "already has a membership. It was marked as expired."
+            ),
+        }
+    if refused:
+        return refused
+    submission.add_comment(
+        "Info",
+        _("{0} confirmed the application without the applicant's email proof: {1}").format(
+            escape_html(frappe.session.user), escape_html(reason)
+        ),
+    )
+    return {"success": True, "message": _("Application confirmed and ready for review.")}
+
+
+def _locked_unconfirmed(name):
+    """The locked Unconfirmed application of this name, or None: an unknown name and one in another status
+    are the same answer."""
+    if not (isinstance(name, str) and frappe.db.exists(SUBMISSION, name)):
+        return None
+    submission = frappe.get_doc(SUBMISSION, name, for_update=True)
+    return submission if submission.status == "Unconfirmed" else None
+
+
+def _not_unconfirmed() -> dict:
+    return {"success": False, "message": _("Only an unconfirmed application can be confirmed or resent.")}
 
 
 def supersede_older(email: str, keep: str) -> int:
@@ -181,7 +262,7 @@ def update_pending_application(submission, payload: dict) -> None:
     )
 
 
-def _record_confirmation(submission, payload, application_id=None):
+def _record_confirmation(submission, payload, application_id=None, extra=None):
     submission.db_set(
         {
             "applicant_name": _applicant_name(payload),
@@ -189,16 +270,19 @@ def _record_confirmation(submission, payload, application_id=None):
             "chapter": _suggested_chapter(submission, payload),
             "application_id": application_id or generate_application_id(),
             "confirmed_on": now_datetime(),
+            **(extra or {}),
         }
     )
     submission.set_status("Pending Review")
 
 
 def expire_and_purge_applications() -> dict:
-    """Daily job: expire Unconfirmed rows older than EXPIRY_DAYS, delete finished rows untouched for PURGE_DAYS.
+    """Daily job: expire Unconfirmed rows past the confirmation window, delete finished rows untouched for the
+    purge age (both from Verenigingen Settings, #4249).
 
     "Finished" is PURGEABLE_STATUSES; Approved and Pending Review are kept whatever their age. Expiry
-    counts from `creation`, the purge from `modified`: a rejection or replacement starts its own 30 days,
+    counts from the later of `creation` and a staff resend (`confirmation_sent_on`), the purge from `modified`:
+    a rejection or replacement starts its own retention period,
     while Expired keeps the row's old `modified` because _set_status does not touch it. Cut-offs come from
     now_datetime() (site clock, same as the columns). The only Link field pointing at an application is
     another submission's `superseded_by`, which points at a newer row; everything else that references one
@@ -206,8 +290,8 @@ def expire_and_purge_applications() -> dict:
     scheduler commits after the job.
     """
     now = now_datetime()
-    deleted = _delete_untouched_since(add_days(now, -PURGE_DAYS))
-    expired = _expire_created_before(add_days(now, -EXPIRY_DAYS))
+    deleted = _delete_untouched_since(add_days(now, -purge_days()))
+    expired = _expire_created_before(add_days(now, -confirmation_days()))
     return {"expired": expired, "deleted": deleted}
 
 
@@ -317,7 +401,15 @@ def _delete_email_queue(names):
 
 
 def _expire_created_before(cutoff) -> int:
-    names = frappe.get_all(SUBMISSION, {"status": "Unconfirmed", "creation": ["<", cutoff]}, pluck="name")
+    """Expire Unconfirmed rows whose window began before `cutoff`: the resend if there was one, else creation."""
+    table = frappe.qb.DocType(SUBMISSION)
+    names = (
+        frappe.qb.from_(table)
+        .select(table.name)
+        .where(table.status == "Unconfirmed")
+        .where(Coalesce(table.confirmation_sent_on, table.creation) < cutoff)
+        .run(pluck=True)
+    )
     for name in names:
         expire(name)
     return len(names)
@@ -377,9 +469,9 @@ def _send_confirmation_email(email, submission_name):
         subject=_("Bevestig je aanmelding"),
         message=_(
             "<p>Bedankt voor je aanmelding. Klik op de link hieronder om je aanmelding te bevestigen. "
-            "De link is 7 dagen geldig.</p><p><a href='{0}'>Bevestig mijn aanmelding</a></p>"
+            "De link is {1} dagen geldig.</p><p><a href='{0}'>Bevestig mijn aanmelding</a></p>"
             "<p>Heb je je niet aangemeld? Dan kun je deze e-mail negeren.</p>"
-        ).format(link),
+        ).format(link, confirmation_days()),
     )
 
 

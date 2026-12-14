@@ -103,6 +103,9 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_call_name import call_name as _call_name  # noqa: E402  (#2932)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Both scan roots hold test files. `scripts/` is live code with its own tests
@@ -169,20 +172,6 @@ class Finding(NamedTuple):
     lineno: int
 
 
-def _call_name(node: ast.Call) -> str:
-    """The called name as written -- ``self.foo(...)`` -> ``foo``.
-
-    ONE source of truth. There were two once; they drifted, and the mute call's
-    own argument became evidence that the test checked the log.
-    """
-    f = node.func
-    if isinstance(f, ast.Attribute):
-        return f.attr
-    if isinstance(f, ast.Name):
-        return f.id
-    return ""
-
-
 def _own_calls(fn: ast.AST):
     """Yield ``(name, node)`` for calls textually inside `fn`, EXCLUDING the
     bodies of nested functions and lambdas.
@@ -210,7 +199,7 @@ def _own_calls(fn: ast.AST):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             continue
         if isinstance(node, ast.Call):
-            yield _call_name(node), node
+            yield (_call_name(node) or ""), node
         stack.extend(ast.iter_child_nodes(node))
 
 

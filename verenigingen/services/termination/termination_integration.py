@@ -26,6 +26,7 @@ from verenigingen.services.volunteer.status_derivation_service import CURRENT_AS
 from verenigingen.utils import append_to_text_field
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Machine-readable marker written into a Team Member row's `notes` when a
@@ -465,6 +466,7 @@ def cancel_future_invoices_safe(customer_name, termination_date):
         return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)]}
 
 
+@owned_by_status_flow("member_termination")
 def update_member_status_safe(member_name, termination_type, termination_date, termination_request=None):
     """
     Update member status safely using standard fields
@@ -1432,6 +1434,7 @@ def reactivate_user_account_safe(member_name, reason):
         return False
 
 
+@owned_by_status_flow("member_suspension")
 def suspend_member_safe(
     member_name, suspension_reason, suspension_date=None, suspend_user=True, suspend_teams=True
 ):
@@ -1520,10 +1523,10 @@ def suspend_member_safe(
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user suspension: {str(pe)}")
                     # Continue with other operations even if user suspension fails
-                    pass
-
-                results["user_suspended"] = True
-                results["actions_taken"].append(f"User account suspended ({user_email})")
+                else:
+                    # #3564: only a save that went through is a suspension
+                    results["user_suspended"] = True
+                    results["actions_taken"].append(f"User account suspended ({user_email})")
 
         # 3. Suspend team memberships if requested
         if suspend_teams:
@@ -1560,6 +1563,7 @@ def partial_failure_errors(results):
     return [str(e) for e in results.get("errors") or []]
 
 
+@owned_by_status_flow("member_suspension")
 def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
     """
     Unsuspend a member (restore from suspension)
@@ -1644,9 +1648,10 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails
-
-                results["user_unsuspended"] = True
-                results["actions_taken"].append(f"User account reactivated ({user_email})")
+                else:
+                    # #3564: only a save that went through is a reactivation
+                    results["user_unsuspended"] = True
+                    results["actions_taken"].append(f"User account reactivated ({user_email})")
 
         # 3. Restore team memberships that suspension soft-disabled. Suspension
         # records each disabled row with a marker in its `notes`, so this only

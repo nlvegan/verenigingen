@@ -159,8 +159,19 @@ frappe.query_reports['Donation Summary'] = {
 					filters: report.get_filter_values()
 				},
 				callback(r) {
-					if (r.message && r.message.file_url) {
-						window.open(r.message.file_url);
+					// export_belastingdienst_report returns the nested OperationResult envelope:
+					// file_url is under `data`, and a failure is {success: false, error: {...}} (#3381)
+					const data = unwrapOperationResult(r.message);
+					if (data && data.file_url) {
+						window.open(data.file_url);
+					} else {
+						frappe.msgprint({
+							title: __('Error'),
+							indicator: 'red',
+							message: verenigingen.utils.escapeHtml(
+								verenigingen.utils.getErrorMessage(r.message, __('Could not export the ANBI report'))
+							)
+						});
 					}
 				}
 			});
@@ -180,9 +191,11 @@ frappe.query_reports['Donation Summary'] = {
 								frappe.msgprint({
 									title: __('Error'),
 									indicator: 'red',
-									message: verenigingen.utils.getErrorMessage(
-										r.message,
-										__('Could not send the consent request emails')
+									message: verenigingen.utils.escapeHtml(
+										verenigingen.utils.getErrorMessage(
+											r.message,
+											__('Could not send the consent request emails')
+										)
 									)
 								});
 								return;

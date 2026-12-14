@@ -11,8 +11,8 @@ Extracted from chapter.py:
 - get_chapters_by_postal_code() - Lines 934-953 (20 LOC)
 - suggest_chapters_for_member() - Lines 958-1029 (72 LOC)
 - suggest_chapter_for_member() - Lines 1034-1036 (3 LOC, legacy wrapper)
-- is_chapter_management_enabled() - Lines 1039-1044 (6 LOC)
-Total extraction: ~101 LOC
+(is_chapter_management_enabled() now lives in utils/settings_utils.py, #3906)
+Total extraction: ~95 LOC
 
 Architecture:
 - Static methods for stateless operations
@@ -34,6 +34,7 @@ import frappe
 from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
     chapter_postal_codes_match,
@@ -141,7 +142,7 @@ class ChapterMatchingService(StatelessService):
             [{"name": "Amsterdam", "match_score": 90, ...}]
         """
         # Check if chapter management is enabled
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return []
 
         # Resolve location data from member if not provided
@@ -177,17 +178,6 @@ class ChapterMatchingService(StatelessService):
     # ========================================================================
     # HELPER METHODS (Private)
     # ========================================================================
-
-    def _is_chapter_management_enabled(self) -> bool:
-        """Check if chapter management is enabled in settings.
-
-        Returns:
-            True if enabled, defaults to True on error
-        """
-        try:
-            return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        except Exception:
-            return True  # Fail open
 
     def _require_member_read(self, member: str) -> None:
         """Refuse unless the caller may read ``member`` (#3191).

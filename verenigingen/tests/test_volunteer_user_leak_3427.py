@@ -36,7 +36,9 @@ def _build_processed_volunteer_3427(case):
     """Member, Volunteer, then the worker's job run on its request. Returns (volunteer, request)."""
     member = case.create_test_member(email=f"vuser3427.{frappe.generate_hash(length=6)}@test.invalid")
     # Mock justified: CI has no RQ worker, this bench has one that would race the in-process run below.
-    with patch("frappe.enqueue"):
+    # The flag is forced off because EnhancedTestCase.setUp sets it process-wide and never restores it,
+    # so an earlier module in the shard would otherwise stop after_insert from queueing the request.
+    with patch("frappe.enqueue"), patch.dict(frappe.flags, {"skip_volunteer_account_creation": False}):
         volunteer = case.create_test_volunteer(member_name=member.name)
     request = frappe.get_all(
         "Account Creation Request", filters={"source_record": volunteer.name}, pluck="name"
@@ -111,6 +113,25 @@ class TestVolunteerUserDrainScope(VereningingenTestCase):
         self.assertFalse(frappe.db.exists("Volunteer", volunteer.name))
         self.assertTrue(frappe.db.exists("User", older.name), "a User older than the Volunteer was taken")
         self.assertFalse(frappe.db.exists("Employee", employee), "the request's own Employee survived")
+
+    def test_the_builder_still_queues_a_request_after_an_earlier_test_left_the_skip_flag_set(self):
+        """EnhancedTestCase.setUp sets ``frappe.flags.skip_volunteer_account_creation`` and never restores
+        it, and ``frappe.flags`` lives for the whole test process. In a CI shard an earlier
+        EnhancedTestCase module (shard 10 of run 47486169200: test_apps_screen_entry and three more) leaves
+        it True, so Volunteer.after_insert queued nothing here."""
+        had_flag = "skip_volunteer_account_creation" in frappe.flags
+        before = frappe.flags.get("skip_volunteer_account_creation")
+        frappe.flags.skip_volunteer_account_creation = True
+        self.addCleanup(
+            lambda: frappe.flags.update({"skip_volunteer_account_creation": before})
+            if had_flag
+            else frappe.flags.pop("skip_volunteer_account_creation", None)
+        )
+
+        self._processed_volunteer()
+        self.assertTrue(
+            frappe.flags.skip_volunteer_account_creation, "the builder must restore the flag it found"
+        )
 
     def test_class_level_drain_removes_the_user_and_employee_too(self):
         """``_cleanup_tracked_docs`` is a second delete site."""

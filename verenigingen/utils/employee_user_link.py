@@ -151,6 +151,29 @@ def find_reusable_employee_of_user(user):
     return frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
 
 
+def find_employee_of_user_for_account_request(user):
+    """The Employee an Account Creation Request reuses for ``user``, whatever its status (#2972).
+
+    Maintainer ruling 2026-12-02: the request never creates a second Employee for a user who
+    has one, even a Left, Inactive or Suspended one (the caller reactivates it). This is the
+    ACR path only; ``find_reusable_employee_of_user`` stays Active-only for the Staff action
+    and the #2802 self-link. With several rows an Active one wins, otherwise the most recently
+    modified (name as the tie-break), so the choice is deterministic.
+    """
+    if not user:
+        return None
+    rows = frappe.get_all(
+        "Employee",
+        filters={"user_id": user},
+        fields=["name", "status"],
+        order_by="modified desc, name desc",
+    )
+    for row in rows:
+        if row.status == "Active":
+            return row.name
+    return rows[0].name if rows else None
+
+
 def _find_employee_of_members_user(volunteer_doc):
     """The reusable Employee whose user_id is the volunteer's member's user, if any."""
     member_user = (

@@ -344,6 +344,92 @@ class TestManagerSeesDonationReversals(_RefundFixtureMixin, EnhancedTestCase):
         frappe.get_doc("Payment Entry", draft[0]).submit()
         self.assertEqual(find_booked_reversal(self.key, 100.0), ("Payment Entry", draft[0]))
 
+    def _make_staff_draft_under_the_key_3253(self, reversal_type):
+        """A hand-made draft Pay Payment Entry on the Mollie reference, via a real ``insert()``.
+
+        Probe shortcut, stated: its accounts are copied from a stranded Mollie draft (submit and
+        discard patched to fail), which is then removed. ``reversal_type`` is what a human picks in
+        the editable Reversal Type Select. Returns (staff draft, the Mollie draft's key).
+        """
+        from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
+
+        from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import FIELDNAME
+
+        self.expectErrorLog("Unified Payment Entry Creation")
+        self.expectErrorLog("Mollie Payment Entry Discard Failed")
+        self.expectErrorLog("Mollie Payment Entry Still Claims Its Key")
+        with patch.object(PaymentEntry, "submit", side_effect=frappe.ValidationError("period closed")):
+            with patch("frappe.delete_doc", side_effect=frappe.ValidationError("blocked")):
+                self.assertIsNone(self._book_refund_pe())
+        mollie_draft = frappe.get_all("Payment Entry", filters={"reference_no": self.key}, pluck="name")
+        self.assertEqual(len(mollie_draft), 1, "fixture problem: no stranded Mollie draft")
+        values = frappe.get_doc("Payment Entry", mollie_draft[0]).as_dict()
+        self.assertEqual(values.custom_mollie_reversal_booker_draft, 1, "the booker did not mark its draft")
+        mollie_key = values[FIELDNAME]
+        self.assertTrue(mollie_key, "fixture problem: the Mollie draft carries no idempotency key")
+        frappe.delete_doc("Payment Entry", mollie_draft[0], force=True)
+
+        staff = frappe.get_doc(
+            {
+                field: values[field]
+                for field in (
+                    "payment_type", "posting_date", "party_type", "party", "paid_amount",
+                    "received_amount", "reference_no", "reference_date", "company", "paid_from",
+                    "paid_to", "mode_of_payment", "cost_center",
+                )
+            }
+            | {"doctype": "Payment Entry", "custom_reversal_type": reversal_type}
+        ).insert()
+        self.assertEqual(staff.docstatus, 0)
+        self.assertEqual(staff.custom_reversal_type or "", reversal_type)
+        self.assertFalse(staff.custom_mollie_reversal_booker_draft, "fixture problem: staff draft is marked")
+        self.assertEqual(
+            staff.get(FIELDNAME), mollie_key, "premise: the key does not distinguish a staff draft"
+        )
+        return staff
+
+    def _assert_redelivery_keeps_staff_draft_3253(self, reversal_type):
+        staff = self._make_staff_draft_under_the_key_3253(reversal_type)
+        # The naming series reuses a deleted draft's name, so identify the draft by its row.
+        staff_creation = frappe.db.get_value("Payment Entry", staff.name, "creation")
+        self.expectErrorLog("Mollie Reversal Blocked By Draft Payment Entry")
+
+        self.assertIsNone(self._book_refund_pe(), "the colliding key cannot be booked beside a staff draft")
+
+        self.assertEqual(
+            frappe.db.get_value("Payment Entry", staff.name, ["creation", "docstatus"]),
+            (staff_creation, 0),
+            "the redelivery deleted a staff member's own draft Payment Entry",
+        )
+        return staff
+
+    def test_a_redelivery_keeps_a_staff_draft_pay_entry_with_the_same_reference_3253(self):
+        """A staff draft Pay Payment Entry for the same reference_no and party is not the reversal
+        path's stranded draft, so a redelivery must not delete it (#3253). The idempotency key
+        cannot tell them apart: the validate hook sets it on staff drafts too.
+        Control: ``test_a_redelivery_rebooks_over_a_stranded_draft_payment_entry_2609``."""
+        self._assert_redelivery_keeps_staff_draft_3253("")
+
+    def test_a_staff_draft_with_reversal_type_refund_survives_a_redelivery_3253(self):
+        """The Reversal Type Select is staff-editable and a human keying a refund picks Refund."""
+        self._assert_redelivery_keeps_staff_draft_3253("Refund")
+
+    def test_the_blocked_reversal_names_the_draft_and_books_once_it_is_gone_3253(self):
+        staff = self._assert_redelivery_keeps_staff_draft_3253("Refund")
+        logged = frappe.get_all(
+            "Error Log",
+            filters={"method": "Mollie Reversal Blocked By Draft Payment Entry"},
+            pluck="error",
+            order_by="creation desc",
+            limit=1,
+        )
+        self.assertIn(staff.name, logged[0], "the Error Log row does not name the blocking draft")
+
+        frappe.delete_doc("Payment Entry", staff.name, force=True)
+        pe = self._book_refund_pe()
+        self.assertIsNotNone(pe, "the reversal stayed blocked after staff deleted their draft")
+        self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 1)
+
     def test_a_redelivery_rebooks_over_a_stranded_draft_payment_entry_2609(self):
         """Real redelivery over a stranded draft: the draft is discarded and the refund booked anew.
 

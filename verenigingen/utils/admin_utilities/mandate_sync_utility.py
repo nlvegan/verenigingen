@@ -12,6 +12,7 @@ from frappe import _
 
 from verenigingen.utils.security.api_security_framework import critical_api
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient, retried_sdk_read
+from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import split_mollie_customer_ids
 
 
 class MandateSyncUtility:
@@ -104,8 +105,7 @@ class MandateSyncUtility:
             if not self.client.sdk_client:
                 raise Exception("Mollie SDK client not available")
 
-            customer = self.client.sdk_client.customers.get(customer_id)
-            mandates = list(retried_sdk_read("list_customer_mandates", lambda: customer.mandates.list()))
+            mandates, mandate_owner = self._fetch_mandates_for_all_customers(customer_id)
 
             if len(mandates) == 0:
                 self.results["no_mandates"].append(
@@ -173,7 +173,7 @@ class MandateSyncUtility:
                 {
                     "member_id": member_id,
                     "member_name": member.full_name,
-                    "customer_id": customer_id,
+                    "customer_id": mandate_owner[mandate.id],
                     "mandate_id": mandate.id,
                     "mandate_status": mandate.status,
                     "mandate_method": mandate.method,
@@ -197,6 +197,24 @@ class MandateSyncUtility:
                     "error": error_msg,
                 }
             )
+
+    def _fetch_mandates_for_all_customers(self, customer_field: str):
+        """Mandates under every customer id in the field (#3424/#2675: it may list several).
+
+        Returns the pooled mandates and a mandate id -> owning customer id map.
+        """
+        mandates = []
+        owner = {}
+        for single_id in split_mollie_customer_ids(customer_field):
+            customer = self.client.sdk_client.customers.get(single_id)
+            # The SDK's list() is one page; walk get_next() as MollieClient.list_mandates does (#3917).
+            page = retried_sdk_read("list_customer_mandates", lambda: customer.mandates.list())
+            while page is not None:
+                for mandate in page:
+                    mandates.append(mandate)
+                    owner[mandate.id] = single_id
+                page = retried_sdk_read("list_customer_mandates_next", page.get_next)
+        return mandates, owner
 
     def _generate_report(self, dry_run: bool) -> Dict[str, Any]:
         """

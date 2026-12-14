@@ -40,6 +40,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     public_api,
 )
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.utils.validation_utilities import QueryBuilder
 
 
@@ -93,14 +94,14 @@ def get_context(context):
         )
     context.settings = {
         "company_name": frappe.get_value("Company", settings.company, "company_name"),
-        "enable_chapter_management": settings.enable_chapter_management,
+        "enable_chapter_management": is_chapter_management_enabled(),
         "organization_email_domain": getattr(settings, "organization_email_domain", ""),
         "anbi_minimum_reportable_amount": flt(getattr(settings, "anbi_minimum_reportable_amount", 500)),
     }
 
     # Get chapters for earmarking
     chapters = []
-    if settings.enable_chapter_management:
+    if is_chapter_management_enabled():
         chapters = QueryBuilder.get_all_active_records(
             "Chapter", additional_filters={"published": 1}, fields=["name"], order_by="name"
         )

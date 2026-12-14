@@ -24,18 +24,12 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.error_log_assertions import assert_error_log
 from verenigingen.tests.support.invoice_payments import member_with_customer
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
-from verenigingen.utils.bank_utils import get_or_create_unknown_bank
+from verenigingen.tests.support.sepa_test_company import get_eur_bank_account
 from verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker import BulkPaymentChecker
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
     MolliePaymentOrchestrator,
 )
-
-
-def _get_test_company():
-    return frappe.db.get_single_value(
-        "Verenigingen Settings", "company"
-    ) or frappe.defaults.get_global_default("company")
 
 
 def _bank_account_currency(bank_account):
@@ -52,48 +46,13 @@ def _bank_account_currency(bank_account):
 
 
 def _ensure_bank_account(test_case):
-    """Return a usable Bank Account, creating one (linked to a real bank GL
-    account) if the site has none. Tracked for cleanup when created here."""
-    company = _get_test_company()
-    # Company-scoped only: the unscoped `or frappe.db.get_value("Bank Account", {},
-    # "name")` fallback this replaced could return ANY Bank Account on the site --
-    # cross-company, by recency -- instead of falling through to the create branch
-    # below (#583).
-    existing = frappe.db.get_value("Bank Account", {"company": company}, "name")
-    if existing:
-        return existing
+    """Return the Bank Account this suite OWNS: the EUR test company's one.
 
-    gl_account = frappe.db.get_value(
-        "Account", {"company": company, "account_type": "Bank", "is_group": 0}, "name"
-    )
-    if not gl_account:
-        return None
-
-    # Re-check keyed on the constraint ERPNext actually enforces (one Bank Account
-    # per `account`, `bank_account.py::validate_account`) rather than trusting the
-    # `{"company": ...}` probe above, which misses a Bank Account another fixture
-    # already created on this exact (unordered-picked) GL account (#443).
-    existing_on_account = frappe.db.get_value("Bank Account", {"account": gl_account}, "name")
-    if existing_on_account:
-        return existing_on_account
-
-    ba = frappe.get_doc(
-        {
-            "doctype": "Bank Account",
-            "account_name": f"Mollie Test {frappe.generate_hash()[:6]}",
-            "bank": get_or_create_unknown_bank(),
-            "account": gl_account,
-            "company": company,
-            "is_company_account": 1,
-        }
-    )
-    ba.insert(ignore_permissions=True)
-    # EnhancedTestCase rolls back per-method; also register for the factory drain
-    # in case anything commits during the test.
-    factory = getattr(test_case, "factory", None)
-    if factory is not None and hasattr(factory, "track_document"):
-        factory.track_document("Bank Account", ba.name)
-    return ba.name
+    Resolved through ``get_eur_bank_account`` (keyed on the owned GL account) instead of
+    adopting whichever Bank Account the settings company happened to carry, which on a
+    shared site is another suite's row on another GL account (#875, #308).
+    """
+    return get_eur_bank_account()
 
 
 def _create_bank_transaction(test_case, bank_account, reference_number, *, party_type=None, party=None):

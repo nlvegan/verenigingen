@@ -104,12 +104,10 @@ class TestAPIAuditLog(unittest.TestCase):
     def test_required_field_validation(self):
         """Test validation of required fields.
 
-        Note: `event_id` is auto-generated in before_insert, and `event_type`
-        / `severity` are reqd Select fields that Frappe auto-fills with their
-        first option. So an insert with those fields omitted does NOT raise.
-        The controller's validate() guards remain meaningful only when a value
-        is explicitly blanked out. Here we verify the explicit-blank path of the
-        controller validate() for `event_type`.
+        Note: `event_id` is auto-generated in before_insert. `event_type` /
+        `severity` have a blank leading option (#854), so omitting them is
+        rejected too (see test_audit_log_select_defaults_854); here we verify
+        the explicit-blank path of the controller validate() for `event_type`.
         """
         audit_doc = frappe.new_doc("API Audit Log")
         audit_doc.event_id = "test_reqd_001"

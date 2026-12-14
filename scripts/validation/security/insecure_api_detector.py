@@ -45,6 +45,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
+from guest_decorator import function_allows_guest  # noqa: E402
+
 
 class SecurityLevel(Enum):
     """API Security Classification Levels"""
@@ -404,13 +407,7 @@ class InsecureAPIDetector:
 
     def _get_allow_guest(self, node: ast.FunctionDef) -> bool:
         """Check if function allows guest access"""
-        for decorator in node.decorator_list:
-            if isinstance(decorator, ast.Call):
-                for keyword in getattr(decorator, 'keywords', []):
-                    if (keyword.arg == 'allow_guest' and 
-                        hasattr(keyword.value, 'value')):
-                        return keyword.value.value
-        return False
+        return function_allows_guest(node)
 
     def _get_parameters(self, node: ast.FunctionDef) -> List[str]:
         """Get function parameters"""

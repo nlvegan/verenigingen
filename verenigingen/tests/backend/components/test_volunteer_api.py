@@ -245,14 +245,15 @@ class TestVolunteerAPI(VereningingenTestCase):
         # Verify response structure
         self.assertIsInstance(skills_by_category, dict)
 
-        # Check for expected categories. get_skills_by_category() returns each
-        # skill as {"skill": ..., "level": ..., "experience": ...}.
-        if skills_by_category:  # Only check if skills exist
-            for category, skills in skills_by_category.items():
-                self.assertIsInstance(skills, list)
-                for skill in skills:
-                    self.assertIn("skill", skill)
-                    self.assertIn("level", skill)
+        # The two skills seeded above, grouped by category. get_skills_by_category()
+        # returns each skill as {"skill": ..., "level": ..., "experience": ...}.
+        self.assertEqual(
+            {c: [s["skill"] for s in skills] for c, skills in skills_by_category.items()},
+            {"Leadership": ["Project Management"], "Event Planning": ["Event Planning"]},
+        )
+        for skills in skills_by_category.values():
+            for skill in skills:
+                self.assertIn("level", skill)
 
     def test_get_aggregated_assignments_api(self):
         """Test get_aggregated_assignments whitelisted API endpoint"""
