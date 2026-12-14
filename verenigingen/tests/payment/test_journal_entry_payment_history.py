@@ -92,6 +92,7 @@ class TestJournalEntryRefreshesPaymentHistory(PaidInvoiceFixture):
     def test_cancelling_the_entry_asks_for_a_refresh(self):
         """Cancel takes the restored outstanding away again, so it is the same defect."""
         je = self.reversing_entry(20.0)
+        self.forget_drain_claims()  # the submit above is a different "transaction" (#648)
 
         with patch("verenigingen.utils.background_jobs.frappe.enqueue") as enqueue:
             je.cancel()
@@ -104,7 +105,7 @@ class TestJournalEntryRefreshesPaymentHistory(PaidInvoiceFixture):
         `deduplicate=True` is asserted as REQUESTED, not as achieved -- frappe
         checks for a duplicate eagerly at enqueue() time while
         enqueue_after_commit defers the actual push, so two enqueues in one
-        transaction both land. That gap is the shared helper's, not this hook's.
+        transaction both land. The shared helper closes that gap itself (#648).
         """
         with patch("verenigingen.utils.background_jobs.frappe.enqueue") as enqueue:
             with patch(

@@ -255,7 +255,11 @@ class SEPAMandateService:
                 AND si.status IN ('Unpaid', 'Overdue')
                 AND si.outstanding_amount > 0
                 AND si.posting_date >= %(lookback_date)s
-                AND mds.payment_terms_template = 'SEPA Direct Debit'
+                -- Selected by the MEMBER's payment method plus the Active mandate
+                -- joined above, not by `mds.payment_terms_template`: nothing sets
+                -- that field, so it matched 0 schedules (#1465, maintainer ruling
+                -- 2026-12-04).
+                AND mem.payment_method = 'SEPA Direct Debit'
                 -- SEPA Core Direct Debit is EUR-only (#1218, #1286). This is the
                 -- automated monthly collection path -- no operator reviews the
                 -- list before submission -- so a non-EUR invoice slipping through

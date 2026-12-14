@@ -65,6 +65,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 
 # Migrated from old security_decorators to new api_security_framework
+from verenigingen.utils.status_transition_guard import refuse_unowned_member_status_change
 from verenigingen.verenigingen.doctype.member.mixins.chapter_mixin import ChapterMixin
 from verenigingen.verenigingen.doctype.member.mixins.expense_mixin import ExpenseMixin
 from verenigingen.verenigingen.doctype.member.mixins.financial_mixin import FinancialMixin
@@ -430,6 +431,7 @@ class Member(
             get_member_validation_service,
         )
 
+        refuse_unowned_member_status_change(self)
         get_member_validation_service().execute_validation(self)
 
     def on_update(self):
@@ -687,7 +689,7 @@ class Member(
             get_member_user_account_service,
         )
 
-        return get_member_user_account_service().create_user_for_member(self)
+        return get_member_user_account_service().request_user_for_member(self)
 
     def handle_fee_override_changes(self):
         """
@@ -966,7 +968,8 @@ def create_organization_user(
 
     member_doc = frappe.get_doc("Member", member)
     member_doc.check_permission("write")
-    username, action = get_member_user_account_service().create_organization_user_for_member(
+    # Queues the account (#3544); the Account Creation Request job creates the User.
+    username, action = get_member_user_account_service().request_user_for_member(
         member_doc,
         email=email,
         first_name=first_name,

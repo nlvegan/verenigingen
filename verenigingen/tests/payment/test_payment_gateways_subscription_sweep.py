@@ -45,6 +45,7 @@ from verenigingen.tests.payment.test_payment_gateways_unit import _StubAmount, _
 from verenigingen.tests.support.error_log_assertions import assert_error_log
 from verenigingen.tests.support.invoice_payments import member_with_customer, receive_against_invoice
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings import MollieSettings
 from verenigingen.verenigingen_payments.mollie.tests.fixtures.webhook_fixtures import (
@@ -76,6 +77,7 @@ def _mollie_auth_config(*, test_mode, webhook_secret=WEBHOOK_SECRET):
     # minute trip its 20/min limit and the last ones are refused (seen without credentials,
     # where the run is faster). Each configuration block is one fresh webhook sender.
     reset_rate_limiter()
+    ensure_webhook_service_user()
     prev_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
     frappe.db.set_single_value("Mollie Settings", "test_mode", 1 if test_mode else 0)
     frappe.clear_document_cache("Mollie Settings", "Mollie Settings")

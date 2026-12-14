@@ -117,7 +117,8 @@ class TestRefundUtilityValidation(EnhancedTestCase):
     def test_amount_exceeds_payment_rejected(self):
         # Derived per-test -- see test_non_receive_payment_rejected above (#1468).
         pe = self.create_test_payment_entry(
-            payment_type="Receive", paid_amount=50.0, reference_no=f"tr_test_{frappe.generate_hash(length=8)}"
+            payment_type="Receive", paid_amount=50.0, reference_no=f"tr_test_{frappe.generate_hash(length=8)}",
+            submit=True,
         )
         result = initiate_refund(payment_entry_name=pe.name, amount=999.0)
         self.assertEqual(result["error_code"], "AMOUNT_EXCEEDS_PAYMENT")
@@ -125,7 +126,8 @@ class TestRefundUtilityValidation(EnhancedTestCase):
     def test_amount_below_minimum_rejected(self):
         # Derived per-test -- see test_non_receive_payment_rejected above (#1468).
         pe = self.create_test_payment_entry(
-            payment_type="Receive", paid_amount=50.0, reference_no=f"tr_test_{frappe.generate_hash(length=8)}"
+            payment_type="Receive", paid_amount=50.0, reference_no=f"tr_test_{frappe.generate_hash(length=8)}",
+            submit=True,
         )
         result = initiate_refund(payment_entry_name=pe.name, amount=0.0)
         # 0.0 is below MIN_REFUND_AMOUNT (0.01)
@@ -157,7 +159,8 @@ class TestRefundUtilityInitiation(EnhancedTestCase):
         ensure_mollie_reversal_accounts()
         self.payment_id = f"tr_init_{frappe.generate_hash(length=8)}"
         self.pe = self.create_test_payment_entry(
-            payment_type="Receive", paid_amount=100.0, reference_no=self.payment_id
+            payment_type="Receive", paid_amount=100.0, reference_no=self.payment_id,
+            submit=True,
         )
 
     def test_successful_refund_initiation(self):
