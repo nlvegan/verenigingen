@@ -282,7 +282,7 @@ class TestErrorConstants(unittest.TestCase):
 
     def test_constants_exist(self):
         """Test that error length constants are defined"""
-        from verenigingen.utils import billing_constants as bc
+        from verenigingen.services.billing import billing_constants as bc
 
         self.assertTrue(hasattr(bc, "MAX_USER_ERROR_LENGTH"))
         self.assertTrue(hasattr(bc, "MAX_DB_ERROR_LENGTH"))

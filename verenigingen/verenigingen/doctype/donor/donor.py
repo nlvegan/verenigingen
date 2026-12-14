@@ -215,8 +215,8 @@ class Donor(Document):
         email = self.donor_email or ""
         phone = getattr(self, "phone", "") or ""
         sync_data = f"{self.donor_name}|{email}|{phone}"
-        # MD5 used for non-security purpose (change detection only)
-        return hashlib.md5(sync_data.encode(), usedforsecurity=False).hexdigest()
+        # In-memory change detection only (never persisted); sha256 keeps the digest of donor PII off MD5.
+        return hashlib.sha256(sync_data.encode()).hexdigest()
 
     def sync_with_customer(self):
         """Create or sync with corresponding Customer record"""

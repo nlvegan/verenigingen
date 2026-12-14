@@ -170,20 +170,22 @@ class TestApplicationSubmissionValidation(ApprovalCase):
 
         volunteer = create_volunteer_record(member)
 
-        if volunteer:
-            self.add_cleanup_record("Volunteer", volunteer.name)
+        self.assertIsNotNone(
+            volunteer, "create_volunteer_record returned None for a member interested in volunteering"
+        )
+        self.add_cleanup_record("Volunteer", volunteer.name)
 
-            # Verify correct status is used
-            self.assertEqual(volunteer.status, "New", "create_volunteer_record should use 'New' status")
+        # Verify correct status is used
+        self.assertEqual(volunteer.status, "New", "create_volunteer_record should use 'New' status")
 
-            # Verify the volunteer is linked back to the member and carries the
-            # member's display name. NOTE: the `email` field on Volunteer is the
-            # *organization* email, intentionally NOT set at creation (assigned
-            # later when a system account is provisioned), so it is expected to
-            # be empty here. start_date defaults to member_since or today().
-            self.assertEqual(volunteer.member, member.name)
-            self.assertIn(member.first_name, volunteer.volunteer_name)
-            self.assertTrue(volunteer.start_date, "Volunteer start_date should be set")
+        # Verify the volunteer is linked back to the member and carries the
+        # member's display name. NOTE: the `email` field on Volunteer is the
+        # *organization* email, intentionally NOT set at creation (assigned
+        # later when a system account is provisioned), so it is expected to
+        # be empty here. start_date defaults to member_since or today().
+        self.assertEqual(volunteer.member, member.name)
+        self.assertIn(member.first_name, volunteer.volunteer_name)
+        self.assertTrue(volunteer.start_date, "Volunteer start_date should be set")
 
     def test_application_submission_edge_cases(self):
         """Test various edge cases in application submission"""

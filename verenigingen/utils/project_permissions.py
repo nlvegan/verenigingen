@@ -28,6 +28,7 @@ import re
 import frappe
 from frappe import _
 
+from verenigingen.utils.board_seat import ACTIVE_ROLE_SEAT_JOIN, get_seats_with_active_role
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
@@ -393,10 +394,11 @@ def user_has_any_chapter_projects(user):
 
         # Check if volunteer is on any chapter boards with projects (case-insensitive matching)
         chapters_with_projects = frappe.db.sql(
-            """
+            f"""
             SELECT DISTINCT cbm.parent as chapter_name
             FROM `tabChapter Board Member` cbm
             INNER JOIN `tabChapter` c ON cbm.parent = c.name
+            {ACTIVE_ROLE_SEAT_JOIN}
             WHERE cbm.volunteer = %s
             AND cbm.is_active = 1
             AND c.status = 'Active'
@@ -456,19 +458,16 @@ def user_has_project_chapter_access(user, project_name, permission_type):
 
         # Check direct chapter assignment (if project has custom_chapter field)
         if project.custom_chapter:
-            board_member = frappe.db.exists(
-                "Chapter Board Member",
-                {"parent": project.custom_chapter, "volunteer": volunteer, "is_active": 1},
-            )
+            board_member = get_seats_with_active_role(volunteer, chapter=project.custom_chapter)
             if board_member:
                 return get_chapter_permission_level(project.custom_chapter, volunteer, permission_type)
 
         # Check indirect chapter assignment (project name contains chapter name) - case-insensitive
         user_chapters = frappe.db.sql(
-            """
+            f"""
             SELECT cbm.parent as chapter_name, cr.role_name, cr.permissions_level, cr.is_chair
             FROM `tabChapter Board Member` cbm
-            LEFT JOIN `tabChapter Role` cr ON cbm.chapter_role = cr.name
+            {ACTIVE_ROLE_SEAT_JOIN}
             INNER JOIN `tabChapter` c ON cbm.parent = c.name
             WHERE cbm.volunteer = %s AND cbm.is_active = 1 AND c.status = 'Active'
         """,
@@ -519,33 +518,15 @@ def get_chapter_permission_level(chapter_name, volunteer, permission_type):
     """
     try:
         # Get volunteer's role in the chapter board
-        board_member = frappe.db.get_value(
-            "Chapter Board Member",
-            {"parent": chapter_name, "volunteer": volunteer},
-            ["chapter_role", "is_active"],
-            as_dict=True,
-        )
-
-        if not board_member or not board_member.is_active:
+        # An inactive seat or one on a deactivated Chapter Role confers nothing (#3135).
+        seats = get_seats_with_active_role(volunteer, chapter=chapter_name)
+        if not seats:
             return False
+        board_member = seats[0]
 
-        # Get chapter role details using database query (avoids get_doc())
-        if board_member.chapter_role:
-            role_details = frappe.db.get_value(
-                "Chapter Role",
-                board_member.chapter_role,
-                ["permissions_level", "is_chair"],
-                as_dict=True,
-            )
-            if role_details:
-                permissions_level = role_details.permissions_level or ChapterPermissionLevel.BASIC
-                is_chair = role_details.is_chair or False
-            else:
-                permissions_level = ChapterPermissionLevel.BASIC
-                is_chair = False
-        else:
-            permissions_level = ChapterPermissionLevel.BASIC
-            is_chair = False
+        # The inner join in the helper guarantees the role row exists (#3135).
+        permissions_level = board_member.permissions_level or ChapterPermissionLevel.BASIC
+        is_chair = board_member.is_chair or False
 
         # Use constants class for permission mapping
         allowed_permissions = ChapterPermissionLevel.get_permissions(permissions_level, is_chair)
@@ -636,7 +617,7 @@ def get_user_project_teams(user: str | None = None):
     elif user != frappe.session.user:
         # Querying another user's team/chapter/project access is an enumeration
         # vector; restrict cross-user lookups to privileged roles.
-        privileged = {"System Manager", "Verenigingen Administrator", "Verenigingen System Administrator"}
+        privileged = {"System Manager", "Verenigingen Administrator"}
         if not privileged.intersection(frappe.get_roles()):
             frappe.throw(_("Not permitted to view another user's project access"), frappe.PermissionError)
 
@@ -668,7 +649,7 @@ def get_user_project_teams(user: str | None = None):
 
         # Get user's chapter boards
         user_chapters = frappe.db.sql(
-            """
+            f"""
             SELECT
                 cbm.parent as chapter_name,
                 c.status,
@@ -678,7 +659,7 @@ def get_user_project_teams(user: str | None = None):
                 cr.is_chair
             FROM `tabChapter Board Member` cbm
             INNER JOIN `tabChapter` c ON cbm.parent = c.name
-            LEFT JOIN `tabChapter Role` cr ON cbm.chapter_role = cr.name
+            {ACTIVE_ROLE_SEAT_JOIN}
             WHERE cbm.volunteer = %s AND cbm.is_active = 1
             ORDER BY c.name
         """,
@@ -853,10 +834,11 @@ def get_project_permission_query_conditions(user):
 
         # Get user's active chapter boards
         user_chapters = frappe.db.sql(
-            """
+            f"""
             SELECT cbm.parent as chapter_name
             FROM `tabChapter Board Member` cbm
             INNER JOIN `tabChapter` c ON cbm.parent = c.name
+            {ACTIVE_ROLE_SEAT_JOIN}
             WHERE cbm.volunteer = %s AND cbm.is_active = 1 AND c.status = 'Active'
         """,
             (volunteer,),

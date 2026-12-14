@@ -22,6 +22,7 @@ from verenigingen.services.billing.dues_schedule_permission_service import (
     get_dues_schedule_permission_service,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 
 
 class TestPermissionResult(EnhancedTestCase):
@@ -186,7 +187,9 @@ class TestCheckDocumentPermissionWithRealUsers(EnhancedTestCase):
 
         # Ensure member has a user account
         if not test_member.user:
-            test_member.create_user()
+            with held_button_account_jobs() as jobs:  # the button queues the account (#3544)
+                test_member.create_user()
+                jobs.run(test_member.name)
             test_member.reload()
 
         # Verify user is created
@@ -223,10 +226,14 @@ class TestCheckDocumentPermissionWithRealUsers(EnhancedTestCase):
 
         # Ensure both members have user accounts created
         if not owner_member.user:
-            owner_member.create_user()
+            with held_button_account_jobs() as jobs:
+                owner_member.create_user()
+                jobs.run(owner_member.name)
             owner_member.reload()
         if not other_member.user:
-            other_member.create_user()
+            with held_button_account_jobs() as jobs:
+                other_member.create_user()
+                jobs.run(other_member.name)
             other_member.reload()
 
         # Verify users are created

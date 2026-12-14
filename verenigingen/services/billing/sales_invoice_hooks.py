@@ -6,6 +6,7 @@ import frappe
 from frappe.utils import add_days, getdate
 
 from verenigingen.services.chapter.chapter_utils import get_member_primary_chapter
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def on_trash(doc, method=None):
@@ -127,6 +128,9 @@ def populate_member_chapter(doc, method=None):
     except frappe.DoesNotExistError:
         # Member DocType or Customer record doesn't exist
         frappe.logger().warning(f"Customer '{doc.customer}' does not exist or Member DocType not available")
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is dead or half-applied; propagate (#4114)
+        raise
     except Exception as e:
         # Catch-all for unexpected errors - don't fail invoice creation
         frappe.logger().error(

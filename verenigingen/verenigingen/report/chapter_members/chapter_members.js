@@ -48,7 +48,7 @@
  * @since 1.0.0
  *
  * @requires frappe.query_reports
- * @requires verenigingen.api.member_portal (Chapter access control)
+ * @requires verenigingen.verenigingen.report.chapter_members.chapter_members (Chapter filter query)
  * @requires verenigingen.verenigingen.doctype.member (Member data)
  * @requires verenigingen.verenigingen.doctype.chapter (Chapter information)
  *
@@ -57,7 +57,7 @@
  * // Filter by specific chapter and member status
  * // Visual indicators show member status at a glance
  *
- * @see {@link verenigingen.api.member_portal.get_user_chapters} User Chapter Access
+ * @see {@link verenigingen.verenigingen.report.chapter_members.chapter_members.get_filterable_chapters} Chapter filter query
  * @see {@link verenigingen.verenigingen.doctype.member} Member Management
  * @see {@link verenigingen.verenigingen.doctype.chapter} Chapter Administration
  */
@@ -85,7 +85,7 @@ frappe.query_reports['Chapter Members'] = {
 			get_query() {
 				// Only show chapters that user has access to
 				return {
-					query: 'verenigingen.api.member_portal.get_user_chapters'
+					query: 'verenigingen.verenigingen.report.chapter_members.chapter_members.get_filterable_chapters'
 				};
 			}
 		},

@@ -91,7 +91,7 @@ class MollieWebhookService:
             filters={
                 "mollie_customer_id": ["is", "set"],
                 "mollie_subscription_id": ["is", "set"],
-                "subscription_status": "Active",
+                "subscription_status": "active",
             },
             fields=[
                 "name",

@@ -7,7 +7,7 @@ Target:
 The existing test_unified_webhook_wrapper_service.py covers:
     - process_payment_webhook STEP-0 routing (order/dues/503/classification fallback)
     - process_reversal_webhook validation/idempotency/success
-    - process_refund/chargeback delegation, _fetch_payment_from_mollie
+    - _fetch_payment_from_mollie
     - _handle_new_payment_processing skip/no-donation early returns
     - find_donation_for_payment_by_id
 
@@ -23,8 +23,6 @@ This file closes the remaining branch gaps that a regression would slip through:
     3. _update_donation_status — recurring vs one-time routing + the
        exception-swallow contract.
     4. _update_donation_payment_history_atomic — idempotency skip vs real append.
-    5. process_chargeback_webhook nested-id extraction (only refund nesting was
-       previously asserted).
 
 Strategy: the service is built with object.__new__ (no live Mollie/idempotency
 setup); a real MollieLogger is attached and the idempotency_manager is a
@@ -540,30 +538,6 @@ class TestUpdateDonationPaymentHistoryAtomic(FrappeTestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].journal_entry, "JE-NEW")
         self.assertEqual(rows[0].payment_status, "Paid")
-
-
-class TestProcessChargebackNestedExtraction(FrappeTestCase):
-    """process_chargeback_webhook extracts the nested chargeback id + reason."""
-
-    def setUp(self):
-        self.svc = _make_service()
-
-    def test_nested_chargeback_id_and_reason(self):
-        captured = {}
-        self.svc.process_reversal_webhook = lambda **kw: captured.update(kw) or {"status": "ok"}
-        self.svc.process_chargeback_webhook(
-            "tr_1",
-            {
-                "chargeback": {
-                    "id": "chb_nested",
-                    "amount": {"value": "20.00"},
-                    "reason": {"code": "AC04"},
-                }
-            },
-        )
-        self.assertEqual(captured["reversal_id"], "chb_nested")
-        self.assertEqual(captured["reversal_type"], "chargeback")
-        self.assertEqual(captured["reason"], {"code": "AC04"})
 
 
 if __name__ == "__main__":

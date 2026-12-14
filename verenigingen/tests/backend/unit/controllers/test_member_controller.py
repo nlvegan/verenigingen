@@ -13,6 +13,7 @@ from dateutil.relativedelta import relativedelta
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenUnitTestCase
 from verenigingen.tests.utils.factories import TestDataBuilder
 from verenigingen.tests.utils.setup_helpers import TestEnvironmentSetup
@@ -122,14 +123,17 @@ class TestMemberController(VereningingenUnitTestCase):
 
         # Call create_user method. It delegates to MemberUserAccountService and
         # returns a (username, action) tuple.
-        user_name, action = member.create_user()
+        # The button queues the account (#3544); the Account Creation Request job creates the user.
+        with held_button_account_jobs() as jobs:
+            request_name, action = member.create_user()
+            self.assertEqual(action, "queued")
+            user_name = jobs.run(member.name)
 
         # Reload member
         member.reload()
 
         # Verify user was created and linked
         self.assertTrue(user_name)
-        self.assertEqual(action, "created_new")
         self.assertEqual(member.user, user_name)
 
         # Verify user details

@@ -8,6 +8,7 @@ from typing import Any, Dict
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
+from frappe.utils import flt
 
 from verenigingen.services.termination.termination_utils import get_latest_executed_termination_type
 from verenigingen.utils.application_helpers import (
@@ -16,9 +17,7 @@ from verenigingen.utils.application_helpers import (
     get_member_field_info,
     get_membership_fee_info as get_membership_fee_info_util,
     get_membership_type_details as get_membership_type_details_util,
-    load_draft_application as load_draft_application_util,
     parse_application_data,
-    save_draft_application as save_draft_application_util,
     suggest_membership_amounts as suggest_membership_amounts_util,
 )
 from verenigingen.utils.application_payments import (
@@ -666,6 +665,54 @@ def _only_if_selectable_chapter(chapter_name):
     return None
 
 
+# The dues template is public data (get_dues_schedules publishes it); this adds nothing beyond the
+# template's own suggestion for the income the visitor typed. 120 per 10 minutes per visitor IP
+# covers a debounced calculator and stops scraping the template through probing (#2129).
+@frappe.whitelist(allow_guest=True)
+@rate_limit(limit=120, seconds=600)
+@public_api(operation_type=OperationType.PUBLIC)
+def get_income_contribution_suggestion(
+    schedule: str, monthly_income, billing_frequency: str = None
+) -> OperationResult[Dict[str, Any]]:
+    """The server's suggested contribution for a monthly income on one Income-Based dues template."""
+    from verenigingen.services.billing.progressive_dues_service import (
+        InvalidProgressiveConfiguration,
+        UnsupportedBillingFrequency,
+        get_progressive_dues_service,
+    )
+    from verenigingen.services.member.application.membership_application_service import (
+        get_membership_application_service,
+    )
+
+    # One refusal for an unknown, non-template, inactive or non-income template: nothing here may
+    # tell a guest which of those it was.
+    template = get_membership_application_service().get_public_income_template(schedule)
+    if template is None:
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
+    try:
+        suggestion = get_progressive_dues_service().calculate_income_suggestion(
+            template, flt(monthly_income), billing_frequency
+        )
+    except InvalidProgressiveConfiguration as e:
+        # A public template an admin misconfigured: the guest sees the usual refusal, staff get a trace.
+        # Only reachable for templates that are already public, so it tells a guest nothing new.
+        frappe.log_error(
+            title="Income suggestion: misconfigured dues template",
+            message=f"{template.name}: {e}",
+        )
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
+    except (UnsupportedBillingFrequency, ValueError):
+        return OperationResult.fail(_("No suggestion available"), errors=["not_available"])
+    return OperationResult.ok(
+        {
+            "amount": suggestion.amount,
+            "percentage": suggestion.percentage,
+            "position": suggestion.position,
+            "billing_frequency": suggestion.billing_frequency,
+        }
+    )
+
+
 @frappe.whitelist(allow_guest=True)
 @public_api(operation_type=OperationType.PUBLIC)
 def get_membership_fee_info_endpoint(membership_type: str) -> OperationResult[Dict[str, Any]]:
@@ -740,32 +787,6 @@ def get_payment_methods_endpoint() -> OperationResult[Dict[str, Any]]:
 
 @frappe.whitelist(allow_guest=True)
 @public_api(operation_type=OperationType.MEMBER_DATA)
-def save_draft_application_endpoint(data) -> OperationResult[Dict[str, Any]]:
-    """Save application as draft"""
-    return _wrap_success_check(
-        lambda: save_draft_application_util(parse_application_data(data)),
-        success_message="Draft application saved successfully",
-        fail_message="Failed to save draft application",
-        fail_error="save_failed",
-        operation="save_draft_application",
-    )
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def load_draft_application_endpoint(draft_id) -> OperationResult[Dict[str, Any]]:
-    """Load application draft"""
-    return _wrap_success_check(
-        lambda: load_draft_application_util(draft_id),
-        success_message="Draft application loaded successfully",
-        fail_message="Failed to load draft application",
-        fail_error="load_failed",
-        operation="load_draft_application",
-    )
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
 def get_member_field_info_endpoint() -> OperationResult[Dict[str, Any]]:
     """Get information about member fields for form generation"""
     return _wrap_data_fetch(
@@ -797,20 +818,6 @@ def check_application_status_endpoint(application_id) -> OperationResult[Dict[st
 def validate_custom_amount(membership_type: str, amount) -> OperationResult[Dict[str, Any]]:
     """Legacy endpoint - validate custom membership amount"""
     return validate_custom_amount_endpoint(membership_type, amount)
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def save_draft_application(data) -> OperationResult[Dict[str, Any]]:
-    """Legacy endpoint - save application as draft"""
-    return save_draft_application_endpoint(data)
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def load_draft_application(draft_id) -> OperationResult[Dict[str, Any]]:
-    """Legacy endpoint - load application draft"""
-    return load_draft_application_endpoint(draft_id)
 
 
 @frappe.whitelist(allow_guest=True)

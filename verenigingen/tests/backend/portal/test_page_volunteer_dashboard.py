@@ -3,8 +3,8 @@ Tests for the volunteer dashboard portal page
 (verenigingen.templates.pages.volunteer.dashboard).
 
 The page resolves the volunteer from frappe.session.user via
-get_user_volunteer_record() (member-by-user → volunteer-by-member, then
-volunteer-by-email fallback). get_context() must:
+member_utils.get_volunteer_record_for_user() (direct Volunteer.user first, then
+Member.user → Volunteer.member; no email fallback, #2206/#3902). get_context() must:
 
 - raise PermissionError for Guest (require_login)
 - set context.error_message when the user has no volunteer record
@@ -21,6 +21,7 @@ from frappe.utils import add_days, today
 
 from verenigingen.templates.pages.volunteer import dashboard
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.member_utils import get_volunteer_record_for_user
 
 
 class TestVolunteerDashboardPage(EnhancedTestCase):
@@ -94,7 +95,7 @@ class TestVolunteerDashboardPage(EnhancedTestCase):
 
     def test_get_user_volunteer_record_resolves_by_member(self):
         with self.as_user(self.user_email):
-            rec = dashboard.get_user_volunteer_record()
+            rec = get_volunteer_record_for_user(frappe.session.user)
         self.assertIsNotNone(rec)
         self.assertEqual(rec["name"], self.volunteer.name)
         self.assertEqual(rec["member"], self.member.name)
@@ -111,7 +112,7 @@ class TestVolunteerDashboardPage(EnhancedTestCase):
             }
         ).insert()
         with self.as_user(stranger):
-            self.assertIsNone(dashboard.get_user_volunteer_record())
+            self.assertIsNone(get_volunteer_record_for_user(frappe.session.user))
 
     # ---- get_volunteer_profile -----------------------------------------
 

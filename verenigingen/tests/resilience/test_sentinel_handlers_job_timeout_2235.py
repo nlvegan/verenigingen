@@ -532,6 +532,14 @@ class TestPaymentHistorySubscriberHandlers(EnhancedTestCase):
         member.reload()
         self.member = member
         self.event = {"customer": member.customer, "invoice": self.invoice.name}
+        # The cancelled handler re-reads docstatus at run time and keeps the row of an invoice
+        # that is not cancelled (#4149), so it must be driven with a really cancelled invoice to
+        # reach the queue write this class probes.
+        cancelled = self.create_test_sales_invoice(member.name)
+        cancelled.submit()
+        cancelled.cancel()
+        self.assertEqual(frappe.db.get_value("Sales Invoice", cancelled.name, "docstatus"), 2)
+        self.cancelled_event = {"customer": member.customer, "invoice": cancelled.name}
 
     def tearDown(self):
         from verenigingen.utils.financial_history_batch_processor import FinancialHistoryBatchProcessor
@@ -551,8 +559,9 @@ class TestPaymentHistorySubscriberHandlers(EnhancedTestCase):
             boundary = patch.object(Member, "add_invoice_to_payment_history", side_effect=error)
         else:
             boundary = patch.object(FinancialHistoryBatchProcessor, "queue_payment_operation", side_effect=error)
+        event = self.cancelled_event if handler == "cancelled" else self.event
         with boundary:
-            return getattr(phs, f"handle_invoice_{handler}")("e", self.event)
+            return getattr(phs, f"handle_invoice_{handler}")("e", event)
 
     HANDLERS = ("submitted", "cancelled", "updated")
     LOGGED = {

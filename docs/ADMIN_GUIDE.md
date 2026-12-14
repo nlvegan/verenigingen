@@ -244,7 +244,6 @@ All scheduled tasks are defined in `vereinigingen/hooks/scheduler.py`. Tasks are
 |---|---|
 | `refresh_all_member_financial_histories` | Rebuild financial history for all members |
 | `scheduled_email_group_sync` | Sync member data to email groups |
-| `process_scheduled_campaigns` | Process scheduled email campaigns |
 | `process_expired_memberships` | Mark expired memberships as inactive |
 | `send_renewal_reminders` | Send membership renewal reminder emails |
 | `notify_about_orphaned_records` | Alert about memberships without active members |
@@ -336,7 +335,6 @@ These charts are deployed as fixtures and appear in the Verenigingen workspace:
 
 - Member Count by Chapter
 - Member Count Trends
-- Member Applications and Exits
 - Member Age Distribution
 - Member Pronoun Distribution
 - Members with Outstanding Invoices
@@ -348,7 +346,6 @@ These charts are deployed as fixtures and appear in the Verenigingen workspace:
 
 ### Dashboards (Fixtures)
 
-- **Member Analytics**: Member statistics and demographic analysis
 - **Member payment development**: Payment collection trends
 
 ### Reports (Fixtures)
@@ -473,7 +470,7 @@ The following data is deployed via fixtures during migration (defined in `hooks/
 - **Custom Fields**: BTW (VAT) fields, e-Boekhouden grootboek nummer field
 - **Workspaces**: E-Boekhouden, Verenigingen, Verenigingen Payments
 - **Dashboard Charts**: 11 charts covering membership and financial metrics
-- **Dashboards**: Member Analytics, Member payment development
+- **Dashboards**: Member payment development
 - **Vereinigingen Settings**: Singleton configuration document
 - **Background Service User**: `background.service@verenigingen.local` with Webhook User role
 
