@@ -37,9 +37,9 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
 
     def test_a_mollie_audit_log_is_written_for_a_treasurer(self):
         action = f"AUDIT_3544_{frappe.generate_hash(length=8)}"
-        self.assertFalse(frappe.has_permission("Mollie Audit Log", "create", user=self.treasurer.email))
 
         with self.as_user(self.treasurer.email):
+            self.assertFalse(frappe.has_permission("Mollie Audit Log", "create"))
             MollieAuditLog.create_audit_log(action, "success", {"probe": 1})
 
         rows = frappe.get_all("Mollie Audit Log", {"action": action}, ["name", "user"])
@@ -88,12 +88,12 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         fixture other tests rely on, so its row is snapshotted, deleted, and put back by the cleanup."""
         role = "Verenigingen Member"
         self.assertTrue(frappe.db.exists("Role", role), "precondition: the shipped role is present")
-        self.assertFalse(frappe.has_permission("Role", "create", user=self.treasurer.email))
         snapshot = frappe.get_doc("Role", role).as_dict()
         self.addCleanup(self._restore_role, snapshot)
         frappe.db.delete("Role", {"name": role})
 
         with self.as_user(self.treasurer.email):
+            self.assertFalse(frappe.has_permission("Role", "create"))
             get_member_role_service().create_verenigingen_member_role()
 
         self.assertTrue(frappe.db.exists("Role", role), "the missing shipped role is created")
@@ -109,6 +109,10 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         if frappe.db.exists("Custom Field", field):
             with self.as_user("Administrator"):
                 frappe.delete_doc("Custom Field", field, force=True)
+        if frappe.db.has_column("Cost Center", "eboekhouden_id"):
+            # Deleting the Custom Field leaves its column behind; the endpoint only acts without one.
+            frappe.db.sql_ddl("ALTER TABLE `tabCost Center` DROP COLUMN `eboekhouden_id`")
+            frappe.clear_cache(doctype="Cost Center")
         self.assertFalse(frappe.db.has_column("Cost Center", "eboekhouden_id"), "precondition: no column")
         self.assertFalse(frappe.has_permission("Custom Field", "create", user=self.treasurer.email))
 

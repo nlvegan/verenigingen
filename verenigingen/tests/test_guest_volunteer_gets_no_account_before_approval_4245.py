@@ -110,7 +110,8 @@ class TestGuestVolunteerGetsNoAccountBeforeApproval4245(approval_base.ApprovalCa
         self._set_creation_user(creation_user.name)
         category = "Event Organization"  # interest_events maps to this label
         frappe.db.delete("Volunteer Interest Category", {"name": category})
-        self.assertFalse(frappe.has_permission("Volunteer Interest Category", "create", user=creation_user.name))
+        with self.as_user(creation_user.name):
+            self.assertFalse(frappe.has_permission("Volunteer Interest Category", "create"))
         email = f"interest.{frappe.generate_hash(length=8).lower()}@example.com"
 
         with self.as_user("Guest"):
