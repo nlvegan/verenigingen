@@ -14,6 +14,7 @@ from frappe.utils import getdate, now_datetime, today
 from verenigingen.services.volunteer.account_deferral_service import defer_account_until_approval
 from verenigingen.utils.error_handling import handle_api_error
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.secure_operations import authorised_follow_on_steps, follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import OperationType, public_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import AgeValidator
@@ -396,7 +397,11 @@ def _add_interest_areas(volunteer_name, data):
                 category = frappe.get_doc(
                     {"doctype": "Volunteer Interest Category", "category_name": interest_name}
                 )
-                category.insert()
+                # Security: the name comes from the fixed interest_mapping above, never from the applicant.
+                # The creation user may not hold System Manager (#3544) and so cannot create a category
+                # itself; the follow-on scope covers exactly this insert (flag restored on exit).
+                with authorised_follow_on_steps():
+                    category.insert(ignore_permissions=follow_on_ignore_permissions())
 
             # Add interest area to volunteer. The child link field is `interest_area`
             # (a Link to Volunteer Interest Category), not `interest_category`.

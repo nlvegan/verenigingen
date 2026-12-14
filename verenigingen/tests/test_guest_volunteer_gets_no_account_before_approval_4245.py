@@ -101,6 +101,36 @@ class TestGuestVolunteerGetsNoAccountBeforeApproval4245(approval_base.ApprovalCa
         self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), applicant.email)
         self.assertEqual(self._acr_rows(volunteer.email), [])
 
+    def test_a_guest_interest_tick_creates_its_category_under_a_creation_user_without_admin_rights(self):
+        """#3544 side effect: the creation user holds no System Manager, so the category auto-create in
+        `_add_interest_areas` needs its own narrow grant. The creation user here has only the Staff role."""
+        creation_user = self.create_test_user(
+            f"cu4245-{frappe.generate_hash(length=6)}@example.com", roles=["Verenigingen Staff"]
+        )
+        self._set_creation_user(creation_user.name)
+        category = "Event Organization"  # interest_events maps to this label
+        frappe.db.delete("Volunteer Interest Category", {"name": category})
+        self.assertFalse(frappe.has_permission("Volunteer Interest Category", "create", user=creation_user.name))
+        email = f"interest.{frappe.generate_hash(length=8).lower()}@example.com"
+
+        with self.as_user("Guest"):
+            result = submit_volunteer_application(
+                first_name="Ina",
+                last_name="Interest",
+                email=email,
+                birth_date="1990-05-01",
+                motivation="help",
+                time_commitment="11-20",
+                interest_events=1,
+            )
+        self._track_all(email)
+        self.track_doc("Volunteer Interest Category", category)
+
+        self.assertTrue(result.get("success"), result)
+        self.assertTrue(frappe.db.exists("Volunteer Interest Category", category))
+        volunteer = frappe.get_doc("Volunteer", {"email": email})
+        self.assertEqual([row.interest_area for row in volunteer.interests], [category])
+
     def _assert_guest_standalone_queues_nothing(self):
         email = f"guestvol.{frappe.generate_hash(length=8).lower()}@example.com"
         errors_before = frappe.db.count("Error Log", {"method": ERROR_TITLE})
