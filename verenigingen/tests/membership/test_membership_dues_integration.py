@@ -407,10 +407,10 @@ class TestMembershipDuesIntegration(VereningingenTestCase):
         first = generate_dues_schedule_name(member_id, mtype)
         # Materialise a schedule under that exact name so the next call must skip it.
         existing = self._active_schedule_for_member()
-        if existing:
-            frappe.db.set_value("Membership Dues Schedule", existing[0], "schedule_name", first)
-            second = generate_dues_schedule_name(member_id, mtype)
-            self.assertNotEqual(second, first)
+        self.assertTrue(existing, "setUp's membership should have auto-created a dues schedule")
+        frappe.db.set_value("Membership Dues Schedule", existing[0], "schedule_name", first)
+        second = generate_dues_schedule_name(member_id, mtype)
+        self.assertNotEqual(second, first)
 
 
 class TestMemberPaidYtdFailsLoudly(VereningingenTestCase):

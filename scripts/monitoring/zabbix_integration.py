@@ -90,9 +90,9 @@ def get_metrics_for_zabbix():
     # Mollie Payment Integration Metrics
     metrics.update(get_mollie_payment_metrics())
 
-    # Performance Metrics (from advanced implementation)
+    # Advanced metrics. The response-time percentiles were dropped (#3922): Activity Log has no
+    # response_time column, so there is no request-latency source (same as #3915).
     if frappe.conf.get("enable_advanced_metrics", False):
-        metrics.update(get_performance_percentiles())
         metrics.update(get_error_breakdown_metrics())
 
     # Add metadata for Zabbix 7.0
@@ -643,39 +643,6 @@ def get_mollie_bank_transaction_metrics():
     return metrics
 
 
-def get_performance_percentiles():
-    """Get performance percentile metrics (from advanced implementation)"""
-    metrics = {}
-
-    # Get response times from last hour
-    response_times = frappe.db.sql(
-        """
-        SELECT response_time 
-        FROM `tabActivity Log`
-        WHERE creation >= %s
-        AND response_time IS NOT NULL
-        ORDER BY response_time
-    """,
-        (add_days(now_datetime(), -1 / 24),),
-        as_list=True,
-    )
-
-    if response_times:
-        times = [r[0] for r in response_times]
-        count = len(times)
-
-        # Calculate percentiles
-        metrics["frappe.performance.response_time_p50"] = times[int(count * 0.5)]
-        metrics["frappe.performance.response_time_p95"] = times[int(count * 0.95)]
-        metrics["frappe.performance.response_time_p99"] = times[int(count * 0.99)]
-    else:
-        metrics["frappe.performance.response_time_p50"] = 0
-        metrics["frappe.performance.response_time_p95"] = 0
-        metrics["frappe.performance.response_time_p99"] = 0
-
-    return metrics
-
-
 def get_error_breakdown_metrics():
     """Get error breakdown by type (from advanced implementation)"""
     metrics = {}
@@ -685,11 +652,11 @@ def get_error_breakdown_metrics():
         """
         SELECT 
             CASE 
-                WHEN error LIKE '%PermissionError%' THEN 'permission'
-                WHEN error LIKE '%ValidationError%' THEN 'validation'
-                WHEN error LIKE '%DoesNotExist%' THEN 'not_found'
-                WHEN error LIKE '%DuplicateEntry%' THEN 'duplicate'
-                WHEN error LIKE '%Timeout%' THEN 'timeout'
+                WHEN error LIKE '%%PermissionError%%' THEN 'permission'
+                WHEN error LIKE '%%ValidationError%%' THEN 'validation'
+                WHEN error LIKE '%%DoesNotExist%%' THEN 'not_found'
+                WHEN error LIKE '%%DuplicateEntry%%' THEN 'duplicate'
+                WHEN error LIKE '%%Timeout%%' THEN 'timeout'
                 ELSE 'other'
             END as error_type,
             COUNT(*) as count

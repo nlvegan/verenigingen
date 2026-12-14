@@ -158,6 +158,7 @@ _KNOWN_SCRIPTS_FILES_IMPORTED_UNDER_TESTS = {
     "scripts/validation/test_quality_enforcer.py",  # tests/integration/test_permission_bypass_elimination_validation.py
     "scripts/api_maintenance/sepa_integration_setup.py",  # tests/payment/test_sepa_reconciliation.py (#681)
     "scripts/cleanup/cleanup_invalid_member_schedules.py",
+    "scripts/cleanup/delete_cancelled_invoices.py",  # #2828: tests/test_delete_cancelled_invoices_2828.py
 }
 
 

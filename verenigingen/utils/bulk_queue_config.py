@@ -273,60 +273,58 @@ def monitor_bulk_queue_health():
     - Worker failures
     - Memory usage issues
     """
-    try:
-        config = get_bulk_queue_config()
-        queue_status = get_queue_status()
+    # No try/except: Scheduled Job Type.execute() records the run as Failed with the traceback.
+    # Catching here wrote only frappe.logger() and returned {"success": False}, which the scheduler
+    # ignores, so a monitor that could not run read "Complete" (#4133). Nothing reads the dict.
+    config = get_bulk_queue_config()
+    queue_status = get_queue_status()
 
-        alerts = []
+    alerts = []
 
-        # Check bulk queue specifically
-        if "bulk" in queue_status and not queue_status["bulk"].get("error"):
-            bulk_queue = queue_status["bulk"]
+    # Check bulk queue specifically
+    if "bulk" in queue_status and not queue_status["bulk"].get("error"):
+        bulk_queue = queue_status["bulk"]
 
-            # Alert on queue backlog
-            if bulk_queue.get("length", 0) > config["queue_backlog_alert_threshold"]:
-                alerts.append(
-                    {
-                        "type": "queue_backlog",
-                        "message": f"Bulk queue has {bulk_queue['length']} jobs (threshold: {config['queue_backlog_alert_threshold']})",
-                        "severity": "warning",
-                    }
-                )
+        # Alert on queue backlog
+        if bulk_queue.get("length", 0) > config["queue_backlog_alert_threshold"]:
+            alerts.append(
+                {
+                    "type": "queue_backlog",
+                    "message": f"Bulk queue has {bulk_queue['length']} jobs (threshold: {config['queue_backlog_alert_threshold']})",
+                    "severity": "warning",
+                }
+            )
 
-            # Alert on failed jobs
-            if bulk_queue.get("failed_count", 0) > 0:
-                alerts.append(
-                    {
-                        "type": "failed_jobs",
-                        "message": f"Bulk queue has {bulk_queue['failed_count']} failed jobs",
-                        "severity": "error",
-                    }
-                )
+        # Alert on failed jobs
+        if bulk_queue.get("failed_count", 0) > 0:
+            alerts.append(
+                {
+                    "type": "failed_jobs",
+                    "message": f"Bulk queue has {bulk_queue['failed_count']} failed jobs",
+                    "severity": "error",
+                }
+            )
 
-            # Alert if no workers available
-            if bulk_queue.get("workers", 0) == 0:
-                alerts.append(
-                    {
-                        "type": "no_workers",
-                        "message": "No workers available for bulk queue",
-                        "severity": "critical",
-                    }
-                )
+        # Alert if no workers available
+        if bulk_queue.get("workers", 0) == 0:
+            alerts.append(
+                {
+                    "type": "no_workers",
+                    "message": "No workers available for bulk queue",
+                    "severity": "critical",
+                }
+            )
 
-        # Log alerts
-        for alert in alerts:
-            if alert["severity"] == "critical":
-                frappe.log_error(alert["message"], "Bulk Queue Critical Alert")
-            elif alert["severity"] == "error":
-                frappe.logger().error(f"Bulk Queue Alert: {alert['message']}")
-            else:
-                frappe.logger().warning(f"Bulk Queue Warning: {alert['message']}")
+    # Log alerts
+    for alert in alerts:
+        if alert["severity"] == "critical":
+            frappe.log_error(alert["message"], "Bulk Queue Critical Alert")
+        elif alert["severity"] == "error":
+            frappe.logger().error(f"Bulk Queue Alert: {alert['message']}")
+        else:
+            frappe.logger().warning(f"Bulk Queue Warning: {alert['message']}")
 
-        return {"success": True, "alerts": alerts, "queue_status": queue_status.get("bulk", {})}
-
-    except Exception as e:
-        frappe.logger().error(f"Bulk queue monitoring failed: {str(e)}")
-        return {"success": False, "error": str(e)}
+    return {"success": True, "alerts": alerts, "queue_status": queue_status.get("bulk", {})}
 
 
 # Initialize bulk queue configuration on module import

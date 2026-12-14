@@ -23,7 +23,7 @@ DUES_TEMPLATE_UNRESOLVED_KEY = "mijnrood_dues_template_unresolved"
 
 def _claim_key(alert_key: str, *parts) -> str:
     """The Redis key that holds the once-a-day claim for one fault of one class."""
-    digest = hashlib.sha1("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:16]
+    digest = hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:16]
     return frappe.cache.make_key(f"{alert_key}:{digest}")
 
 
