@@ -9,6 +9,8 @@ can no longer hold System Manager. Each test drives the real function as a Treas
 seeded creation user (no System Manager), and asserts the row was written.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.api.email_template_manager import (
@@ -109,15 +111,13 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         if frappe.db.exists("Custom Field", field):
             with self.as_user("Administrator"):
                 frappe.delete_doc("Custom Field", field, force=True)
-        if frappe.db.has_column("Cost Center", "eboekhouden_id"):
-            # Deleting the Custom Field leaves its column behind; the endpoint only acts without one.
-            frappe.db.sql_ddl("ALTER TABLE `tabCost Center` DROP COLUMN `eboekhouden_id`")
-            frappe.clear_cache(doctype="Cost Center")
-        self.assertFalse(frappe.db.has_column("Cost Center", "eboekhouden_id"), "precondition: no column")
         self.assertFalse(frappe.has_permission("Custom Field", "create", user=self.treasurer.email))
 
-        with self.as_user(self.treasurer.email):
+        # Mock justified: Infrastructure - a column left by an earlier run (deleting a Custom Field keeps it, and
+        # dropping it is DDL) would make the endpoint take its "already exists" branch; the field row is the
+        # observable under test.
+        with patch.object(frappe.db, "has_column", return_value=False), self.as_user(self.treasurer.email):
             result = add_eboekhouden_id_field()
 
         self.assertEqual(result, {"success": True, "message": "Field added"})
-        self.assertTrue(frappe.db.has_column("Cost Center", "eboekhouden_id"))
+        self.assertTrue(frappe.db.exists("Custom Field", field))
