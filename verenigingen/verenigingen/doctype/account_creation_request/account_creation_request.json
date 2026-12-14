@@ -22,6 +22,7 @@
     "role_profile",
     "business_justification",
     "create_employee_record",
+    "send_welcome_email",
     "column_break_processing",
     "created_user",
     "created_employee",
@@ -133,6 +134,13 @@
       "label": "Create Employee Record",
       "default": 0,
       "description": "If checked, an Employee record will be created along with the user account"
+    },
+    {
+      "fieldname": "send_welcome_email",
+      "fieldtype": "Check",
+      "label": "Send Welcome Email",
+      "default": 0,
+      "description": "If checked, the new user is sent the welcome email (set by the Member form's user-account buttons)"
     },
     {
       "fieldname": "column_break_processing",

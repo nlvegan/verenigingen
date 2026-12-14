@@ -40,7 +40,7 @@ class TestExpenseApproverServicePositivePaths(EnhancedTestCase):
         # The financial-role priority list keys off Chapter Role names; make sure
         # the named roles the service searches for exist.
         # #1650: a financial seat is a role with permissions_level Financial, not a role name.
-        self.financial_role = self.factory.ensure_chapter_role(
+        self.financial_role = self.factory.ensure_throwaway_chapter_role(
             f"ApprFin{frappe.generate_hash(length=6)}", {"permissions_level": "Financial"}
         ).name
         self.factory.ensure_chapter_role("Secretary")

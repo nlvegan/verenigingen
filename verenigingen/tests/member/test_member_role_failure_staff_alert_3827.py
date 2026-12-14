@@ -17,6 +17,7 @@ from verenigingen.services.member.account.member_user_account_service import (
     create_secure_user_account_for_member,
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.secure_operations import authorised_follow_on_steps
 
 EVENT_3827 = "Staff Alert Event"
 
@@ -106,7 +107,9 @@ class TestMemberRoleFailureStaffAlert3827(VereningingenTestCase):
         self.assertFalse(frappe.db.exists("User", fresh))  # control: really a new account
         self.assertFalse(self._gate_admits_3827(self.plain_3827.name))  # control
 
-        with self.as_user(self.plain_3827.name):
+        # In the follow-on scope, as the approval path runs it (#1930): the creation user holds no System
+        # Manager since #3544, so a plain session can no longer escalate to it for the User insert.
+        with self.as_user(self.plain_3827.name), authorised_follow_on_steps():
             name, action = self.svc_3827.create_organization_user_for_member(
                 self.member_3827, email=fresh, first_name="Fresh", send_welcome_email=False
             )
@@ -117,7 +120,7 @@ class TestMemberRoleFailureStaffAlert3827(VereningingenTestCase):
 
     def test_new_user_via_own_email_refused_tells_staff_and_alerts(self):
         self.assertFalse(frappe.db.exists("User", self.member_3827.email))  # control: a new account
-        with self.as_user(self.plain_3827.name):
+        with self.as_user(self.plain_3827.name), authorised_follow_on_steps():  # as the approval path (#3544)
             name, action = self.svc_3827.create_user_for_member(
                 self.member_3827, send_welcome_email=False, silent=True
             )

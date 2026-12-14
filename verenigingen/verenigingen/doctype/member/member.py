@@ -689,7 +689,7 @@ class Member(
             get_member_user_account_service,
         )
 
-        return get_member_user_account_service().create_user_for_member(self)
+        return get_member_user_account_service().request_user_for_member(self)
 
     def handle_fee_override_changes(self):
         """
@@ -968,7 +968,8 @@ def create_organization_user(
 
     member_doc = frappe.get_doc("Member", member)
     member_doc.check_permission("write")
-    username, action = get_member_user_account_service().create_organization_user_for_member(
+    # Queues the account (#3544); the Account Creation Request job creates the User.
+    username, action = get_member_user_account_service().request_user_for_member(
         member_doc,
         email=email,
         first_name=first_name,

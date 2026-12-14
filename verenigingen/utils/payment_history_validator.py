@@ -250,8 +250,10 @@ This may indicate issues with the bulk invoice generation payment history update
 Please review the Payment History Validator logs for details.
             """.strip()
 
+            # No commit here: the alert is the last write of the hourly job (or of a
+            # whitelisted request), which commits at its end. A bare commit made the
+            # alert durable at once, so tests could not roll it back (#4218).
             alert_doc.insert()
-            frappe.db.commit()
 
     except Exception as e:
         frappe.logger("payment_history_validator").error(f"Failed to create payment history alert: {e}")

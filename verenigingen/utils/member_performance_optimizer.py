@@ -112,6 +112,10 @@ class MemberPerformanceOptimizer:
             # would reach full_name; run it explicitly (#3300).
             validate_member_name_fields(member)
             update_member_full_name(member)
+            # ignore_validate also skips the bank-details hook that records the first IBAN (#4222);
+            # call the same guard rather than drop the flag, which would bring back the validations
+            # this path deliberately defers. member.iban is left exactly as supplied.
+            member.ensure_initial_iban_history()
             member.insert(ignore_permissions=False)
 
             # 3. Create related records in bulk (optimized)
