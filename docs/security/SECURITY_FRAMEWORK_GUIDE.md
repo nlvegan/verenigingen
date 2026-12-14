@@ -125,8 +125,7 @@ Critical Operation Rules are stored in the database and provide runtime configur
     "enable_business_validation": True,
     "amount_threshold": 1000.0,
     "audit_level": "detailed",
-    "requires_justification": True,
-    "alert_on_execution": True
+    "requires_justification": True
 }
 ```
 
@@ -167,8 +166,6 @@ Critical Operation Rules are stored in the database and provide runtime configur
 
 - **audit_level**: Logging detail level (minimal, standard, detailed, critical)
 - **requires_justification**: Whether operation requires justification
-- **alert_on_execution**: Send alerts when operation executes
-- **notification_recipients**: Email addresses for alerts
 
 #### Monitoring
 
@@ -673,17 +670,7 @@ def financial_operation(data):
 
 ### Monitoring and Alerting
 
-#### 1. Configure Appropriate Alert Recipients
-
-```python
-# System administrators for critical operations
-notification_recipients = "admin@company.com,security@company.com"
-
-# Department managers for specific operations
-notification_recipients = "finance@company.com"  # For financial operations
-```
-
-#### 2. Set Meaningful Thresholds
+#### 1. Set Meaningful Thresholds
 
 ```python
 # Amount thresholds based on business context
@@ -692,7 +679,7 @@ amount_threshold = 5000.0  # For large transactions
 amount_threshold = 10000.0  # For exceptional transactions
 ```
 
-#### 3. Monitor Execution Time
+#### 2. Monitor Execution Time
 
 ```python
 # Set realistic execution time thresholds
@@ -733,6 +720,29 @@ if operation_type != "financial":
 def validate_amount_threshold(amount, threshold):
     return amount <= threshold
 ```
+
+### Known limit: Frappe skips CSRF for sessions that never rendered a page (#2367)
+
+Accepted upstream Frappe behaviour; this app makes no code change for it.
+
+Frappe's `validate_csrf_token` (`apps/frappe/frappe/auth.py`, frappe 16.63.1, `HTTPRequest.validate_csrf_token`) returns early when the session has no stored token:
+
+```python
+or not (saved_token := frappe.session.data.csrf_token)
+```
+
+The token is only minted when a page is rendered. A cookie session that never rendered a page therefore
+passes the CSRF check on POST/PUT/DELETE/PATCH with no token. `@require_csrf_token` in
+`utils/security/csrf_protection.py` is a no-op stub and does not close this.
+
+- **Exposed:** API-only or script logins (`/api/method/login`, then whitelisted calls) and portal
+  sessions that never loaded a page.
+- **Not exposed:** desk users and any session that has rendered a page (its token is enforced).
+- **Mitigation for new endpoints:** never rely on CSRF alone for a state-changing endpoint. Use the
+  security decorators this app already has: `critical_api`, `high_security_api`, `standard_api`
+  (`utils/security/api_security_framework.py`), `require_role` and the `require_sepa_*` family
+  (`utils/security/authorization.py`), plus explicit `frappe.has_permission` / `doc.check_permission`
+  checks. Do not expose state changes through `allow_guest=True`.
 
 ## Troubleshooting
 

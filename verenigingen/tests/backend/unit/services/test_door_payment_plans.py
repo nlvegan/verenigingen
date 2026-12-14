@@ -28,6 +28,7 @@ class DoorPlanCase(ApplicationDoorMixin, VereningingenUnitTestCase):
     def setUp(self):
         super().setUp()
         self.membership_type = self.create_test_membership_type()
+        self.set_home_country()
         self.email = f"plan.{frappe.generate_hash(length=8).lower()}@example.org"
         self._previous_user = frappe.session.user
         self._previous_request = getattr(frappe.local, "request", None)

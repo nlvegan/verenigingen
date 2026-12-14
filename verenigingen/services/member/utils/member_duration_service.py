@@ -71,6 +71,10 @@ class MemberDurationService(StatelessService):
                 "duration_years": duration_years,
             }
 
+        except QueryDeadlockError:
+            # 1213 rolled the whole transaction back; swallowing it lets the caller carry on and
+            # commit the rest of a half-empty unit of work (#3353, same rule as #3203).
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error calculating cumulative membership duration for {member_doc.name}: {str(e)}",
@@ -121,6 +125,9 @@ class MemberDurationService(StatelessService):
                 "message": "Membership duration updated successfully",
             }
 
+        except QueryDeadlockError:
+            # Same as calculate_cumulative_duration (#3353): 1213 destroyed the transaction.
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error force updating membership duration for {member_doc.name}: {str(e)}",

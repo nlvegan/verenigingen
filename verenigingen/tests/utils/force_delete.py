@@ -44,7 +44,7 @@ def side_rows_of(doctype: str, name: str) -> list:
 
     Read BEFORE the parent is deleted: the Chapter's links to them go with it. Chapter's
     ``after_insert`` creates a Cost Center and a Department and ``chapter.py`` has no ``on_trash``;
-    a Volunteer's creation queues an Account Creation Request and gives its User a Contact. A
+    a Volunteer's creation queues an Account Creation Request, which a worker turns into a User, an Employee and a Contact (#3427). A
     tracked-only drain never saw them, so a test whose body commits left them on the site. Whether
     a PRODUCTION Chapter delete should remove its Cost Center is an open product question; this
     only tidies what a test built.
@@ -89,7 +89,7 @@ def side_rows_of(doctype: str, name: str) -> list:
         requests = frappe.get_all(
             "Account Creation Request",
             filters={"request_type": ["in", ["Volunteer", "Both"]], "source_record": name},
-            fields=["name", "created_user"],
+            fields=["name", "created_user", "created_employee"],
         )
         # The Volunteer's own `user` link is often empty: the pipeline that makes the User (and
         # through it the Contact) records it on the request instead.
@@ -99,7 +99,26 @@ def side_rows_of(doctype: str, name: str) -> list:
             if users and created
             else []
         )
-        return [("Account Creation Request", r.name) for r in requests] + [("Contact", n) for n in contacts]
+        # #3427: the pipeline also made the User and an Employee linked to it. Order matters, the
+        # Contact and the Employee point at the User, so both go first. Only rows NOT older than the
+        # Volunteer are taken: the request may have matched an existing User by email (and its
+        # Employee), and those are not the test's.
+        made = [
+            (doctype, n)
+            for doctype, names in (
+                ("Employee", {r.created_employee for r in requests}),
+                ("User", {r.created_user for r in requests}),
+            )
+            for n in sorted(x for x in names if x)
+            if created
+            and frappe.db.exists(doctype, n)
+            and frappe.db.get_value(doctype, n, "creation") >= created
+        ]
+        return (
+            [("Account Creation Request", r.name) for r in requests]
+            + [("Contact", n) for n in contacts]
+            + made
+        )
     return []
 
 
@@ -168,8 +187,13 @@ def release_single_links_to_chapter(chapter_name: str) -> None:
             frappe.db.set_single_value(field.parent, field.fieldname, None, update_modified=False)
 
 
-def vacate_board_seats_of_chapters(chapter_names) -> None:
+def vacate_board_seats_of_chapters(chapter_names, volunteer_names=()) -> None:
     """Delete the board seats of Chapters about to be drained, while their people still exist.
+
+    ``volunteer_names`` adds the seats of Volunteers about to be drained, wherever they sit
+    (#4154): a Volunteer delete is refused while any seat references it, so a tracked
+    Volunteer seated on a Chapter the test did not track would otherwise leak. A seat whose
+    Chapter AND Volunteer are both outside the two arguments is never touched.
 
     The Member drain runs before the Chapter's, and a Chapter delete is refused while a
     Volunteer still links to it (#2745), so the Chapter is retried by the captured-insert
@@ -182,10 +206,39 @@ def vacate_board_seats_of_chapters(chapter_names) -> None:
     """
     from frappe.database import savepoint
 
+    seats = []
     for chapter_name in chapter_names:
-        for seat in frappe.get_all("Chapter Board Member", filters={"parent": chapter_name}, pluck="name"):
-            with savepoint(catch=Exception):
-                frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+        seats += frappe.get_all("Chapter Board Member", filters={"parent": chapter_name}, pluck="name")
+    for volunteer_name in volunteer_names:
+        seats += frappe.get_all("Chapter Board Member", filters={"volunteer": volunteer_name}, pluck="name")
+    for seat in dict.fromkeys(seats):
+        with savepoint(catch=Exception):
+            frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+
+
+def vacate_board_rows_naming_3480(doctype: str, name: str) -> None:
+    """Delete the Chapter Board Member rows that name a Chapter Role or Volunteer about to be drained (#3480).
+
+    A Chapter Role (and, with #3250, a Volunteer) delete is refused while a board row names
+    it, forced or not. Drain order is reverse creation, which reaches the role before the
+    seat row that a test added through a Chapter save, so the rows go first. They are removed
+    directly, not through ``delete_doc``: teardown needs none of the row's hooks, and its
+    ``after_delete`` re-saves a Volunteer whose User the drain may already have removed
+    (``LinkValidationError``), which a swallowed exception would turn into a refused Volunteer
+    delete and a leak. A row that survives makes the role/Volunteer delete fail and is recorded
+    as a leak by the drain.
+    """
+    field = {"Chapter Role": "chapter_role", "Volunteer": "volunteer"}.get(doctype)
+    if not field:
+        return
+    if doctype == "Chapter Role":
+        # Other child tables that link the role refuse its delete the same way (a Chapter's
+        # `board_role_specific_profiles` mapping, a MijnRood role mapping); a teardown
+        # removal has no hooks worth running, so drop those rows directly.
+        for mapping in ("Chapter Role Profile Mapping", "MijnRood Role Mapping"):
+            frappe.db.delete(mapping, {"chapter_role": name})
+    for seat in frappe.get_all("Chapter Board Member", filters={field: name}, pluck="name"):
+        frappe.db.delete("Chapter Board Member", {"name": seat})
 
 
 def chapters_last(doc_infos) -> list:

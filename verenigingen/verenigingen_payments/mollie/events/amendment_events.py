@@ -8,6 +8,7 @@ import frappe
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def _sync_status_update_for_result(result):
@@ -183,6 +184,9 @@ def notify_administrators_of_sync_issue(amendment_doc, sync_result):
                 message=f"Failed to send notification for amendment {amendment_doc.name}: {result.error_message}",
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             f"Failed to send administrator notification for amendment {amendment_doc.name}: {str(e)}",

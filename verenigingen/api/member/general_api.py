@@ -45,7 +45,8 @@ def create_member_user_account(member_name: str, send_welcome_email: bool = True
         get_member_user_account_service,
     )
 
-    return get_member_user_account_service().create_member_user_account(member_name, send_welcome_email)
+    # Queues the account (#3544); the request carries send_welcome_email for the job.
+    return get_member_user_account_service().request_member_user_account(member_name, send_welcome_email)
 
 
 @frappe.whitelist()

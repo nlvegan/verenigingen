@@ -583,6 +583,7 @@ def _process_payment_webhook(order_id: str, payload: dict) -> Dict[str, Any]:
     order_object = payload.get("object", {})
     reference = order_object.get("reference", "")
     amount_data = order_object.get("amount", {})
+    _refuse_unusable_amount_for_new_order(order_id, order_object)
     # Convert cents to EUR using Decimal for precision
     amount = float(Decimal(amount_data.get("value", 0)) / Decimal(100))
 
@@ -608,6 +609,19 @@ def _process_payment_webhook(order_id: str, payload: dict) -> Dict[str, Any]:
         "reference_name": reference_name,
         "payment_entry": transaction.payment_entry,
     }
+
+
+def _refuse_unusable_amount_for_new_order(order_id: str, order_object: dict) -> None:
+    """Refuse, before a row is stored, a figure in another currency (or none stated) as EUR (#3619).
+
+    get_or_create_transaction uses the payload amount only when no row exists for the order; an
+    existing row (made by create_ideal_payment, amount reference-checked, #3023) is authoritative.
+    """
+    problem = _amount_problem_from_payload(order_object)
+    if problem and not frappe.db.exists("ING Checkout Transaction", {"transaction_id": order_id}):
+        raise INGCheckoutWebhookError(
+            f"Refusing exchange {order_id}: it reports {problem}", {"order_id": order_id}
+        )
 
 
 def _parse_reference(reference: str) -> tuple:

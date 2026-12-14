@@ -10,6 +10,7 @@ This module provides helper functions that handle both dict format (SDK v3+)
 and potential legacy object format for backward compatibility.
 """
 
+from decimal import Decimal
 from typing import Any, Optional, Union
 
 
@@ -99,6 +100,28 @@ def extract_amount_float(amount_obj: Any) -> float:
         return 0.0
 
 
+class MollieAmountError(ValueError):
+    """A Mollie payment, refund, chargeback or settlement carries no usable amount."""
+
+
+def required_amount_float(holder: Any, label: str) -> float:
+    """The amount of ``holder`` (a Mollie payment/refund/chargeback/settlement) as a float.
+
+    Unlike ``extract_amount_float`` this never defaults to 0: money must not be booked from an
+    amount that was never there (#4224, maintainer ruling 2026-12-11). A missing ``amount``, a
+    missing or empty ``value``, or one that is not a plain number or string (bool, list, dict)
+    raises ``MollieAmountError``; a non-numeric string raises the plain ``ValueError`` from
+    ``float()``. An explicit ``"0.00"`` is a real value and is returned.
+    ``holder`` may be a dict or an object (the Mollie SDK returns both).
+    """
+    _currency, value = _amount_currency_and_value(holder)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise MollieAmountError(f"{label} has no amount")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise MollieAmountError(f"{label} has an unusable amount value: {value!r}")
+    return float(value)
+
+
 def format_amount_display(amount_obj: Any) -> str:
     """
     Format amount for display (value + currency).
@@ -141,3 +164,33 @@ def create_amount_dict(value: Union[str, float, int], currency: str = "EUR") -> 
         "value": f"{float_value:.2f}",
         "currency": currency,
     }
+
+
+def _amount_currency_and_value(holder):
+    """(currency, value) of ``holder``'s ``amount``, for a dict or an object; None for what is absent."""
+    amount = holder.get("amount") if isinstance(holder, dict) else getattr(holder, "amount", None)
+    if isinstance(amount, dict):
+        return amount.get("currency"), amount.get("value")
+    # the legacy object form extract_amount_value/currency also accept
+    return getattr(amount, "currency", None), getattr(amount, "value", None)
+
+
+def paid_amount_in_eur(payment):
+    """The EUR amount Mollie says it collected, or None when absent, not a number or not EUR.
+
+    Mollie reports ``amount`` as {"value": "40.00", "currency": "EUR"}: a decimal string in major
+    units. A figure in another currency is not comparable with the installment, so it is reported as
+    None, which the finalizer refuses like any other unusable amount (#3355, as ING's #3076).
+
+    The one reader for every Mollie booking path: the plan finalizer and the subscription payment
+    writer (#4051) both book only what this returns.
+    """
+    currency, value = _amount_currency_and_value(payment)
+    if currency != "EUR":
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return float(Decimal(str(value)))
+    except ArithmeticError:
+        return None

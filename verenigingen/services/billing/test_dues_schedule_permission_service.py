@@ -274,10 +274,7 @@ class TestValidateMemberEdit(_BasePermissionTest):
 class TestChapterBoardWithFinance(_BasePermissionTest):
     def test_board_member_with_finance_has_access(self):
         member, sched = self._member_with_active_schedule()
-        try:
-            board_user, _chapter = self._make_chapter_with_finance_board(member.name)
-        except Exception as e:
-            self.skipTest(f"Chapter board fixture unavailable in this site: {e}")
+        board_user, _chapter = self._make_chapter_with_finance_board(member.name)
         result = self.service.is_chapter_board_with_finance(member.name, board_user)
         self.assertTrue(result)
 

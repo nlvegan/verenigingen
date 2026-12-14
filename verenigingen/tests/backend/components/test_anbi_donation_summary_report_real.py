@@ -208,8 +208,10 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         # Verify consent field comes from real database
         no_consent_result = next((row for row in data if row["donor"] == self.no_consent_donor.name), None)
         
-        if no_consent_result:  # May be filtered out depending on business logic
-            self.assertEqual(no_consent_result["consent_given"], 0)
+        # The report has no consent filter unless consent_status is passed, so the
+        # donor without consent must be listed, flagged consent_given == 0.
+        self.assertIsNotNone(no_consent_result, "donor without ANBI consent must still be listed")
+        self.assertEqual(no_consent_result["consent_given"], 0)
         
         # Verify donors with consent are present
         individual_result = next((row for row in data if row["donor"] == self.individual_donor.name), None)
@@ -306,74 +308,61 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         individual_result = next((row for row in data if row["donor"] == self.individual_donor.name), None)
         organization_result = next((row for row in data if row["donor"] == self.organization_donor.name), None)
         
-        if individual_result:
-            # Individual should show BSN from real database field
-            tax_id = individual_result.get("tax_id")
-            
-            # Should be either real BSN or encryption indicator
-            if tax_id and tax_id != "***ENCRYPTED***":
-                # Verify it follows BSN format (9 digits)
-                self.assertEqual(len(str(tax_id)), 9)
-                self.assertTrue(str(tax_id).isdigit())
-        
-        if organization_result:
-            # Organization should show RSIN from real database field  
-            tax_id = organization_result.get("tax_id")
-            
-            # Should be either real RSIN or encryption indicator
-            if tax_id and tax_id != "***ENCRYPTED***":
-                # Verify it follows RSIN format (9 digits)
-                self.assertEqual(len(str(tax_id)), 9)
-                self.assertTrue(str(tax_id).isdigit())
+        self.assertIsNotNone(individual_result, "individual donor missing from report")
+        self.assertIsNotNone(organization_result, "organization donor missing from report")
+
+        # Individual should show BSN from real database field, as 9 plain digits
+        # (the report decrypts, so the ***ENCRYPTED*** fallback means decryption failed).
+        tax_id = individual_result.get("tax_id")
+        self.assertEqual(len(str(tax_id)), 9, f"BSN not a 9-digit value: {tax_id!r}")
+        self.assertTrue(str(tax_id).isdigit(), f"BSN not numeric: {tax_id!r}")
+
+        # Organization should show RSIN from real database field
+        tax_id = organization_result.get("tax_id")
+        self.assertEqual(len(str(tax_id)), 9, f"RSIN not a 9-digit value: {tax_id!r}")
+        self.assertTrue(str(tax_id).isdigit(), f"RSIN not numeric: {tax_id!r}")
 
     def test_agreement_type_determination_real_database(self):
         """Test agreement type determination with real database operations"""
 
         # Create a periodic donation agreement for testing
         # Real document operations - no mocking of frappe.get_doc
-        try:
-            pda = frappe.get_doc({
-                "doctype": "Periodic Donation Agreement",
-                "donor": self.individual_donor.name,
-                "anbi_eligible": 1,
-                "agreement_number": "PDA-TEST-2024-001",
-                "status": "Active",
-                "start_date": add_days(today(), -30),
-                "amount": 25.0,
-                "frequency": "Monthly",
-                "annual_amount": 300.0,  # Required field: 25.0 * 12 months
-                "payment_method": "Bank Transfer",  # unset defaults to SEPA, which now needs a mandate (#814)
-            })
-            pda.insert()
-            
-            # Update donation to reference the agreement
-            self.individual_donation_1.periodic_donation_agreement = pda.name
-            self.individual_donation_1.save()
-            
-            # Execute report with real agreement data
-            filters = {"from_date": add_days(today(), -90), "to_date": today()}
-            data = get_data(filters)
-            
-            # Find individual donor result
-            individual_result = next((row for row in data if row["donor"] == self.individual_donor.name), None)
-            
-            if individual_result:
-                # Should show ANBI periodic agreement type from real database
-                agreement_type = individual_result.get("agreement_type")
-                if agreement_type:
-                    self.assertIn("ANBI", agreement_type)
-                    self.assertIn("Periodic", agreement_type)
-                
-                # Should show real agreement number
-                agreement_number = individual_result.get("agreement_number")
-                if agreement_number:
-                    self.assertEqual(agreement_number, "PDA-TEST-2024-001")
-                    
-        except Exception as e:
-            if "Periodic Donation Agreement" in str(e):
-                self.skipTest("Periodic Donation Agreement DocType not available")
-            else:
-                raise
+        pda = frappe.get_doc({
+            "doctype": "Periodic Donation Agreement",
+            "donor": self.individual_donor.name,
+            "anbi_eligible": 1,
+            "agreement_number": "PDA-TEST-2024-001",
+            "status": "Active",
+            "start_date": add_days(today(), -30),
+            "amount": 25.0,
+            "frequency": "Monthly",
+            "annual_amount": 300.0,  # Required field: 25.0 * 12 months
+            "payment_method": "Bank Transfer",  # unset defaults to SEPA, which now needs a mandate (#814)
+        })
+        pda.insert()
+
+        # Donations are submitted by the factory and the agreement link cannot be edited
+        # afterwards (UpdateAfterSubmitError), so link it when creating a donation.
+        self.create_test_donation(
+            donor=self.individual_donor.name,
+            amount=50.0,
+            donation_date=add_days(today(), -10),
+            paid=1,
+            periodic_donation_agreement=pda.name,
+        )
+
+        # Execute report with real agreement data
+        filters = {"from_date": add_days(today(), -90), "to_date": today()}
+        data = get_data(filters)
+
+        # Find individual donor result
+        individual_result = next((row for row in data if row["donor"] == self.individual_donor.name), None)
+        self.assertIsNotNone(individual_result, "individual donor missing from report")
+
+        # Should show ANBI periodic agreement type from real database
+        self.assertEqual(individual_result.get("agreement_type"), "ANBI Periodic Agreement (5+ years)")
+        # Should show real agreement number
+        self.assertEqual(individual_result.get("agreement_number"), "PDA-TEST-2024-001")
 
     def test_reportable_threshold_logic_real_settings(self):
         """Test reportable threshold logic with real settings"""
@@ -386,7 +375,7 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         # Create donations above and below threshold
         below_threshold_donation = self.create_test_donation(
             donor=self.no_consent_donor.name,
-            amount=current_threshold - 50,  # Below threshold
+            amount=current_threshold - 150,  # with setUp's 100 the donor's aggregate stays below threshold
             donation_date=add_days(today(), -15),
             paid=1,
             belastingdienst_reportable=0  # Not marked as reportable
@@ -408,16 +397,18 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         below_result = next((row for row in data if row["donor"] == self.no_consent_donor.name), None)
         above_result = next((row for row in data if row["donor"] == self.organization_donor.name), None)
         
-        # Verify threshold logic works with real settings
-        if below_result:
-            # Below threshold should not be automatically reportable
-            if flt(below_result["total_donations"]) < current_threshold:
-                self.assertFalse(below_result.get("reportable", False))
-        
-        if above_result:
-            # Above threshold should be reportable (or flagged for review)
-            if flt(above_result["total_donations"]) > current_threshold:
-                self.assertTrue(above_result.get("reportable", False))
+        # Verify threshold logic works with real settings. The totals are derived from
+        # the fixture, so the branch under test is reached (a guard on the total would
+        # skip it silently if the fixture drifted).
+        self.assertIsNotNone(below_result, "below-threshold donor missing from report")
+        self.assertIsNotNone(above_result, "above-threshold donor missing from report")
+        self.assertEqual(flt(below_result["total_donations"]), 100.0 + current_threshold - 150)
+        self.assertLess(flt(below_result["total_donations"]), current_threshold)
+        self.assertFalse(below_result["reportable"], "aggregate below threshold must not be reportable")
+
+        self.assertEqual(flt(above_result["total_donations"]), 1500.0 + current_threshold + 100)
+        self.assertGreater(flt(above_result["total_donations"]), current_threshold)
+        self.assertTrue(above_result["reportable"], "aggregate above threshold must be reportable")
 
     def test_consent_status_filtering_real_database(self):
         """Test consent status filtering with real database operations"""
@@ -462,37 +453,23 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         # This is a critical regression test to ensure the field name fixes work
         # in real database execution (not just mocked SQL)
         
-        try:
-            # Execute the report - this will run real SQL with corrected field names
-            filters = {"from_date": add_days(today(), -90), "to_date": today()}
-            columns, data = execute(filters)
-            
-            # If we get here without OperationalError, the field names are correct
-            self.assertIsInstance(columns, list)
-            self.assertIsInstance(data, list)
-            
-            # Verify the corrected fields are accessible in real results
-            for row in data:
-                # These fields should be accessible without database errors
-                tax_id = row.get("tax_id")  # From bsn_citizen_service_number/rsin_organization_tax_number
-                consent = row.get("consent_given")  # From anbi_consent
-                
-                # Fields should have valid types or be None
-                if tax_id is not None:
-                    self.assertIsInstance(tax_id, (str, int))
-                if consent is not None:
-                    self.assertIsInstance(consent, (bool, int))
-                    
-        except Exception as e:
-            # Check for the specific database errors that were fixed
-            error_str = str(e)
-            if "Unknown column" in error_str:
-                if any(field in error_str for field in ["bsn_encrypted", "rsin_encrypted", "anbi_consent_given"]):
-                    self.fail(f"REGRESSION: Old incorrect field names still in use: {e}")
-            
-            # Other errors might be configuration-related
-            if "1054" in error_str:  # MySQL unknown column error
-                self.fail(f"Database field reference error: {e}")
+        # Execute the report - this runs real SQL with corrected field names. No
+        # try/except: an OperationalError (1054 unknown column) must fail the test.
+        filters = {"from_date": add_days(today(), -90), "to_date": today()}
+        columns, data = execute(filters)
+
+        self.assertIsInstance(columns, list)
+        self.assertIsInstance(data, list)
+        # Our fixture donors are in range, so the row loop below is not vacuous
+        self.assertGreaterEqual(len(data), 3, "fixture donors missing from report")
+
+        # Verify the corrected fields are accessible in real results
+        for row in data:
+            tax_id = row["tax_id"]  # From bsn_citizen_service_number/rsin_organization_tax_number
+            consent = row["consent_given"]  # From anbi_consent
+            self.assertIsInstance(tax_id, (str, int))
+            # anbi_consent is a Check column; a donor without it set reads as None
+            self.assertIn(consent, (0, 1, True, False, None))
 
     def test_dutch_encryption_handling_real_database(self):
         """Test Dutch tax ID encryption handling with real database state"""
@@ -502,37 +479,15 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         
         filters = {"from_date": add_days(today(), -90), "to_date": today()}
         data = get_data(filters)
-        
-        # Check how real database handles tax ID encryption
-        for row in data:
-            tax_id = row.get("tax_id")
-            donor_type = row.get("donor_type")
-            
-            if tax_id:
-                # Individual BSN handling
-                if donor_type == "Individual":
-                    # Should be either real BSN digits or encryption indicator
-                    if tax_id == "***ENCRYPTED***":
-                        # Encrypted BSN - acceptable
-                        pass
-                    elif str(tax_id).isdigit() and len(str(tax_id)) == 9:
-                        # Real BSN - should pass eleven-proof test for Dutch BSN
-                        bsn_str = str(tax_id)
-                        # Basic BSN format validation
-                        self.assertEqual(len(bsn_str), 9)
-                        self.assertTrue(bsn_str.isdigit())
-                
-                # Organization RSIN handling
-                elif donor_type == "Organization":
-                    # Should be either real RSIN digits or encryption indicator
-                    if tax_id == "***ENCRYPTED***":
-                        # Encrypted RSIN - acceptable
-                        pass
-                    elif str(tax_id).isdigit() and len(str(tax_id)) == 9:
-                        # Real RSIN - should be valid 9-digit format
-                        rsin_str = str(tax_id)
-                        self.assertEqual(len(rsin_str), 9)
-                        self.assertTrue(rsin_str.isdigit())
+
+        # Check how real database handles tax ID encryption: both our donors carry a
+        # tax id, so each must come back as 9 plain digits (not the ***ENCRYPTED*** fallback).
+        for donor in (self.individual_donor, self.organization_donor):
+            row = next((r for r in data if r["donor"] == donor.name), None)
+            self.assertIsNotNone(row, f"{donor.name} missing from report")
+            tax_id = str(row["tax_id"])
+            self.assertEqual(len(tax_id), 9, f"{row['donor_type']} tax id not 9 chars: {tax_id!r}")
+            self.assertTrue(tax_id.isdigit(), f"{row['donor_type']} tax id not numeric: {tax_id!r}")
 
     def test_date_range_filtering_real_sql_execution(self):
         """Test date range filtering with real SQL execution"""
@@ -547,21 +502,19 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         
         # Should only include donations within the narrow date range
         # This tests real SQL date filtering (not mocked date logic)
+        from_date = getdate(narrow_filters["from_date"])
+        to_date = getdate(narrow_filters["to_date"])
         for row in narrow_data:
-            first_donation = row.get("first_donation")
-            last_donation = row.get("last_donation")
-            
-            if first_donation:
-                # All donations should be within range
-                first_date = getdate(first_donation)
-                from_date = getdate(narrow_filters["from_date"])
-                to_date = getdate(narrow_filters["to_date"])
-                
-                self.assertGreaterEqual(first_date, from_date)
-                
-            if last_donation:
-                last_date = getdate(last_donation)
-                self.assertLessEqual(last_date, to_date)
+            self.assertGreaterEqual(getdate(row["first_donation"]), from_date)
+            self.assertLessEqual(getdate(row["last_donation"]), to_date)
+
+        # Of our fixture only individual_donation_2 (-30 days) falls in the window
+        by_donor = {row["donor"]: row for row in narrow_data}
+        self.assertIn(self.individual_donor.name, by_donor, "in-window donation missing from report")
+        self.assertEqual(flt(by_donor[self.individual_donor.name]["total_donations"]), 300.0)
+        self.assertEqual(by_donor[self.individual_donor.name]["donation_count"], 1)
+        self.assertNotIn(self.organization_donor.name, by_donor)  # -45 days
+        self.assertNotIn(self.no_consent_donor.name, by_donor)  # -20 days
 
     def test_donation_count_aggregation_real_sql(self):
         """Test donation count aggregation with real SQL GROUP BY operations"""
@@ -582,24 +535,13 @@ class TestANBIDonationSummaryReportReal(EnhancedTestCase):
         # Find individual donor result
         individual_result = next((row for row in data if row["donor"] == self.individual_donor.name), None)
         
-        if individual_result:
-            # Should aggregate all donations for the donor (real SQL COUNT)
-            donation_count = individual_result.get("donation_count")
-            total_amount = flt(individual_result.get("total_donations"))
-            
-            # Should count all donations (original 2 + additional 1)
-            self.assertGreaterEqual(donation_count, 3)
-            
-            # Should sum all amounts (250 + 300 + 75)
-            self.assertGreaterEqual(total_amount, 625.0)
-            
-            # Verify date range calculations from real SQL MIN/MAX
-            first_donation = individual_result.get("first_donation")
-            last_donation = individual_result.get("last_donation")
-            
-            self.assertIsNotNone(first_donation)
-            self.assertIsNotNone(last_donation)
-            
-            # Last donation should be more recent than first
-            if first_donation and last_donation:
-                self.assertLessEqual(getdate(first_donation), getdate(last_donation))
+        self.assertIsNotNone(individual_result, "individual donor missing from report")
+
+        # Should aggregate all donations for the donor (real SQL COUNT): original 2 + additional 1
+        self.assertEqual(individual_result["donation_count"], 3)
+        # Should sum all amounts (250 + 300 + 75)
+        self.assertEqual(flt(individual_result["total_donations"]), 625.0)
+
+        # Verify date range calculations from real SQL MIN/MAX
+        self.assertEqual(getdate(individual_result["first_donation"]), getdate(add_days(today(), -60)))
+        self.assertEqual(getdate(individual_result["last_donation"]), getdate(add_days(today(), -5)))

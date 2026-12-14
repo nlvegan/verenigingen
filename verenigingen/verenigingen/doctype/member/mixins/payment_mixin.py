@@ -10,6 +10,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.settings_utils import is_chapter_management_enabled
 
 
 def _normalise_iban(iban):
@@ -230,6 +231,7 @@ class PaymentMixin:
             # Check if IBAN has changed on existing records
             if not self.is_new() and self.has_value_changed("iban"):
                 self.track_iban_change()
+            self.ensure_initial_iban_history()
 
         # Additional validation for SEPA Direct Debit
         if getattr(self, "payment_method", None) == "SEPA Direct Debit":
@@ -334,6 +336,50 @@ class PaymentMixin:
                 if derived_bic:
                     row.bic = derived_bic
 
+    def ensure_initial_iban_history(self):
+        """Guarantee `iban_history` has an ACTIVE row for the member's current IBAN (#4222).
+
+        Direct inserts, imports, MijnRood sync and desk edits all reach `validate_bank_details`,
+        so one guard here covers them without patching each caller. It must run AFTER
+        `track_iban_change`, which owns the appended row of a normal change; running first
+        would append the new IBAN twice.
+
+        - an active row for the normalised current IBAN exists: only keep its holder in sync
+          with a non-blank `bank_account_name` (never invent or auto-fill the Member's holder);
+        - otherwise (empty history, legacy member, or X -> blank -> Y): close any stale active
+          rows and append the current IBAN. The holder falls back to `full_name` because
+          `bank_account_name` is mandatory on the child row; with neither, no row.
+        """
+        if not self.iban:
+            return
+        current = _normalise_iban(self.iban)
+        holder = (self.bank_account_name or "").strip()
+        for row in self.iban_history:
+            if row.is_active and _normalise_iban(row.iban) == current:
+                if holder and row.bank_account_name != self.bank_account_name:
+                    row.bank_account_name = self.bank_account_name
+                return
+        holder = holder or (self.get("full_name") or "").strip()
+        if not holder:
+            return
+        for row in self.iban_history:
+            if row.is_active:
+                row.is_active = 0
+                row.to_date = today()
+        self.append(
+            "iban_history",
+            {
+                "iban": self.iban,
+                "bic": self.bic,
+                "bank_account_name": holder,
+                "from_date": today(),
+                "is_active": 1,
+                "changed_by": frappe.session.user,
+                "change_reason": "Other",
+                "notes": "Initial IBAN",
+            },
+        )
+
     def track_iban_change(self):
         """
         Track IBAN changes in history.
@@ -360,7 +406,9 @@ class PaymentMixin:
                 # Deactivate previous IBAN history records in memory so Frappe
                 # persists the change when saving the child table.
                 for row in self.iban_history:
-                    if row.is_active and row.iban == old_iban:
+                    # Normalised: a legacy unspaced/lowercase stored IBAN must still close
+                    # the spaced history row for the same IBAN (#4230).
+                    if row.is_active and _normalise_iban(row.iban) == _normalise_iban(old_iban):
                         row.is_active = 0
                         row.to_date = today()
 
@@ -400,7 +448,7 @@ class PaymentMixin:
         if self.name == view_member:
             return True
 
-        if not self._is_chapter_management_enabled():
+        if not is_chapter_management_enabled():
             return False
 
         member_obj = frappe.get_doc("Member", view_member)
@@ -434,13 +482,6 @@ class PaymentMixin:
             return [ch.parent for ch in chapters]
         except Exception:
             return []
-
-    def _is_chapter_management_enabled(self):
-        """Check if chapter management is enabled"""
-        try:
-            return frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        except Exception:
-            return True
 
     @frappe.whitelist()
     @high_security_api(operation_type=OperationType.FINANCIAL)

@@ -56,7 +56,7 @@ def _require_zabbix_auth():
         raise frappe.PermissionError(_("Unauthorized monitoring request"))
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def get_metrics_for_zabbix():
     """Get metrics for Zabbix monitoring."""
     _require_zabbix_auth()
@@ -77,7 +77,7 @@ def get_metrics_for_zabbix():
         }
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def health_check():
     """Health check endpoint for monitoring."""
     _require_zabbix_auth()
@@ -89,7 +89,7 @@ def health_check():
         return {"status": "unhealthy", "error": str(e), "timestamp": frappe.utils.now_datetime().isoformat()}
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def zabbix_webhook_receiver():
     """Receive webhooks from Zabbix for auto-remediation.
 

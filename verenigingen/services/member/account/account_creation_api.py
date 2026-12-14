@@ -20,7 +20,7 @@ from typing import Any, Dict
 
 import frappe
 from frappe import _
-from frappe.utils import now
+from frappe.utils import cint, now
 
 from verenigingen.services.member.account.account_creation_manager import AccountCreationManager
 from verenigingen.utils.constants import Roles
@@ -29,7 +29,14 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
-_ACCOUNT_CREATION_FLAGS = ("in_background_job", "bulk_account_creation", "in_import")
+# `button_account_request` marks the job of a Member-form button request (#3544): only that request transfers
+# the Member record's ownership to the new account, as the direct path did; an approval leaves it alone.
+_ACCOUNT_CREATION_FLAGS = (
+    "in_background_job",
+    "bulk_account_creation",
+    "in_import",
+    "button_account_request",
+)
 
 # Background job entry points
 
@@ -120,6 +127,54 @@ def _refuse_elevated_approval_request(request_name) -> OperationResult:
         errors=[reason],
         context={"operation": "process_approved_account_creation", "params": {"request_name": request_name}},
     )
+
+
+@critical_api(operation_type=OperationType.ADMIN)
+@restored_flags(*_ACCOUNT_CREATION_FLAGS)
+def process_button_account_creation_request(request_name: str) -> OperationResult[Dict[str, Any]]:
+    """Job entry for the account request of a Member-form user-account button (#3544). NOT whitelisted.
+
+    The caller passed `critical_api(ADMIN)` (re-proved by this decorator, as the standard job's is), but
+    may hold none of the roles the pipeline's own gate wants (a Treasurer). Like the approval's job this
+    enters `authorised_follow_on_steps` only for a request that can be proved from the database to be the
+    SESSION USER'S OWN member-level request: a Member request this user filed, with the member profile and
+    role and no employee record. Anything else is refused and processes nothing, so the entry cannot be
+    used to create an elevated account or to run another user's request.
+    """
+    from verenigingen.utils.secure_operations import authorised_follow_on_steps
+
+    if not _is_own_member_level_request(request_name):
+        reason = f"Not a member-level request filed by {frappe.session.user}; nothing processed."
+        frappe.log_error(title="Button Account Creation Refused", message=f"{request_name}: {reason}")
+        # Fail it visibly like the approval job does: left Queued, it would block the member's next request
+        # (_find_blocking_request).
+        frappe.get_doc("Account Creation Request", request_name).mark_failed(reason, "Validation")
+        return OperationResult.fail(
+            _("Account creation request needs staff processing."),
+            errors=["Not authorised"],
+            context={
+                "operation": "process_button_account_creation",
+                "params": {"request_name": request_name},
+            },
+        )
+    frappe.flags.button_account_request = True
+    with authorised_follow_on_steps():
+        return _run_account_creation_job(request_name)
+
+
+def _is_own_member_level_request(request_name) -> bool:
+    request = frappe.db.get_value(
+        "Account Creation Request",
+        request_name,
+        ["request_type", "requested_by", "role_profile", "create_employee_record"],
+        as_dict=True,
+    )
+    if not request or request.request_type != "Member" or request.requested_by != frappe.session.user:
+        return False
+    if request.role_profile != Roles.VERENIGINGEN_MEMBER or request.create_employee_record:
+        return False
+    roles = frappe.get_all("Account Creation Request Role", {"parent": request_name}, pluck="role")
+    return set(roles) <= {Roles.VERENIGINGEN_MEMBER}
 
 
 def _is_own_approved_member_request(request_name) -> bool:
@@ -312,16 +367,56 @@ def queue_account_creation_for_member(
     Returns:
         OperationResult[Dict[str, Any]]: Result with request name and status
     """
-    try:
-        # An approval whose approver was already authorised (#1930) queues its own account request inside
-        # `authorised_follow_on_steps`; any other caller still needs the User-create right.
-        if not (follow_on_ignore_permissions() or frappe.has_permission("User", "create")):
-            return OperationResult.fail(
-                _("Insufficient permissions to create user accounts"),
-                errors=["Permission denied"],
-                context={"operation": "queue_member_account", "params": {"member_name": member_name}},
-            )
+    # An approval whose approver was already authorised (#1930) queues its own account request inside
+    # `authorised_follow_on_steps`; any other caller still needs the User-create right.
+    if not (follow_on_ignore_permissions() or frappe.has_permission("User", "create")):
+        return OperationResult.fail(
+            _("Insufficient permissions to create user accounts"),
+            errors=["Permission denied"],
+            context={"operation": "queue_member_account", "params": {"member_name": member_name}},
+        )
+    return _queue_member_account_request(member_name, roles, role_profile, priority)
 
+
+def queue_member_account_from_admin_button(
+    member_name: str, email=None, full_name=None, send_welcome_email=True
+) -> OperationResult:
+    """Queue the account request of a Member-form user-account button (#3544). NOT whitelisted.
+
+    Callable only from the three button endpoints (`create_member_user_account`, `Member.create_user`,
+    `create_organization_user`), each of which has already passed `critical_api(ADMIN)`. That tier, not the
+    User:create right, is what the maintainer ruled (2026-12-14) admits the queueing, Treasurer included; the
+    creation user holds no System Manager and cannot create the User itself. So the has_permission gate of
+    `queue_account_creation_for_member` is not applied here, and the request is fixed to the member profile
+    and role. The scope covers the request insert and the queueing (a Treasurer has no Account Creation
+    Request rights), and the job it enqueues re-proves the tier and that this is the caller's own
+    member-level request (`process_button_account_creation_request`).
+    """
+    from verenigingen.utils.secure_operations import authorised_follow_on_steps
+    from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
+        BUTTON_ACCOUNT_JOB,
+    )
+
+    with authorised_follow_on_steps():
+        return _queue_member_account_request(
+            member_name,
+            None,
+            None,
+            "Normal",
+            job=BUTTON_ACCOUNT_JOB,
+            email=email,
+            full_name=full_name,
+            send_welcome_email=send_welcome_email,
+        )
+
+
+def _queue_member_account_request(
+    member_name, roles, role_profile, priority, job=None, email=None, full_name=None, send_welcome_email=False
+) -> OperationResult[Dict[str, Any]]:
+    """The queueing itself, once the caller has been admitted. `email` / `full_name` override the member's
+    (an organization account); `job` names the job to enqueue (default: the standard one for the scope);
+    `send_welcome_email` is carried on the request for the job (the buttons' flag, #3544)."""
+    try:
         # Get member details
         if not frappe.db.exists("Member", member_name):
             return OperationResult.fail(
@@ -332,7 +427,7 @@ def queue_account_creation_for_member(
 
         member = frappe.get_doc("Member", member_name)
 
-        if not member.email:
+        if not (email or member.email):
             return OperationResult.fail(
                 _("Member must have an email address for account creation"),
                 errors=["No email address provided"],
@@ -390,8 +485,9 @@ def queue_account_creation_for_member(
                 "doctype": "Account Creation Request",
                 "request_type": request_type,
                 "source_record": member_name,
-                "email": member.email,
-                "full_name": member.full_name,
+                "email": email or member.email,
+                "full_name": full_name or member.full_name,
+                "send_welcome_email": cint(send_welcome_email),
                 "priority": priority,
                 "role_profile": role_profile,
                 "business_justification": "Member account creation for portal access",
@@ -410,14 +506,16 @@ def queue_account_creation_for_member(
         # Inside an authorised approval the request is queued without the ADMIN security tier the approver
         # does not hold; the job it queues proves the approval itself (process_approved_account_creation_request).
         queue_result = (
-            request._queue_for_processing() if follow_on_ignore_permissions() else request.queue_processing()
+            request._queue_for_processing(job)
+            if follow_on_ignore_permissions()
+            else request.queue_processing()
         )
 
         return OperationResult.ok(
             {
                 "request_name": request.name,
                 "member_name": member_name,
-                "email": member.email,
+                "email": request.email,
                 "queue_result": queue_result,
             },
             message=queue_result.get("message", "Account creation queued"),

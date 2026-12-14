@@ -2,28 +2,6 @@
 
 ## New Metrics Available After Consolidation
 
-### Performance Metrics
-
-```yaml
-- key: frappe.performance.response_time_p50
-  name: "Response Time - 50th Percentile"
-  value_type: FLOAT
-  units: "ms"
-  description: "Median response time"
-
-- key: frappe.performance.response_time_p95
-  name: "Response Time - 95th Percentile"
-  value_type: FLOAT
-  units: "ms"
-  description: "95% of requests are faster than this"
-
-- key: frappe.performance.response_time_p99
-  name: "Response Time - 99th Percentile"
-  value_type: FLOAT
-  units: "ms"
-  description: "99% of requests are faster than this"
-```
-
 ### Error Breakdown Metrics
 
 ```yaml
@@ -96,20 +74,6 @@ The health check endpoint now returns:
 
 ## Recommended Triggers
 
-### Performance Triggers
-
-```yaml
-- name: "High Response Time (p95)"
-  expression: "{verenigingen:frappe.performance.response_time_p95.avg(5m)}>1000"
-  priority: WARNING
-  description: "95th percentile response time exceeds 1 second"
-
-- name: "Critical Response Time (p99)"
-  expression: "{verenigingen:frappe.performance.response_time_p99.last()}>5000"
-  priority: HIGH
-  description: "1% of requests taking longer than 5 seconds"
-```
-
 ### Error Pattern Triggers
 
 ```yaml
@@ -168,7 +132,6 @@ triggers:
 
 ### Performance Dashboard
 
-- Graph: Response time percentiles over time
 - Pie chart: Error breakdown by type
 - Single stat: Current health score
 - Table: Health check component status
@@ -178,11 +141,10 @@ triggers:
 - Keep existing business metrics
 - Add health score as prominent indicator
 - Show error trends by type
-- Display performance percentiles
 
 ## Notes
 
-- Performance metrics require `enable_advanced_metrics: true` in site config
+- Error breakdown metrics require `enable_advanced_metrics: true` in site config
 - Auto-remediation requires proper webhook configuration
 - Health score provides quick overall system assessment
 - Error categorization helps identify patterns
