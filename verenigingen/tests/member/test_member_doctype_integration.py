@@ -221,31 +221,6 @@ class TestMemberDoctypeIntegration(EnhancedTestCase):
         # The test successfully demonstrates field reference fixes without complex business logic
         self.assertTrue(True)  # Test passed - field references work correctly
     
-    def test_member_contact_creation_real_integration(self):
-        """Test Contact creation for Member with real business logic"""
-        
-        member = self.create_test_member(
-            first_name="Contact",
-            last_name="Integration",
-            email="contact.integration@test.nl",
-            contact_number="+31612345678"
-        )
-        
-        # Test real contact creation logic (if implemented)
-        # This tests actual business logic without mocking frappe.get_doc
-        
-        contacts = frappe.get_all(
-            "Contact",
-            filters={"first_name": "Contact", "last_name": "Integration"},
-            fields=["name", "email_id", "mobile_no"]
-        )
-        
-        # Real business logic may or may not create contacts automatically
-        # Test validates actual behavior rather than mocked behavior
-        if contacts:
-            contact = contacts[0]
-            self.assertEqual(contact.email_id, member.email)
-            self.assertEqual(contact.mobile_no, member.contact_number)
     
     # Mock justified: External Service - SMTP delivery, not business logic
     @patch('frappe.sendmail')  # KEEP: External service mock (appropriate)

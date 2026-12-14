@@ -333,12 +333,14 @@ class MollieSecurityManager:
             # Calculate integrity hash for immutability
             audit_log.integrity_hash = self._calculate_integrity_hash(audit_log)
 
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+            # WHY system_operation (#3544): an audit sink, written whoever acts. The actor (a Treasurer) holds no
+            # Mollie Audit Log create right and the creation user may no longer hold System Manager to escalate to.
+            # Only this insert skips the DocPerm check; the record names the acting user.
             result = secure_document_operation(
                 operation="insert",
                 doc=audit_log,
                 justification=f"Create Mollie security audit log for {action} with status {status} - critical financial security audit trail",
-                required_permissions=["Mollie Audit Log:create"],
+                system_operation=True,
             )
 
             if not result.success:

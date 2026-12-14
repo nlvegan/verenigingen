@@ -454,9 +454,9 @@ class TestEmailSystemEdgeCases(EnhancedTestCase):
                 cache.set(key, value)
                 retrieved = cache.get(key)
 
-                # Should get back what we just set
-                if retrieved is not None:  # Might be evicted immediately in small cache
-                    self.assertEqual(retrieved, value)
+                # Should get back what we just set: it is the most recently used key and the TTL is
+                # 60s, so it cannot have been evicted. A None here is a broken cache (#4202).
+                self.assertEqual(retrieved, value)
 
         # Cache should remain consistent and bounded
         self.assertLessEqual(cache.size(), 10)

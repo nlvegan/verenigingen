@@ -244,7 +244,6 @@ All scheduled tasks are defined in `vereinigingen/hooks/scheduler.py`. Tasks are
 |---|---|
 | `refresh_all_member_financial_histories` | Rebuild financial history for all members |
 | `scheduled_email_group_sync` | Sync member data to email groups |
-| `process_scheduled_campaigns` | Process scheduled email campaigns |
 | `process_expired_memberships` | Mark expired memberships as inactive |
 | `send_renewal_reminders` | Send membership renewal reminder emails |
 | `notify_about_orphaned_records` | Alert about memberships without active members |

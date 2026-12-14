@@ -10,7 +10,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import cint
 
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
 DOCTYPE = "Verenigingen Email Configuration"
 PATCH = "verenigingen.patches.v2_2.zero_contact_request_cooldown_2174"
@@ -34,7 +34,7 @@ def _rows():
 
 class TestZeroContactRequestCooldown(FrappeTestCase):
     def test_rows_at_the_seeded_60_move_to_0_and_other_rows_are_untouched(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _set_rows({"contact_request_new": 60, "contact_request_urgent": 60, "member_activated": 60})
             importlib.import_module(PATCH).execute()
             self.assertEqual(
@@ -42,7 +42,7 @@ class TestZeroContactRequestCooldown(FrappeTestCase):
             )
 
     def test_an_admins_own_value_is_left_alone(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             _set_rows({"contact_request_new": 15, "contact_request_urgent": 0})
             importlib.import_module(PATCH).execute()
             self.assertEqual(_rows(), {"contact_request_new": 15, "contact_request_urgent": 0})
