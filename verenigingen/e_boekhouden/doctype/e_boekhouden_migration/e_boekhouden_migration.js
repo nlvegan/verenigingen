@@ -856,7 +856,9 @@ function check_account_types(frm) {
 		},
 		callback(r) {
 			if (r.message && r.message.success) {
-				const data = r.message;
+				// review_account_types returns the nested OperationResult envelope: the payload
+				// (issues, ...) is under `data`, not on r.message itself (#3381)
+				const data = r.message.data;
 				let html = '<div style="max-height: 500px; overflow-y: auto;">';
 
 				if (data.issues.length === 0) {
@@ -908,6 +910,12 @@ function check_account_types(frm) {
 				});
 
 				dialog.show();
+			} else {
+				frappe.msgprint({
+					title: __('Error'),
+					message: frappe.utils.escape_html(getErrorMessage(r.message, __('Failed to review account types'))),
+					indicator: 'red'
+				});
 			}
 		}
 	});
@@ -923,8 +931,16 @@ function fix_account_type_issues(issues) {
 			if (r.message && r.message.success) {
 				frappe.msgprint({
 					title: __('Success'),
-					message: __(`Fixed ${r.message.fixed_count} account type issues.`),
+					message: __(`Fixed ${r.message.data.fixed_count} account type issues.`),
 					indicator: 'green'
+				});
+			} else {
+				frappe.msgprint({
+					title: __('Error'),
+					message: frappe.utils.escape_html(
+						getErrorMessage(r.message, __('Failed to fix account type issues'))
+					),
+					indicator: 'red'
 				});
 			}
 		}

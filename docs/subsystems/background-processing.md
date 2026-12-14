@@ -38,7 +38,7 @@ The hooks package at `hooks/__init__.py` imports from focused submodules:
 - `daily_batch_optimization`, `create_monthly_dues_collection_batch`
 
 **Email:**
-- `scheduled_email_group_sync`, `process_scheduled_campaigns`
+- `scheduled_email_group_sync`
 - `process_contact_request_automation`
 
 **Payment:**

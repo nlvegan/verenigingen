@@ -12,6 +12,8 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.utils.age_arithmetic import completed_years
+
 
 class ValidationError(frappe.ValidationError):
     """Custom validation error for better error handling"""
@@ -94,11 +96,9 @@ class AgeValidator:
         47.8% of birth dates for voting (18), 47.0% for student (14) and 75.0% for
         senior (65). See #657.
 
-        The arithmetic itself is owned by member_age_service.calculate_member_age;
-        this delegates rather than spelling it a second time. The import is local
-        because validation_utilities is a low-level utility and must not take a
-        module-load dependency on the services layer (member_age_service imports
-        AgeValidator back, also lazily).
+        The arithmetic itself is owned by utils.age_arithmetic.completed_years, a
+        leaf module shared with member_age_service.calculate_member_age, so this
+        spells it once and utils takes no dependency on the services layer (#675).
 
         Args:
             birth_date: Birth date as string or date object
@@ -115,18 +115,13 @@ class AgeValidator:
                 validate_age catches it below and converts it to a soft
                 AgeValidationResult when throw_on_error is False.
         """
-        from verenigingen.services.member.utils.member_age_service import calculate_member_age
-
         birth_date_obj = getdate(birth_date) if isinstance(birth_date, str) else birth_date
         reference_date_obj = getdate(reference_date) if reference_date else getdate(today())
 
         if birth_date_obj > reference_date_obj:
             raise ValidationError(_("Birth date cannot be in the future"))
 
-        age = calculate_member_age(birth_date_obj, reference_date=reference_date_obj)
-        if age is None:
-            raise ValidationError(_("Birth date is not a valid date"))
-        return age
+        return completed_years(birth_date_obj, reference_date_obj)
 
     @classmethod
     def validate_age(

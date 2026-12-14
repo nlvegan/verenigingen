@@ -314,6 +314,22 @@ verenigingen.utils.parseDonorExistsResponse = function (message) {
 	return { status: 'none', donorName: null };
 };
 
+/**
+ * Render one value as a quoted CSV cell that spreadsheets cannot execute.
+ * Embedded quotes are doubled (RFC 4180); a value starting with = + - @ tab or CR
+ * gets a leading apostrophe so Excel/LibreOffice read it as text, not a formula.
+ * Use for every user-influenced value in a client-side CSV export.
+ * @param {*} value - Cell value (null/undefined become empty)
+ * @returns {string} The cell including its surrounding double quotes
+ */
+verenigingen.utils.csvCell = function (value) {
+	let text = value == null ? '' : String(value);
+	if (/^[=+\-@\t\r]/.test(text)) {
+		text = `'${text}`;
+	}
+	return `"${text.replace(/"/g, '""')}"`;
+};
+
 // Also expose as global functions for backward compatibility with HTML templates
 // that may have inline scripts without access to frappe namespace at load time
 if (typeof window !== 'undefined') {

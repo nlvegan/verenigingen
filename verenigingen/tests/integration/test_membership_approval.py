@@ -31,6 +31,7 @@ import time
 
 from verenigingen.api.membership_application_review import _approve_membership_application_locked
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.harness_logger import get_harness_logger
 import unittest
 
 
@@ -142,21 +143,6 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                 "is_group": 0,
             }).insert(ignore_permissions=True)
         self.membership_type.get_or_create_membership_item()
-
-        # The membership invoice is created via secure_document_operation under
-        # the configured system user (Verenigingen Settings.creation_user). On a
-        # fresh test site that system user has System Manager + Verenigingen Staff,
-        # neither of which grants "Sales Invoice: create" (only Accounts User /
-        # Accounts Manager do). In production the automated system user is given
-        # accounting permissions; grant the test system user the Accounts User
-        # role so it can create the membership invoice during approval.
-        creation_user = frappe.db.get_single_value("Verenigingen Settings", "creation_user")
-        if creation_user and frappe.db.exists("User", creation_user):
-            su = frappe.get_doc("User", creation_user)
-            if "Accounts User" not in {r.role for r in su.roles}:
-                su.append("roles", {"role": "Accounts User"})
-                su.save(ignore_permissions=True)
-                frappe.db.commit()
 
         # Create test admin user for approval workflow
         admin_unique_id = int(time.time() * 1000) % 10000 + 200
@@ -472,7 +458,9 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         else:
                             frappe.logger().info(f"Approval failed as expected: {result.get('error', 'Unknown error')}")
                     except Exception as e:
-                        frappe.logger().info(f"Exception raised as expected: {str(e)}")
+                        # WARNING via get_harness_logger, NOT frappe.logger().info (#485): this
+                        # handler swallows ANY exception, so an unexpected one must be visible.
+                        get_harness_logger("membership-approval").warning(f"Exception raised as expected: {str(e)}")
                         # This is the expected behavior - validation worked
         
         # Check member status after validation test

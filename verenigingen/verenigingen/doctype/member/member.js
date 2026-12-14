@@ -675,19 +675,6 @@ frappe.ui.form.on('Member', {
 		check_sepa_mandate_status_debounced(frm);
 	},
 
-	pincode(frm) {
-		// Simple notification when postal code changes
-		if (frm.doc.pincode && !frm.doc.current_chapter_display) {
-			frappe.show_alert(
-				{
-					message: __('Postal code updated. You may want to assign a chapter based on this location.'),
-					indicator: 'blue'
-				},
-				3
-			);
-		}
-	},
-
 	primary_address(frm) {
 		// Update other members at address when primary address changes
 		// Force refresh since address changed
@@ -1456,7 +1443,7 @@ function create_user_account_dialog(frm) {
 						// top-level "message" (#1452, same bug class as #1420).
 						frappe.show_alert(
 							{
-								message: getSuccessMessage(r.message, __('User account created successfully')),
+								message: getSuccessMessage(r.message, __('User account creation has been queued')),
 								indicator: 'green'
 							},
 							5

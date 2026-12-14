@@ -272,6 +272,12 @@ class Chapter(Document):
             self._emit_chapter_change_events(old_doc)
             # After the row diff is persisted, so a failed save sends no join mail (#1843)
             self.member_manager.notify_board_of_joins(old_doc)
+            # Members who left stop being fed by this chapter's treasurer (#2532)
+            from verenigingen.services.volunteer.expense_approver_route_refresh import (
+                refresh_after_members_left_chapter,
+            )
+
+            refresh_after_members_left_chapter(self, old_doc)
 
         # NOTE: Volunteer sync is handled exclusively via the event-driven
         # architecture in _emit_chapter_change_events above (2025-11-18), not here.
@@ -297,6 +303,11 @@ class Chapter(Document):
         self.flags.board_volunteers_2147 = list(
             dict.fromkeys(row.volunteer for row in self.get("board_members") or [] if row.volunteer)
         )
+        from verenigingen.services.volunteer.expense_approver_route_refresh import (
+            remember_chapter_feed_before_delete,
+        )
+
+        self.flags.expense_feed_2532 = remember_chapter_feed_before_delete(self)
 
     def _forget_cached_dynamic_link_doctypes_3116(self):
         """Make the dynamic-link check see the database, not a Redis entry up to 12h old (#3116).
@@ -333,6 +344,13 @@ class Chapter(Document):
             if not frappe.db.exists("Volunteer", volunteer):
                 continue  # deleted first: no member, no user, nothing left to withdraw from
             _withdraw_access_without_chapter(volunteer)
+
+        if self.flags.expense_feed_2532:
+            from verenigingen.services.volunteer.expense_approver_route_refresh import (
+                refresh_after_chapter_delete,
+            )
+
+            refresh_after_chapter_delete(self.flags.expense_feed_2532)
 
     def before_rename(self, old_name, new_name, merge=False):
         """Refuse a merge-rename while any board seat is held (#2789).
@@ -1264,14 +1282,11 @@ def suggest_chapter_for_member(
 def is_chapter_management_enabled():
     """Check if chapter management is enabled in settings.
 
-    EXTRACTED: Moved to ChapterMatchingService._is_chapter_management_enabled()
-    for service layer separation (Chapter Phase 4 - Matching Extraction).
-
-    This function remains as a compatibility wrapper.
+    Compatibility wrapper over the one reader in verenigingen.utils.settings_utils (#3906).
     """
-    from verenigingen.services.chapter.chapter_matching_service import get_chapter_matching_service
+    from verenigingen.utils.settings_utils import is_chapter_management_enabled as _enabled
 
-    return get_chapter_matching_service()._is_chapter_management_enabled()
+    return _enabled()
 
 
 @frappe.whitelist()

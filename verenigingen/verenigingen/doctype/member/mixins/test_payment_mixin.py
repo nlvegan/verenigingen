@@ -9,7 +9,7 @@ already covered elsewhere:
 - validate_bank_details()      : SEPA Direct Debit IBAN / account-holder guards
 - validate_iban_format()       : empty-input short circuit + real IBAN formatting
 - get_member_chapters()        : Chapter Member lookup (and error fallback)
-- _is_chapter_management_enabled()
+- (the chapter-management flag is read via settings_utils, #3906)
 
 All tests use REAL Member / Chapter documents; no business logic is mocked.
 """
@@ -102,7 +102,7 @@ class TestPaymentMixin(EnhancedTestCase):
         member.validate_bank_details()
 
     # ------------------------------------------------------------------
-    # get_member_chapters / _is_chapter_management_enabled
+    # get_member_chapters
     # ------------------------------------------------------------------
     def test_get_member_chapters_empty_for_unaffiliated(self):
         """A member in no chapter returns an empty list of chapters."""
@@ -121,12 +121,6 @@ class TestPaymentMixin(EnhancedTestCase):
 
         chapters = member.get_member_chapters()
         self.assertIn(chapter.name, chapters)
-
-    def test_is_chapter_management_enabled_reflects_setting(self):
-        """Pins the method to the real Verenigingen Settings flag, not just 'a bool'."""
-        member = self.create_test_member(first_name="ChapMgmt", last_name="Flag")
-        expected = frappe.db.get_single_value("Verenigingen Settings", "enable_chapter_management") == 1
-        self.assertEqual(member._is_chapter_management_enabled(), expected)
 
 
 def _row_is_locked_from_another_connection(doctype: str, name: str, timeout: int = 3) -> bool:

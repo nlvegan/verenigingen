@@ -422,15 +422,17 @@ class TestVolunteer(EnhancedTestCase):
         self.assertTrue(linked_member.name)
         self.assertTrue(linked_member.full_name)
 
-        # Update member name and verify it doesn't automatically update volunteer
-        # (This tests that volunteer_name is independent once set)
-        original_volunteer_name = volunteer.volunteer_name
+        # #868: a directly created Volunteer now has Member.volunteer_record set, so the
+        # Member -> Volunteer field sync (field_sync_service) reaches it. The old assertion
+        # ("volunteer_name stays independent") only held because that sync was a silent no-op
+        # for any volunteer not created through the two hand-written call sites.
+        self.assertEqual(frappe.db.get_value("Member", volunteer.member, "volunteer_record"), volunteer.name)
         linked_member.first_name = "Updated"
         linked_member.save()  # Already running as Administrator from setUp
 
-        # Reload volunteer - name should not change automatically
         volunteer.reload()
-        self.assertEqual(volunteer.volunteer_name, original_volunteer_name)
+        self.assertEqual(volunteer.volunteer_name, linked_member.reload().full_name)
+        self.assertIn("Updated", volunteer.volunteer_name)  # control: fails if the sync stops
 
     def test_volunteer_availability_and_commitment(self):
         """Test volunteer availability and commitment level settings"""
