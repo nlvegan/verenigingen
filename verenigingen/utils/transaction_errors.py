@@ -260,6 +260,7 @@ def atomic_status_transition(savepoint_prefix: str):
         # Success toasts (msgprint alert=1, e.g. ERPNext's "Item Price added for ...") announce
         # writes this rollback just undid (#4213). Dialogs and thrown errors stay: they are
         # what the caller's own failure handling may still want the user to see.
+        # (A frappe.clear_messages() inside the block would make `logged` stale: harmless, cosmetic.)
         frappe.local.message_log[logged:] = [
             m for m in frappe.local.message_log[logged:] if not (isinstance(m, dict) and m.get("alert"))
         ]

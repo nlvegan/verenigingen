@@ -152,6 +152,8 @@ class TestAtomicStatusTransitionToasts4213(VereningingenTestCase):
     """Direct control of the helper behind the catch-up fix, with real queued messages."""
 
     def _run_block_4213(self, fail):
+        # A toast queued BEFORE the block is unrelated to the rollback and must survive it.
+        frappe.msgprint("pre-block toast 4213", alert=True)
         before = len(frappe.local.message_log)
         try:
             with atomic_status_transition("toast_4213"):
@@ -161,6 +163,7 @@ class TestAtomicStatusTransitionToasts4213(VereningingenTestCase):
                     raise frappe.ValidationError("boom 4213")
         except frappe.ValidationError:
             pass
+        self.assertIn("pre-block toast 4213", [m.get("message") for m in frappe.local.message_log[: before]])
         return [m.get("message") for m in frappe.local.message_log[before:]]
 
     def test_rolled_back_block_drops_its_toast_but_keeps_its_dialog(self):
