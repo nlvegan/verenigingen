@@ -1443,7 +1443,7 @@ function create_user_account_dialog(frm) {
 						// top-level "message" (#1452, same bug class as #1420).
 						frappe.show_alert(
 							{
-								message: getSuccessMessage(r.message, __('User account created successfully')),
+								message: getSuccessMessage(r.message, __('User account creation has been queued')),
 								indicator: 'green'
 							},
 							5

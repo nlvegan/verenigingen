@@ -186,11 +186,13 @@ class TestProductionScenarios(VereningingenTestCase):
         if application_data["interested_in_volunteering"]:
             from verenigingen.utils.application_helpers import create_volunteer_record
             volunteer = create_volunteer_record(member)
-            
-            if volunteer:
-                self.track_doc("Volunteer", volunteer.name)
-                # Verify volunteer uses the Assoc-Vol- naming convention
-                self.assertTrue(volunteer.name.startswith("Assoc-Vol-"))
+
+            self.assertIsNotNone(
+                volunteer, "create_volunteer_record returned None for a member interested in volunteering"
+            )
+            self.track_doc("Volunteer", volunteer.name)
+            # Verify volunteer uses the Assoc-Vol- naming convention
+            self.assertTrue(volunteer.name.startswith("Assoc-Vol-"))
                 
     def test_system_health_check(self):
         """Monitor system health and check for recent error patterns"""

@@ -35,7 +35,7 @@ from frappe.utils import cint
 from verenigingen.hooks.lifecycle import after_install
 from verenigingen.notification_registry import NOTIFICATION_KEYS
 from verenigingen.services.communication.email_service import EmailService
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 from verenigingen.tests.utils.test_config import disable_test_email_mocking, restore_test_email_mocking
 
 DOCTYPE = "Verenigingen Email Configuration"
@@ -323,7 +323,7 @@ class TestNewlyRegisteredKeysAreSent(FrappeTestCase):
         # singleton_backup commits on exit, which makes the queued rows durable, so a rollback
         # cannot remove them: delete them by recipient (registered before the send; LIFO).
         self.addCleanup(self._cleanup_queue_rows, [control, target])
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._seed_fresh_install_rows()
             control_result = self._send("member_activated", control)
             self.assertFalse((control_result.data or {}).get("skipped"), control_result)
@@ -338,7 +338,7 @@ class TestNewlyRegisteredKeysAreSent(FrappeTestCase):
             "payment_failure_first payment_failure_second payment_failure payment_reminder_friendly "
             "subscription_cancelled subscription_suspended chapter_membership_approved"
         ).split()
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._seed_fresh_install_rows()
             rows = {r.notification_key: r for r in frappe.get_single(DOCTYPE).notification_types}
             for key in newly:

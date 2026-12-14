@@ -21,6 +21,14 @@ def _ensure_region(region_name: str, region_code: str) -> str:
     except frappe.DuplicateEntryError:
         return frappe.db.get_value("Region", {"region_name": region_name}, "name") \
             or region_name.lower().replace(" ", "-")
+    except frappe.ValidationError:
+        # region_code is unique, and Region.validate rejects a clash with a plain
+        # ValidationError before the DB index is reached, so the guard above never
+        # sees it. Adopt the Region that owns the code; re-raise anything else.
+        existing = frappe.db.get_value("Region", {"region_code": region_code}, "name")
+        if not existing:
+            raise
+        return existing
 
 
 def _error_text(result):
@@ -650,6 +658,34 @@ class ObsoleteSubscriptionPlanTests(EnhancedTestCase):
         self.skipTest("Subscription system completely removed - no backwards compatibility")
 
     pass  # All subscription plan tests removed - no backwards compatibility
+
+
+class EnsureRegionCodeCollisionTests(EnhancedTestCase):
+    """#747: ``_ensure_region`` must adopt a Region that already owns the code.
+
+    ``region_code`` is ``unique: 1`` but Region.validate rejects a clash first,
+    with a plain ``ValidationError`` ("Region Code X already exists"), not the DB
+    ``DuplicateEntryError`` the helper used to catch. Real inserts, no injection.
+    """
+
+    @staticmethod
+    def _code():
+        # Region Code must match ^[A-Z0-9]{2,5}$
+        return frappe.generate_hash(length=5).upper()
+
+    def test_region_code_held_by_other_name_returns_that_region(self):
+        code = self._code()
+        owner = frappe.get_doc(
+            {"doctype": "Region", "region_name": f"Owner {code}", "region_code": code}
+        ).insert()
+
+        self.assertEqual(_ensure_region(f"Challenger {code}", code), owner.name)
+        self.assertFalse(frappe.db.exists("Region", {"region_name": f"Challenger {code}"}))
+
+    def test_invalid_region_code_is_not_swallowed(self):
+        """Control: a ValidationError that is NOT a code clash must still raise."""
+        with self.assertRaises(frappe.ValidationError):
+            _ensure_region(f"Bad Code {self._code()}", "x")
 
 
 def run_edge_case_tests():

@@ -5,6 +5,7 @@ This service handles SEPA mandate identity generation and management.
 Extracted from SEPA Mandate controller for better separation of concerns.
 """
 
+import hashlib
 import re
 from typing import Optional
 
@@ -13,6 +14,8 @@ from frappe import _
 from frappe.utils import now_datetime
 
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.sql_like import escape_sql_like_wildcards
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class SEPAMandateIdentityService:
@@ -23,11 +26,11 @@ class SEPAMandateIdentityService:
 
     def generate_mandate_id(self, mandate_doc=None, max_retries: int = 3) -> str:
         """
-        Generate unique mandate ID using configurable pattern with retry logic.
-
-        Uses retry mechanism to handle race conditions where concurrent processes
-        might generate the same ID. The DB has a unique constraint on mandate_id,
-        so duplicates will be caught and retried.
+        THE allocator of `SEPA Mandate.mandate_id` (#4031): every writer that needs a
+        new id calls this, none builds one itself. The id comes from the admin-configurable
+        `sepa_mandate_naming_pattern`, and the counter is allocated under a per-family `tabSeries`
+        row lock held until the caller's transaction ends (see
+        `_lock_mandate_counter`), so two concurrent allocations cannot read the same counter.
 
         Args:
             mandate_doc: Optional mandate document for context
@@ -71,6 +74,12 @@ class SEPAMandateIdentityService:
                     f"Mandate ID collision detected: {mandate_id}, retrying (attempt {attempt + 1}/{max_retries})"
                 )
                 continue
+
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 rolls the whole transaction back and 1205 leaves a half-applied unit
+                # of work: a second allocation would run on a fresh transaction while the
+                # caller carries on without its earlier writes (#2711).
+                raise
 
             except Exception as e:
                 last_error = e
@@ -157,31 +166,11 @@ class SEPAMandateIdentityService:
                 # Re-search for counter pattern after insertion
                 counter_pattern = re.search(r"(#+)", result)
 
-            # Get the base pattern without counter for finding existing mandates
-            base_pattern = re.sub(r"(#+)", "", result)
-
-            # Find existing mandates with this base pattern to determine next counter
-            existing_mandates = frappe.db.sql(
-                """
-                SELECT mandate_id FROM `tabSEPA Mandate`
-                WHERE mandate_id LIKE %s
-                ORDER BY mandate_id DESC
-                LIMIT 1
-            """,
-                (base_pattern + "%",),
-            )
-
-            if existing_mandates:
-                # Extract counter from last mandate and increment
-                last_mandate = existing_mandates[0][0]
-                last_counter_match = re.search(r"(\d+)$", last_mandate)
-                if last_counter_match:
-                    next_counter = int(last_counter_match.group(1)) + 1
-                else:
-                    next_counter = starting_counter
-            else:
-                # No existing mandates, use starting counter
-                next_counter = starting_counter
+            prefix = result[: counter_pattern.start()]
+            suffix = result[counter_pattern.end() :]
+            self._lock_mandate_counter(prefix, suffix)
+            highest = self._highest_allocated_counter(prefix, suffix)
+            next_counter = starting_counter if highest is None else highest + 1
 
             # Format counter with proper padding
             counter_str = str(next_counter).zfill(counter_digits)
@@ -190,6 +179,48 @@ class SEPAMandateIdentityService:
             result = re.sub(r"(#+)", counter_str, result)
 
         return result
+
+    def _lock_mandate_counter(self, prefix: str, suffix: str) -> None:
+        """Serialise allocations of one id family until the caller's transaction ends.
+
+        A `FOR UPDATE` read of `tabSEPA Mandate` alone does NOT serialise an EMPTY range
+        (the first id of a month): gap and supremum locks do not conflict with each other,
+        so both sessions read "none", return the same id, and collide at INSERT (1213 at
+        REPEATABLE READ, 1062 at READ COMMITTED; measured, #4031 review). A row that always
+        exists can be locked: one `tabSeries` row per id family, created with INSERT IGNORE
+        and then locked FOR UPDATE. Frappe's own `getseries` is not used because its counter
+        is independent of the ids already issued (it would restart at 1) and its first-use
+        INSERT races; only the row-lock idea is borrowed, the counter stays the numeric max.
+        """
+        key = "sepa_mandate_id:" + hashlib.md5(f"{prefix}\0{suffix}".encode()).hexdigest()
+        frappe.db.sql("INSERT IGNORE INTO `tabSeries` (`name`, `current`) VALUES (%s, 0)", (key,))
+        frappe.db.sql("SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE", (key,))
+
+    def _highest_allocated_counter(self, prefix: str, suffix: str) -> Optional[int]:
+        """Numeric max of the counters already used in this id family, or None.
+
+        Runs after `_lock_mandate_counter`; `FOR UPDATE` makes the read see the latest committed
+        row rather than this transaction's snapshot. Numeric, not string, order (`9999` sorts above `10000` as a string);
+        LIKE wildcards in the admin's pattern are escaped (#1153).
+        """
+        fixed = len(prefix) + len(suffix)
+        counter_sql = "SUBSTRING(mandate_id, %(start)s, CHAR_LENGTH(mandate_id) - %(fixed)s)"
+        rows = frappe.db.sql(
+            f"""
+            SELECT MAX(CAST({counter_sql} AS UNSIGNED))
+            FROM `tabSEPA Mandate`
+            WHERE mandate_id LIKE %(like)s
+                AND CHAR_LENGTH(mandate_id) > %(fixed)s
+                AND {counter_sql} REGEXP '^[0-9]+$'
+            FOR UPDATE
+            """,
+            {
+                "start": len(prefix) + 1,
+                "fixed": fixed,
+                "like": escape_sql_like_wildcards(prefix) + "%" + escape_sql_like_wildcards(suffix),
+            },
+        )
+        return int(rows[0][0]) if rows and rows[0][0] is not None else None
 
     def validate_mandate_reference(self, mandate_id: str) -> bool:
         """

@@ -36,6 +36,16 @@ RECURRING_STATE_INACTIVE = "inactive"
 RECURRING_STATE_UNKNOWN = "unknown"
 
 
+def get_member_donor_names(member_name):
+    """Names of the Donors linked to this Member (``Donor.member``).
+
+    The portal keys ownership on this link, not on ``Donation.donor_email == Member.email``:
+    a typed e-mail proves nothing, so a guest's gift under the member's e-mail is not the
+    member's (#3288).
+    """
+    return frappe.get_all("Donor", filters={"member": member_name}, pluck="name")
+
+
 def get_context(context):
     """Get context for manage donations page"""
     require_login()
@@ -83,13 +93,20 @@ def get_donation_summary(member_name):
     # {"error": ...} on failure -- the inner swallow made it answer
     # {"status": "success", "data": {zeros}} instead -- and get_context() now
     # degrades the page rather than showing the donor €0.00 donated (#593).
-    # Get all donations for this member (by email matching)
-    member = frappe.get_doc("Member", member_name)
+    # Get all donations for this member (by the Donor -> Member link, #3288)
+    if not frappe.db.exists("Member", member_name):
+        # An unknown member is an error, not "no donations" (the query-failure contract, #593).
+        raise frappe.DoesNotExistError(_("Member {0} not found").format(member_name))
+    donor_names = get_member_donor_names(member_name)
 
-    donations = frappe.get_all(
-        "Donation",
-        filters={"donor_email": member.email},
-        fields=["name", "amount", "status", "paid", "donation_date", "recurring_origin_donation"],
+    donations = (
+        frappe.get_all(
+            "Donation",
+            filters={"donor": ["in", donor_names]},
+            fields=["name", "amount", "status", "paid", "donation_date", "recurring_origin_donation"],
+        )
+        if donor_names
+        else []
     )
 
     total_donated = 0
@@ -120,13 +137,15 @@ def get_donation_summary(member_name):
 def get_recurring_donations(member_name):
     """Get active recurring donations for a member"""
     try:
-        member = frappe.get_doc("Member", member_name)
+        donor_names = get_member_donor_names(member_name)
+        if not donor_names:
+            return []
 
         # Get recurring donations that are still active
         recurring_donations = frappe.get_all(
             "Donation",
             filters={
-                "donor_email": member.email,
+                "donor": ["in", donor_names],
                 "status": "Recurring",
                 # A donation created from a subscription charge is a past gift,
                 # not a standing arrangement the donor can cancel. Without this
@@ -172,11 +191,13 @@ def get_recurring_donations(member_name):
 def get_recent_donations(member_name, limit=10):
     """Get recent donation history for a member"""
     try:
-        member = frappe.get_doc("Member", member_name)
+        donor_names = get_member_donor_names(member_name)
+        if not donor_names:
+            return []
 
         recent_donations = frappe.get_all(
             "Donation",
-            filters={"donor_email": member.email},
+            filters={"donor": ["in", donor_names]},
             fields=[
                 "name",
                 "donation_date",
@@ -343,17 +364,15 @@ def cancel_recurring_donation():
 
         # Get member record using improved utility
         member_name = get_current_user_member_name_required()
-        member = frappe.get_doc("Member", member_name)
 
         # Resolve ownership from a cheap field lookup, not frappe.get_doc, and
         # decide it BEFORE any response could reveal whether donation_id
         # exists at all (#1314): an unauthorized caller then gets the
         # identical refusal whether donation_id is unknown or belongs to
-        # someone else. Guard against empty values on BOTH sides: a member
-        # with a blank email must never match an anonymous / email-less
-        # donation ("" == "").
-        donor_email = frappe.db.get_value("Donation", donation_id, "donor_email")
-        if not donor_email or not member.email or donor_email != member.email:
+        # someone else. Ownership is the Donor -> Member link (#3288), never the
+        # typed e-mail; a donation with no donor matches no member.
+        donation_donor = frappe.db.get_value("Donation", donation_id, "donor")
+        if not donation_donor or donation_donor not in get_member_donor_names(member_name):
             frappe.throw(_("You can only cancel your own donations"))
 
         # Get and validate the donation -- only reached once ownership (and
@@ -466,17 +485,15 @@ def update_recurring_donation():
 
         # Get member record using improved utility
         member_name = get_current_user_member_name_required()
-        member = frappe.get_doc("Member", member_name)
 
         # Resolve ownership from a cheap field lookup, not frappe.get_doc, and
         # decide it BEFORE any response could reveal whether donation_id
         # exists at all (#1314): an unauthorized caller then gets the
         # identical refusal whether donation_id is unknown or belongs to
-        # someone else. Guard against empty values on BOTH sides: a member
-        # with a blank email must never match an anonymous / email-less
-        # donation ("" == "").
-        donor_email = frappe.db.get_value("Donation", donation_id, "donor_email")
-        if not donor_email or not member.email or donor_email != member.email:
+        # someone else. Ownership is the Donor -> Member link (#3288), never the
+        # typed e-mail; a donation with no donor matches no member.
+        donation_donor = frappe.db.get_value("Donation", donation_id, "donor")
+        if not donation_donor or donation_donor not in get_member_donor_names(member_name):
             frappe.throw(_("You can only update your own donations"))
 
         # Get and validate the donation -- only reached once ownership (and
