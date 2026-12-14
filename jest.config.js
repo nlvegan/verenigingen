@@ -40,11 +40,11 @@
  * npm run test:watch
  *
  * # Run specific test file
- * npm test -- member-validation.test.js
+ * npm test -- sepa-utils.test.js
  * ```
  *
  * Test File Organization:
- * - Unit tests: verenigingen/tests/frontend/unit/
+ * - Unit tests: verenigingen/tests/unit/ (*.test.js; the only path the npm scripts match)
  * - Integration tests: verenigingen/tests/frontend/integration/
  * - Component tests: verenigingen/tests/frontend/components/
  * - Setup files: verenigingen/tests/frontend/setup.js

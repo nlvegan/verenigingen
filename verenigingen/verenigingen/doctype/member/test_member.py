@@ -220,9 +220,13 @@ class TestMember(EnhancedTestCase):
             self.assertFalse(member.user)
 
             # Create user — returns tuple (username, action)
-            result = member.create_user()
-            user_email, action = result
-            self.assertIn(action, ("created_new", "linked_existing"))
+            # The button queues the account (#3544); the Account Creation Request job creates the user.
+            from verenigingen.tests.support.button_account_request import held_button_account_jobs
+
+            with held_button_account_jobs() as jobs:
+                _request, action = member.create_user()
+                self.assertEqual(action, "queued")
+                user_email = jobs.run(member.name)
 
             # Verify user was actually created in the database
             self.assertTrue(

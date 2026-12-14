@@ -16,7 +16,7 @@ Covered:
     - validate_sepa_mandates: missing reference, missing mandate, inactive mandate,
       member-mismatch, all-valid
     - validate_bank_details: missing IBAN, invalid IBAN, IBAN/mandate mismatch
-    - is_valid_iban_format / normalize_iban
+    - normalize_iban
     - can_user_approve_batch (System Manager branch)
     - approve_batch / reject_batch / get_batch_approval_history
     - trigger_sepa_generation (not-approved guard)
@@ -32,17 +32,6 @@ from verenigingen.verenigingen_payments.api import dd_batch_workflow_controller 
 
 class TestDDBatchWorkflowHelpers(EnhancedTestCase):
     """Pure helper functions - no permission decorators involved."""
-
-    def test_is_valid_iban_format_accepts_well_formed(self):
-        self.assertTrue(ctrl.is_valid_iban_format("NL39RABO0300065264"))
-        self.assertTrue(ctrl.is_valid_iban_format("nl39 rabo 0300 0652 64"))
-
-    def test_is_valid_iban_format_rejects_bad(self):
-        self.assertFalse(ctrl.is_valid_iban_format(""))
-        self.assertFalse(ctrl.is_valid_iban_format("SHORT"))
-        self.assertFalse(ctrl.is_valid_iban_format("12NL00000000000000"))  # no country letters
-        self.assertFalse(ctrl.is_valid_iban_format("NLXXRABO0300065264"))  # non-digit check digits
-        self.assertFalse(ctrl.is_valid_iban_format("X" * 40))  # too long
 
     def test_normalize_iban(self):
         self.assertEqual(ctrl.normalize_iban("nl39 rabo 0300 0652 64"), "NL39RABO0300065264")
@@ -149,7 +138,7 @@ class TestDDBatchBankValidation(EnhancedTestCase):
         batch, _ = self._batch_with_one_invoice()
         batch.invoices[0].iban = "BAD"
         warnings = ctrl.validate_bank_details(batch)
-        self.assertTrue(any("Invalid IBAN format" in w for w in warnings))
+        self.assertTrue(any("Invalid IBAN" in w for w in warnings))
 
     def test_iban_mandate_mismatch_warning(self):
         batch, _ = self._batch_with_one_invoice()

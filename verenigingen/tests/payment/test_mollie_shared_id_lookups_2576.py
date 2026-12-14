@@ -30,6 +30,7 @@ from verenigingen.tests.payment.test_mollie_classification_ambiguous_party_1497 
     AmbiguousPartyBase,
     _purge,
 )
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import (
     MEMBER_LOG_TITLE,
     PaymentClassifier,
@@ -52,12 +53,14 @@ SUB_LOG_TITLE = "Mollie subscription id shared by several Members"
 class SharedIdBase(AmbiguousPartyBase):
     def setUp(self):
         super().setUp()
+        # The dues processor and validate_csv_members build a MollieClient / MollieDebugService, which
+        # refuse at test_mode=0 (no live key). Pin it instead of relying on an earlier module leaking 1 (#4107).
+        pin_mollie_test_mode(self, 1)
         self.expectErrorLog(SUB_LOG_TITLE)
         # The module-level matcher caches Members by (count, max(modified)); set_value with
         # update_modified=False is invisible to that fingerprint.
         reset_member_payment_matcher()
         self.addCleanup(reset_member_payment_matcher)
-        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": SUB_LOG_TITLE}))
 
     def _act_as_admin(self):
         """The factory's admin user (Verenigingen Administrator role AND profile: the CRITICAL gate
@@ -162,6 +165,20 @@ class TestTheDuesBookingPathRefuses(SharedIdBase):
     """A payment the classifier calls DUES through its unique subscription id must not be booked to
     whichever Member the shared customer id happens to resolve to."""
 
+    def setUp(self):
+        super().setUp()
+        # The dues processor's idempotency check fails CLOSED on an unresolvable Mollie bank account
+        # (#2698): it answers "config error" before the member lookup, so without a provisioned account
+        # these tests would assert on that refusal instead of on the shared-customer-id one.
+        from verenigingen.tests.fixtures.mollie_account_fixtures import (
+            ensure_bank_account_record,
+            provisioned_mollie_settings,
+        )
+
+        accounts = self.enterContext(provisioned_mollie_settings())
+        # the config resolves the Bank Account BY the clearing GL account (as in #2244's setUp)
+        ensure_bank_account_record(accounts["company"], accounts["clearing_account"])
+
     def _paid(self, **kwargs):
         return self.payment(status="paid", amount={"value": "10.00", "currency": "EUR"}, **kwargs)
 
@@ -176,6 +193,8 @@ class TestTheDuesBookingPathRefuses(SharedIdBase):
         payment = self._paid(customer_id=cust, subscription_id=sub)
         result = DuesPaymentProcessor().process_dues_payment(self.payment_id, payment)
         self.assertEqual(result["status"], "error")
+        # control: the refusal must be the shared-customer-id one, not the #2698 config refusal
+        self.assertNotIn("config error", str(result.get("error")))
         self.assertIsNone(result["member"])
         self.assertIsNone(result["payment_entry"])
         self.assertIsNone(result["bank_transaction"])

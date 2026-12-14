@@ -33,6 +33,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
+from guest_decorator import decorator_allows_guest  # noqa: E402
+
 
 class Severity(Enum):
     """Issue severity levels"""
@@ -178,11 +181,8 @@ class WhitelistTypeSafetyValidator:
             decorator_name = self._get_decorator_name(decorator)
             if 'whitelist' in decorator_name.lower():
                 is_whitelisted = True
-                # Check for allow_guest
-                if isinstance(decorator, ast.Call):
-                    for keyword in decorator.keywords:
-                        if keyword.arg == 'allow_guest':
-                            has_allow_guest = self._get_literal_value(keyword.value)
+                # Check for allow_guest (keyword, positional, or unresolvable -> guest)
+                has_allow_guest = has_allow_guest or decorator_allows_guest(decorator)
 
         # Analyze parameters
         parameters = []

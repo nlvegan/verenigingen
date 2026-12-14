@@ -286,28 +286,30 @@ function render_requests_table(requests, container) {
                 <tbody>
     `;
 
+	// email/full_name come from applicants; everything else is escaped too since the cell is HTML.
+	const esc = frappe.utils.escape_html;
 	requests.forEach((req) => {
-		const statusClass = `status-${req.status.toLowerCase().replace(' ', '-')}`;
+		const statusClass = `status-${esc(String(req.status).toLowerCase().replace(' ', '-'))}`;
 		const createdDate = moment(req.creation).fromNow();
 
 		html += `
             <tr>
                 <td>
-                    <a href="/app/account-creation-request/${req.name}" target="_blank">
-                        ${req.name}
+                    <a href="/app/account-creation-request/${encodeURIComponent(req.name)}" target="_blank">
+                        ${esc(req.name)}
                     </a>
                 </td>
                 <td>
-                    <span class="badge badge-info">${req.request_type}</span>
+                    <span class="badge badge-info">${esc(req.request_type)}</span>
                 </td>
-                <td>${req.email}</td>
-                <td>${req.full_name}</td>
+                <td>${esc(req.email)}</td>
+                <td>${esc(req.full_name)}</td>
                 <td>
-                    <span class="status-badge ${statusClass}">${req.status}</span>
-                    ${req.retry_count > 0 ? `<small class="text-muted"> (${req.retry_count} retries)</small>` : ''}
+                    <span class="status-badge ${statusClass}">${esc(req.status)}</span>
+                    ${req.retry_count > 0 ? `<small class="text-muted"> (${esc(req.retry_count)} retries)</small>` : ''}
                 </td>
-                <td>${req.pipeline_stage || '-'}</td>
-                <td title="${req.creation}">${createdDate}</td>
+                <td>${esc(req.pipeline_stage || '-')}</td>
+                <td title="${esc(req.creation)}">${createdDate}</td>
                 <td>
                     ${render_action_buttons(req)}
                 </td>
@@ -320,18 +322,21 @@ function render_requests_table(requests, container) {
 }
 
 function render_action_buttons(req) {
+	// The name goes in a data attribute, not into the handler's JS source: an attribute-escaped
+	// value is handed back verbatim by the browser, a quote in it cannot end a JS string (#2586).
+	const esc = frappe.utils.escape_html;
 	let buttons = '';
 
 	if (req.status === 'Failed') {
-		buttons += `<button class="btn btn-sm btn-warning" onclick="retry_request('${req.name}')">Retry</button> `;
+		buttons += `<button class="btn btn-sm btn-warning" data-request-name="${esc(req.name)}" onclick="retry_request(this.dataset.requestName)">Retry</button> `;
 	}
 
 	if (req.status === 'Requested') {
-		buttons += `<button class="btn btn-sm btn-primary" onclick="queue_request('${req.name}')">Queue</button> `;
+		buttons += `<button class="btn btn-sm btn-primary" data-request-name="${esc(req.name)}" onclick="queue_request(this.dataset.requestName)">Queue</button> `;
 	}
 
 	if (['Requested', 'Queued', 'Processing'].includes(req.status)) {
-		buttons += `<button class="btn btn-sm btn-secondary" onclick="cancel_request('${req.name}')">Cancel</button> `;
+		buttons += `<button class="btn btn-sm btn-secondary" data-request-name="${esc(req.name)}" onclick="cancel_request(this.dataset.requestName)">Cancel</button> `;
 	}
 
 	return buttons;
@@ -355,7 +360,9 @@ function retry_request(request_name) {
 					});
 					load_dashboard_data();
 				} else {
-					frappe.msgprint(`Failed to retry request: ${(r.message && r.message.error) || 'Unknown error'}`);
+					frappe.msgprint(
+						`Failed to retry request: ${frappe.utils.escape_html((r.message && r.message.error) || 'Unknown error')}`
+					);
 				}
 			}
 		});

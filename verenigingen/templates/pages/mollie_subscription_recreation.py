@@ -17,6 +17,7 @@ from frappe.utils import getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -24,6 +25,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.settings_utils import populate_mollie_context
 from verenigingen.verenigingen_payments.mollie.services.shared.csv_utils import sanitize_csv_field
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 
 # Configuration constants
 MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads
@@ -60,15 +62,7 @@ def get_context(context):
 def has_admin_access():
     """Check if current user has access to subscription recreation tool"""
     # Match mollie_payments_debug permissions for consistency
-    allowed_roles = [
-        Roles.SYSTEM_MANAGER,
-        "Administrator",
-        Roles.VERENIGINGEN_ADMIN,
-        Roles.VERENIGINGEN_STAFF,
-        "Treasurer",
-    ]
-    user_roles = frappe.get_roles(frappe.session.user)
-    return any(role in allowed_roles for role in user_roles)
+    return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
 def poll_subscription_cancellation(
@@ -726,13 +720,14 @@ def export_subscriptions_from_customers(customer_ids_csv: str) -> Dict:
                 # Build output row matching recreation CSV format with CSV injection protection
                 output_rows.append(
                     {
-                        "customer_id": customer_id,
-                        "subscription_id": sub["id"],
+                        # customer_id comes from the uploaded CSV, the ids from Mollie (#3831)
+                        "customer_id": neutralise_csv_cell(customer_id),
+                        "subscription_id": neutralise_csv_cell(sub["id"]),
                         "amount": f"{amount:.2f}",
                         "interval": sanitize_csv_field(sub["interval"]),
                         "description": sanitize_csv_field(sub["description"]),
                         "next_payment_date": sub.get("next_payment_date", ""),
-                        "mandate_id": sub.get("mandate_id", ""),
+                        "mandate_id": neutralise_csv_cell(sub.get("mandate_id", "")),
                     }
                 )
 

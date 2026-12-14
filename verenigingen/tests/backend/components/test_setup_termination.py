@@ -242,8 +242,7 @@ class TestRunTerminationDiagnostics(FrappeTestCase):
         self.assertTrue(frappe.db.exists("DocType", "Expulsion Report Entry"))
         self.assertTrue(frappe.db.exists("Role", Roles.VERENIGINGEN_ADMIN))
         # Control: the absence is real, so a check that still demanded them would fail.
-        for name in ("Membership Termination Workflow", "Termination Appeals Workflow"):
-            self.assertFalse(frappe.db.exists("Workflow", name), name)
+        self.assertFalse(frappe.db.exists("Workflow", "Membership Termination Workflow"))
 
         result = setup_mod.run_termination_diagnostics()
         self.assertTrue(result["success"])

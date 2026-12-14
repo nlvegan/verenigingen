@@ -56,6 +56,8 @@ class TestDonationPortalBehavior(EnhancedTestCase):
         # Donation.donor links to Donor (not Member). Give the donor the same
         # email as the member so the portal ownership check passes.
         self.test_donor = self.create_test_donor(donor_email=self.member_email)
+        # Portal ownership is the Donor -> Member link (#3288); the factory ignores a member kwarg.
+        self.test_donor.db_set("member", self.test_member.name)
 
         # Recurring donation owned by this donor. "Recurring" is the only valid
         # recurring status in the Donation schema (One-time / Promised / Recurring).

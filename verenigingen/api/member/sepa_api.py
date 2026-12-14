@@ -11,8 +11,7 @@ Functions:
     - refresh_sepa_mandates: Sync SEPA mandates child table with actual records
     - get_active_sepa_mandate: Get active mandate for a member (deprecated)
     - create_and_link_mandate_enhanced: Create and link a new mandate (deprecated)
-    - derive_bic_from_iban: Derive BIC from IBAN (deprecated)
-    - deactivate_old_sepa_mandates: Deactivate old mandates on IBAN change (deprecated)
+    - derive_bic_from_iban: Derive BIC from IBAN (the one whitelisted wrapper; returns {"bic": ...})
     - validate_mandate_creation: Validate mandate creation parameters (deprecated)
 """
 
@@ -28,6 +27,9 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+    sepa_mandate_identity_service,
+)
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     cancel_active_mandates,
     carry_forward_purposes,
@@ -76,10 +78,20 @@ def get_active_sepa_mandate(member: str, iban: str = None):
     # returns something, so answering with a
     # member's DONATION mandate hid the button that would have created the
     # membership mandate their dues collection needs.
+    # Ambiguity is decided per member + purpose, WITHOUT the form's IBAN -- the canonical
+    # #607/#2289 rule (`get_active_sepa_mandate_choice`). The form always passes its IBAN,
+    # so filtering first would miss two mandates on different IBANs, and an unrelated IBAN
+    # would get None, which `sepa-utils.js` reads as "no mandate" and offers Create (#2405).
+    from verenigingen.services.payment.sepa_mandate_manager import get_active_sepa_mandate_choice
+
     manager = get_sepa_mandate_manager()
+    if get_active_sepa_mandate_choice(member, "used_for_memberships").is_ambiguous:
+        candidates = manager.get_active_mandates(member, purpose="used_for_memberships")
+        return {"mandate_ambiguous": True, "mandates": [m.name for m in candidates]}
+
     mandates = manager.get_active_mandates(member, iban=iban, purpose="used_for_memberships")
 
-    # Return first mandate or None (legacy API returned single mandate)
+    # Return the single mandate or None (legacy API returned single mandate)
     if mandates:
         m = mandates[0]  # SEPA Mandate document, not Member
         return {
@@ -207,59 +219,18 @@ def create_and_link_mandate_enhanced(
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def derive_bic_from_iban(iban: str):
     """
-    Derive BIC from IBAN for Dutch banks.
+    The one whitelisted IBAN -> BIC endpoint for the Member form. Returns ``{"bic": <str or None>}``.
 
-    .. deprecated:: 2025-10-14
-        Use :func:`verenigingen.utils.validation.iban_validator.derive_bic_from_iban` instead.
-        This function will be removed in a future version.
+    The form script (member.js) calls it through the
+    ``verenigingen.verenigingen.doctype.member.member.derive_bic_from_iban`` re-export and reads
+    ``r.message.bic``. Python callers want the bare ``Optional[str]`` and should call
+    :func:`verenigingen.utils.validation.iban_validator.derive_bic_from_iban` directly (#4091).
     """
-    import warnings
-
     from verenigingen.utils.validation.iban_validator import derive_bic_from_iban as _derive_bic
-
-    warnings.warn(
-        "member.derive_bic_from_iban() is deprecated. Use iban_validator.derive_bic_from_iban() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
 
     # Delegate to canonical implementation
     bic = _derive_bic(iban)
     return {"bic": bic} if bic else {"bic": None}
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def deactivate_old_sepa_mandates(member: str, new_iban):
-    """
-    Deactivate old SEPA mandates when IBAN changes.
-
-    .. deprecated:: 2025-10-14
-        Use :func:`verenigingen.services.payment.sepa_mandate_manager.SEPAMandateManager.deactivate_mandates_for_iban_change` instead.
-        This function will be removed in a future version.
-    """
-    import warnings
-
-    from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
-
-    warnings.warn(
-        "deactivate_old_sepa_mandates() is deprecated. Use SEPAMandateManager.deactivate_mandates_for_iban_change() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    # Delegate to service
-    manager = get_sepa_mandate_manager()
-    result = manager.deactivate_mandates_for_iban_change(member, new_iban)
-
-    # Convert ValidationResult to legacy dict format (standardized response)
-    if result.valid:
-        return {"success": True, "valid": True, **(result.data or {})}
-    else:
-        response = {"success": False, "valid": False, "error": result.message}
-        if result.errors:
-            response["errors"] = result.errors
-        return response
 
 
 @frappe.whitelist()
@@ -475,7 +446,7 @@ def setup_sepa_direct_debit(
         )
 
         # Generate unique mandate ID
-        mandate_id = _generate_sepa_mandate_id(member_name)
+        mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
         # Create new SEPA mandate
         mandate = frappe.get_doc(
@@ -522,19 +493,3 @@ def setup_sepa_direct_debit(
     except Exception as e:
         frappe.log_error(f"SEPA setup failed for member {member_name}: {str(e)}", "SEPA Setup Error")
         return {"success": False, "error": _("Failed to set up SEPA Direct Debit: {0}").format(str(e))}
-
-
-def _generate_sepa_mandate_id(member_name: str) -> str:
-    """Generate a unique SEPA mandate ID for this member.
-
-    Delegates to `SEPAMandateManager.generate_mandate_reference`, which locks
-    the per-member-per-day sequence (`FOR UPDATE`) before allocating it. The
-    former implementation counted ALL mandates created today with no member
-    scoping and no locking -- so `member_name` was accepted but never read --
-    and two members completing SEPA setup in the same window could read the
-    same count and mint the same `mandate_id`, which is `unique: 1` on SEPA
-    Mandate (#624).
-    """
-    from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
-
-    return get_sepa_mandate_manager().generate_mandate_reference(member_name)

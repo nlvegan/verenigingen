@@ -27,6 +27,7 @@ from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.constant_time import safe_compare_digest
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class MollieSecurityManager:
@@ -332,12 +333,14 @@ class MollieSecurityManager:
             # Calculate integrity hash for immutability
             audit_log.integrity_hash = self._calculate_integrity_hash(audit_log)
 
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+            # WHY system_operation (#3544): an audit sink, written whoever acts. The actor (a Treasurer) holds no
+            # Mollie Audit Log create right and the creation user may no longer hold System Manager to escalate to.
+            # Only this insert skips the DocPerm check; the record names the acting user.
             result = secure_document_operation(
                 operation="insert",
                 doc=audit_log,
                 justification=f"Create Mollie security audit log for {action} with status {status} - critical financial security audit trail",
-                required_permissions=["Mollie Audit Log:create"],
+                system_operation=True,
             )
 
             if not result.success:
@@ -393,6 +396,9 @@ class MollieSecurityManager:
                         # Per alert type: a second kind of incident within the hour is not the first (#2310).
                         cooldown_scope=alert_type,
                     )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.log_error(
                     message=f"Failed to send security alert email: {str(e)}", title="Mollie Security"

@@ -91,6 +91,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_dotted_name import dotted_name as _dotted_name  # noqa: E402  (#1557)
 from bench_resolution import find_bench_root  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -264,17 +265,6 @@ def _str_const(node) -> str | None:
 def _int_const(node):
     if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
         return node.value
-    return None
-
-
-def _dotted_name(node) -> str | None:
-    parts = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        parts.append(node.id)
-        return ".".join(reversed(parts))
     return None
 
 

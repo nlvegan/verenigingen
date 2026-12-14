@@ -52,11 +52,12 @@ class TestCreateMemberUserAccountWireContract(VereningingenTestCase):
         self.assertNotIn("message", response, "success text leaked to the envelope's top level")
         self.assertNotIn("error", response)
         self.assertIn("data", response)
-        self.assertIsInstance(response["data"], str, "data should be the bare username string")
-        self.assertIn("@", response["data"])
+        # #3544: the button queues the account, so data is the bare Account Creation Request name.
+        self.assertIsInstance(response["data"], str, "data should be a bare string")
+        self.assertTrue(frappe.db.exists("Account Creation Request", response["data"]))
         self.assertIn("meta", response)
         self.assertTrue(response["meta"].get("message"), "success message must live under meta.message")
-        self.assertEqual(response["meta"].get("action"), "created_new")
+        self.assertEqual(response["meta"].get("action"), "queued")
 
     def test_failure_envelope_nests_the_message_under_error_not_a_bare_string(self):
         member = self.create_test_member(first_name="Wirecontract", last_name="Dupe")
