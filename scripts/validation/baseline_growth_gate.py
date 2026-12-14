@@ -45,6 +45,8 @@ EXIT_GROWTH = 1  # a key is new or higher
 EXIT_FAILED_CLOSED = 2  # the comparison itself was impossible (census crashed, base unreadable)
 LINE = re.compile(r"^(?P<key>.+)::(?P<count>\d+)$")
 COMMENT = re.compile(r"\s+#.*$")  # a trailing `  # comment`; `#` inside a key has no space before it
+# A literal token in validator args, substituted with str.replace(), not an f-string placeholder (#3096 census).
+BASELINE_TOKEN = "{baseline}"
 
 
 def parse_counts(text: str, marker: str = "") -> dict[str, int]:
@@ -121,7 +123,7 @@ def _census_with_head_validator(repo: Path, base_sha: str, baseline: str, valida
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / validator, target)
             ran = subprocess.run(
-                [sys.executable, validator, *[a.replace("{baseline}", str(base_wt / baseline)) for a in validator_args]],
+                [sys.executable, validator, *[a.replace(BASELINE_TOKEN, str(base_wt / baseline)) for a in validator_args]],
                 cwd=str(base_wt), capture_output=True, text=True,
             )
             if ran.returncode != 0:
