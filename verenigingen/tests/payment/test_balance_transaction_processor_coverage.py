@@ -868,3 +868,133 @@ class TestOtherPaymentIdBalanceTypesKeyedByOwnIdentity4009b(TestReversalBalanceT
         self.processor.balances_client = _FakeBalancesClient(transactions=txs)
         out = self.processor.process_balance_transactions(balance_id="bal_x")
         self.assertEqual((out["skipped"], out["processed"], out["errors"]), (2, 0, 0))
+
+
+class TestMissingOrUnparseableAmountIsRefusedNotZero4212(EnhancedTestCase):
+    """A missing / unparseable ``initialAmount`` is an ERROR, never a skipped zero (#4212).
+
+    Maintainer ruling 2026-12-11 (#4224): a Mollie payment with a missing amount is refused.
+    Real processor, real Bank Account (only the Mollie config seam is pinned); the payloads are
+    fabricated API-shaped dicts, which is where the fault is injected (the amount key is removed
+    or garbled in the payload, exactly as a changed Mollie response would arrive).
+    """
+
+    ERROR_TITLE = "Balance Transaction Amount Invalid"
+
+    def setUp(self):
+        super().setUp()
+        self.processor = BalanceTransactionProcessor()
+        self.processor.balances_client = _FakeBalancesClient()
+        self._mollie = pin_mollie_bank_account(self)
+        self.pay_id_4212 = f"tr_{frappe.generate_hash(length=10)}"
+
+    def _payload_4212(self, tx_type="payment", context=None, **overrides):
+        data = {
+            "resource": "balance_transaction",
+            "id": f"baltr_{frappe.generate_hash(length=10)}",
+            "type": tx_type,
+            "initialAmount": {"value": "10.00", "currency": "EUR"},
+            "resultAmount": {"value": "9.71", "currency": "EUR"},
+            "createdAt": "2024-06-01T10:00:00+00:00",
+            "context": context if context is not None else {"paymentId": self.pay_id_4212},
+        }
+        for key, value in overrides.items():
+            if value is _GONE_4212:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        return data
+
+    def _bt_rows_4212(self):
+        return frappe.get_all(
+            "Bank Transaction",
+            filters={"bank_account": self._mollie["bank_account"], "docstatus": ["!=", 2],
+                     "reference_number": ["like", f"%{self.pay_id_4212}%"]},
+            pluck="name",
+        )
+
+    def _error_log_rows_4212(self, tx_id):
+        return frappe.get_all(
+            "Error Log", filters={"method": self.ERROR_TITLE, "error": ["like", f"%{tx_id}%"]}, pluck="name"
+        )
+
+    def _assert_refused_4212(self, data):
+        self.expectErrorLog(self.ERROR_TITLE)
+        result = self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(result["status"], "error", result)
+        self.assertFalse(result.get("bank_transaction"))
+        self.assertEqual(self._bt_rows_4212(), [])
+        self.assertEqual(len(self._error_log_rows_4212(data["id"])), 1)
+
+    def test_missing_initial_amount_is_an_error_not_a_skipped_zero(self):
+        self._assert_refused_4212(self._payload_4212(initialAmount=_GONE_4212))
+
+    def test_unparseable_initial_amount_is_an_error_not_a_skipped_zero(self):
+        for bad in ("abc", "", "NaN", "Infinity", None, 10):
+            with self.subTest(value=bad):
+                self._assert_refused_4212(
+                    self._payload_4212(initialAmount={"value": bad, "currency": "EUR"})
+                )
+
+    def test_the_same_bad_transaction_retried_writes_one_error_log_row(self):
+        data = self._payload_4212(initialAmount=_GONE_4212)
+        self.expectErrorLog(self.ERROR_TITLE)
+        for run in (1, 2):
+            result = self.processor._process_single_transaction(BalanceTransaction(data))
+            # Still refused and unprocessed on every run; only the Error Log row is deduplicated.
+            self.assertEqual(result["status"], "error", f"run {run}: {result}")
+            self.assertEqual(self._bt_rows_4212(), [])
+        self.assertEqual(len(self._error_log_rows_4212(data["id"])), 1)
+
+    def test_different_bad_transactions_each_get_their_own_error_log_row(self):
+        # The LONGER id is logged first and the first id is its prefix: a loose LIKE would fold them.
+        first = self._payload_4212(initialAmount=_GONE_4212)
+        second = self._payload_4212(initialAmount=_GONE_4212, id=first["id"] + "9")
+        self.expectErrorLog(self.ERROR_TITLE)
+        for data in (second, first):
+            self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(len(self._error_log_rows_4212(first["id"] + " ")), 1)
+        self.assertEqual(len(self._error_log_rows_4212(second["id"])), 1)
+
+    def test_missing_result_amount_on_a_settlement_is_an_error(self):
+        data = self._payload_4212(
+            tx_type="outgoing-transfer", context={"settlementId": f"stl_{frappe.generate_hash(length=8)}"},
+            resultAmount=_GONE_4212,
+        )
+        self.expectErrorLog(self.ERROR_TITLE)
+        result = self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(result["status"], "error", result)
+        self.assertFalse(result.get("bank_transaction"))
+
+    def test_aggregation_counts_it_as_an_error_and_not_as_skipped(self):
+        data = self._payload_4212(initialAmount=_GONE_4212)
+        self.expectErrorLog(self.ERROR_TITLE)
+        self.processor.balances_client = _FakeBalancesClient(transactions=[BalanceTransaction(data)])
+        out = self.processor.process_balance_transactions(balance_id="bal_x")
+        self.assertEqual((out["errors"], out["skipped"], out["processed"]), (1, 0, 0))
+
+    def test_missing_result_amount_on_a_plain_payment_still_books_the_gross_amount(self):
+        # Control: only the amount that is BOOKED is strict; resultAmount just feeds the description.
+        data = self._payload_4212(resultAmount=_GONE_4212)
+        result = self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(result["status"], "success", result.get("error"))
+        self._track_test_document("Bank Transaction", result["bank_transaction"])
+
+    def test_present_zero_is_still_skipped_with_no_error_row(self):
+        data = self._payload_4212(
+            initialAmount={"value": "0.00", "currency": "EUR"},
+            resultAmount={"value": "0.00", "currency": "EUR"},
+        )
+        result = self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(result["status"], "skipped_zero_amount")
+        self.assertEqual(self._error_log_rows_4212(data["id"]), [])
+
+    def test_a_real_amount_still_books(self):
+        data = self._payload_4212()
+        result = self.processor._process_single_transaction(BalanceTransaction(data))
+        self.assertEqual(result["status"], "success", result.get("error"))
+        self._track_test_document("Bank Transaction", result["bank_transaction"])
+        self.assertEqual(float(frappe.db.get_value("Bank Transaction", result["bank_transaction"], "deposit")), 10.0)
+
+
+_GONE_4212 = object()
