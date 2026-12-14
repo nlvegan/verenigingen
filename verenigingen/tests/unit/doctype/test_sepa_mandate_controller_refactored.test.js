@@ -47,7 +47,7 @@ const sepaConfig = {
 		bic: 'ABNANL2A',
 		account_holder_name: 'Jan van der Berg',
 		status: 'Draft',
-		mandate_date: '2024-01-15',
+		sign_date: '2024-01-15',
 		mandate_type: 'RCUR'
 	},
 	// Custom field setup for SEPA controller
@@ -63,7 +63,7 @@ const sepaConfig = {
 			bic: { df: { fieldtype: 'Data' } },
 			status: { df: { fieldtype: 'Select' } },
 			mandate_type: { df: { fieldtype: 'Select' } },
-			mandate_date: { df: { fieldtype: 'Date' } },
+			sign_date: { df: { fieldtype: 'Date' } },
 			account_holder_name: { df: { fieldtype: 'Data' } }
 		};
 
@@ -272,7 +272,7 @@ const customSEPATests = {
 			getControllerTest().mockForm.doc.status = 'Active';
 			getControllerTest().mockForm.doc.iban = 'NL91ABNA0417164300';
 			getControllerTest().mockForm.doc.account_holder_name = 'Jan van der Berg';
-			getControllerTest().mockForm.doc.mandate_date = '2024-01-15';
+			getControllerTest().mockForm.doc.sign_date = '2024-01-15';
 
 			expect(() => {
 				getControllerTest().testEvent('refresh');

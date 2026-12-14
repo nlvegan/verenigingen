@@ -193,5 +193,22 @@ def shared_eref_distinct_payments(eref):
 SHARED_EREF_DISTINCT_PAYMENTS = shared_eref_distinct_payments("SHARED-REF-42")
 
 
+_ING_NAME_LAYOUT_TEMPLATE = """INGBNL2A
+:20:STATEMENT009
+:25:NL02ABNA0123456789
+:28C:00009/001
+:60F:C231209EUR1000,00
+:61:2312091209C25,00NTRFNONREF//BANKREF009
+:86:/TRTP/SEPA OVERBOEKING/IBAN/NL91ABNA0417164300/BIC/ABNANL2A/NAME/J Jansen/{tail}
+:62F:C231209EUR1025,00
+-"""
+
+
+def ing_name_layout_statement(tail):
+    """One incoming payment in ING's /TRTP/.../NAME/ layout; ``tail`` is everything after /NAME/J Jansen/
+    (e.g. ``REMI/Contributie/EREF/E1/``). Used for the short /REMI/<text>/ form (#3840)."""
+    return _ING_NAME_LAYOUT_TEMPLATE.format(tail=tail)
+
+
 # Completely malformed content (not MT940 at all) for error-path testing.
 GARBAGE_CONTENT = "this is not a valid mt940 file at all\njust some random text\n"

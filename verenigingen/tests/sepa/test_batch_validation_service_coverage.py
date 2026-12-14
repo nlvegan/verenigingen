@@ -139,6 +139,23 @@ class TestValidateInvoices(EnhancedTestCase):
         errs = result.details["invalid_invoices"][0]["errors"]
         self.assertTrue(any("currency" in e.lower() for e in errs))
 
+    def test_missing_or_blank_currency_is_flagged_not_defaulted_to_eur(self):
+        """#1481 item 2: an invoice dict with no/blank currency must fail closed.
+
+        The guard used to be ``invoice.get("currency", "EUR")``, which turned an
+        absent value into the one currency SEPA accepts (same shape as #1442).
+        Absent key, None and "" are three distinct ways to reach it.
+        """
+        absent = _invoice()
+        del absent["currency"]
+        cases = (("absent", absent), ("none", _invoice(currency=None)), ("blank", _invoice(currency="")))
+        for label, inv in cases:
+            with self.subTest(currency=label):
+                result = self.svc._validate_invoices([inv])
+                self.assertFalse(result.is_valid)
+                errs = result.details["invalid_invoices"][0]["errors"]
+                self.assertTrue(any("currency" in e.lower() for e in errs), errs)
+
     def test_invalid_status_is_flagged(self):
         result = self.svc._validate_invoices([_invoice(status="Paid")])
         self.assertFalse(result.is_valid)

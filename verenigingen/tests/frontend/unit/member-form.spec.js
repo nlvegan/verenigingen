@@ -156,7 +156,7 @@ describe('Member Form', () => {
 				email: 'john.doe@example.com',
 				payment_method: 'SEPA Direct Debit',
 				iban: 'NL91ABNA0417164300',
-				member_status: 'Active',
+				status: 'Active',
 				primary_address: 'ADDR-001',
 				payment_history: [],
 				__islocal: false,
@@ -296,31 +296,15 @@ describe('Member Form', () => {
 			expect(frm.toggle_display).toHaveBeenCalledWith('bic', true);
 		});
 
-		it('should add payment buttons for unpaid members', () => {
-			frm.doc.payment_status = 'Unpaid';
-
-			const memberForm = require('./member').MemberForm;
-			memberForm.setup_all_buttons(frm);
-
-			expect(frm.add_custom_button).toHaveBeenCalledWith('Process Payment', expect.any(Function), 'Actions');
-			expect(frm.add_custom_button).toHaveBeenCalledWith('Mark as Paid', expect.any(Function), 'Actions');
-		});
+		// TODO(#3292): removed 'should add payment buttons for unpaid members'. It set
+		// frm.doc.payment_status, which is not a Member field, and member.js has no
+		// 'Process Payment' / 'Mark as Paid' buttons.
 	});
 
 	describe('Chapter Management', () => {
-		it('should suggest chapter based on postal code', () => {
-			const memberEvents = require('./member').memberFormEvents;
-
-			frm.doc.pincode = '1011AB';
-			jest.useFakeTimers();
-
-			memberEvents.pincode(frm);
-			jest.advanceTimersByTime(1000);
-
-			expect(window.ChapterUtils.suggest_chapter_from_address).toHaveBeenCalledWith(frm);
-
-			jest.useRealTimers();
-		});
+		// TODO(#3292, #661): removed 'should suggest chapter based on postal code'. It
+		// drove member.js's pincode(frm) handler, which reads frm.doc.pincode, a field
+		// Member does not have (production-side phantom, tracked in #661).
 
 		it('should display current chapter information', async () => {
 			frappe.call.mockResolvedValue({
@@ -428,17 +412,11 @@ describe('Member Form', () => {
 
 		it('should set up all required buttons for submitted docs', () => {
 			frm.doc.docstatus = 1;
-			frm.doc.payment_status = 'Unpaid';
-
 			const memberForm = require('./member').MemberForm;
 			memberForm.setup_all_buttons(frm);
 
-			// Payment buttons
-			expect(frm.add_custom_button).toHaveBeenCalledWith(
-				expect.stringMatching(/Payment/),
-				expect.any(Function),
-				'Actions'
-			);
+			// TODO(#3292): the 'Payment' button expectation was keyed on the phantom
+			// frm.doc.payment_status and is gone with it.
 
 			// View buttons
 			expect(frm.add_custom_button).toHaveBeenCalledWith(

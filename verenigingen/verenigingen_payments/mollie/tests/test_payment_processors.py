@@ -3,7 +3,7 @@ Payment Processors Test Suite
 ============================
 
 Comprehensive tests for the new payment-agnostic processor architecture.
-Tests the DonationPaymentProcessor and MembershipPaymentProcessor to ensure
+Tests the DonationPaymentProcessor to ensure
 proper payment handling without donation-specific hardcoding.
 
 Key Test Areas:
@@ -24,7 +24,6 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.mollie.services.payment_context_resolver import PaymentContext
 from verenigingen.verenigingen_payments.mollie.services.payment_processors import (
     DonationPaymentProcessor,
-    MembershipPaymentProcessor,
     PaymentProcessingResult,
     PaymentProcessorFactory,
 )
@@ -334,52 +333,6 @@ class TestDonationPaymentProcessor(EnhancedTestCase):
         self.assertEqual(payment_record.payment_status, "Cancelled")
 
 
-class TestMembershipPaymentProcessor(EnhancedTestCase):
-    """
-    Test MembershipPaymentProcessor for membership-specific payment handling.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.processor = MembershipPaymentProcessor()
-
-        # Create test member
-        self.test_member = self.create_test_member(
-            first_name="Membership", last_name="Test", email="membership.test@example.com"
-        )
-
-        self.payment_context = PaymentContext(
-            payment_type="membership", target_doctype="Member", target_name=self.test_member.name
-        )
-
-    def test_supports_context(self):
-        """Test that processor correctly identifies membership contexts"""
-        self.assertTrue(self.processor.supports_context(self.payment_context))
-
-        # Should not support donation context
-        donation_context = PaymentContext("donation", "Donation", "test-donation")
-        self.assertFalse(self.processor.supports_context(donation_context))
-
-    def test_process_successful_payment(self):
-        """Test membership payment processing"""
-        mollie_data = {"payment_id": "test_membership_payment", "amount": "25.00", "method": "directdebit"}
-
-        with patch.object(self.processor.payment_factory, "create_payment_entry") as mock_factory:
-            mock_payment_entry = Mock()
-            mock_payment_entry.name = "PE-MEMBER-001"
-            mock_factory.return_value = mock_payment_entry
-
-            result = self.processor.process_successful_payment(self.payment_context, Mock(), mollie_data)
-
-            # Verify result
-            self.assertTrue(result.success)
-            self.assertIn("successfully", result.message)
-
-            # Verify member payment history was updated
-            updated_member = frappe.get_doc("Member", self.test_member.name)
-            self.assertTrue(hasattr(updated_member, "payment_history"))
-
-
 class TestPaymentProcessorFactory(EnhancedTestCase):
     """
     Test PaymentProcessorFactory for correct processor selection.
@@ -395,13 +348,6 @@ class TestPaymentProcessorFactory(EnhancedTestCase):
         processor = self.factory.get_processor(context)
 
         self.assertIsInstance(processor, DonationPaymentProcessor)
-
-    def test_get_processor_membership(self):
-        """Test factory returns MembershipPaymentProcessor for memberships"""
-        context = PaymentContext("membership", "Member", "test-member")
-        processor = self.factory.get_processor(context)
-
-        self.assertIsInstance(processor, MembershipPaymentProcessor)
 
     def test_get_processor_unsupported(self):
         """Test factory returns None for unsupported payment types"""

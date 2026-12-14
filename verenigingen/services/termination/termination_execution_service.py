@@ -46,6 +46,7 @@ from frappe import _
 from frappe.utils import now
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
@@ -147,6 +148,7 @@ class TerminationExecutionService(StatelessService):
 
             # STEP 4: Update execution tracking fields and status
             self._update_tracking(termination_request, results)
+            mark_doc_in_status_flow(termination_request, "termination_execution")
             termination_request.status = "Executed"
 
             # STEP 5: Save changes (use flags to avoid validation issues and recursion)
@@ -597,6 +599,7 @@ class TerminationExecutionService(StatelessService):
 
                 # Revert status to enable retry (only if currently "Executed")
                 if termination_request.status == "Executed":
+                    mark_doc_in_status_flow(termination_request, "termination_approval")
                     termination_request.status = "Approved"
                     termination_request.flags.ignore_validate_update_after_submit = True
                     termination_request.flags.skip_termination_validation = True

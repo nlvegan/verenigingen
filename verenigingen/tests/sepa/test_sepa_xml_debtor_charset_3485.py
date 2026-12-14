@@ -66,3 +66,49 @@ class TestDebtorNameCharset3485(_SEPASeqBase):
         root = ET.fromstring(xml_string)
         self.assertEqual(root.find(f".//{_q('InitgPty')}/{_q('Nm')}").text, "Cafe Zoe + Co")
         self.assertEqual(root.find(f".//{_q('Cdtr')}/{_q('Nm')}").text, "Cafe Zoe + Co")
+
+
+class TestPartyNameLength3535(_SEPASeqBase):
+    """A name over the EPC 70-character limit is cut after sanitising, not refused (#3535).
+
+    Same `_generate` as the #3485 class (real adapter + generator on a real batch).
+    """
+
+    _generate = TestDebtorNameCharset3485._generate
+
+    def test_a_71_character_debtor_is_truncated_and_the_batch_still_generates(self):
+        long_name = "A" * 71
+        names = _debtor_names(self._generate([long_name, "Piet de Vries"]))
+        self.assertEqual(names, ["A" * 70, "Piet de Vries"])
+
+    def test_the_cut_follows_sanitising_not_the_raw_name(self):
+        """Five CJK characters vanish when sanitised and "   " collapses to one
+        space, so only a cut AFTER sanitising keeps a full 70 characters."""
+        raw = "王" * 5 + "B" * 60 + "   " + "C" * 10
+        expected = ("B" * 60 + " " + "C" * 10)[:70]
+        self.assertEqual(expected, "B" * 60 + " " + "C" * 9)
+        names = _debtor_names(self._generate([raw]))
+        self.assertEqual(names, [expected])
+
+    def test_trailing_space_left_by_the_cut_is_trimmed(self):
+        raw = "D" * 69 + " " + "E" * 5
+        names = _debtor_names(self._generate([raw]))
+        self.assertEqual(names, ["D" * 69])
+
+    def test_control_a_70_character_debtor_is_unchanged(self):
+        names = _debtor_names(self._generate(["F" * 70, "Piet de Vries"]))
+        self.assertEqual(names, ["F" * 70, "Piet de Vries"])
+
+    def test_control_a_name_that_sanitises_to_empty_still_skips_only_its_row(self):
+        self.expectErrorLog("SEPA XML Adapter - Transaction Build Error")
+        names = _debtor_names(self._generate(["王" * 80, "G" * 71]))
+        self.assertEqual(names, ["G" * 70])
+
+    def test_an_over_long_organisation_name_is_truncated_for_creditor_and_initiating_party(self):
+        real = sepa_config_service.get_sepa_settings()
+        settings = {**real, "organization_name": "H" * 75}
+        with patch.object(sepa_config_service, "get_sepa_settings", return_value=settings):
+            xml_string = self._generate(["Jan Jansen"])
+        root = ET.fromstring(xml_string)
+        self.assertEqual(root.find(f".//{_q('InitgPty')}/{_q('Nm')}").text, "H" * 70)
+        self.assertEqual(root.find(f".//{_q('Cdtr')}/{_q('Nm')}").text, "H" * 70)

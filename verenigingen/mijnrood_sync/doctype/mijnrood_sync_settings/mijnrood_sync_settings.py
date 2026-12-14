@@ -358,6 +358,16 @@ class MijnRoodSyncSettings(Document):
                     ).format(row.idx, row.mijnrood_role)
                 )
 
+            if row.role_profile and not row.create_volunteer:
+                # #3731: the sync only hands role_profile to the account created for the
+                # Volunteer, so with the switch off the profile would silently do nothing.
+                frappe.throw(
+                    _(
+                        "Row {0} ({1}): Rolprofiel is set but 'Maak Vrijwilliger Aan' is not checked. "
+                        "A user account (via Volunteer creation) is needed to assign a role profile."
+                    ).format(row.idx, row.mijnrood_role)
+                )
+
             if row.verenigingen_role and not frappe.db.exists("Role", row.verenigingen_role):
                 frappe.throw(
                     _("Row {0} ({1}): Verenigingen Rol '{2}' does not exist").format(

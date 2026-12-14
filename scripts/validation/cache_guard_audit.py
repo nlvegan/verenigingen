@@ -26,6 +26,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_call_name import call_name as _call_name  # noqa: E402  (#2932)
+
 # --- idiom vocabularies (configurable) --------------------------------------
 
 # Calls that switch user (each also RESETS the request-local perm caches).
@@ -57,15 +60,6 @@ READER_NAMES = {
 }
 # Attribute reads of the request-local cache layers themselves.
 CACHE_ATTRS = {"role_permissions", "user_perms"}
-
-
-def _call_name(node: ast.Call) -> str | None:
-    f = node.func
-    if isinstance(f, ast.Attribute):
-        return f.attr
-    if isinstance(f, ast.Name):
-        return f.id
-    return None
 
 
 def _is_full_reset_call(node: ast.Call) -> bool:

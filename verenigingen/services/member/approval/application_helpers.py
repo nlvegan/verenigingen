@@ -3,7 +3,6 @@ Helper utilities for membership application processing
 """
 
 import json
-import time
 
 import frappe
 from frappe import _
@@ -1316,36 +1315,6 @@ def _get_membership_type_currency(membership_type_doc):
     return "EUR"
 
 
-def save_draft_application(data):
-    """Save application as draft"""
-    try:
-        draft_id = f"DRAFT-{int(time.time())}"
-
-        # Store in cache for 24 hours
-        frappe.cache().set_value(
-            f"application_draft:{draft_id}", json.dumps(data), expires_in_sec=86400  # 24 hours
-        )
-
-        return {"success": True, "draft_id": draft_id, "message": _("Draft saved successfully")}
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "message": _("Error saving draft")}
-
-
-def load_draft_application(draft_id):
-    """Load application draft"""
-    try:
-        draft_data = frappe.cache().get_value(f"application_draft:{draft_id}")
-
-        if not draft_data:
-            return {"success": False, "message": _("Draft not found or expired")}
-
-        return {"success": True, "data": json.loads(draft_data), "message": _("Draft loaded successfully")}
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "message": _("Error loading draft")}
-
-
 def get_member_field_info():
     """Get information about member fields for form generation"""
     try:
@@ -1399,7 +1368,10 @@ def check_application_status(application_id):
 
 
 def create_pending_chapter_membership(member, chapter_name):
-    """Create pending Chapter Member record during application submission"""
+    """Create the Pending Chapter Member record the approval activates.
+
+    Raises when the row cannot be written (#3204); returns None only for missing inputs or a missing chapter.
+    """
     if not member or not chapter_name:
         return None
 
@@ -1457,17 +1429,17 @@ def create_pending_chapter_membership(member, chapter_name):
         frappe.logger().info(f"Created pending Chapter Member record for {member.name} in {chapter_name}")
         return chapter_member
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
-        # Use shorter error message to avoid title length issues
-        try:
-            frappe.log_error(
-                f"Chapter membership creation failed: {str(e)[:150]}",
-                "Chapter Setup Error",
-            )
-        except Exception:
-            # Fallback logging if error log creation fails
-            frappe.logger().error(f"Chapter membership creation failed for {member.name}")
-        return None
+        # Re-raised (#3204, as #2975 does for the activation): the approval is the only production caller
+        # and must fail, not continue with no chapter row. The Error Log row survives the approval's
+        # rollback (Error Log is MyISAM).
+        frappe.log_error(
+            title="Chapter Setup Error",
+            message=f"Chapter membership creation failed for {member.name} in {chapter_name}: {e}",
+        )
+        raise
 
 
 def activate_pending_chapter_membership(member, chapter_name):

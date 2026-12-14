@@ -15,7 +15,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 from verenigingen.utils.security_decorators import development_only
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def cleanup_chart_of_accounts(company, delete_all_accounts=0, force_delete=0):
     """
     Clean up chart of accounts imported from E-Boekhouden.
@@ -38,8 +38,13 @@ def cleanup_chart_of_accounts(company, delete_all_accounts=0, force_delete=0):
 
     NOTE: @high_security_api decorator removed because it conflicts with the frappe.call() response
     handling and causes "User None is disabled" errors when the function completes successfully.
-    Permission check is still enforced below.
+    Instead: POST-only (GET carries no CSRF check), System Manager only, and the Account delete
+    permission check below.
     """
+    # Outside the try below on purpose: that block turns every exception into a success=False dict,
+    # which would swallow this refusal.
+    frappe.only_for([Roles.SYSTEM_MANAGER])
+
     try:
         # Check permissions upfront
         if not frappe.has_permission("Account", "delete"):

@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.account.member_role_service import get_member_role_service
@@ -278,9 +279,10 @@ class MemberUserAccountService(StatelessService):
             member_doc.flags.ignore_mandatory = False
             member_doc.save()
 
-            # Add member roles to existing user
-            get_member_role_service().add_member_roles_to_user(user.name)
+            # Add member roles to existing user (on top of what it holds, #1294)
+            self._add_member_roles_or_tell_staff(user.name, linked_existing=True)
 
+            self._warn_linked_user_disabled(user.name)
             if not silent:
                 frappe.msgprint(_("Linked to existing user {0}").format(user.name))
             return user.name, "linked_existing"
@@ -317,7 +319,7 @@ class MemberUserAccountService(StatelessService):
             frappe.throw(_("Failed to create user: {0}").format("; ".join(user_result.errors)))
 
         # Add member-specific roles after user is created
-        get_member_role_service().add_member_roles_to_user(user.name)
+        self._add_member_roles_or_tell_staff(user.name)
 
         # Set allowed modules for member users
         get_member_role_service().set_member_user_modules(user.name)
@@ -345,6 +347,67 @@ class MemberUserAccountService(StatelessService):
         if not silent:
             frappe.msgprint(_("User {0} created successfully").format(user.name))
         return user.name, "created_new"
+
+    @staticmethod
+    def _add_member_roles_or_tell_staff(user_name: str, linked_existing: bool = False) -> None:
+        """Add the member profile; when that is refused or fails, tell staff (#3827).
+
+        add_member_roles_to_user catches every error and answers None. The link or approval goes
+        ahead anyway (the member record is fine), so a None must never pass silently: staff get a
+        message now and ONE staff alert naming the account, to fix by hand (maintainer ruling
+        2026-12-04, same pattern as the disabled-account warning, #1294).
+
+        The msgprint reaches only an interactive session. In a background-job approval nobody sees
+        it, so the staff alert is the signal there. msgprint renders raw HTML, hence escape_html.
+        """
+        extra = {"linked_existing": True} if linked_existing else {}
+        result = get_member_role_service().add_member_roles_to_user(user_name, **extra)
+        if result is not None:
+            return
+        frappe.msgprint(
+            _(
+                "The member access could not be added to account {0}. The member is linked, but the account "
+                "may not reach the member portal. Staff have been alerted to fix it by hand."
+            ).format(escape_html(user_name)),
+            indicator="red",
+        )
+        MemberUserAccountService._alert_staff_member_roles_missing(user_name)
+
+    @staticmethod
+    def _alert_staff_member_roles_missing(user_name: str) -> None:
+        """The staff alert for #3827. Best effort: the refusal is already in force and the link stands."""
+        from verenigingen.utils.notification_helpers import notify_administrators
+
+        try:
+            notify_administrators(
+                subject=f"Member access NOT added to account {escape_html(user_name)}",
+                message=(
+                    f"<p>A member was linked to the account <b>{escape_html(user_name)}</b>, but adding the "
+                    "member profile to it failed or was refused.</p>"
+                    "<p>Action required: check the account's roles and add the Verenigingen Member profile "
+                    "by hand. The Error Log has the cause.</p>"
+                ),
+                notification_key="system_alert",
+                document_type="User",
+                document_name=user_name,
+                # staff alerts never go to Administrator (ruling 2026-11-01)
+                exclude_users=["Administrator"],
+                staff_alert=True,
+                requires_action=True,
+            )
+        except Exception:
+            frappe.log_error(title="Member roles staff alert failed", message=frappe.get_traceback())
+
+    @staticmethod
+    def _warn_linked_user_disabled(user_name: str) -> None:
+        """Tell staff a linked existing account is disabled; linking never re-enables it (#1294)."""
+        if not frappe.db.get_value("User", user_name, "enabled"):
+            frappe.msgprint(
+                _(
+                    "The linked account {0} is disabled and stays disabled. Enable it by hand if the member needs access."
+                ).format(escape_html(user_name)),
+                indicator="orange",
+            )
 
     def create_organization_user_for_member(
         self,
@@ -383,7 +446,8 @@ class MemberUserAccountService(StatelessService):
             member_doc.user = existing_user.name
             member_doc.flags.ignore_validate_update_after_submit = True
             member_doc.save()
-            get_member_role_service().add_member_roles_to_user(existing_user.name)
+            self._add_member_roles_or_tell_staff(existing_user.name, linked_existing=True)
+            self._warn_linked_user_disabled(existing_user.name)
             frappe.msgprint(_("Linked to existing user {0}").format(existing_user.name))
             return existing_user.name, "linked_existing"
 
@@ -404,7 +468,7 @@ class MemberUserAccountService(StatelessService):
         if not user_result.success:
             frappe.throw(_("Failed to create user: {0}").format("; ".join(user_result.errors)))
 
-        get_member_role_service().add_member_roles_to_user(user.name)
+        self._add_member_roles_or_tell_staff(user.name)
         get_member_role_service().set_member_user_modules(user.name)
 
         # Transfer ownership so the member record is editable by the new account
@@ -419,6 +483,56 @@ class MemberUserAccountService(StatelessService):
 
         frappe.msgprint(_("Organization user {0} created successfully").format(user.name))
         return user.name, "created_new"
+
+    def request_user_for_member(
+        self,
+        member_doc: "Document",
+        email: str | None = None,
+        first_name: str | None = None,
+        last_name: str = "",
+        send_welcome_email: bool = True,
+    ) -> tuple:
+        """The Member form's user-account buttons (#3544): link an existing user, else QUEUE the account.
+
+        Creating the User in the request needs `secure_document_operation` to escalate to a creation user
+        with System Manager, which #3544 forbids; the Account Creation Request job creates it instead
+        (`queue_member_account_from_admin_button`). With `email` / `first_name` this is the organization
+        account of `create_organization_user_for_member`.
+
+        Returns:
+            tuple: (username or request name, action) with action "already_exists", "linked_existing" or
+            "queued".
+        """
+        from verenigingen.services.member.account.account_creation_api import (
+            queue_member_account_from_admin_button,
+        )
+        from verenigingen.utils.boolean_utils import cbool
+
+        if member_doc.user:
+            return self.create_user_for_member(member_doc, silent=True)  # "already_exists"
+        organization = email is not None
+        for value, label in (
+            (email if organization else member_doc.email, _("Email")),
+            (first_name if organization else member_doc.first_name, _("First name")),
+            ("x" if organization else member_doc.last_name, _("Last name")),
+        ):
+            if not value:
+                frappe.throw(_("{0} is required to create a user").format(label))
+        account_email = email if organization else member_doc.email
+        if frappe.db.exists("User", account_email or ""):
+            # Linking an existing user creates none; the established paths do exactly that.
+            if organization:
+                return self.create_organization_user_for_member(
+                    member_doc, email, first_name or "", last_name
+                )
+            return self.create_user_for_member(member_doc, silent=True)
+        full_name = f"{first_name} {last_name}".strip() if organization else None
+        result = queue_member_account_from_admin_button(
+            member_doc.name, email=email, full_name=full_name, send_welcome_email=cbool(send_welcome_email)
+        )
+        if not result.success:
+            frappe.throw(_("Failed to queue the user account: {0}").format("; ".join(result.errors or [])))
+        return result.data["request_name"], "queued"
 
     def create_member_user_account(
         self, member_name: str, send_welcome_email: bool = True
@@ -490,6 +604,34 @@ class MemberUserAccountService(StatelessService):
                 _("Failed to create user account: {0}").format(str(e)),
                 errors=[str(e)],
                 member=member_name,
+            )
+
+    def request_member_user_account(
+        self, member_name: str, send_welcome_email: bool = True
+    ) -> OperationResult[str]:
+        """`create_member_user_account` for the Member form's button (#3544): queues the account request
+        rather than creating the User in the request. Never throws."""
+        try:
+            username, action = self.request_user_for_member(
+                frappe.get_doc("Member", member_name), send_welcome_email=send_welcome_email
+            )
+            if action == "already_exists":
+                return OperationResult.fail(
+                    _("User account already exists for this member"),
+                    errors=["User already exists"],
+                    user=username,
+                    action=action,
+                )
+            message = (
+                _("Linked existing user account to member")
+                if action == "linked_existing"
+                else _("User account creation has been queued")
+            )
+            return OperationResult.ok(username, message=message, action=action)
+        except Exception as e:
+            self.logger.error(f"Error queueing user account for member {member_name}: {e}", exc_info=True)
+            return OperationResult.fail(
+                _("Failed to create user account: {0}").format(str(e)), errors=[str(e)], member=member_name
             )
 
     def create_user_account_if_needed(self, member_doc: "Document") -> None:
@@ -918,6 +1060,11 @@ def create_secure_user_account_for_member(member, activate_as_volunteer=False):
                     user=None,
                     action="link_failed",
                 ).to_dict()
+
+            # Approval (#3822, ruling 2026-12-04, same rule as #1294): the existing user gets the
+            # member profile ON TOP of its roles/profiles, so the new member can reach the portal.
+            MemberUserAccountService._add_member_roles_or_tell_staff(member.email, linked_existing=True)
+            MemberUserAccountService._warn_linked_user_disabled(member.email)
 
             return OperationResult.ok(
                 member.email,

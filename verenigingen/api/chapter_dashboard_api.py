@@ -534,13 +534,24 @@ def get_new_members_count(chapter: str | None = None):
         for ch in user_chapters:
             count = frappe.db.count(
                 "Chapter Member",
-                {"parent": ch["chapter_name"], "chapter_join_date": [">=", month_start], "enabled": 1},
+                {
+                    "parent": ch["chapter_name"],
+                    "chapter_join_date": [">=", month_start],
+                    "enabled": 1,
+                    "status": ["!=", "Pending"],
+                },
             )
             total += count
         return {"value": total, "fieldtype": "Data"}
     else:
         count = frappe.db.count(
-            "Chapter Member", {"parent": chapter, "chapter_join_date": [">=", month_start], "enabled": 1}
+            "Chapter Member",
+            {
+                "parent": chapter,
+                "chapter_join_date": [">=", month_start],
+                "enabled": 1,
+                "status": ["!=", "Pending"],
+            },
         )
         return {"value": count, "fieldtype": "Data"}
 

@@ -172,8 +172,8 @@ class TestMembershipImportFlow(EnhancedTestCase):
         """Create a user that can drive the importer but is NOT a System Manager.
 
         Two gates guard the background job:
-        - ``prepare_background_import`` calls ``frappe.only_for(["System Manager",
-          "Verenigingen Administrator"])`` — cleared by holding the
+        - ``prepare_background_import`` calls ``frappe.only_for(Roles.ADMIN_ROLES)``
+          (System Manager, Verenigingen Administrator, Verenigingen Staff) — cleared by holding the
           *Verenigingen Administrator ROLE* (an atomic role that does NOT confer
           System Manager).
         - ``process_import_background`` is ``@critical_api`` (CRITICAL) — granted

@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 
 
 class TerminationMixin:
@@ -38,6 +39,7 @@ class TerminationMixin:
 
         return readiness
 
+    @owned_by_status_flow("member_termination")
     def terminate_membership(self, termination_type, termination_date, termination_request=None):
         """Terminate membership method for Member doctype"""
         status_mapping = {

@@ -118,10 +118,10 @@ class TestShortApplicationCleanup(VereningingenUnitTestCase):
         self.assertFalse(frappe.db.exists(sac.SUBMISSION, new_application_long_untouched))
 
     def test_boundaries_are_exact(self):
-        just_inside_expiry = self._submission_row({"days": -sac.EXPIRY_DAYS, "minutes": 1})
-        just_past_expiry = self._submission_row({"days": -sac.EXPIRY_DAYS, "minutes": -1})
-        just_inside_purge = self._submission_row({"days": -sac.PURGE_DAYS, "minutes": 1}, status="Rejected")
-        just_past_purge = self._submission_row({"days": -sac.PURGE_DAYS, "minutes": -1}, status="Rejected")
+        just_inside_expiry = self._submission_row({"days": -sac.confirmation_days(), "minutes": 1})
+        just_past_expiry = self._submission_row({"days": -sac.confirmation_days(), "minutes": -1})
+        just_inside_purge = self._submission_row({"days": -sac.purge_days(), "minutes": 1}, status="Rejected")
+        just_past_purge = self._submission_row({"days": -sac.purge_days(), "minutes": -1}, status="Rejected")
 
         self._run_the_scheduled_job()
 
@@ -131,7 +131,7 @@ class TestShortApplicationCleanup(VereningingenUnitTestCase):
         self.assertFalse(frappe.db.exists(sac.SUBMISSION, just_past_purge))
 
     def test_constants_are_seven_and_thirty_days(self):
-        self.assertEqual((sac.EXPIRY_DAYS, sac.PURGE_DAYS), (7, 30))
+        self.assertEqual((sac.confirmation_days(), sac.purge_days()), (7, 30))
 
     def test_job_is_registered_daily_and_the_old_one_is_gone(self):
         self.assertIn(JOB, frappe.get_hooks("scheduler_events")["daily"])
