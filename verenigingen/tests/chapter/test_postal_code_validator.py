@@ -155,6 +155,17 @@ class TestPostalCodeValidator(VereningingenTestCase):
                 with self.subTest(code=code, pattern=pattern):
                     self.assertFalse(self.v.test_postal_code_match(code, [pattern]))
 
+    # Not whitespace between digits and letters: must get NO derived candidates, so the
+    # separator class cannot be widened to ".*" or "[^A-Z0-9]*" unnoticed.
+    _NOT_A_WHITESPACE_RUN = ("1234-AB", "1234XAB", "12 34AB", "1234\nAB", "1234\r\nAB")
+
+    def test_control_non_whitespace_separator_gets_no_derived_candidates_3934(self):
+        for code in self._NOT_A_WHITESPACE_RUN:
+            with self.subTest(code=code):
+                self.assertEqual(self.v._postal_code_candidates(code), [code.upper()])
+                self.assertFalse(self.v.test_postal_code_match(code, ["1234"]))
+                self.assertFalse(self.v.test_postal_code_match(code, ["1234-1234"]))
+
     def test_candidates_of_whitespace_variants_equal_single_space_3934(self):
         # [0] is the input as given (differs by design); the derived forms must agree.
         expected = self.v._postal_code_candidates("1234 AB")[1:]
