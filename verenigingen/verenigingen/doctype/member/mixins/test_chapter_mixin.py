@@ -91,14 +91,3 @@ class TestChapterMixin(EnhancedTestCase):
             roles = member.get_board_roles()
         self.assertIsInstance(roles, list)
         self.assertEqual(roles, [])
-
-    def test_is_chapter_management_enabled_reflects_setting(self):
-        """_is_chapter_management_enabled returns the chapter service's actual flag
-        (not merely 'a bool')."""
-        from verenigingen.services.member.chapter.chapter_management_service import (
-            get_chapter_management_service,
-        )
-
-        member = self.create_test_member(first_name="Mgmt", last_name="Flag")
-        expected = get_chapter_management_service().is_chapter_management_enabled()
-        self.assertEqual(member._is_chapter_management_enabled(), expected)

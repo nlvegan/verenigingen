@@ -3,7 +3,7 @@ Ownership enforcement tests for the SEPA mandate manager's whitelisted API
 wrappers (#1088).
 
 get_active_mandates_api, validate_mandate_creation_api, create_mandate_api, and
-deactivate_mandates_for_iban_change_api took a caller-supplied ``member`` with
+deactivate_mandates_for_iban_change_api (deleted in #1213, it had no caller) took a caller-supplied ``member`` with
 no check that it was the caller's own record or that the caller held an
 admin/staff role. Per #1101's decision, the fix reuses
 ``validate_member_ownership(member, allow_admin=True)``
@@ -71,7 +71,6 @@ from frappe.utils import today
 
 from verenigingen.services.payment.sepa_mandate_manager import (
     create_mandate_api,
-    deactivate_mandates_for_iban_change_api,
     get_active_mandates_api,
     get_sepa_mandate_manager,
     validate_mandate_creation_api,
@@ -303,75 +302,6 @@ class TestCreateMandateApiOwnership(_MandateApiOwnershipMixin, EnhancedTestCase)
             except Exception as e:
                 return type(e), str(e)
             self.fail(f"create_mandate_api(member={member_id!r}) did not raise")
-
-        with self.set_user(attacker_user):
-            with self._bypass_tier_gate():
-                foreign_result = _call(victim.name)
-                unknown_result = _call("NONEXISTENT-MEMBER-ID-XYZ")
-
-        self.assertEqual(foreign_result, unknown_result)
-        self.assertEqual(foreign_result[0], frappe.PermissionError)
-
-
-class TestDeactivateMandatesForIbanChangeApiOwnership(_MandateApiOwnershipMixin, EnhancedTestCase):
-    """@critical_api -- same tier-gate isolation as TestValidateMandateCreationApiOwnership."""
-
-    def test_foreign_member_refused(self):
-        attacker_user, _attacker_member = self._plain_member_linked_user("MandateDeactAttacker")
-        victim = self.create_test_member(first_name="MandateDeactVictim")
-        victim_mandate = self._active_mandate(victim.name, "NL91ABNA0417164300")
-
-        with self.set_user(attacker_user):
-            with self._bypass_tier_gate():
-                with self.assertRaises(frappe.PermissionError):
-                    deactivate_mandates_for_iban_change_api(
-                        member=victim.name, new_iban="NL20INGB0001234567"
-                    )
-
-        # The victim's mandate is unaffected by the refused attempt.
-        self.assertEqual(
-            frappe.db.get_value("SEPA Mandate", victim_mandate.name, "status"),
-            "Active",
-        )
-
-    def test_own_member_allowed(self):
-        self_user, self_member = self._plain_member_linked_user("MandateDeactSelf")
-        self._active_mandate(self_member.name, "NL91ABNA0417164300")
-
-        with self.set_user(self_user):
-            with self._bypass_tier_gate():
-                result = deactivate_mandates_for_iban_change_api(
-                    member=self_member.name, new_iban="NL20INGB0001234567"
-                )
-
-        self.assertTrue(result["success"], result)
-
-    def test_staff_allowed_for_another_member(self):
-        member = self.create_test_member(first_name="MandateDeactStaffTarget")
-        self._active_mandate(member.name, "NL91ABNA0417164300")
-        staff_user = self._staff_user()
-
-        with self.set_user(staff_user):
-            result = deactivate_mandates_for_iban_change_api(
-                member=member.name, new_iban="NL20INGB0001234567"
-            )
-
-        self.assertTrue(result["success"], result)
-
-    def test_unknown_member_indistinguishable_from_foreign_member(self):
-        """#1328: same A/B proof as TestGetActiveMandatesApiOwnership's sibling
-        test, isolated from the CRITICAL tier gate the same way
-        test_foreign_member_refused (above) is."""
-        attacker_user, _attacker_member = self._plain_member_linked_user("MandateDeactOracleAttacker")
-        victim = self.create_test_member(first_name="MandateDeactOracleVictim")
-        self._active_mandate(victim.name, "NL91ABNA0417164300")
-
-        def _call(member_id):
-            try:
-                deactivate_mandates_for_iban_change_api(member=member_id, new_iban="NL20INGB0001234567")
-            except Exception as e:
-                return type(e), str(e)
-            self.fail(f"deactivate_mandates_for_iban_change_api(member={member_id!r}) did not raise")
 
         with self.set_user(attacker_user):
             with self._bypass_tier_gate():

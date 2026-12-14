@@ -702,14 +702,14 @@ class TestPontoWebhookLogging(FrappeTestCase):
             status="success",
         )
 
-        # Verify log was created with hash
-        if log_name:
-            log_doc = frappe.get_doc("Webhook Processing Log", log_name)
-            self.assertIsNotNone(log_doc.webhook_hash)
-            # Verify hash format (SHA-256 hex)
-            self.assertEqual(len(log_doc.webhook_hash), 64)
-            # Cleanup
-            frappe.delete_doc("Webhook Processing Log", log_name, force=True)
+        # Verify log was created with hash (a None name must fail, not skip the checks, #4202)
+        self.assertIsNotNone(log_name, "_create_webhook_log returned no log for a fresh webhook id")
+        log_doc = frappe.get_doc("Webhook Processing Log", log_name)
+        self.assertIsNotNone(log_doc.webhook_hash)
+        # Verify hash format (SHA-256 hex)
+        self.assertEqual(len(log_doc.webhook_hash), 64)
+        # Cleanup
+        frappe.delete_doc("Webhook Processing Log", log_name, force=True)
 
     def test_create_webhook_log_detects_duplicate(self):
         """Should not create log for duplicate webhook."""
@@ -761,12 +761,12 @@ class TestPontoWebhookLogging(FrappeTestCase):
             error_details=long_error,
         )
 
-        # Verify error was truncated
-        if log_name:
-            log_doc = frappe.get_doc("Webhook Processing Log", log_name)
-            self.assertLessEqual(len(log_doc.error_details or ""), 65535)
-            # Cleanup
-            frappe.delete_doc("Webhook Processing Log", log_name, force=True)
+        # Verify error was truncated (a None name must fail, not skip the checks, #4202)
+        self.assertIsNotNone(log_name, "_create_webhook_log returned no log for a fresh webhook id")
+        log_doc = frappe.get_doc("Webhook Processing Log", log_name)
+        self.assertLessEqual(len(log_doc.error_details or ""), 65535)
+        # Cleanup
+        frappe.delete_doc("Webhook Processing Log", log_name, force=True)
 
 
 class TestPontoWebhookSignatureVerification(FrappeTestCase):

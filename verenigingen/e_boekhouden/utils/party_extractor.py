@@ -419,10 +419,9 @@ class EBoekhoudenPartyExtractor:
 
         Uses the same matching strategy as MT940 import:
         1. IBAN match (not applicable here - no IBAN available)
-        2. Exact name match (case-sensitive)
-        3. Case-insensitive name match
-        4. Fuzzy name match (handles initials, prefixes)
-        5. Create new party if no match found
+        2. Exact name match, then case-insensitive/trimmed (#3487: no fuzzy matching;
+           several matches are refused, not guessed)
+        3. Create new party if no match found
 
         Args:
             party_name: Party name extracted from description
@@ -442,6 +441,7 @@ class EBoekhoudenPartyExtractor:
                 party_name=party_name,
                 party_type=party_type,
                 iban=None,  # E-boekhouden descriptions don't have structured IBAN data
+                exact_only=True,  # #3487: no fuzzy first-match; ambiguity is refused
             )
 
             if created:
@@ -459,6 +459,8 @@ class EBoekhoudenPartyExtractor:
         except NON_RESUMABLE_DB_ERRORS:
             # A 1213 rolled the migration batch back; returning None carries on without the party (#3029).
             raise
+        except AmbiguousPartyMatch:
+            return None  # #3487: already logged by the matcher; the transaction stays unassigned
         except Exception as e:
             frappe.log_error(
                 title="EBoekhoudenPartyExtractor",

@@ -33,6 +33,7 @@ from frappe.utils import add_days, getdate, today
 from verenigingen.services.billing.billing_constants import MAX_LOG_ERROR_LENGTH
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.flag_restore import restored_flags
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
@@ -519,12 +520,21 @@ class BulkInvoiceGenerationService(StatefulService):
         missing_configs = []
         company_doc = frappe.get_cached_doc("Company", company)
 
-        if not company_doc.round_off_account:
-            missing_configs.append(f"{company}: Missing Round Off Account")
-        if not company_doc.default_receivable_account:
-            missing_configs.append(f"{company}: Missing Default Receivable Account")
-        if not company_doc.default_income_account:
-            missing_configs.append(f"{company}: Missing Default Income Account")
+        configured_accounts = (
+            ("round_off_account", "Round Off Account"),
+            ("default_receivable_account", "Default Receivable Account"),
+            ("default_income_account", "Default Income Account"),
+        )
+        for fieldname, label in configured_accounts:
+            account = company_doc.get(fieldname)
+            if not account:
+                missing_configs.append(f"{company}: Missing {label}")
+            elif not frappe.db.exists("Account", account):
+                # Fail closed (#462 ruling): a dangling pointer must not pass the pre-flight and
+                # fail later, or book nothing, once invoices are being generated.
+                missing_configs.append(
+                    frappe._("{0}: {1} '{2}' does not exist").format(company, label, account)
+                )
 
         if missing_configs:
             error_msg = (
@@ -594,10 +604,11 @@ class BulkInvoiceGenerationService(StatefulService):
         """Process schedules sequentially."""
         self.logger.info(f"Using sequential processing for {len(schedules)} schedules")
 
-        members_to_update = set()
+        history_updated_members = set()
         successful_invoices = []
 
         for schedule_name in schedules:
+            invoice_data = None
             try:
                 schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
 
@@ -610,7 +621,11 @@ class BulkInvoiceGenerationService(StatefulService):
                 result.processed += 1
 
                 try:
-                    invoice = schedule.generate_invoice()
+                    # One savepoint per schedule (#4074, as #4017 does in invoice_management):
+                    # this loop commits per schedule, so a failure after the draft insert
+                    # must roll that draft back before the next commit can persist it.
+                    with atomic_status_transition("bulk_dues_invoice"):
+                        invoice = schedule.generate_invoice()
                     if invoice:
                         result.generated += 1
                         invoice_data = {
@@ -630,14 +645,16 @@ class BulkInvoiceGenerationService(StatefulService):
                         result.invoices.append(invoice_data)
                         successful_invoices.append(invoice_data)
 
-                        if schedule.member:
-                            members_to_update.add(schedule.member)
-
                         schedule._clear_retry_tracking()
                     else:
                         error_msg = f"Schedule {schedule_name} returned None from generate_invoice()"
                         frappe.log_error(error_msg, "Invoice Generation Failed")
                         result.errors.append(error_msg)
+
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213/1205: the transaction is gone or half-applied. Stop the run: do not
+                    # record this schedule's failure, run the next one, or commit (#4074).
+                    raise
 
                 except frappe.ValidationError as ve:
                     recovery_result = schedule._handle_invoice_generation_failure(str(ve))
@@ -654,6 +671,9 @@ class BulkInvoiceGenerationService(StatefulService):
                     frappe.log_error(error_msg, "Invoice Generation Unexpected Error")
                     result.errors.append(f"ERROR: {error_msg}")
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # see the inner handler (#4074)
+
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 clean_error = self._clean_error_message(str(e))
@@ -661,22 +681,16 @@ class BulkInvoiceGenerationService(StatefulService):
                 frappe.log_error(error_msg, "Membership Dues Generation")
                 result.errors.append(error_msg)
 
+            # #2446 item 3: the history entry belongs to the same unit as its invoice. The
+            # invoice hook skips it under bulk_invoice_generation, so this is its only writer,
+            # and run after the loop a job timeout lost it for every already-committed invoice.
+            if invoice_data and invoice_data["member_id"]:
+                self._update_history_for_schedule(invoice_data, history_updated_members, result)
+
             _commit_schedule_progress()
 
         # Commit changes
         frappe.db.commit()
-
-        # Bulk update payment history
-        if members_to_update:
-            try:
-                result.payment_history_updates = self.bulk_update_payment_history(
-                    members_to_update, successful_invoices
-                )
-            except Exception as e:
-                reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
-                error_msg = f"Error in bulk payment history update: {str(e)[:100]}"
-                frappe.log_error(error_msg, "Bulk Payment History Update Error")
-                result.errors.append(error_msg)
 
         # Detect coverage gaps
         result.coverage_gaps, result.coverage_gap_count = self._detect_coverage_gaps(
@@ -691,6 +705,25 @@ class BulkInvoiceGenerationService(StatefulService):
             result.rejection_reasons = frappe.local.generation_rejections
 
         return result
+
+    def _update_history_for_schedule(self, invoice_data: Dict, updated_members: Set[str], result) -> None:
+        """Write one schedule's payment history; count each member once, as the post-loop call did."""
+        member_id = invoice_data["member_id"]
+        try:
+            updated = self.bulk_update_payment_history({member_id}, [invoice_data])
+            if updated and member_id not in updated_members:
+                updated_members.add(member_id)
+                result.payment_history_updates += updated
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 after the invoice committed: the transaction is dead or half-applied.
+            # Logging it and returning would let _commit_schedule_progress commit over it and
+            # the loop run the next schedule (#4095, as #4074 does for generate_invoice).
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
+            error_msg = f"Error in bulk payment history update: {str(e)[:100]}"
+            frappe.log_error(title="Bulk Payment History Update Error", message=error_msg)
+            result.errors.append(error_msg)
 
     def _format_validation_error(self, schedule_name: str, error: Exception, recovery_result: Dict) -> str:
         """Format validation error message based on recovery action."""
@@ -821,6 +854,8 @@ class BulkInvoiceGenerationService(StatefulService):
                                 return None
 
                             manager.add_or_update_entry(inv_data["invoice"], build_invoice_entry, "invoice")
+                        except NON_RESUMABLE_DB_ERRORS:
+                            raise  # 1213/1205: not a per-invoice problem (#4095)
                         except Exception as inv_error:
                             reraise_if_job_timeout(inv_error)  # #2235: a job timeout must propagate
                             frappe.log_error(
@@ -830,6 +865,8 @@ class BulkInvoiceGenerationService(StatefulService):
 
                     wrote_for_member = True
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # see the per-invoice handler above (#4095)
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 frappe.log_error(
@@ -948,7 +985,9 @@ def process_invoice_chunk(
             result.processed += 1
 
             try:
-                invoice = schedule.generate_invoice()
+                # One savepoint per schedule (#4074): see _process_sequential.
+                with atomic_status_transition("bulk_dues_invoice"):
+                    invoice = schedule.generate_invoice()
                 if invoice:
                     result.generated += 1
                     # NOTE: ChunkResult.invoices is hook-only metadata for this
@@ -975,6 +1014,9 @@ def process_invoice_chunk(
                     frappe.log_error(title=f"Chunk {chunk_id} Invoice Gen Failed", message=error_msg)
                     result.errors.append(error_msg)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # 1213/1205: stop the chunk, do not commit (#4074)
+
             except frappe.ValidationError as ve:
                 recovery_result = schedule._handle_invoice_generation_failure(str(ve))
                 error_msg = (
@@ -989,6 +1031,9 @@ def process_invoice_chunk(
                 error_msg = f"Unexpected error for {schedule_name}: {str(e)[:MAX_LOG_ERROR_LENGTH]}"
                 _safe_log_error(f"Chunk {chunk_id} Error", schedule_name, e)
                 result.errors.append(error_msg)
+
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # see the inner handler (#4074)
 
         except Exception as outer_e:
             reraise_if_job_timeout(outer_e)  # #2235: never turn an RQ job timeout into a result

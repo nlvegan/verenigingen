@@ -343,6 +343,7 @@ class SharedFixturesAreNotCapturedTest(unittest.TestCase):
             "_ensure_company_chart_of_accounts",
             "_ensure_company_cost_center",
             "_ensure_company_defaults",
+            "_ensure_board_approver_role",
         ):
             method = getattr(EnhancedTestCase, name)
             self.assertTrue(
@@ -350,6 +351,13 @@ class SharedFixturesAreNotCapturedTest(unittest.TestCase):
                 f"{name} creates shared master data and must be @shared_fixture, or "
                 f"the captured-insert drain will claim its rows for one test",
             )
+
+    def test_the_webhook_service_user_fixture_is_declared_shared(self):
+        """It creates a User and Has Role rows lazily from inside a test; undeclared, the drain
+        deletes them at that test's teardown and the setting names a user that is gone."""
+        from verenigingen.tests.support import webhook_service_user
+
+        self.assertTrue(hasattr(webhook_service_user.ensure_webhook_service_user, "__wrapped__"))
 
     def test_the_shared_module_level_fixture_builders_are_declared_shared(self):
         """Shared master data is not always built from an EnhancedTestCase method.
@@ -2817,11 +2825,11 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
                     )
         frappe.db.commit()
 
-    def test_the_drain_does_not_leave_ledger_rows_naming_a_deleted_voucher(self):
-        probe = _base_probe()  # only to reach create_test_sales_invoice
-        probe._test_docs = []
-        drain = _probe()
-
+    def _create_posted_invoice(self, probe=None):
+        """One committed, submitted Sales Invoice, registered for tearDown."""
+        if probe is None:
+            probe = _base_probe()
+            probe._test_docs = []
         suffix = frappe.generate_hash(length=8)
         member = frappe.get_doc(
             {
@@ -2835,12 +2843,19 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
             }
         ).insert()
         self.created.append(("Member", member.name))
-
         invoice = probe.create_test_sales_invoice(member=member.name)
         invoice.submit()
         frappe.db.commit()
         self.created.append(("Sales Invoice", invoice.name))
         self.vouchers.append(invoice.name)
+        return invoice
+
+    def test_the_drain_does_not_leave_ledger_rows_naming_a_deleted_voucher(self):
+        probe = _base_probe()  # only to reach create_test_sales_invoice
+        probe._test_docs = []
+        drain = _probe()
+
+        invoice = self._create_posted_invoice(probe)
 
         def ledger_counts():
             return {
@@ -2870,6 +2885,69 @@ class DrainMustNotStrandLedgerRowsTest(unittest.TestCase):
             "the series will rewind and hand that docname to the next invoice, which is "
             "then born owning rows it never posted (#482, #328)",
         )
+
+    def _ledger_count(self, voucher):
+        return sum(
+            frappe.db.count(ledger, {"voucher_type": "Sales Invoice", "voucher_no": voucher})
+            for ledger in ("GL Entry", "Payment Ledger Entry")
+        )
+
+    def test_ledger_rows_are_swept_when_the_delete_raises_after_removing_the_row(self):
+        invoice = self._create_posted_invoice()
+        self.assertGreater(self._ledger_count(invoice.name), 0, "fixture did not post")
+
+        with mock.patch(
+            "frappe.model.delete_doc.add_to_deleted_document",
+            side_effect=RuntimeError("post-removal step failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "post-removal step failed"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+        self.assertFalse(
+            frappe.db.exists("Sales Invoice", invoice.name),
+            "control: the raise has to land AFTER the row was removed",
+        )
+        self.assertEqual(
+            self._ledger_count(invoice.name),
+            0,
+            "the voucher is gone and ledger rows still name it; the sweep must run "
+            "even when the delete raised (#1158)",
+        )
+
+    def test_a_delete_that_raises_before_removing_the_row_sweeps_nothing(self):
+        invoice = self._create_posted_invoice()
+
+        with mock.patch(
+            "frappe.model.delete_doc.check_permission_and_not_submitted",
+            side_effect=RuntimeError("pre-removal step failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "pre-removal step failed"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
+
+        self.assertTrue(
+            frappe.db.exists("Sales Invoice", invoice.name),
+            "control: the raise has to land BEFORE the row was removed",
+        )
+        # The drain's own cancel ran first, so real ledger rows (originals plus
+        # reversals) exist for a live parent; none may be touched.
+        self.assertGreater(
+            self._ledger_count(invoice.name),
+            0,
+            "a live voucher's ledger rows are not orphans and must survive",
+        )
+
+    def test_a_failing_sweep_does_not_mask_the_original_exception(self):
+        invoice = self._create_posted_invoice()
+
+        with mock.patch(
+            "frappe.model.delete_doc.add_to_deleted_document",
+            side_effect=RuntimeError("original delete failure"),
+        ), mock.patch(
+            "verenigingen.tests.fixtures.enhanced_test_factory.purge_ledger_rows",
+            side_effect=ValueError("sweep failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "original delete failure"):
+                _probe()._remove_drained_record("Sales Invoice", invoice.name)
 
 
 class EnsureChapterRoleTrackingTest(EnhancedTestCase):
@@ -2957,6 +3035,138 @@ class EnsureChapterRoleTrackingTest(EnhancedTestCase):
             "happened to create it first and deletes it out from under every "
             "later caller sharing the same role_name",
         )
+
+
+class BoardApproverRoleSurvivesTheDrainTest(unittest.TestCase):
+    """#1297: `create_test_board_member()` default role ("Test Board Approver Admin")
+    is a literal, so it is shared across tests and runs -- but it was tracked at
+    priority=3, so the tracked drain deleted it at the end of whichever test built
+    it, and the captured-insert drain claimed it too.
+
+    Two instances of a real EnhancedTestCase, as in ItemGroupSurvivesTheTrackedDrainTest:
+    the first builds the seat and tears down, the second (a later class in the
+    shard) must still find the role.
+    """
+
+    ROLE = "Test Board Approver Admin"
+
+    def _seat_default_role_1297(self, case, **kwargs):
+        # Unique chapter: a committed seat leaves a board row linking the role, and a
+        # shared chapter would then fail link validation once the role is cleaned up.
+        chapter = case.ensure_test_chapter(f"TEST 1297 Board {frappe.generate_hash(length=6)}")
+        return case.create_test_board_member(chapter.name, **kwargs)
+
+    def _create_committed_seat(self, case):
+        """A test whose body commits, as the real callers' paths do. An
+        uncommitted role is undone by the drain's own rollback whether or not the
+        tracked drain deletes it, so only a committed one can show the defect."""
+        seat = self._seat_default_role_1297(case)
+        frappe.db.commit()
+        return seat
+
+    def _cleanup_default_role_1297(self):
+        frappe.db.delete("Chapter Board Member", {"chapter_role": self.ROLE})
+        if frappe.db.exists("Chapter Role", self.ROLE):
+            frappe.db.delete("Chapter Role", {"name": self.ROLE})
+        frappe.db.commit()
+
+    def test_the_default_role_survives_the_first_tests_teardown(self):
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        # Start from a state where THIS call builds the role, the only path that
+        # tracks it.
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+
+        first = _Case()
+        first.setUp()
+        try:
+            seat = self._create_committed_seat(first)
+            self.assertEqual(self.ROLE, seat.chapter_role)
+            self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE), "nothing to prove")
+        finally:
+            first.tearDown()
+
+        self.assertTrue(
+            frappe.db.exists("Chapter Role", self.ROLE),
+            "the shared default board-approver role was deleted by the first "
+            "test's drain; a later class's setUpClass/seat now finds it gone (#1297)",
+        )
+
+        second = _Case()
+        second.setUp()
+        try:
+            self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE))
+            self.assertEqual(self.ROLE, self._create_committed_seat(second).chapter_role)
+        finally:
+            second.tearDown()
+
+    def test_a_caller_chosen_role_is_still_drained_while_the_default_survives(self):
+        """Only the DEFAULT name is shared; a custom name is that test's own row."""
+
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        custom = f"Sweep Board Role {frappe.generate_hash(length=8)}"
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat_default_role_1297(case, role_name=custom)
+            self._create_committed_seat(case)
+            self.assertTrue(frappe.db.exists("Chapter Role", custom), "nothing to prove")
+        finally:
+            case.tearDown()
+        self.addCleanup(
+            lambda: frappe.db.exists("Chapter Role", custom)
+            and frappe.delete_doc("Chapter Role", custom, force=True, ignore_permissions=True)
+        )
+
+        self.assertFalse(
+            frappe.db.exists("Chapter Role", custom),
+            "a caller-chosen role was not drained at teardown (#1297 round 2)",
+        )
+        self.assertTrue(frappe.db.exists("Chapter Role", self.ROLE), "the default role must survive")
+
+    def test_a_stale_default_role_is_repaired_not_reused(self):
+        """A leftover default row that is inactive / Basic would grant the seat nothing."""
+
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+        frappe.get_doc(
+            {"doctype": "Chapter Role", "role_name": self.ROLE, "permissions_level": "Basic", "is_active": 0}
+        ).insert()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat_default_role_1297(case)
+            level, active = frappe.db.get_value("Chapter Role", self.ROLE, ["permissions_level", "is_active"])
+            self.assertEqual(("Admin", 1), (level, active))
+        finally:
+            case.tearDown()
+
+    def test_the_role_is_not_claimed_by_the_captured_insert_drain(self):
+        class _Case(EnhancedTestCase):
+            def runTest(self):
+                pass
+
+        self.addCleanup(self._cleanup_default_role_1297)
+        self._cleanup_default_role_1297()
+        case = _Case()
+        case.setUp()
+        try:
+            self._seat_default_role_1297(case)
+            self.assertNotIn(self.ROLE, [n for _d, n in case._captured_inserts])
+        finally:
+            case.tearDown()
 
 
 class ClassFixturesSurviveTheDrainRollbackTest(unittest.TestCase):

@@ -63,13 +63,10 @@ fights the other's.
 #812: `verenigingen/e_boekhouden` (doctype JS, 4 dead calls in
 `e_boekhouden_migration.js`, fixed) is now in SCAN_ROOTS.
 
-KNOWN GAP: the remaining doctype- and page-level JS (`verenigingen/verenigingen/doctype/*/*.js`,
-`*/page/*/*.js`, other app packages) is covered by NEITHER guard, and is the more dangerous half --
-it is Desk-loaded on every form view, not conditionally reachable like a
-standalone page. A manual pass while building this script found 4 more dead
-targets there (`e_boekhouden_migration.js`). Left out of SCAN_ROOTS deliberately:
-extending scope should be its own change with its own baseline, not smuggled in
-here.
+#812 (tail): `verenigingen/verenigingen`, `verenigingen_payments` and `mijnrood_sync`
+(doctype/page/report JS, Desk-loaded on every form view) are now in SCAN_ROOTS too,
+with an empty baseline: re-measured 176 targets, 0 unresolved. `verenigingen/tests`
+(Jest mock strings, 45 unresolved) stays out of scope.
 
 WHAT IS CHECKED
 ---------------
@@ -115,13 +112,23 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCAN_ROOTS = ("verenigingen/public/js", "verenigingen/e_boekhouden")
+SCAN_ROOTS = (
+    "verenigingen/public/js",
+    "verenigingen/e_boekhouden",
+    # #812: Desk-loaded doctype/page/report JS. Measured 0 dead, so the baseline stays empty.
+    # verenigingen/tests is deliberately absent: Jest mock strings, not shipped JS.
+    "verenigingen/verenigingen",
+    "verenigingen/verenigingen_payments",
+    "verenigingen/mijnrood_sync",
+)
 DEFAULT_BASELINE = Path(__file__).with_name("public_js_endpoint_baseline.txt")
 
 # `method: 'verenigingen.foo.bar'` / `method: "verenigingen.foo.bar"`
 # `frappe.xcall('verenigingen.foo.bar', ...)`
+# `get_query() { return { query: 'verenigingen.foo.bar' } }` (#3789): a link-field search
+# function, dispatched by frappe.desk.search like a call, so it dangles the same way.
 CALL_RE = re.compile(
-    r"""(?:method\s*:\s*|frappe\.xcall\(\s*)['"]([A-Za-z_][A-Za-z0-9_.]*)['"]"""
+    r"""(?:method\s*:\s*|query\s*:\s*|frappe\.xcall\(\s*)['"]([A-Za-z_][A-Za-z0-9_.]*)['"]"""
 )
 
 

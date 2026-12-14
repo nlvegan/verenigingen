@@ -275,6 +275,7 @@ class BulkPaymentChecker:
             payment.status == "paid"
             and payment_type == "dues"
             and not idempotency_check["already_processed"]
+            and not idempotency_check.get("config_error")
             and currency_warning is None
             and amount_value != "Unknown"
         ):
@@ -297,8 +298,12 @@ class BulkPaymentChecker:
         payment, payment_type, idempotency_check, amount_value, currency, currency_warning, matching_invoice
     ):
         """Build the payment info dict for a single Mollie payment."""
+        # #2698: an unresolvable Mollie account makes "processed?" unknown, never processable.
         is_processable_dues = (
-            payment.status == "paid" and payment_type == "dues" and not idempotency_check["already_processed"]
+            payment.status == "paid"
+            and payment_type == "dues"
+            and not idempotency_check["already_processed"]
+            and not idempotency_check.get("config_error")
         )
 
         return {
@@ -313,6 +318,7 @@ class BulkPaymentChecker:
             "subscription_id": payment.subscription_id,
             "payment_type": payment_type,
             "already_processed": idempotency_check["already_processed"],
+            "config_error": idempotency_check.get("config_error"),
             "payment_entry": idempotency_check.get("payment_entry"),
             "bank_transaction": idempotency_check.get("bank_transaction"),
             "currency_warning": currency_warning,
@@ -977,6 +983,11 @@ class BulkPaymentChecker:
 
         Returns:
             List of unprocessed payment IDs.
+
+        Raises:
+            frappe.ValidationError: when the Mollie bank account cannot be resolved. Fails
+            CLOSED (#3574, as #2698): the Bank Transaction lookup then answers ``{}``, which
+            would read as "nothing is booked" and offer every payment for ``bt_only_*``.
         """
         if not payment_ids_list:
             return []
@@ -999,7 +1010,13 @@ class BulkPaymentChecker:
             get_bank_transaction_creator,
         )
 
-        existing_bt = set(get_bank_transaction_creator().find_mollie_bank_transactions(payment_ids_list))
+        creator = get_bank_transaction_creator()
+        config = creator.get_mollie_bank_account_config()
+        if config.get("error"):
+            frappe.throw(
+                _("Mollie bank account configuration could not be resolved: {0}").format(config["error"])
+            )
+        existing_bt = set(creator.find_mollie_bank_transactions(payment_ids_list, config=config))
 
         frappe.logger().info(
             f"Batch check found {len(existing_pe)} Payment Entries, {len(existing_bt)} Bank Transactions"

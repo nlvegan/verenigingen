@@ -50,6 +50,9 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_call_name import call_name as _call_name  # noqa: E402  (#2932)
+
 DEFAULT_BASE = "origin/develop"
 MIN_ASSERTIONS_REMOVED = 2
 SKIP_DECORATORS = {"skip", "skipIf", "skipUnless", "skipif", "expectedFailure", "xfail"}
@@ -107,15 +110,6 @@ class FuncInfo:
 
 
 # --------------------------------------------------------------------------- AST
-
-
-def _call_name(call):
-    f = call.func
-    if isinstance(f, ast.Attribute):
-        return f.attr
-    if isinstance(f, ast.Name):
-        return f.id
-    return None
 
 
 def _walk_own(node):

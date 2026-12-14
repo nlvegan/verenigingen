@@ -87,7 +87,8 @@ def _send_disabled_type_alert(membership_type: str, application_name: str) -> bo
     from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 
     result = notify_administrators(
-        subject=f"MijnRood applications use a disabled membership type: {membership_type}",
+        # the subject is rendered unescaped; a type name can hold "&" (#2350)
+        subject=f"MijnRood applications use a disabled membership type: {escape_html(membership_type)}",
         message=(
             f"<p>A MijnRood application ({escape_html(application_name)}) was staged with the membership "
             f"type <b>{escape_html(membership_type)}</b>, the default set in Verenigingen Settings. "

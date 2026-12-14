@@ -12,6 +12,7 @@ from verenigingen.utils.member_utils import (
     require_login,
 )
 from verenigingen.utils.security.api_security_framework import OperationType, self_service_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def get_context(context):
@@ -29,14 +30,9 @@ def get_context(context):
         context.no_member_record = True
         context.error_title = _("Account not linked to a membership")
         context.error_message = get_not_linked_message()
-        # Try to get support email from settings, with fallback
-        try:
-            context.support_email = frappe.db.get_single_value("Verenigingen Settings", "support_email")
-        except Exception:
-            # If field doesn't exist, try company email or use default
-            from verenigingen.utils.email_utils import get_support_contact_email
+        from verenigingen.utils.email_utils import get_support_contact_email
 
-            context.support_email = get_support_contact_email()
+        context.support_email = get_support_contact_email(allow_placeholder=False)
         return context
 
     context.member = frappe.get_doc("Member", member)
@@ -123,6 +119,9 @@ def submit_contact_request():
             "redirect": "/contact_request?submitted=1",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Error creating contact request: {str(e)}", "Contact Request Error")
         frappe.response["message"] = {
