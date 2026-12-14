@@ -32,7 +32,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
-from verenigingen.utils.transaction_errors import rollback_to_savepoint
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 
 class MemberPerformanceOptimizer:
@@ -112,6 +112,10 @@ class MemberPerformanceOptimizer:
             # would reach full_name; run it explicitly (#3300).
             validate_member_name_fields(member)
             update_member_full_name(member)
+            # ignore_validate also skips the bank-details hook that records the first IBAN (#4222);
+            # call the same guard rather than drop the flag, which would bring back the validations
+            # this path deliberately defers. member.iban is left exactly as supplied.
+            member.ensure_initial_iban_history()
             member.insert(ignore_permissions=False)
 
             # 3. Create related records in bulk (optimized)
@@ -463,6 +467,9 @@ def process_member_post_creation(member_name: str):
                     frappe.log_error(
                         f"Welcome email failed for {member_name}: {result.error_message or 'Unknown error'}"
                     )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.log_error(f"Welcome email failed for {member_name}: {str(e)}")
 
@@ -480,6 +487,9 @@ def process_member_post_creation(member_name: str):
 
         frappe.logger().info(f"Post-creation processing completed for {member_name}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"Member post-creation processing failed for {member_name}: {str(e)}")
 

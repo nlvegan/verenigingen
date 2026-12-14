@@ -16,7 +16,7 @@ import frappe
 from frappe.utils import add_to_date, now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import FlagBackupMixin, singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import FlagBackupMixin, singleton_snapshot
 from verenigingen.tests.utils.notification_state import own_notification_keys
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 import unittest
@@ -40,7 +40,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
         """Test EmailService respects notification disabled in Verenigingen Email Configuration."""
         from verenigingen.services.communication.email_service import get_email_service
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Active"
@@ -78,7 +78,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
         """Test EmailService respects global email disable."""
         from verenigingen.services.communication.email_service import get_email_service
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 0
             config.save()
@@ -145,7 +145,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
             get_email_configuration_service,
         )
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.notification_types = []
             config.append("notification_types", {
@@ -169,7 +169,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
             get_email_configuration_service,
         )
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.notification_types = []
             config.append("notification_types", {
@@ -201,7 +201,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
             get_email_configuration_service,
         )
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.financial_admin_emails = "treasurer@test.com, finance@test.com"
             config.save()
@@ -217,7 +217,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
             get_email_configuration_service,
         )
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Active"
@@ -247,7 +247,7 @@ class TestNotificationConfigurationIntegration(FlagBackupMixin, EnhancedTestCase
             get_email_configuration_service,
         )
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Paused"
@@ -274,7 +274,7 @@ class TestNotificationHelperIntegration(EnhancedTestCase):
         """Test notify_administrators uses Verenigingen Email Configuration for recipients."""
         from verenigingen.utils.notification_helpers import notify_administrators
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.admin_notification_emails = "config.admin@test.com"
             config.master_email_enabled = 1
@@ -303,7 +303,7 @@ class TestNotificationHelperIntegration(EnhancedTestCase):
         """Test create_system_notification respects notification key enable/disable."""
         from verenigingen.utils.notification_helpers import create_system_notification
 
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             config = frappe.get_single("Verenigingen Email Configuration")
             config.master_email_enabled = 1
             config.email_mode = "Active"

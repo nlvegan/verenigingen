@@ -185,13 +185,13 @@ class StaffExpenseBase(EnhancedTestCase):
             self._track_test_document("Team", self._staff_team_doc.name, priority=3)
         return self._staff_team_doc
 
-    def staff_boards(self, chapter):
+    def staff_boards(self, chapter, level="Financial"):
         """Seat the registered Staff user on a DEFAULT board seat (no role-specific profile)."""
         role = frappe.get_doc(
             {
                 "doctype": "Chapter Role",
-                "role_name": f"Exp Fin {self.token}",
-                "permissions_level": "Financial",
+                "role_name": f"Exp {level} {self.token}",
+                "permissions_level": level,
                 "is_active": 1,
             }
         ).insert()
@@ -346,15 +346,28 @@ class TestStaffSeesOnlyScopedClaims(StaffExpenseBase):
         self.assertEqual(self.visible_to(lonely) & {own.name, stranger.name}, {own.name})
 
     def test_national_branch_gives_unattributed_claims_only(self):
+        # #1715 ruling (2026-12-02): a Financial seat on the national chapter sees every chapter's
+        # claims, so this branch is tested with an ADMIN seat on the national chapter (Staff keeps
+        # its Financial seat on chapter A, which is no longer the national chapter).
         unattributed = self.claim(self.volunteer_emp)
         other_chapter = self.claim(self.volunteer_emp, chapter=self.chapter_b)
-        self.set_national(self.chapter_a)  # Staff boards chapter A
+        national = self.create_chapter(chapter_name=f"Exp Nat {self.token}", region=ensure_test_region())
+        self.staff_boards(national, level="Admin")
+        self.set_national(national)
 
         visible = self.visible_to(self.staff)
 
         self.assertIn(unattributed.name, visible)
         self.assertNotIn(other_chapter.name, visible, "the national branch is not 'all'")
         self.assertTrue(self.can_read(self.staff, unattributed))
+
+    def test_a_national_financial_seat_sees_every_chapters_claims(self):
+        # control for the test above (#1715): the same Staff user, Financial seat on the national chapter
+        other_chapter = self.claim(self.volunteer_emp, chapter=self.chapter_b)
+        self.set_national(self.chapter_a)  # Staff holds a Financial seat on chapter A
+
+        self.assertIn(other_chapter.name, self.visible_to(self.staff))
+        self.assertTrue(self.can_read(self.staff, other_chapter))
 
     def test_wide_roles_still_see_everything(self):
         # control for the split: these carry Verenigingen Staff too and must keep org-wide access.

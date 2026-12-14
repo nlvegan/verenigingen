@@ -136,6 +136,44 @@ class TestPostalCodeValidator(VereningingenTestCase):
         self.assertTrue(self.v.test_postal_code_match("1234", ["1234"]))
         self.assertFalse(self.v.test_postal_code_match("1234", ["1235"]))
 
+    # #3934: any run of whitespace (double space, tab, NBSP) between the digits and
+    # the letters of a full NL code must give the same candidates as one space.
+    _WHITESPACE_VARIANTS = ("1234 AB", "1234  AB", "1234\tAB", "1234\u00a0AB", "1234 \u00a0\t AB", "1234AB")
+
+    def test_match_full_code_with_any_whitespace_run_3934(self):
+        for code in self._WHITESPACE_VARIANTS:
+            for pattern in ("1234", "1000-1234", "1234AB", "12*", "1*-2*"):
+                with self.subTest(code=code, pattern=pattern):
+                    self.assertTrue(self.v.test_postal_code_match(code, [pattern]))
+
+    def test_match_6533_double_space_against_issue_range_3934(self):
+        self.assertTrue(self.v.test_postal_code_match("6533  DW", ["6000-6533"]))
+
+    def test_control_whitespace_variants_still_miss_other_patterns_3934(self):
+        for code in self._WHITESPACE_VARIANTS:
+            for pattern in ("1235", "1000-1233", "1235-1300", "1234XX", "13*"):
+                with self.subTest(code=code, pattern=pattern):
+                    self.assertFalse(self.v.test_postal_code_match(code, [pattern]))
+
+    # Not whitespace between digits and letters: must get NO derived candidates, so the
+    # separator class cannot be widened to ".*" or "[^A-Z0-9]*" unnoticed.
+    _NOT_A_WHITESPACE_RUN = ("1234-AB", "1234XAB", "12 34AB", "1234\nAB", "1234\r\nAB")
+
+    def test_control_non_whitespace_separator_gets_no_derived_candidates_3934(self):
+        for code in self._NOT_A_WHITESPACE_RUN:
+            with self.subTest(code=code):
+                self.assertEqual(self.v._postal_code_candidates(code), [code.upper()])
+                self.assertFalse(self.v.test_postal_code_match(code, ["1234"]))
+                self.assertFalse(self.v.test_postal_code_match(code, ["1234-1234"]))
+
+    def test_candidates_of_whitespace_variants_equal_single_space_3934(self):
+        # [0] is the input as given (differs by design); the derived forms must agree.
+        expected = self.v._postal_code_candidates("1234 AB")[1:]
+        self.assertEqual(expected, ["1234AB", "1234"])
+        for code in self._WHITESPACE_VARIANTS:
+            with self.subTest(code=code):
+                self.assertEqual(self.v._postal_code_candidates(code)[1:], expected)
+
     def test_match_empty_inputs_return_false(self):
         self.assertFalse(self.v.test_postal_code_match("", ["1234"]))
         self.assertFalse(self.v.test_postal_code_match("1234", []))
@@ -235,3 +273,52 @@ if __name__ == "__main__":
     import unittest
 
     unittest.main()
+
+
+class TestPostalCodeValidatorFullCode(VereningingenTestCase):
+    """#3918: callers pass the full NL code ("1099AB"); patterns are 4 digits."""
+
+    def setUp(self):
+        super().setUp()
+        self.v = PostalCodeValidator()
+
+    def _match(self, code, pattern):
+        return self.v.test_postal_code_match(code, [pattern])
+
+    def test_full_code_on_range_upper_bound(self):
+        self.assertTrue(self._match("1099AB", "1000-1099"))
+        self.assertTrue(self._match("1000AA", "1000-1099"))
+
+    def test_full_code_outside_range(self):
+        self.assertFalse(self._match("1100AB", "1000-1099"))
+        self.assertFalse(self._match("0999AB", "1000-1099"))
+
+    def test_full_code_wildcard(self):
+        self.assertTrue(self._match("1050AB", "10*"))
+        self.assertFalse(self._match("1150AB", "10*"))
+
+    def test_full_code_with_space_and_lowercase(self):
+        self.assertTrue(self._match("3500 AB", "3*"))
+        self.assertTrue(self._match("3500 ab", "3500-3500"))
+        self.assertFalse(self._match("4500 AB", "3*"))
+
+    def test_full_code_wildcard_range(self):
+        self.assertTrue(self._match("9999ZZ", "1*-9*"))
+        self.assertTrue(self._match("1000AA", "1*-9*"))
+        self.assertFalse(self._match("1000AA", "2*-9*"))
+
+    def test_full_code_plain_patterns(self):
+        self.assertTrue(self._match("1234AB", "1234"))
+        self.assertFalse(self._match("1235AB", "1234"))
+        # an exact full-code pattern still matches, with or without the space
+        self.assertTrue(self._match("1234 AB", "1234AB"))
+        self.assertFalse(self._match("1234 AC", "1234AB"))
+
+    def test_four_digit_input_unchanged(self):
+        self.assertTrue(self._match("1099", "1000-1099"))
+        self.assertFalse(self._match("1100", "1000-1099"))
+
+    def test_malformed_and_non_nl_codes_do_not_match_and_do_not_raise(self):
+        for code in ("10", "ABCDEF", "1099A", "109AB", "0999AB", "1099 A B", "SW1A 1AA"):
+            self.assertFalse(self._match(code, "1000-1099"), code)
+        self.assertTrue(self._match("SW1A 1AA", "SW1A 1AA"))

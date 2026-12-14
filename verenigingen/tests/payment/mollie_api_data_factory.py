@@ -38,7 +38,6 @@ class MollieApiDataFactory:
         self.currencies = ["EUR", "USD", "GBP"]
         self.settlement_statuses = ["open", "pending", "paidout", "failed"]
         self.payment_statuses = ["open", "canceled", "pending", "authorized", "expired", "failed", "paid"]
-        self.chargeback_statuses = ["queued", "pending", "resolved", "charged_back"]
         
     def generate_mollie_amount(self, min_value: float = 1.00, max_value: float = 1000.00, currency: str = "EUR") -> Dict:
         """Generate Mollie amount object with proper decimal formatting"""
@@ -206,13 +205,13 @@ class MollieApiDataFactory:
     def generate_chargeback_data(
         self, 
         payment_id: str = None,
-        status: str = None,
+        reversed: bool = False,
         amount_range: tuple = (50.0, 500.0)
     ) -> Dict:
-        """Generate realistic chargeback data"""
-        if status is None:
-            status = random.choice(self.chargeback_statuses)
-        
+        """Generate realistic chargeback data.
+
+        A real chargeback has no ``status``; ``reversedAt`` is null until the dispute is won (#2380).
+        """
         if payment_id is None:
             payment_id = f"tr_{random_string(10).lower()}"
         
@@ -233,9 +232,8 @@ class MollieApiDataFactory:
                 "credit_not_processed"
             ]),
             "reasonCode": random.choice(["4853", "4855", "4840", "4837", "4834"]),
-            "status": status,
             "createdAt": self.generate_mollie_datetime(days_ago_max=60),
-            "reversedAt": self.generate_mollie_datetime(days_ago_max=30) if status == "resolved" else None,
+            "reversedAt": self.generate_mollie_datetime(days_ago_max=30) if reversed else None,
             "paymentId": payment_id,
             "_links": {
                 "self": {

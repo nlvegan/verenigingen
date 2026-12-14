@@ -17,7 +17,7 @@ from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
     get_audit_trail,
 )
 
-from ..core.client import MollieClient
+from ..core.client import MollieClient, retried_sdk_read
 from ..exceptions import MollieIntegrationError
 from ..utils.amount_helpers import extract_amount_currency, extract_amount_float
 from ..utils.common_helpers import create_success_response, format_mollie_response_amount
@@ -244,7 +244,9 @@ class SubscriptionService:
 
             # List subscriptions for specific customer
             customer = client.customers.get(customer_id)
-            subscriptions = customer.subscriptions.list(limit=limit)
+            subscriptions = retried_sdk_read(
+                "list_customer_subscriptions", lambda: customer.subscriptions.list(limit=limit)
+            )
 
             # Process and filter subscriptions
             for sub in subscriptions:

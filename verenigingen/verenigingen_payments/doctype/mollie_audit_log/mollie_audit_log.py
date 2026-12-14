@@ -106,12 +106,14 @@ class MollieAuditLog(Document):
             # Get IP address if available
             audit_log.ip_address = get_client_ip_or_none()
 
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+            # WHY system_operation (#3544): an audit sink, written whoever acts. The actor (a Treasurer) holds no
+            # Mollie Audit Log create right and the creation user may no longer hold System Manager to escalate to.
+            # Only this insert skips the DocPerm check; the record names the acting user.
             result = secure_document_operation(
                 operation="insert",
                 doc=audit_log,
                 justification=f"Create Mollie audit log for action '{action}' with status '{status}' - regulatory compliance and security monitoring",
-                required_permissions=["Mollie Audit Log:create"],
+                system_operation=True,
             )
 
             if not result.success:

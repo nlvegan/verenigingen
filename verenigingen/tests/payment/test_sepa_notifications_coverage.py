@@ -311,20 +311,26 @@ class TestSEPANotificationsCoverage(EnhancedTestCase):
                 )
 
     def _persist_recent_expiry_communication(self, mandate_name):
-        comm = frappe.get_doc(
+        """Seed the marker a real expiry send leaves (#4129).
+
+        This used to seed a Communication on the mandate, which no send path ever writes
+        (EmailService creates none), so the guard it exercised never matched in production and
+        the daily scan re-mailed every mandate. The real double-send is covered by
+        test_sepa_single_path_templates_4129; this keeps the "marker present -> no send" branch.
+        """
+        from verenigingen.verenigingen_payments.utils.sepa_notifications import EXPIRY_NOTICE_MARKER
+
+        comment = frappe.get_doc(
             {
-                "doctype": "Communication",
-                "subject": "SEPA Mandate Expiring Soon - Action Required",
-                "content": "prior",
-                "communication_type": "Automated Message",
+                "doctype": "Comment",
+                "comment_type": "Info",
                 "reference_doctype": "SEPA Mandate",
                 "reference_name": mandate_name,
-                "sent_or_received": "Sent",
-                "communication_medium": "Email",
+                "content": EXPIRY_NOTICE_MARKER,
             }
         )
-        comm.insert(ignore_permissions=True)
-        return comm
+        comment.insert(ignore_permissions=True)
+        return comment
 
     # ------------------------------------------------------------------
     # log_notification_comment / log_notification_comments_batch

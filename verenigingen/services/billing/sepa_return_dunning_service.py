@@ -12,8 +12,9 @@ the dunning states that ``DuesScheduleLifecycleService.ALLOWED_TRANSITIONS`` dec
 * 3rd consecutive failure: Suspended when ``Verenigingen Settings.grace_period_auto_apply``
   is on, otherwise the Grace Period is extended.
 
-``consecutive_failures`` goes back to 0 (and a Grace Period schedule back to Active) only
-once a collection has gone ``SEPA_RETURN_WINDOW_DAYS`` without being returned, by the daily
+``consecutive_failures`` goes back to 0 (and a Grace Period schedule, or a Suspended one with
+``suspended_by_dunning`` set, back to Active) only
+once a payment has cleared the arrears (a SEPA collection also only after ``SEPA_RETURN_WINDOW_DAYS`` without a return, #4021), by the daily
 ``reset_failures_after_clean_window`` sweep. It is NOT reset when a Payment Entry is booked:
 the Payment Entry exists before the bank can return the debit, so every retry cycle would
 reset the counter and the 3rd failure could never be reached (maintainer ruling, #3347).
@@ -137,6 +138,11 @@ def _apply_dunning_status(schedule) -> None:
     grace_days = cint(settings.default_grace_period_days) or DEFAULT_GRACE_PERIOD_DAYS
 
     if schedule.consecutive_failures >= SUSPEND_AFTER_FAILURES and settings.grace_period_auto_apply:
+        if schedule.status != "Suspended":
+            # Marks this suspension as dunning's own, the only one the sweep lifts (#4021).
+            # An already Suspended schedule is staff's (or dunning's own, flag already set):
+            # a further failure must not claim it.
+            schedule.suspended_by_dunning = 1
         _set_status(schedule, "Suspended")
         schedule.grace_period_until = None
     elif schedule.status != "Suspended":
@@ -161,10 +167,11 @@ def _set_status(schedule, new_status: str) -> None:
 def reset_failures_after_clean_window() -> int:
     """Daily sweep: reset the counter of schedules with a collection that was never returned.
 
-    A schedule qualifies when a submitted SEPA Direct Debit Payment Entry of one of its
-    invoices was booked after the schedule's latest counted failure and at least
-    ``SEPA_RETURN_WINDOW_DAYS`` ago. A returned collection has its Payment Entry cancelled,
-    so it never qualifies. Idempotent: a schedule at 0 failures is not selected.
+    A schedule qualifies when a submitted Payment Entry of one of its invoices was booked
+    after the schedule's latest counted failure and the schedule has no open dues invoice
+    left; a SEPA Direct Debit must in addition be at least ``SEPA_RETURN_WINDOW_DAYS`` old
+    (#4021, #3347). A returned collection has its Payment Entry cancelled, so it never
+    qualifies. Idempotent: a schedule at 0 failures is not selected.
     Returns the number of schedules reset.
     """
     reset = 0
@@ -200,6 +207,14 @@ def _last_failure_on(schedule_name: str):
 
 
 def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
+    """A payment after the latest failure cleared the arrears (maintainer rulings, #4021).
+
+    One rule for every payment method: the schedule has no open dues invoice left, so a
+    partial payment, or a payment of some other invoice, does not qualify. A non-SEPA
+    Payment Entry (bank transfer, iDEAL, Mollie, manual) qualifies at once, because it
+    cannot be returned by the bank. A SEPA Direct Debit still has to survive
+    ``SEPA_RETURN_WINDOW_DAYS`` (#3347), since the bank can return it until then.
+    """
     cutoff = add_days(today(), -SEPA_RETURN_WINDOW_DAYS)
     rows = frappe.db.sql(
         """
@@ -210,12 +225,73 @@ def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
         INNER JOIN `tabSales Invoice` si ON si.name = ref.reference_name
         WHERE si.membership_dues_schedule_display = %(schedule)s
             AND pe.docstatus = 1
-            AND pe.mode_of_payment = 'SEPA Direct Debit'
             AND pe.creation > %(last_failure)s
-            AND DATE(pe.creation) <= %(cutoff)s
+            AND (
+                COALESCE(pe.mode_of_payment, '') != 'SEPA Direct Debit'
+                OR DATE(pe.creation) <= %(cutoff)s
+            )
         LIMIT 1
         """,
         {"schedule": schedule_name, "last_failure": last_failure, "cutoff": getdate(cutoff)},
+    )
+    cleared_by_payment = bool(rows)
+    return (
+        cleared_by_payment or _has_waiver_since(schedule_name, last_failure)
+    ) and not _has_open_dues_invoice(schedule_name)
+
+
+def _has_waiver_since(schedule_name: str, last_failure) -> bool:
+    """A credit note against a dues invoice of the schedule was submitted after the latest failure.
+
+    Maintainer ruling on #4062 (2026-12-10): a full waiver alone ends Grace Period, no payment
+    needed. Only the credit note's existence is checked here; whether it cleared the arrears
+    is ``_has_open_dues_invoice``'s net-outstanding test, so a partial waiver still holds.
+
+    Accepted edge: a waiver plus a young SEPA payment can
+    exit before that payment's SEPA_RETURN_WINDOW_DAYS window closes; a later bank return
+    cancels the PE, reopens the invoice and counts as a new failure.
+    """
+    rows = frappe.db.sql(
+        """
+        SELECT ret.name
+        FROM `tabSales Invoice` ret
+        INNER JOIN `tabSales Invoice` si ON si.name = ret.return_against
+        WHERE si.membership_dues_schedule_display = %(schedule)s
+            AND ret.docstatus = 1
+            AND ret.is_return = 1
+            AND ret.creation > %(last_failure)s
+        LIMIT 1
+        """,
+        {"schedule": schedule_name, "last_failure": last_failure},
+    )
+    return bool(rows)
+
+
+def _has_open_dues_invoice(schedule_name: str) -> bool:
+    """True when some dues invoice of the schedule is still owed, net of its own credit notes.
+
+    ``make_sales_return`` books a credit note against itself by default
+    (``update_outstanding_for_self=1``), so a waived invoice keeps ``outstanding_amount > 0``
+    and the credit note carries the matching negative outstanding until staff reconcile them
+    (#4062). Netting per invoice, through ``return_against``, counts a credit note only
+    against the invoice it waives; once reconciled the credit note's outstanding is 0 and
+    nothing is netted twice.
+    """
+    rows = frappe.db.sql(
+        """
+        SELECT si.name
+        FROM `tabSales Invoice` si
+        LEFT JOIN `tabSales Invoice` ret
+            ON ret.return_against = si.name AND ret.docstatus = 1 AND ret.is_return = 1
+        WHERE si.membership_dues_schedule_display = %(schedule)s
+            AND si.docstatus = 1
+            AND si.is_return = 0
+            AND si.outstanding_amount > 0
+        GROUP BY si.name, si.outstanding_amount
+        HAVING ROUND(si.outstanding_amount + COALESCE(SUM(ret.outstanding_amount), 0), 2) > 0
+        LIMIT 1
+        """,
+        {"schedule": schedule_name},
     )
     return bool(rows)
 
@@ -230,13 +306,17 @@ def _reset_schedule(schedule_name: str) -> int:
             return 0
         schedule.consecutive_failures = 0
         # counted_returns is intentionally never cleared here: it is the dedupe history.
-        if schedule.status == "Grace Period":
+        if schedule.status == "Grace Period" or (
+            schedule.status == "Suspended" and cint(schedule.suspended_by_dunning)
+        ):
+            # A Suspended schedule without the flag was suspended by staff: never lifted here.
             _set_status(schedule, "Active")
+            schedule.suspended_by_dunning = 0
             schedule.grace_period_until = None
         schedule.save()
         schedule.add_comment(
             "Info",
-            f"SEPA collection went {SEPA_RETURN_WINDOW_DAYS} days without a return: failure count reset",
+            "Arrears cleared (payment or credit note): failure count reset",
         )
         frappe.db.release_savepoint(savepoint)
         return 1

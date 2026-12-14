@@ -24,6 +24,7 @@ from verenigingen.utils.safe_error_logging import safe_log_error
 from verenigingen.utils.secure_operations import authorised_follow_on_steps
 from verenigingen.utils.security.api_security_framework import high_security_api, standard_api
 from verenigingen.utils.security.audit_logging import log_security_event
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.api_validators import APIValidator
 
@@ -185,8 +186,8 @@ def _create_pending_row_for_reviewer_chapter(member, reviewer_chapter):
     a new row's enabled/status. So the row is written the way the application flow writes its own
     (create_pending_chapter_membership) and activated by _activate_pending_rows_before_invoice. Any existing
     row, whatever its status (a rejoin's disabled row, #2210), is left for add_member: one row per member and
-    chapter. Returns whether this call wrote the row; a failed write is logged by the writer and leaves the
-    row for assign_member_to_chapter after the core, as before.
+    chapter. Returns whether this call wrote the row; a write that fails FAILS the approval (#3204, as #2975
+    does for the activation): the writer raises and the caller's savepoint rolls the approval back.
     """
     from verenigingen.utils.application_helpers import create_pending_chapter_membership
 
@@ -726,6 +727,7 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
     return response
 
 
+@owned_by_status_flow("member_application_approval")
 def _approve_membership_application_locked(
     member_name,
     membership_type,
@@ -793,7 +795,11 @@ def _approve_membership_application_locked(
     create_member_iban_history(member)
 
     reviewer_row_written = _create_pending_row_for_reviewer_chapter(member, chapter)
-    reviewer_row_reenabled = bool(_reenable_ended_row_before_invoice(member, [chapter]))
+    # The applied chapter's ended row is reactivated too (#3272, ruling 2026-11-25), before the invoice so that
+    # the primary-chapter rule (#2966) sees both rows Active. Chapters the approval does not name are untouched.
+    reenabled_chapters = _reenable_ended_row_before_invoice(member, [chapter, applied_chapter])
+    reviewer_row_reenabled = chapter in reenabled_chapters
+    applied_row_reenabled = applied_chapter != chapter and applied_chapter in reenabled_chapters
     activated_chapters = _activate_pending_rows_before_invoice(member, applied_chapter, chapter)
 
     approval_fields = _prepare_approval_fields(member, membership_type, notes)
@@ -817,6 +823,8 @@ def _approve_membership_application_locked(
     assign_member_to_chapter(member, chapter)
     if reviewer_row_written or reviewer_row_reenabled:
         activated_chapters += _finish_reviewer_chapter_row(member, chapter, reenabled=reviewer_row_reenabled)
+    if applied_row_reenabled:
+        activated_chapters += _finish_reviewer_chapter_row(member, applied_chapter, reenabled=True)
     _tell_boards_of_activated_joins(member, activated_chapters)
     if chapter:
         member.reload()
@@ -1298,15 +1306,13 @@ def get_user_chapter_access(**kwargs):
 def send_approval_notification(member, invoice, membership_type):
     """Send the approval notification - MIGRATED to unified EmailService.
 
-    With an invoice the mail carries the payment link and amount. Without one (create_invoice=False, or
-    the invoice failed) it is still sent, with neither: the template omits the payment section when
-    ``payment_url`` is empty (#1900, maintainer ruling 2026-11-03).
+    The mail never carries a payment link (#2486, maintainer ruling 2026-12-04): the old
+    /payment/membership/<member>/<invoice> URL is served by nothing, and a just-approved member may have
+    no portal account. The member pays from the invoice mail or later via the portal. The template omits
+    its payment section when ``payment_url`` is empty (#1900), so it is left unset here.
     """
     payment_url = None
     payment_amount = None
-    if invoice:
-        payment_url = frappe.utils.get_url(f"/payment/membership/{member.name}/{invoice.name}")
-        payment_amount = frappe.format_value(invoice.grand_total, {"fieldtype": "Currency"})
 
     # MIGRATED: Use unified EmailService instead of direct frappe.sendmail
     from verenigingen.services.communication.compatibility import send_member_notification
@@ -1651,6 +1657,40 @@ def _member_awaiting_invoice(application_name):
     if not row.current_membership_plan:
         frappe.throw(_("This member has no membership to invoice"))
     return row.name
+
+
+@frappe.whitelist()
+@high_security_api()  # Mails the applicant and restarts the confirmation window (#4248)
+def resend_application_confirmation(application_name: str):
+    """Staff: send an Unconfirmed application's confirmation link again, with a fresh confirmation window.
+
+    Staff roles only (Roles.ADMIN_ROLES). An Unconfirmed application has no chapter yet, so no board member
+    can hold it; the role check comes first and answers the same for an unknown and a real name.
+    """
+    from verenigingen.services.member.application.application_record import resend_confirmation
+
+    _require_staff_for_unconfirmed()
+    return resend_confirmation(_sanitize_application_name(application_name, "confirmation resend"))
+
+
+@frappe.whitelist()
+@high_security_api()  # Moves an application to review without the applicant's email proof (#4248)
+def confirm_application_manually(application_name: str, reason: str):
+    """Staff: confirm an Unconfirmed application without the applicant proving the email. The reason is
+    required and stored with the acting user. Same checks as the applicant's own confirmation."""
+    from verenigingen.services.member.application.application_record import (
+        confirm_application_manually as confirm_manually,
+    )
+
+    _require_staff_for_unconfirmed()
+    return confirm_manually(_sanitize_application_name(application_name, "manual confirmation"), reason)
+
+
+def _require_staff_for_unconfirmed():
+    if not Roles.ADMIN_ROLES.intersection(frappe.get_roles()):
+        frappe.throw(
+            _("You don't have permission to act on unconfirmed applications"), frappe.PermissionError
+        )
 
 
 @frappe.whitelist()

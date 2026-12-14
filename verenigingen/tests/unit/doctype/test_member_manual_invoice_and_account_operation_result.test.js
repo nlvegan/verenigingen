@@ -417,7 +417,7 @@ describe('Member manual invoice + user account OperationResult handling (#1452)'
 				});
 				onClick();
 				expect(global.frappe.show_alert).toHaveBeenCalledWith(
-					{ message: 'User account created successfully', indicator: 'green' },
+					{ message: 'User account creation has been queued', indicator: 'green' },
 					5
 				);
 			}

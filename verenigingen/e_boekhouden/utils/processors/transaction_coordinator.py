@@ -83,7 +83,7 @@ class TransactionCoordinator:
         """Get the default cost center for the company"""
         from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import get_default_cost_center
 
-        return get_default_cost_center(self.company)
+        return get_default_cost_center(self.company, use_eboekhouden_setting=True)
 
     def _initialize_processors(self) -> List[BaseTransactionProcessor]:
         """

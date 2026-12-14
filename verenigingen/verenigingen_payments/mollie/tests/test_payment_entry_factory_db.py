@@ -227,6 +227,50 @@ class TestPaymentEntryFactoryDB(EnhancedTestCase):
         )
         self.assertIsNone(pe)
 
+    def test_create_payment_entry_returns_none_when_no_bank_account_resolves(self):
+        """No Mollie Settings account, no account named "Mollie", no Company default bank
+        account: the factory returns None (never raises) and books nothing. Re-pointed here from
+        the deleted payment_webhook.create_payment_entry_for_donation test (#4167)."""
+        member = self.create_test_member(
+            first_name="NoBank", last_name="Member", email="nobank.member@example.com"
+        )
+        customer = customer_for_member(member)
+        context = PaymentContext("membership", "Member", member.name)
+        payment_id = f"tr_nobank_{frappe.generate_hash()[:10]}"
+
+        original_default = frappe.db.get_value("Company", self.company, "default_bank_account")
+        original_setting = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
+        original_name = frappe.db.get_value("Account", self.mollie_account, "account_name")
+
+        def restore():
+            frappe.db.set_value("Company", self.company, "default_bank_account", original_default)
+            frappe.db.set_value("Mollie Settings", None, "mollie_bank_account", original_setting)
+            frappe.db.set_value("Account", self.mollie_account, "account_name", original_name)
+            frappe.clear_document_cache("Company", self.company)
+            frappe.cache().delete_value("mollie_settings")
+
+        self.addCleanup(restore)
+        frappe.db.set_value("Company", self.company, "default_bank_account", None)
+        frappe.db.set_value("Mollie Settings", None, "mollie_bank_account", None)
+        frappe.db.set_value("Account", self.mollie_account, "account_name", "NoBank Renamed Account")
+        frappe.clear_document_cache("Company", self.company)
+
+        accounts = self.pe_factory._get_accounts(self.company, "membership")
+        self.assertFalse(accounts["bank_account"], "fixture problem: a bank account still resolves")
+
+        log_filters = {"method": ["like", "Payment Entry Factory%"]}
+        logs_before = frappe.db.count("Error Log", log_filters)
+
+        pe = self.pe_factory.create_payment_entry(
+            context=context, mollie_data=self._mollie_data(payment_id), customer=customer
+        )
+
+        self.assertIsNone(pe)
+        self.assertFalse(frappe.db.exists("Payment Entry", {"reference_no": payment_id}))
+        # Refused by the missing-accounts guard, not by a downstream failure that the blanket
+        # handler logged and turned into None (that path writes an Error Log row).
+        self.assertEqual(frappe.db.count("Error Log", log_filters), logs_before)
+
     # ----- idempotency lock helpers --------------------------------------
 
     def test_idempotency_lock_acquire_then_reentry_blocked(self):

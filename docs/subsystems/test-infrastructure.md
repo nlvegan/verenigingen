@@ -104,7 +104,7 @@ The Test Infrastructure System provides testing capabilities for the Vereniginge
 - `assertions.py` -- Custom assertion helpers
 - `setup_helpers.py`, `test_helpers.py`, `test_setup.py`
 - `test_config.py`, `test_utils.py`, `test_email_mocking.py`
-- `fixture_validator.py`, `coverage_reporter.py`, `quick_validation.py`
+- `fixture_validator.py`, `coverage_reporter.py`
 - `hybrid_report_tester.py`, `contribution_amendment_test_utilities.py`
 
 ## JavaScript Testing
