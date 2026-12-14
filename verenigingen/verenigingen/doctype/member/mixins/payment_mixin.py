@@ -406,7 +406,9 @@ class PaymentMixin:
                 # Deactivate previous IBAN history records in memory so Frappe
                 # persists the change when saving the child table.
                 for row in self.iban_history:
-                    if row.is_active and row.iban == old_iban:
+                    # Normalised: a legacy unspaced/lowercase stored IBAN must still close
+                    # the spaced history row for the same IBAN (#4230).
+                    if row.is_active and _normalise_iban(row.iban) == _normalise_iban(old_iban):
                         row.is_active = 0
                         row.to_date = today()
 
