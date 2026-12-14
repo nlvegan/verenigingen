@@ -54,6 +54,27 @@ function validateExpenseAmount(expense) {
 }
 
 /**
+ * Parses an expense date as a LOCAL calendar day at local midnight
+ *
+ * Frappe sends dates as "YYYY-MM-DD". new Date("YYYY-MM-DD") reads that as UTC
+ * midnight, which is the previous evening in any zone west of UTC, so a later
+ * local setHours(0) lands on the wrong day and "tomorrow" compares equal to
+ * today (#4244). Build the date from its own parts instead.
+ *
+ * @param {string|Date} value - "YYYY-MM-DD" (optionally followed by a time) or a Date
+ * @returns {Date} Local midnight of that calendar day
+ */
+function parseLocalDate(value) {
+	const match = typeof value === 'string' && value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+	if (match) {
+		return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+	}
+	const date = new Date(value);
+	date.setHours(0, 0, 0, 0);
+	return date;
+}
+
+/**
  * Validates expense date against business rules
  *
  * Ensures expense dates fall within acceptable ranges for audit
@@ -65,8 +86,7 @@ function validateExpenseAmount(expense) {
  * @throws {Error} When date validation fails
  */
 function validateExpenseDate(expense) {
-	const expenseDate = new Date(expense.expense_date);
-	expenseDate.setHours(0, 0, 0, 0);
+	const expenseDate = parseLocalDate(expense.expense_date);
 	const today = new Date();
 	today.setHours(0, 0, 0, 0);
 
