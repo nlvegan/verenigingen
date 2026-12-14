@@ -12,6 +12,7 @@ from frappe import _
 from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def update_member_expense_history(doc, method=None):
@@ -248,6 +249,9 @@ def notify_expense_approvers(doc, method=None):
                 f"Failed to send expense approval notification: {result.error_message or 'Unknown error'}"
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log error but don't fail the expense claim submission
         frappe.log_error(

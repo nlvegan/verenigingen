@@ -106,8 +106,6 @@ These endpoints power the public membership application form. Most are guest-acc
 | `validate_membership_amount_selection_endpoint(...)` | Guest | -- | Validates a selected fee amount |
 | `validate_custom_amount_endpoint(membership_type, amount)` | Guest | -- | Validates a custom fee amount |
 | `get_payment_methods_endpoint()` | Guest | -- | Returns available payment methods |
-| `save_draft_application_endpoint(data)` | Guest | -- | Saves a draft application |
-| `load_draft_application_endpoint(draft_id)` | Guest | -- | Loads a previously saved draft |
 | `get_member_field_info_endpoint()` | Guest | -- | Returns Member DocType field metadata |
 | `check_application_status_endpoint(application_id)` | Guest | -- | Checks status of a submitted application |
 | `test_submit()` | Guest | -- | Test endpoint for application submission |
@@ -115,7 +113,7 @@ These endpoints power the public membership application form. Most are guest-acc
 | `fix_specific_member(member_name, chapter_name, dry_run)` | Login | `@high_security_api(ADMIN)` | Fixes chapter assignment for a specific member |
 
 **Convenience aliases** (Guest, delegate to `_endpoint` versions above):
-`validate_custom_amount`, `save_draft_application`, `load_draft_application`, `get_membership_type_details`, `get_membership_fee_info`, `suggest_membership_amounts`, `get_payment_methods`, `check_application_status`, `submit_application_with_tracking`, `check_application_eligibility`
+`validate_custom_amount`, `get_membership_type_details`, `get_membership_fee_info`, `suggest_membership_amounts`, `get_payment_methods`, `check_application_status`, `submit_application_with_tracking`, `check_application_eligibility`
 
 ---
 
@@ -142,9 +140,6 @@ Admin-only endpoints for reviewing and processing membership applications.
 
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
-| `sync_member_statuses()` | Login | -- | Synchronizes member statuses with their membership records |
-| `fix_backend_member_statuses()` | Login | -- | Fixes inconsistent backend member statuses |
-| `migrate_active_application_status()` | Login | -- | Migrates legacy "Active Application" statuses |
 | `get_application_stats()` | Login | `@standard_api()` | Returns application statistics by status |
 
 ---
@@ -665,7 +660,8 @@ Note: This module is listed in `whitelist_files.txt` but contains no `@frappe.wh
 
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
-| `create_comprehensive_email_templates()` | Login | -- | Creates/updates all standard email templates |
+| `create_comprehensive_email_templates()` | Login | -- | Creates the missing standard email templates; never modifies existing ones |
+| `reset_stock_email_templates()` | Admin | critical | Explicit reset: restores stock content of all standard email templates |
 | `test_email_template(template_name, test_context)` | Login | -- | Tests rendering of an email template |
 
 Note: `send_template_email()` and `get_email_template()` are internal helper functions (not whitelisted).

@@ -15,10 +15,13 @@ Performance Improvements Based on Phase 2.1 Baseline Analysis:
 
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe.utils import add_days, get_datetime, now
+
+from verenigingen.events.event_emitter import enqueue_deduplicated
 
 
 class BackgroundJobManager:
@@ -430,7 +433,7 @@ def execute_donor_auto_creation(payment_doc_name: str, tracking_job_name: str = 
             return result
 
         # Import the donor auto creation module
-        from verenigingen.utils import donor_auto_creation
+        from verenigingen.services.member.donor import donor_auto_creation
 
         payment_doc = frappe.get_doc("Payment Entry", payment_doc_name)
         result = donor_auto_creation.process_payment_for_donor_creation(payment_doc, method=None)
@@ -585,19 +588,63 @@ def enqueue_payment_history_drain_for_customers(customers):
     Deferred via enqueue_after_commit so the batch processor's commit/rollback
     never runs inside the submitting document's transaction. Deduplicated per
     member, so several rows naming the same member cost one job.
+
+    Deliberately NOT skipped under bulk/migration flags (#648): the daily refresh only adds
+    missing rows and never rewrites a present-but-stale one, so skipping would reintroduce #645.
     """
+    claims = _payment_history_drain_claims()
     for customer in customers:
         for member_doc in frappe.get_all("Member", filters={"customer": customer}, fields=["name"]):
-            frappe.enqueue(
+            job_id = f"fin_history_payment_{member_doc.name}"
+            if job_id in claims:
+                continue
+            # enqueue_deduplicated: a dedupe race on one member must not abort the loop and
+            # silently skip every later member (#3186); it retries once and logs. If the retry
+            # also races, this member's drain is lost: nothing else re-queues it, so say so.
+            enqueue_deduplicated(
                 "verenigingen.utils.background_jobs.drain_member_payment_history",
                 queue="short",
-                job_id=f"fin_history_payment_{member_doc.name}",
-                deduplicate=True,
+                job_id=job_id,
                 enqueue_after_commit=True,
                 timeout=300,
                 member=member_doc.name,
                 customer=customer,
+                on_not_queued=partial(_log_payment_history_drain_not_queued, member_doc.name, customer),
             )
+            # Claimed only AFTER the enqueue returned: a raising enqueue must not make a later
+            # voucher for the same member in this transaction skip its drain.
+            claims.add(job_id)
+
+
+def _payment_history_drain_claims():
+    """The job_ids already enqueued in this transaction (a set the caller adds to).
+
+    `deduplicate=True` is checked eagerly, but `enqueue_after_commit=True` defers the push with
+    no second check, so N enqueues of one job_id in one transaction pushed N jobs (#648). The
+    set is dropped on commit AND on rollback, so a rolled-back transaction cannot suppress
+    the next one's enqueue.
+    """
+    claims = frappe.local.flags.get("payment_history_drain_claims")
+    if claims is None:
+        claims = frappe.local.flags.payment_history_drain_claims = set()
+
+        def release():
+            frappe.local.flags.payment_history_drain_claims = None
+
+        frappe.db.after_commit.add(release)
+        frappe.db.after_rollback.add(release)
+    return claims
+
+
+def _log_payment_history_drain_not_queued(member_name, customer):
+    frappe.log_error(
+        title="Payment history drain NOT queued",
+        message=(
+            f"The payment-history drain for member {member_name} (customer {customer}) was NOT "
+            "queued: the deduplicate enqueue raced twice. The member's payment history may be "
+            "stale until another payment event re-queues the drain."
+        ),
+    )
 
 
 def queue_member_payment_history_update_handler(doc, method=None):
@@ -737,8 +784,10 @@ def retry_missing_invoice_payment_history(member, invoice, attempts=0):
 
     # The retry is detached from the batch dict, so a later queue_payment_removal
     # (invoice cancelled) can no longer supersede it. Re-adding a cancelled
-    # invoice's row would undo that removal, so skip it quietly.
-    if frappe.db.get_value("Sales Invoice", invoice, "docstatus") == 2:
+    # invoice's row would undo that removal, so skip it quietly. Payment history holds
+    # only SUBMITTED invoices (#4149): a draft (a rolled-back submit) is skipped too.
+    # A missing invoice (None) still proceeds: that is the miss this job retries.
+    if frappe.db.get_value("Sales Invoice", invoice, "docstatus") in (0, 2):
         return
 
     queue_payment_update(member, invoice, attempts=attempts)

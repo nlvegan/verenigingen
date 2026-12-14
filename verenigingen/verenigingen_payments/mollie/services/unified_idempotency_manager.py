@@ -15,8 +15,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import frappe
 
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
+from verenigingen.verenigingen_payments.utils.exact_mollie_id_lookup import (
+    find_by_exact_mollie_id,
+    get_name_by_exact_mollie_id,
+)
 
 from ..exceptions import is_payment_not_found
+from ..utils.amount_helpers import required_amount_float
 from ..utils.common_helpers import read_payment_field
 from ..utils.logging import MollieLogger
 from ..utils.reversal_idempotency import build_reversal_key, find_booked_reversal
@@ -47,10 +52,19 @@ class PaymentIdempotencyCheckResult:
         # earlier and have no counter-entry yet.
         self.pending_chargeback_reversals = []
         self.chargeback_check_failed = False  # True if Mollie API call failed
+        # Refunds/chargebacks refused for a missing or unusable amount (#4224): never booked, and
+        # reported so the rediscovery sweep counts them in its error summary.
+        self.refused_reversals = []
 
         # True when Mollie answered 404 for the payment id (#1805). NOT a failed check: a 404 is
         # permanent, so the webhook acks it instead of asking Mollie to retry.
         self.payment_not_found = False
+
+    def record_refused_reversal(self, kind: str, reversal_id, error: str):
+        """Note a refund/chargeback refused for its amount; once per id however often it is seen."""
+        if any(r["reversal_id"] == reversal_id and r["kind"] == kind for r in self.refused_reversals):
+            return
+        self.refused_reversals.append({"kind": kind, "reversal_id": reversal_id, "error": error})
 
     def is_fully_processed(self) -> bool:
         """Check if payment is completely processed (all components updated)."""
@@ -144,11 +158,12 @@ class UnifiedIdempotencyManager:
     def _check_payment_entry_state(self, payment_id: str, result: PaymentIdempotencyCheckResult):
         """Check Payment Entry creation and submission status."""
         # Check for main payment (Receive type)
-        payment_entry = frappe.db.get_value(
+        payment_entry = find_by_exact_mollie_id(
             "Payment Entry",
-            {"reference_no": payment_id, "payment_type": "Receive", "docstatus": 1},
-            ["name", "paid_amount", "party_type", "party"],
-            as_dict=True,
+            "reference_no",
+            payment_id,
+            {"payment_type": "Receive", "docstatus": 1},
+            fields=["paid_amount", "party_type", "party"],
         )
 
         if payment_entry:
@@ -157,11 +172,12 @@ class UnifiedIdempotencyManager:
             self.logger.info(f"✅ Payment Entry found: {payment_entry.name}")
         else:
             # Check for draft or cancelled entries
-            draft_entry = frappe.db.get_value(
+            draft_entry = find_by_exact_mollie_id(
                 "Payment Entry",
-                {"reference_no": payment_id, "payment_type": "Receive"},
-                ["name", "docstatus"],
-                as_dict=True,
+                "reference_no",
+                payment_id,
+                {"payment_type": "Receive"},
+                fields=["docstatus"],
             )
             if draft_entry:
                 self.logger.warning(
@@ -336,7 +352,17 @@ class UnifiedIdempotencyManager:
                     f"{mollie_refund.get('status')!r} is not paid out"
                 )
                 continue
-            refund_amount = float(mollie_refund.get("amount", {}).get("value", 0))
+            try:
+                refund_amount = required_amount_float(mollie_refund, f"Refund {refund_id}")
+            except ValueError as e:
+                # #4224: an amount-less refund must not be booked as 0.00. It stays unbooked
+                # and unreported as pending; the Error Log row is the trace.
+                frappe.log_error(
+                    title="Mollie refund refused: unusable amount",
+                    message=f"Refund {refund_id} of {payment_id}: {e}",
+                )
+                result.record_refused_reversal("refund", refund_id, str(e))
+                continue
 
             # #2355: ask the booker's own arbiter, not a Payment-Entry-only query. A
             # reversal is booked as a Journal Entry (donation/dues sweep) OR a Payment
@@ -406,14 +432,13 @@ class UnifiedIdempotencyManager:
                     if isinstance(chargeback, dict):
                         # Handle dictionary format
                         chargeback_id = chargeback.get("id")
-                        amount = float(chargeback.get("amount", {}).get("value", 0))
+                        amount = required_amount_float(chargeback, f"Chargeback {chargeback_id}")
                         reason = chargeback.get("reason", {})
                         created_at = chargeback.get("createdAt")
                     else:
                         # Handle object format
                         chargeback_id = getattr(chargeback, "id", None)
-                        amount_obj = getattr(chargeback, "amount", None)
-                        amount = float(getattr(amount_obj, "value", 0)) if amount_obj else 0
+                        amount = required_amount_float(chargeback, f"Chargeback {chargeback_id}")
                         reason = getattr(chargeback, "reason", {})
                         created_at = getattr(chargeback, "createdAt", None) or getattr(
                             chargeback, "created_at", None
@@ -458,6 +483,14 @@ class UnifiedIdempotencyManager:
                                     "chargeback_date": created_at,
                                 }
                             )
+                    except ValueError as e:
+                        # #4224: an amount-less (or non-numeric) chargeback must not be booked as 0.00.
+                        refused_id = read_payment_field(chargeback, "id")
+                        frappe.log_error(
+                            title="Mollie chargeback refused: unusable amount",
+                            message=f"Chargeback {refused_id} of {payment_id}: {e}",
+                        )
+                        result.record_refused_reversal("chargeback", refused_id, str(e))
                     except Exception as e:
                         self.logger.error(f"Failed to process chargeback data: {e}, chargeback: {chargeback}")
 
@@ -519,8 +552,8 @@ class UnifiedIdempotencyManager:
         refund processing status verification into the unified system.
         """
         # Check for existing Payment Entry with this refund ID
-        existing_pe = frappe.db.exists(
-            "Payment Entry", {"reference_no": refund_id, "payment_type": "Pay", "docstatus": 1}
+        existing_pe = get_name_by_exact_mollie_id(
+            "Payment Entry", "reference_no", refund_id, {"payment_type": "Pay", "docstatus": 1}
         )
         if existing_pe:
             self.logger.info(f"Refund {refund_id} already processed as Payment Entry {existing_pe}")
@@ -556,9 +589,11 @@ class UnifiedIdempotencyManager:
         Returns:
             Payment Entry name if exists and submitted, None otherwise
         """
-        return frappe.db.exists(
+        return get_name_by_exact_mollie_id(
             "Payment Entry",
-            {"reference_no": payment_id, "payment_type": payment_type, "docstatus": 1},
+            "reference_no",
+            payment_id,
+            {"payment_type": payment_type, "docstatus": 1},
         )
 
 

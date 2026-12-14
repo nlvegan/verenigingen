@@ -150,12 +150,12 @@ def get_user_board_role(chapter_name: str) -> Optional[Dict[str, Any]]:
     if not volunteer:
         return None
 
-    board_role = frappe.db.get_value(
-        "Chapter Board Member",
-        {"parent": chapter_name, "volunteer": volunteer, "is_active": 1},
-        ["chapter_role", "from_date"],
-        as_dict=True,
-    )
+    # A seat on a deactivated Chapter Role confers nothing (#3349): the helper joins the role in,
+    # so a dead seat sorting first cannot mask a live one.
+    from verenigingen.utils.board_seat import get_seats_with_active_role
+
+    seats = get_seats_with_active_role(volunteer, chapter=chapter_name)
+    board_role = seats[0] if seats else None
 
     if board_role:
         # Get role permissions based on chapter role

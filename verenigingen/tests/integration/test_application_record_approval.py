@@ -55,6 +55,7 @@ OTHER_IBAN = "NL02ABNA0123456789"
 class ApprovalCase(ApplicationDoorMixin, EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        self.set_home_country()
         run = frappe.generate_hash(length=6)
         self.chapter = self.factory.ensure_test_chapter(
             f"Test Chapter {run}", {"short_name": "TST", "country": "Netherlands"}
@@ -255,10 +256,8 @@ class TestApproveApplication(ApprovalCase):
     def test_approve_reapplication_applies_supplied_fields(self):
         member = self.create_test_member(email=self.email, iban=IBAN)
         member.reload()
-        # What the member's own first approval left behind: an active history row for IBAN A.
-        member.append("iban_history", {"iban": member.iban, "bank_account_name": "Old Holder", "from_date": today(), "is_active": 1})
-        member.save()
-        member.reload()
+        # The member's first IBAN is recorded by Member validation itself (#4222): an active row for IBAN A.
+        self.assertEqual([r.is_active for r in member.iban_history], [1])
         execute_real_termination(self, member.name, today())
         member.reload()
         new_last_name = f"Renamed{frappe.generate_hash(length=5)}"
@@ -688,6 +687,7 @@ class TestRejectApplication(ApprovalCase):
 
         self.assertEqual(application.status, "Rejected")
         self.assertEqual(application.reason, "Buiten ons werkgebied")
+        self.assertNotIn("staff only", str(application))
 
     def test_reject_new_applicant_creates_nothing(self):
         name = self._stage_and_confirm()

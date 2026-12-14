@@ -201,11 +201,16 @@ from verenigingen.tests.utils.force_delete import (
     delete_chapter_member_row,
     delete_role_and_grants,
     release_single_links_to_chapter,
+    vacate_board_rows_naming_3480,
     vacate_board_seats_of_chapters,
 )
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
-from verenigingen.tests.utils.outgoing_mail_guard import ensure_outgoing_mail_account
+from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
+from verenigingen.tests.utils.outgoing_mail_guard import (
+    deliver_to_reserved_test_domains,
+    ensure_outgoing_mail_account,
+)
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
@@ -611,10 +616,10 @@ class EnhancedTestDataFactory:
             username, domain = base_email.split("@")
             # Combine seq + timestamp + deterministic_id for absolute uniqueness
             return (
-                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@test.invalid"
+                f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}_{username}@example.com"
             )
         else:
-            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@test.invalid"
+            return f"TEST_{purpose}_{seq:04d}_{timestamp_component}_{deterministic_id}@example.com"
 
     def generate_test_name(self, type_name: str = "Person") -> str:
         """Generate clearly marked test name with guaranteed uniqueness"""
@@ -1093,7 +1098,7 @@ class EnhancedTestDataFactory:
         if "email" in kwargs and not kwargs.pop("_exact_email", False):
             seq = self.get_next_sequence("vol_email_unique")
             local = kwargs["email"].split("@")[0] if "@" in kwargs["email"] else "vol"
-            kwargs["email"] = f"{local[:30]}_{seq}@test.invalid"
+            kwargs["email"] = f"{local[:30]}_{seq}@example.com"
 
         # Remove remaining control parameters before passing to Core
         clean_kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
@@ -1844,6 +1849,31 @@ class EnhancedTestDataFactory:
         if frappe.db.exists("Chapter Role", role_name):
             return frappe.get_doc("Chapter Role", role_name)
 
+        role = self._insert_chapter_role(role_name, attributes)
+
+        self.track_document("Chapter Role", role.name, priority=-1)
+
+        return role
+
+    def ensure_throwaway_chapter_role(self, role_name: str, attributes: dict = None) -> frappe._dict:
+        """Get-or-create a Chapter Role that belongs to ONE test and must be torn down.
+
+        Deliberately NOT `@shared_fixture` (#1070). `ensure_chapter_role` suspends the
+        captured-insert drain for every call, which is right for a role several modules
+        share by literal name ("Chair", "Board Member") and wrong for one whose name is
+        unique per call (`f"... {frappe.generate_hash(...)}"`, `f"... {chapter.name}"`):
+        nothing else ever deletes that row, so a test whose body or tearDown commits
+        (measured: `test_chapter_management_service`'s tearDown does) leaves one Chapter
+        Role per run on the site for good. Here the insert is captured as usual and
+        drained at teardown. An already-existing role is returned untouched and is not
+        tracked, so a shared role is never taken from its owners.
+        """
+        if frappe.db.exists("Chapter Role", role_name):
+            return frappe.get_doc("Chapter Role", role_name)
+
+        return self._insert_chapter_role(role_name, attributes)
+
+    def _insert_chapter_role(self, role_name: str, attributes: dict = None) -> frappe._dict:
         role_data = {
             "doctype": "Chapter Role",
             "role_name": role_name,
@@ -1858,9 +1888,6 @@ class EnhancedTestDataFactory:
 
         role = frappe.get_doc(role_data)
         role.insert()
-
-        self.track_document("Chapter Role", role.name, priority=-1)
-
         return role
 
     def ensure_team_role(self, role_name: str, attributes: dict = None) -> frappe._dict:
@@ -2390,9 +2417,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # The row being gone does NOT mean its orphans are: a Company deleted by
             # somebody else's cleanup strands exactly the same rows, and this drain is
             # now the primary defence against them. Cheap -- one query, and only for
-            # Company. (A delete that RAISES below still skips the sweep; that path
-            # propagates so the caller can record a leak, and re-ordering it is a
-            # behaviour change to the leak ratchet that needs its own measurement.)
+            # Company. (A delete that RAISES below is swept in its `except` handler,
+            # once the row is gone: #1154 Company, #1158 ledger.)
             if doctype == "Company":
                 purge_company_orphans(name)
             return
@@ -2441,6 +2467,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             if doctype == "Role":
                 # #1856: a bare delete strands `Has Role` rows on surviving users.
                 delete_role_and_grants(name)
+            elif doctype in ("Chapter Role", "Volunteer"):
+                vacate_board_rows_naming_3480(doctype, name)  # #3480: board rows first
+                frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
             elif doctype == "Chapter Member":
                 # #2745: a teardown removal, not a member leaving; skip its mailing on_trash.
                 delete_chapter_member_row(name)
@@ -2464,33 +2493,42 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Gated on the row being GONE: a delete that failed before removing it
             # leaves orphans with a live parent, which are not orphans.
             #
-            # Deliberately silent, unlike the success path below. That log line exists
-            # so a WIDENING of the sweep's filter leaves evidence -- and both paths
-            # call the same function with the same filter, so the success path (which
-            # fires orders of magnitude more often) already carries that evidence. What
-            # this path needs recording is the FAILURE, and the callers above already
-            # do that: they re-raise into `_record_leak`, which stores the original
-            # exception.
+            # The ledger sweep below has the same shape and the same hole (#1158):
+            # the cancel above wrote reversal rows, and a raise after the parent was
+            # removed stranded them. Each sweep is isolated, so one failing does not
+            # skip the other.
+            #
+            # Deliberately silent on success, unlike the success path below: both
+            # paths call the same functions with the same filters, so the success
+            # path (which fires orders of magnitude more often) already carries the
+            # evidence. What this path needs recording is the FAILURE, and the callers
+            # above already do that: they re-raise into `_record_leak`, which stores
+            # the original exception.
+            sweeps = []
+            if is_submittable:
+                sweeps.append(("ledger", purge_ledger_rows, (doctype, name)))
             if doctype == "Company":
+                sweeps.append(("Company orphan", purge_company_orphans, (name,)))
+            for label, sweep, sweep_args in sweeps:
                 try:
                     if not frappe.db.exists(doctype, name):
-                        purge_company_orphans(name)
+                        sweep(*sweep_args)
                 except Exception as sweep_error:  # noqa: BLE001 - logged, never masks the original
                     # `_record_leak` stores the ORIGINAL exception, and that string is
                     # the only thing that makes a leak triageable. Letting a failure of
                     # the cleanup replace it is the same mistake as the vanished
                     # savepoint one layer up, and just as untriageable (#328).
                     #
-                    # ERROR, not WARNING, and not for symmetry with the success path
-                    # below. Reaching here means the Company row is already gone AND
-                    # the sweep did not run, so the orphans are certainly stranded and
-                    # the next Company insert in the shard will die validating them --
-                    # in a class that never touched this module. That is the precise
-                    # condition the `>= ERROR` stderr mirror exists to carry out of a
-                    # teardown, and a WARNING here would be dropped and never reach a
-                    # CI log (see harness_logger.py's residual limit).
+                    # ERROR, not WARNING: reaching here means the parent row is already
+                    # gone AND the sweep did not run, so the orphans are certainly
+                    # stranded and a later insert in the shard will trip over them, in
+                    # a class that never touched this module. That is the condition the
+                    # `>= ERROR` stderr mirror exists to carry out of a teardown; a
+                    # WARNING would be dropped and never reach a CI log.
                     logger.error(
-                        "orphan sweep after a failed Company delete (%s) itself failed: %s",
+                        "%s sweep after a failed %s delete (%s) itself failed: %s",
+                        label,
+                        doctype,
                         name,
                         sweep_error,
                     )
@@ -2553,6 +2591,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #1758: CI's site config provides an outgoing mail account; local sites may not.
         ensure_outgoing_mail_account(cls)
+        deliver_to_reserved_test_domains(cls)  # #3823: frappe drops .invalid recipients since f387e07ca4
 
         # #528: give every class the SAME baseline and take it away again afterwards.
         # own_settings_company pins the harness company (and its income account) now and
@@ -2598,6 +2637,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         guard_form_dict(self)
         # #1983: frappe.local.response too (a bare `_dict()` has no `docs`).
         guard_local_response(self)
+
+        # #3478: the MijnRood orchestrator singleton's pending staff alerts, left by a test that drove a
+        # sync step without going through apply_event. See mijnrood_alert_guard.
+        discard_pending_mijnrood_alerts()
+        self.addCleanup(discard_pending_mijnrood_alerts)
 
         # BATCH-QUEUE ISOLATION: reset the FinancialHistoryBatchProcessor's
         # PROCESS-GLOBAL, class-level payment/expense queues. They are drained
@@ -2918,6 +2962,13 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # that calls set_user() without restoring would otherwise drain as that user.
         # Not restored afterwards: tearDown is ending, and setUp re-asserts it (#328).
         frappe.set_user("Administrator")
+
+        # #4154: the tracked drain returns early when nothing is tracked, before it vacates
+        # seats, so a captured-only Volunteer (or Chapter) must be vacated here too.
+        vacate_board_seats_of_chapters(
+            sorted(name for doctype, name in ordered if doctype == "Chapter"),
+            sorted(name for doctype, name in ordered if doctype == "Volunteer"),
+        )
 
         delete_failures = 0
         refused_chapters = []
@@ -3319,7 +3370,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         drained_chapters = {name for doctype, name, _prio in unique if doctype == "Chapter"}
         drained_chapters |= {name for doctype, name in captured_keys if doctype == "Chapter"}
-        vacate_board_seats_of_chapters(sorted(drained_chapters))
+        drained_volunteers = {name for doctype, name, _prio in unique if doctype == "Volunteer"}
+        drained_volunteers |= {name for doctype, name in captured_keys if doctype == "Volunteer"}
+        vacate_board_seats_of_chapters(sorted(drained_chapters), sorted(drained_volunteers))
 
         delete_failures = 0
         for doctype, name, _prio in unique:
@@ -3472,6 +3525,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
                         # #1856: a bare delete strands `Has Role` rows on surviving users.
                         delete_role_and_grants(doc_info["name"])
                     else:
+                        vacate_board_rows_naming_3480(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
                     # NO COMMIT - Let Frappe's test framework handle transaction rollback
                     # Committing here made test deletions permanent and corrupted test databases
@@ -3936,7 +3990,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         This method identifies and removes stale test data by:
         - Matching test data naming patterns (Test*, TEST-*, etc.)
-        - Filtering by test email domains (@test.invalid)
+        - Filtering by test email domains (@example.com is the factory domain since #3846;
+          @test.invalid is matched too for rows older factories left behind)
         - Removing old test run artifacts
 
         Called at the start of setUp() to ensure clean slate for each test.
@@ -4082,7 +4137,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     logger.info(f"Test cleanup removed {schedules_deleted} orphaned dues schedules")
 
                 # Clean up test volunteers (to prevent email duplicate key violations)
-                # Include both @test.invalid and @verenigingen.test patterns
+                # Factory addresses are @example.com since #3846; @test.invalid and
+                # @verenigingen.test match rows older factories left behind
                 test_volunteers = frappe.db.sql(
                     """
                     SELECT name FROM `tabVolunteer`
@@ -4959,32 +5015,13 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         volunteer = self.create_test_volunteer(member_name=member.name)
 
-        role_name = role_name or f"Test Board Approver {permissions_level}"
-        existing = frappe.db.get_value(
-            "Chapter Role", role_name, ["permissions_level", "is_active"], as_dict=True
-        )
-        if not existing:
-            role = frappe.get_doc({
-                "doctype": "Chapter Role",
-                "role_name": role_name,
-                "permissions_level": permissions_level,
-                "is_active": 1,
-            })
-            role.insert(ignore_permissions=True)
-            self.factory.track_document("Chapter Role", role.name, priority=3)
-        elif existing.permissions_level != permissions_level or not existing.is_active:
-            # The default role_name is NOT tokenized, so this row is shared across
-            # tests and across runs. A prior run that left it inactive, or that asked
-            # for a different permissions_level, would otherwise be silently reused --
-            # and get_user_manageable_chapters only accepts permissions_level "Admin",
-            # so the seat would grant nothing in a fixture whose entire purpose is that
-            # the seat is visible. Repair rather than skip.
-            frappe.db.set_value(
-                "Chapter Role",
-                role_name,
-                {"permissions_level": permissions_level, "is_active": 1},
-                update_modified=False,
-            )
+        if role_name is None:
+            role_name = f"Test Board Approver {permissions_level}"
+            self._ensure_board_approver_role(role_name, permissions_level)
+        elif self._get_or_create_board_role(role_name, permissions_level):
+            # A caller-chosen name is that test's own row (often a fixed literal
+            # other tests also use), so it is drained at teardown as before.
+            self.factory.track_document("Chapter Role", role_name, priority=3)
 
         chapter_doc = frappe.get_doc("Chapter", chapter_name)
         chapter_doc.append(
@@ -5015,6 +5052,46 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             chapter=chapter_name,
             chapter_role=role_name,
         )
+
+    @shared_fixture
+    def _ensure_board_approver_role(self, role_name, permissions_level):
+        """Get-or-create the DEFAULT Chapter Role a test board seat holds (#1297).
+
+        The default `role_name` is NOT tokenized, so this row is shared across tests
+        and across runs: `@shared_fixture` keeps the captured-insert drain off it and,
+        deliberately, nothing is tracked -- a `track_document(..., priority=3)` here
+        made the tracked drain delete it at the end of whichever test built it, and
+        `@shared_fixture` is a no-op if the helper also tracks the row. Caller-chosen
+        names do NOT come through here; they stay owned (and drained) by their test.
+        """
+        self._get_or_create_board_role(role_name, permissions_level)
+
+    def _get_or_create_board_role(self, role_name, permissions_level):
+        """Get-or-create/repair the Chapter Role; True if this call inserted it."""
+        existing = frappe.db.get_value(
+            "Chapter Role", role_name, ["permissions_level", "is_active"], as_dict=True
+        )
+        if not existing:
+            frappe.get_doc({
+                "doctype": "Chapter Role",
+                "role_name": role_name,
+                "permissions_level": permissions_level,
+                "is_active": 1,
+            }).insert(ignore_permissions=True)
+            return True
+        if existing.permissions_level != permissions_level or not existing.is_active:
+            # A prior run that left it inactive, or that asked for a different
+            # permissions_level, would otherwise be silently reused -- and
+            # get_user_manageable_chapters only accepts permissions_level "Admin",
+            # so the seat would grant nothing in a fixture whose entire purpose is that
+            # the seat is visible. Repair rather than skip.
+            frappe.db.set_value(
+                "Chapter Role",
+                role_name,
+                {"permissions_level": permissions_level, "is_active": 1},
+                update_modified=False,
+            )
+        return False
 
     def add_member_to_test_chapter(self, member_name, chapter_name):
         """Give `member_name` an ACTIVE Chapter Member row on `chapter_name`.
@@ -6491,7 +6568,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Deterministic, reusable scratch user per role-set + test run
             test_run_id = getattr(self, "test_run_id", None) or getattr(self, "uid", "default")
             slug = (key.lower().replace(" ", "_").replace("/", "_").replace(":", "_"))[:40]
-            email = f"scratch.{slug}.{test_run_id}@test.invalid"
+            email = f"scratch.{slug}.{test_run_id}@example.com"
 
         # create_test_user reuses existing User if present and resets roles each call
         self.create_test_user(email, roles=roles)

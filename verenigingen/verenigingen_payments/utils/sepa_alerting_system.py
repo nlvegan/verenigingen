@@ -30,6 +30,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.security.security_monitoring import get_security_monitor
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.sepa_notification_manager import SEPANotificationManager
 from verenigingen.verenigingen_payments.utils.shared.severity import Severity
 
@@ -42,6 +43,18 @@ AlertSeverity = Severity
 # Registered key for these alerts' recipients, enable switch and cooldown. Its own key, seeded with the
 # admin pair: it must not share the batch scheduler's key, which is for Financial Managers (#2093).
 SEPA_ALERT_NOTIFICATION_KEY = "sepa_monitoring_alert"
+
+
+def _batch_reference(details):
+    """Mail reference for an alert (#3656): its Direct Debit Batch when it carries one, else none.
+
+    There is no 'SEPA Alert' DocType (alerts live in memory), so referencing one made every alert
+    mail fail with 'Could not find Reference Document Type'. Maintainer ruling 2026-12-02.
+    """
+    batch_name = (details or {}).get("batch_name")
+    if batch_name:
+        return {"reference_doctype": "Direct Debit Batch", "reference_name": batch_name}
+    return {}
 
 
 def _cooldown_scope(alert_id, escalation_level):
@@ -456,6 +469,9 @@ class SEPAAlertingSystem:
             if alert.severity in [AlertSeverity.CRITICAL, AlertSeverity.EMERGENCY]:
                 self._schedule_escalation(alert)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+            raise
         except Exception as e:
             log_error(
                 e,
@@ -513,6 +529,9 @@ class SEPAAlertingSystem:
 
             frappe.logger().info(f"Notification sent for alert {alert.alert_id}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             log_error(e, context={"alert_id": alert.alert_id}, module="sepa_alerting_system")
 
@@ -639,6 +658,9 @@ Please investigate and acknowledge this alert when resolved.
 
             return security_alerts
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+            raise
         except Exception as e:
             frappe.logger().error(f"Error checking security incidents: {str(e)}")
             return []
@@ -697,7 +719,7 @@ Please investigate and acknowledge this alert when resolved.
 
         Routed through ``get_email_service().send_simple_email`` to match the rest
         of the cluster (notification_manager / rollback_manager). Same recipient,
-        subject, body, and SEPA-Alert reference tracking as the previous
+        subject and body as the previous
         ``frappe...email.make`` call -- the email is queued, not sent inline.
         """
         try:
@@ -705,8 +727,7 @@ Please investigate and acknowledge this alert when resolved.
                 recipients=[recipient],
                 subject=notification_data["subject"],
                 message=notification_data["message"],
-                reference_doctype="SEPA Alert",
-                reference_name=notification_data["alert_data"]["alert_id"],
+                **_batch_reference(notification_data["alert_data"].get("details")),
                 notification_key=SEPA_ALERT_NOTIFICATION_KEY,
                 cooldown_scope=_cooldown_scope(
                     notification_data["alert_data"]["alert_id"],
@@ -714,6 +735,9 @@ Please investigate and acknowledge this alert when resolved.
                 ),
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to send email to {recipient}: {str(e)}")
 
@@ -788,11 +812,13 @@ Please take immediate action to resolve this issue.
                     recipients=[recipient],
                     subject=f"🚨 ESCALATED: {alert.title}",
                     message=escalation_message,
-                    reference_doctype="SEPA Alert",
-                    reference_name=alert.alert_id,
+                    **_batch_reference(alert.details),
                     notification_key=SEPA_ALERT_NOTIFICATION_KEY,
                     cooldown_scope=_cooldown_scope(alert.alert_id, alert.escalation_level),
                 )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.logger().error(f"Failed to send escalation email: {str(e)}")
 
@@ -1030,6 +1056,9 @@ def check_security_integration() -> Dict[str, Any]:
             "message": f"Security integration check completed. Generated {len(security_alerts)} security alerts.",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+        raise
     except Exception as e:
         log_error(e, context={"operation": "check_security_integration"}, module="sepa_alerting_system")
         return {"success": False, "error": str(e), "message": "Security integration check failed"}
@@ -1104,6 +1133,9 @@ def test_alert_system() -> Dict[str, Any]:
             "message": f"Alert system test completed. Generated {len(test_alerts)} test alerts.",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
+        raise
     except Exception as e:
         log_error(e, context={"operation": "test_alert_system"}, module="sepa_alerting_system")
         return {"success": False, "error": str(e), "message": "Alert system test failed"}
@@ -1128,6 +1160,9 @@ def trigger_sepa_metric_check(metric_name: str, value: float, context: Dict[str,
     """
     try:
         _alerting_system.check_metric(metric_name, value, context)
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: a deadlock is not an alerting failure; the transaction is already gone
+        raise
     except Exception as e:
         # Don't let alerting failures break SEPA operations
         frappe.logger().error(f"Alert metric check failed: {str(e)}")
@@ -1138,6 +1173,9 @@ def process_alert_escalations():
     """Process scheduled alert escalations (called by Frappe scheduler)"""
     try:
         _alerting_system.process_escalations()
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         log_error(e, context={"operation": "process_alert_escalations"}, module="sepa_alerting_system")
 
@@ -1150,5 +1188,8 @@ def process_security_monitoring():
             security_alerts = _alerting_system.check_security_incidents()
             if security_alerts:
                 frappe.logger().info(f"Security monitoring: Generated {len(security_alerts)} security alerts")
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         log_error(e, context={"operation": "process_security_monitoring"}, module="sepa_alerting_system")

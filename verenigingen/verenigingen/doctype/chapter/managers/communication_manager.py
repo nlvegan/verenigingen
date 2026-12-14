@@ -6,6 +6,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from .base_manager import BaseManager
 
@@ -66,6 +67,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_board_added",
+                cooldown_scope=self.chapter_name,
             )
 
         except Exception as e:
@@ -121,6 +123,7 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_board_removed",
+                cooldown_scope=self.chapter_name,
             )
 
         except Exception as e:
@@ -164,8 +167,13 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_member_joined",
+                cooldown_scope=self.chapter_name,
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 is not a failed email: the unit of work is gone or half-applied, and
+            # returning False would let the caller report success (#3263, ruling on #3263).
+            raise
         except Exception as e:
             self.log_action(
                 "Failed to send member added notification", {"member": member_id, "error": str(e)}, "error"
@@ -211,8 +219,13 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key="chapter_member_left",
+                cooldown_scope=self.chapter_name,
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 is not a failed email: the unit of work is gone or half-applied, and
+            # returning False would let the caller report success (#3263, ruling on #3263).
+            raise
         except Exception as e:
             self.log_action(
                 "Failed to send member removed notification", {"member": member_id, "error": str(e)}, "error"
@@ -254,6 +267,7 @@ class CommunicationManager(BaseManager):
             notification_key="chapter_member_left",
             effective_date=frappe.utils.today(),
             leave_reason=leave_reason,
+            raise_lock_errors=True,
         )
 
     @staticmethod
@@ -275,8 +289,13 @@ class CommunicationManager(BaseManager):
         notification_key: str,
         effective_date: str,
         leave_reason: str = None,
+        raise_lock_errors: bool = False,
     ) -> bool:
         """Send an email template to every active board member of this chapter.
+
+        ``raise_lock_errors`` re-raises 1213/1205 instead of returning False. Only the "member left"
+        notifier opts in (#3263 ruling); the "joined" notifier is not in that ruling and keeps its
+        best-effort contract.
 
         Board member rows carry a pre-fetched ``email`` field (fetched from
         ``volunteer.email``), so no additional lookup is needed.
@@ -319,11 +338,14 @@ class CommunicationManager(BaseManager):
                 reference_doctype="Chapter",
                 reference_name=self.chapter_name,
                 notification_key=notification_key,
+                cooldown_scope=f"{self.chapter_name}:{member_id}",
             )
             # A skip (disabled key, cooldown, opt-out) queued nothing (#2096)
             return bool(result and result.success and not result.skip_reason)
 
         except Exception as e:
+            if raise_lock_errors and isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                raise
             self.log_action(
                 "Failed to dispatch board lifecycle notification",
                 {"member": member_id, "template": template_name, "error": str(e)},
@@ -614,6 +636,7 @@ class CommunicationManager(BaseManager):
         reference_doctype: str = None,
         reference_name: str = None,
         notification_key: str = None,
+        cooldown_scope: str = None,
     ) -> bool:
         """Send email using template - MIGRATED to unified EmailService"""
         try:
@@ -635,6 +658,7 @@ class CommunicationManager(BaseManager):
                 context=context,
                 communication_type="Email",
                 notification_key=notification_key,
+                cooldown_scope=cooldown_scope,
             )
 
             # send_chapter_email returns an OperationResult dataclass (not a dict),
@@ -665,6 +689,10 @@ class CommunicationManager(BaseManager):
                 )
                 return False
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 is not a failed email: the unit of work is gone or half-applied, and
+            # returning False would let the caller report success (#3263, ruling on #3263).
+            raise
         except Exception as e:
             self.log_action(
                 "Failed to send templated email",

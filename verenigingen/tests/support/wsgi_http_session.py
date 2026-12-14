@@ -115,9 +115,24 @@ def _create_committed_login_user(label, password, role_profile, extra_roles=()):
         frappe.get_doc(
             {"doctype": "Has Role", "parent": email, "parenttype": "User", "parentfield": "roles", "role": role}
         ).insert(ignore_permissions=True)
+    if extra_roles:
+        _recompute_user_type(email)
     update_password(email, password)
     frappe.db.commit()
     return email
+
+
+def _recompute_user_type(email):
+    """Re-derive user_type after direct roles were added (#2860).
+
+    A role Profile made of Verenigingen Member alone is a Website User now, and Frappe only returns
+    an exception's text to a System User. A direct role with desk access (Accounts Manager, System
+    Manager) makes the user a System User in real life; inserting the Has Role rows directly skips
+    the save that would derive that, so do it here or the fixture is a user that cannot exist.
+    """
+    user = frappe.get_doc("User", email)
+    user.set_system_user()
+    frappe.db.set_value("User", email, "user_type", user.user_type, update_modified=False)
 
 
 def _cleanup_committed_login_users(emails):

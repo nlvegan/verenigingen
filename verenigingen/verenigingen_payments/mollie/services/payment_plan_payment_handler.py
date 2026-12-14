@@ -6,6 +6,8 @@ reference_doctype is "Payment Plan Payment". Thin adapter: reads the Mollie
 payment's status/metadata, then delegates to the gateway-agnostic finalizer.
 """
 
+from verenigingen.verenigingen_payments.mollie.utils.amount_helpers import paid_amount_in_eur
+
 
 def _payment_status(payment) -> str:
     if isinstance(payment, dict):
@@ -35,4 +37,9 @@ def handle_payment_plan_payment(payment_id: str, payment) -> dict:
     if not intent_name:
         return {"status": "error", "message": "no reference_docname in metadata"}
     mollie_status = _payment_status(payment)  # "paid" / "failed" / "expired" / ...
-    return finalize_payment_plan_installment(intent_name, payment_reference=payment_id, status=mollie_status)
+    return finalize_payment_plan_installment(
+        intent_name,
+        payment_reference=payment_id,
+        status=mollie_status,
+        paid_amount=paid_amount_in_eur(payment),
+    )

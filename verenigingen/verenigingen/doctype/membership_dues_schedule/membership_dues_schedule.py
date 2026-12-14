@@ -57,6 +57,7 @@ class MembershipDuesSchedule(Document):
         self.validate_dues_rate_configuration()
         self.validate_financial_constraints()
         self.validate_status_transitions()
+        self.clear_suspended_by_dunning_unless_suspended()
         self.validate_billing_frequency_consistency()
         self.validate_template_frequency_not_in_use()
         self.validate_rate_boundaries()
@@ -71,17 +72,22 @@ class MembershipDuesSchedule(Document):
         that amount on another one (the short application's yearly choice billed monthly)."""
         if not self.is_template or self.is_new() or not self.has_value_changed("billing_frequency"):
             return
-        door = frappe.db.get_value(  # doctype-ok: new in #2127
+        plans = frappe.get_all(
             "Membership Application Door Plan",
-            {"dues_template": self.name, "parenttype": "Membership Application Door"},
-            "parent",
+            filters={"dues_template": self.name, "parenttype": "Membership Application Door"},
+            fields=["parent", "period_anchor"],
+            order_by="parent",
         )
-        if door:
-            frappe.throw(
-                frappe._(
-                    "Billing frequency cannot change while application door {0} offers this template."
-                ).format(door)
+        if plans:
+            doors = ", ".join(sorted({plan.parent for plan in plans}))
+            message = frappe._(
+                "Billing frequency cannot change while application door(s) {0} offer this template."
             )
+            if any(plan.period_anchor == "Fixed date" for plan in plans):
+                message += " " + frappe._(
+                    "A fixed-date plan needs an Annual template, so it must stay Annual."
+                )
+            frappe.throw(message.format(doors))
         applicant = frappe.db.get_value(
             "Member",
             {
@@ -800,40 +806,6 @@ class MembershipDuesSchedule(Document):
 
         return item_name
 
-    def ensure_membership_dues_item_exists(self):
-        """Ensure the membership dues item exists - called before transaction starts"""
-        item_name = self.get_membership_dues_item()
-
-        if not DocumentExistenceValidator.check_document_exists("Item", item_name):
-            # Get correct company settings
-            settings = frappe.get_single("Verenigingen Settings")
-            if not settings.company:
-                frappe.throw("Company not configured in Verenigingen Settings")
-
-            # Create item outside of the main transaction to avoid implicit commits
-            item = frappe.new_doc("Item")
-            item.item_code = item_name
-            item.item_name = item_name
-            item.item_group = "Services"
-            item.is_sales_item = 1
-
-            # Set correct default accounts from configuration
-            # Income account from Verenigingen Payments Settings - use the proper P&L income account
-            from verenigingen.utils.settings_utils import get_payments_settings
-
-            payments_settings = get_payments_settings()
-            # dues_income_account is a field on Verenigingen Payments Settings, not this DocType
-            income_acct = (
-                getattr(payments_settings, "dues_income_account", None) if payments_settings else None
-            )
-            if income_acct:
-                item.income_account = income_acct
-
-            item.insert()
-            # Let Frappe handle transaction management automatically
-
-        return item_name
-
     def update_schedule_dates(self, actual_invoice_date=None):
         """
         Update schedule dates after invoice generation.
@@ -1052,6 +1024,16 @@ class MembershipDuesSchedule(Document):
         )
 
         get_dues_schedule_lifecycle_service().validate_status_transition(self)
+
+    def clear_suspended_by_dunning_unless_suspended(self):
+        """``suspended_by_dunning`` only means something while the status is Suspended (#4021).
+
+        Every status change away from Suspended (staff, payment plan, cancellation,
+        rejoin, the dunning reset) therefore clears it here, so a later staff
+        suspension of the same schedule starts with the flag unset.
+        """
+        if self.status != "Suspended":
+            self.suspended_by_dunning = 0
 
     def validate_billing_frequency_consistency(self):
         """

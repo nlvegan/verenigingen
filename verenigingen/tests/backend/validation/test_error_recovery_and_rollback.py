@@ -22,7 +22,7 @@ state with proper rollback of partial changes.
 import time
 import random
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import Mock
 
 import frappe
 from frappe.utils import today, now_datetime
@@ -82,67 +82,66 @@ class TestExternalAPIFailureRecovery(TransactionBoundaryTestCase):
         super().setUp()
         self.data_generator = _DataGeneratorAdapter(self)
 
-    def test_mollie_payment_creation_api_failure_rollback(self):
-        """Test rollback when Mollie payment creation fails"""
-        
-        scenario = self.create_test_mollie_webhook_scenario()
-        member = scenario['member']
-        
-        def create_payment_with_mollie_api_failure():
-            """Attempt payment creation with simulated Mollie API failure"""
-            try:
-                with self.assert_atomic_operation("mollie_api_failure_rollback"):
-                    # Create donation document (should be rolled back if Mollie fails)
-                    donation = frappe.get_doc({
-                        'doctype': 'Donation',
-                        'donor_name': member.full_name,
-                        'donor_email': member.email,
-                        'amount': 25.0,
-                        'donation_type': 'General Donation',
-                        'payment_method': 'Mollie'
-                    })
-                    donation.save()
-                    
-                    # Simulate Mollie API failure
-                    with patch('verenigingen.utils.payment_services.mollie_payment_service.MolliePaymentService') as mock_mollie:
-                        mock_service = Mock()
-                        mock_service.create_single_payment.side_effect = Exception("Mollie API unavailable")
-                        mock_mollie.return_value = mock_service
-                        
-                        # This should fail and rollback the donation
-                        from verenigingen.utils.payment_services.mollie_payment_service import MolliePaymentService
-                        service = MolliePaymentService()
-                        result = service.create_single_payment(donation, {
-                            'amount': 25.0,
-                            'currency': 'EUR',
-                            'description': 'Test Payment'
-                        })
-                        
-                        if result.get('status') == 'error':
-                            raise Exception(f"Mollie payment failed: {result.get('message')}")
-                    
-                    return {'success': True, 'donation': donation.name}
-                    
-            except Exception as e:
-                # This exception is expected - validate rollback occurred
-                return {'success': False, 'error': str(e)}
-        
-        # Record initial state
-        initial_donation_count = frappe.db.count('Donation')
-        
-        # Execute operation that should fail and rollback
-        result = create_payment_with_mollie_api_failure()
-        
-        # Validate operation failed as expected
-        self.assertFalse(result['success'], "Operation should fail due to Mollie API failure")
-        
-        # Validate rollback occurred - no new donations should exist
-        final_donation_count = frappe.db.count('Donation')
-        self.assertEqual(
-            final_donation_count, initial_donation_count,
-            "Donation should be rolled back when Mollie API fails"
+    def _mollie_service_with_client(self, client):
+        """The real MolliePaymentService, with only the HTTP client (the Mollie boundary) swapped."""
+        from verenigingen.verenigingen_payments.utils.payment_services.mollie_payment_service import (
+            MolliePaymentService,
         )
-    
+
+        service = MolliePaymentService()
+        service._complete_service.client = client
+        return service
+
+    def test_mollie_payment_creation_api_failure_leaves_donation_unpaid(self):
+        """A Mollie API failure surfaces as MolliePaymentError and leaves the Donation untouched.
+
+        The old body patched MolliePaymentService itself and then called the mock (it could only
+        see its own side_effect); it also wrapped everything in assert_atomic_operation, which does
+        not exist (#3708). Here the real service runs and only the Mollie client raises.
+        """
+        from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
+
+        donation = self.create_test_donation(amount=25.0)
+        original_payment_id = frappe.db.get_value("Donation", donation.name, "payment_id")
+        donations_before = frappe.db.count("Donation")
+        client = Mock()
+        client.create_payment.side_effect = Exception("Mollie API unavailable")
+        service = self._mollie_service_with_client(client)
+        self.expectErrorLog("Payment Creation Error")  # the service logs the failure it re-raises, by design
+
+        with self.assertRaises(MolliePaymentError):
+            service.create_single_payment(donation, self._mollie_form_data())
+
+        client.create_payment.assert_called_once()
+        self.assertEqual(
+            frappe.db.get_value("Donation", donation.name, "payment_id"),
+            original_payment_id,
+            "a failed Mollie call must not stamp a payment id on the donation",
+        )
+        self.assertEqual(frappe.db.count("Donation"), donations_before)
+
+    def test_mollie_payment_creation_success_stamps_payment_id(self):
+        """Control for the failure test above: with the same wiring, a successful Mollie call DOES
+        stamp the payment id, so the failure test's 'unchanged' assertion can fail."""
+        donation = self.create_test_donation(amount=25.0)
+        payment_id = f"tr_{frappe.generate_hash(length=10)}"
+        payment = Mock()
+        payment.id = payment_id
+        payment.checkout_url = "https://www.mollie.com/checkout/test"
+        payment.amount = {"value": "25.00", "currency": "EUR"}
+        client = Mock()
+        client.create_payment.return_value = payment
+        service = self._mollie_service_with_client(client)
+
+        result = service.create_single_payment(donation, self._mollie_form_data())
+
+        self.assertEqual(result["payment_id"], payment_id)
+        self.assertEqual(frappe.db.get_value("Donation", donation.name, "payment_id"), payment_id)
+
+    @staticmethod
+    def _mollie_form_data():
+        return {"amount": 25.0, "currency": "EUR", "return_url": "https://example.org/thanks"}
+
     def test_webhook_processing_with_invalid_payment_data_rollback(self):
         """Test rollback when webhook contains invalid payment data"""
         

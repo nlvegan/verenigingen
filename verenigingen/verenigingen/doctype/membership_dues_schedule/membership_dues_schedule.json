@@ -18,6 +18,9 @@
   "payment_plan",
   "grace_period_until",
   "consecutive_failures",
+  "last_failure_on",
+  "suspended_by_dunning",
+  "counted_returns",
   "billing_frequency",
   "custom_frequency_number",
   "custom_frequency_unit",
@@ -50,6 +53,8 @@
   "allow_custom_amount",
   "progressive_reference_income",
   "progressive_lower_threshold",
+  "progressive_min_percentage",
+  "progressive_max_percentage",
   "progressive_formula_description",
   "column_break_contrib",
   "minimum_amount",
@@ -167,6 +172,32 @@
    "fieldtype": "Int",
    "label": "Consecutive Payment Failures",
    "non_negative": 1
+  },
+  {
+   "description": "When the latest SEPA return was counted against this schedule.",
+   "fieldname": "last_failure_on",
+   "fieldtype": "Datetime",
+   "label": "Last Payment Failure On",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.status=='Suspended'",
+   "description": "Set when dunning suspended this schedule after repeated failed collections. Only such a suspension is lifted automatically once the arrears are cleared; a suspension set by staff is not.",
+   "fieldname": "suspended_by_dunning",
+   "fieldtype": "Check",
+   "label": "Suspended by Dunning",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "counted_returns",
+   "fieldtype": "Table",
+   "hidden": 1,
+   "label": "Counted SEPA Returns",
+   "no_copy": 1,
+   "options": "Membership Dues Schedule Return",
+   "read_only": 1
   },
   {
    "default": "Annual",
@@ -383,6 +414,26 @@
    "mandatory_depends_on": "eval:doc.contribution_mode == 'Income-Based' && doc.income_calculation_type == 'Progressive' && doc.is_template"
   },
   {
+   "default": "0.5",
+   "depends_on": "eval:doc.contribution_mode == 'Income-Based' && doc.income_calculation_type == 'Progressive'",
+   "description": "Percentage of monthly income suggested at or below the Lower Income Threshold",
+   "fieldname": "progressive_min_percentage",
+   "fieldtype": "Float",
+   "label": "Minimum Percentage of Income",
+   "non_negative": 1,
+   "precision": "2"
+  },
+  {
+   "default": "1.0",
+   "depends_on": "eval:doc.contribution_mode == 'Income-Based' && doc.income_calculation_type == 'Progressive'",
+   "description": "Percentage of monthly income suggested at or above the Reference Income",
+   "fieldname": "progressive_max_percentage",
+   "fieldtype": "Float",
+   "label": "Maximum Percentage of Income",
+   "non_negative": 1,
+   "precision": "2"
+  },
+  {
    "depends_on": "eval:doc.contribution_mode == 'Income-Based'",
    "description": "Explanation shown to applicants about how their contribution is calculated",
    "fieldname": "progressive_formula_description",
@@ -514,7 +565,7 @@
   }
  ],
  "links": [],
- "modified": "2026-10-30 21:05:00.000000",
+ "modified": "2026-12-03 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Membership Dues Schedule",

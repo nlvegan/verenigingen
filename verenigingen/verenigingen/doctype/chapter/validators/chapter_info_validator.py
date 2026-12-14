@@ -23,8 +23,9 @@ class ChapterInfoValidator(BaseValidator):
     }
 
     # Valid name pattern (alphanumeric, spaces, hyphens, underscores).
-    # Must match the client-side ChapterConfig.namePattern and the error
-    # message below, both of which allow underscores.
+    # This server-side pattern is the sole enforcement of chapter names (there
+    # is no client-side check). It must match the error message below, which
+    # allows underscores.
     NAMEPATTERN = re.compile(r"^[a-zA-Z0-9\s\-_]+$")
 
     def __init__(self, chapter_doc=None):

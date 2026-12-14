@@ -1,0 +1,325 @@
+/* eslint-disable no-eval -- the shipped page scripts are plain browser JS; evaluating them is the only way to drive the real code. */
+/**
+ * @fileoverview schedule_maintenance.html, the SEPA mandate diagnostics page and the bulk
+ * operations monitor must not turn server text into markup or script (issue #2586, siblings
+ * of #2413).
+ *
+ * Like staff-pages-xss-escaping.test.js this drives the REAL shipped script with tainted API
+ * data and PARSES the produced HTML. Inline `onclick="fn('${x}')"` needs more than escaping
+ * (the browser decodes `&#39;` back to `'` before the handler runs), so the tests CLICK the
+ * rendered buttons with a value that breaks out of a JS string and assert the injected
+ * statement never runs and the handler receives the value verbatim.
+ *
+ * Only the framework edge is stubbed: `$` is a minimal stand-in that writes `.html()` into the
+ * real jsdom DOM, and frappe.call / msgprint / confirm record what they are given.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '../../..');
+const PAYLOAD = '"\'><img src=x onerror=alert(1)>';
+// Breaks out of a single-quoted JS string inside an inline handler.
+const BREAKOUT = "x');window.__pwned=1;('";
+
+function read(rel) {
+	return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+}
+
+/** The inline <script> containing `marker`, with Jinja neutralised (our own template, not a sanitiser). */
+function pageScript(rel, marker) {
+	const blocks = [...read(rel).matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].map((m) => m[1]);
+	const block = blocks.find((b) => b.includes(marker));
+	if (!block) throw new Error(`no inline <script> containing ${marker} in ${rel}`);
+	return block
+		.replace(/\{#[\s\S]*?#\}/g, '')
+		.replace(/\{\{\s*_\(\s*"([^"]*)"\s*\)\s*\}\}/g, '$1')
+		.replace(/\{\{[^}]*\}\}/g, "''")
+		.replace(/\{%[^%]*%\}/g, '');
+}
+
+/** Same escaping as frappe.utils.escape_html (frappe/public/js/frappe/utils/utils.js). */
+function frappeEscapeHtml(txt) {
+	return String(txt == null ? '' : txt)
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+/** `$(selector | element).html(str)` writes into the real DOM. */
+function installJquery() {
+	window.$ = (target) => {
+		const el = typeof target === 'string' ? document.querySelector(target) : target;
+		const api = {
+			html: (h) => {
+				if (el) el.innerHTML = h;
+				return api;
+			},
+			text: (t) => {
+				if (el) el.textContent = t;
+				return api;
+			},
+			modal: () => api,
+			show: () => api,
+			hide: () => api,
+			ready: (fn) => {
+				fn();
+				return api;
+			}
+		};
+		return api;
+	};
+}
+
+function injected(root = document.body) {
+	return { img: !!root.querySelector('img'), onerror: !!root.querySelector('[onerror]') };
+}
+const CLEAN = { img: false, onerror: false };
+
+beforeEach(() => {
+	delete window.__pwned;
+	window.frappe = {
+		provide: (ns) => ns.split('.').reduce((o, k) => (o[k] = o[k] || {}), window),
+		msgprint: jest.fn(),
+		confirm: jest.fn(),
+		show_alert: jest.fn(),
+		show_progress: jest.fn(),
+		hide_progress: jest.fn(),
+		call: jest.fn(),
+		utils: { escape_html: frappeEscapeHtml },
+		datetime: { str_to_user: (s) => s },
+		pages: {},
+		ui: { make_app_page: ({ parent }) => ({ body: parent, add_inner_button: jest.fn(), add_button: jest.fn() }) }
+	};
+	window.__ = (s, args) => String(s).replace(/\{(\d+)\}/g, (_m, i) => (args || [])[i]);
+	installJquery();
+	window.eval(read('verenigingen/public/js/utils/operation-result-helpers.js'));
+});
+
+afterEach(() => {
+	document.body.innerHTML = '';
+});
+
+describe('templates/pages/schedule_maintenance.html', () => {
+	const REL = 'verenigingen/templates/pages/schedule_maintenance.html';
+
+	function load() {
+		const script = pageScript(REL, 'function createIssueSection');
+		document.body.innerHTML =
+			'<div id="issues-content"></div><div id="cleanup-confirmation-text"></div><div id="health-report"></div>';
+		// The page auto-loads the report on ready; keep that out of the way.
+		window.eval(script.replace('loadHealthReport();\n});', '});'));
+	}
+
+	test('the Clean Up button hands a title with a quote to the handler verbatim and runs no injected statement', () => {
+		load();
+		// A translated heading with an apostrophe (French "l'"), and a hostile one.
+		for (const title of ["Références d'adhérents orphelins", BREAKOUT]) {
+			document.getElementById('issues-content').innerHTML = window.createIssueSection(
+				'orphaned_members',
+				title,
+				3,
+				'danger',
+				'desc'
+			);
+			window.confirmCleanup = jest.fn();
+			document.querySelector('#issues-content button').click();
+			expect(window.__pwned).toBeUndefined();
+			expect(window.confirmCleanup).toHaveBeenCalledWith('orphaned_members', title, 3);
+		}
+	});
+
+	test('the title and description render as text, not markup', () => {
+		load();
+		const html = window.createIssueSection('orphaned_members', PAYLOAD, 3, 'danger', PAYLOAD);
+		const box = document.createElement('div');
+		box.innerHTML = html;
+		expect(injected(box)).toEqual(CLEAN);
+		expect(box.querySelector('h6').textContent).toBe(PAYLOAD);
+		expect(box.querySelector('p').textContent).toBe(PAYLOAD);
+	});
+});
+
+describe('sepa_mandate_diagnostics.js', () => {
+	const REL = 'verenigingen/verenigingen_payments/page/sepa_mandate_diagnostics/sepa_mandate_diagnostics.js';
+
+	function load() {
+		window.frappe.pages.sepa_mandate_diagnostics = {};
+		window.eval(read(REL));
+	}
+
+	const member = (over = {}) => ({
+		member_id: 'MEM-1',
+		full_name: PAYLOAD,
+		iban: PAYLOAD,
+		bank_account_name: PAYLOAD,
+		banking_status: 'has_banking_data',
+		mandate_count: PAYLOAD,
+		mandate_ids: PAYLOAD,
+		mandate_name: PAYLOAD,
+		mandate_reference: PAYLOAD,
+		mandate_id: PAYLOAD,
+		current_status: PAYLOAD,
+		child_table_status: PAYLOAD,
+		current_count: PAYLOAD,
+		...over
+	});
+	const ISSUE_KEYS = [
+		'sepa_selected_no_mandate',
+		'missing_child_table_entries',
+		'orphaned_child_table_entries',
+		'outdated_child_table_data',
+		'multiple_current_mandates'
+	];
+	const data = (over = {}) => ({
+		summary: { total_issues: 1, unique_members: 1, last_checked: '2026-01-01' },
+		issues: Object.fromEntries(
+			ISSUE_KEYS.map((key) => [
+				key,
+				{ title: PAYLOAD, description: PAYLOAD, severity: 'high', count: 1, members: [member(over)] }
+			])
+		)
+	});
+
+	function render(d) {
+		load();
+		const body = document.createElement('div');
+		document.body.appendChild(body);
+		window.render_diagnostics({ body }, d);
+		return body;
+	}
+
+	test('every issue table renders tainted member and issue text as text, not markup', () => {
+		const body = render(data());
+		expect(injected(body)).toEqual(CLEAN);
+		// Control: the payload is still shown (escaped), not dropped.
+		expect(body.textContent).toContain(PAYLOAD);
+	});
+
+	test('a tag-bearing member id is URL-encoded in the member link', () => {
+		const body = render(data({ member_id: PAYLOAD }));
+		const hrefs = [...body.querySelectorAll('a[href^="/app/member/"]')].map((a) => a.getAttribute('href'));
+		expect(hrefs.length).toBeGreaterThan(0);
+		for (const href of hrefs) expect(href).toBe(`/app/member/${encodeURIComponent(PAYLOAD)}`);
+	});
+
+	test('Create Mandate / Fix buttons: a member id with a quote cannot run script and arrives verbatim', () => {
+		const body = render(data({ member_id: BREAKOUT }));
+		const buttons = [...body.querySelectorAll('td button')];
+		expect(buttons.length).toBeGreaterThanOrEqual(ISSUE_KEYS.length);
+		window.frappe.call = jest.fn();
+		buttons.forEach((b) => b.click());
+		expect(window.__pwned).toBeUndefined();
+		const sent = window.frappe.call.mock.calls.map(([o]) => o.args.member_id);
+		expect(sent).toHaveLength(buttons.length);
+		sent.forEach((id) => expect(id).toBe(BREAKOUT));
+	});
+
+	test('Fix All button hands the issue key to the handler without script execution', () => {
+		const d = data();
+		const key = "weird_key');window.__pwned=1;('";
+		d.issues[key] = d.issues.missing_child_table_entries;
+		const body = render(d);
+		window.frappe.confirm = jest.fn((_m, yes) => yes());
+		window.frappe.call = jest.fn();
+		[...body.querySelectorAll('.frappe-card-body > button')].forEach((b) => b.click());
+		expect(window.__pwned).toBeUndefined();
+		const issueTypes = window.frappe.call.mock.calls.map(([o]) => o.args.issue_type);
+		expect(issueTypes).toContain(key);
+	});
+
+	test('the fix-result alerts escape the member name and error text', () => {
+		load();
+		window.cur_page = { page: { body: document.createElement('div') } };
+		// Only the fix call answers; the follow-up diagnostics reload is left unanswered.
+		const answer = (message) =>
+			jest.fn((o) => o.method.endsWith('fix_member_mandate_issues') && o.callback({ message }));
+		window.frappe.call = answer({ success: true, member_name: PAYLOAD });
+		window.fix_single_member('MEM-1');
+		window.frappe.call = answer({ success: false, error: PAYLOAD });
+		window.fix_single_member('MEM-1');
+		for (const [opts] of window.frappe.show_alert.mock.calls) {
+			const box = document.createElement('div');
+			box.innerHTML = opts.message;
+			expect(injected(box)).toEqual(CLEAN);
+		}
+		expect(window.frappe.show_alert.mock.calls.length).toBeGreaterThanOrEqual(2);
+	});
+});
+
+describe('bulk_operations_monitor.js', () => {
+	const REL = 'verenigingen/verenigingen/page/bulk_operations_monitor/bulk_operations_monitor.js';
+	let monitor;
+
+	function load() {
+		window.frappe.pages['bulk-operations-monitor'] = {};
+		// A class declaration is local to eval; expose it so the test can build one.
+		window.eval(`${read(REL)}\n;window.__BulkOperationsMonitor = BulkOperationsMonitor;`);
+		document.body.innerHTML =
+			'<div id="performance-metrics"></div><div id="queue-status"></div><div id="active-alerts"></div>' +
+			'<div id="recent-operations"></div><div id="retry-queues"></div>';
+		monitor = Object.create(window.__BulkOperationsMonitor.prototype);
+		window.frappe.bulk_operations_monitor = monitor;
+	}
+
+	const operation = () => ({
+		name: PAYLOAD,
+		status: PAYLOAD,
+		successful: PAYLOAD,
+		records: PAYLOAD,
+		progress_percentage: PAYLOAD,
+		failed: PAYLOAD
+	});
+	const queue = (name) => ({
+		tracker_name: name,
+		operation_type: PAYLOAD,
+		retry_queue_count: PAYLOAD,
+		should_retry: true,
+		age_hours: 1.5
+	});
+
+	test('performance error, alerts and recent operations render tainted text as text', () => {
+		load();
+		monitor.render_performance_metrics({ success: false, error: PAYLOAD });
+		expect(injected()).toEqual(CLEAN);
+		expect(document.getElementById('performance-metrics').textContent).toContain(PAYLOAD);
+
+		monitor.render_performance_metrics({
+			success: true,
+			performance_metrics: { recent_operations: [operation()] },
+			alerts: [{ type: PAYLOAD, severity: 'error', message: PAYLOAD }],
+			queue_status: {}
+		});
+		expect(injected()).toEqual(CLEAN);
+		expect(document.getElementById('active-alerts').textContent).toContain(PAYLOAD);
+		expect(document.getElementById('recent-operations').textContent).toContain(PAYLOAD);
+	});
+
+	test('the retry table renders tainted text as text', () => {
+		load();
+		monitor.render_retry_queues([queue(PAYLOAD)]);
+		expect(injected()).toEqual(CLEAN);
+		expect(document.getElementById('retry-queues').textContent).toContain(PAYLOAD);
+	});
+
+	test('Retry Now: a tracker name with a quote cannot run script and arrives verbatim', () => {
+		load();
+		monitor.render_retry_queues([queue(BREAKOUT)]);
+		monitor.retry_tracker = jest.fn();
+		document.querySelector('#retry-queues button').click();
+		expect(window.__pwned).toBeUndefined();
+		expect(monitor.retry_tracker).toHaveBeenCalledWith(BREAKOUT);
+	});
+
+	test('the retry confirmation (a raw-HTML sink) escapes the tracker name', () => {
+		load();
+		monitor.retry_tracker(PAYLOAD);
+		const [message] = window.frappe.confirm.mock.calls[0];
+		const box = document.createElement('div');
+		box.innerHTML = message;
+		expect(injected(box)).toEqual(CLEAN);
+		expect(box.textContent).toContain(PAYLOAD);
+	});
+});

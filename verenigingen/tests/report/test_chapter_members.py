@@ -309,3 +309,85 @@ class TestChapterMembersReportBoardAccess(ChapterMembersFixtures, VereningingenT
                 report.execute({"chapter": chapter.name})
 
         self.assertIn("must be a member", str(ctx.exception))
+
+
+class TestChapterMembersChapterFilterQuery(TestChapterMembersReportBoardAccess):
+    """#3789: the report's Chapter filter pointed at a method that does not exist.
+
+    `chapter_members.js` set `query: 'verenigingen.api.member_portal.get_user_chapters'`;
+    no such module or function exists, so the dropdown could not resolve. Ruling
+    (2026-12-04): offer only the chapters the user may see -- board seats their own,
+    staff all -- through a real whitelisted query.
+
+    Driven through Frappe's REAL link-field entry point, `frappe.desk.search.search_link`,
+    which refuses a method that is not whitelisted, so a missing or unwhitelisted query
+    shows up as an empty dropdown exactly as it would for a user. Inherits the board
+    fixtures from the class above (and so re-runs its tests; harmless but redundant).
+    """
+
+    QUERY = "verenigingen.verenigingen.report.chapter_members.chapter_members.get_filterable_chapters"
+
+    def _dropdown(self, user_email):
+        from frappe.desk.search import search_link
+
+        with self.as_user(user_email):
+            rows = search_link("Chapter", "", query=self.QUERY, page_length=500)
+        return {r["value"] for r in rows}
+
+    def test_board_member_is_offered_only_their_own_chapter(self):
+        own = self.create_test_chapter()
+        other = self.create_test_chapter()
+        user = self._unprivileged_user("dropdown")
+        volunteer = self.create_test_volunteer(member=self._member_with_user(user).name)
+        self._seat_on_board(own, volunteer)
+
+        offered = self._dropdown(user.name)
+
+        self.assertIn(own.name, offered)
+        self.assertNotIn(other.name, offered)
+
+    def test_staff_are_offered_every_chapter(self):
+        first = self.create_test_chapter()
+        second = self.create_test_chapter()
+        staff = self.create_test_user(
+            email=f"cm_staff_{frappe.generate_hash(length=8)}@test.invalid",
+            roles=["Verenigingen Administrator"],
+        )
+
+        offered = self._dropdown(staff.name)
+
+        self.assertLessEqual({first.name, second.name}, offered)
+
+    def test_plain_member_without_a_seat_is_offered_nothing(self):
+        self.create_test_chapter()
+        user = self.create_test_user(
+            email=f"cm_plain_{frappe.generate_hash(length=8)}@test.invalid",
+            roles=["Verenigingen Member"],
+        )
+        self.create_test_volunteer(member=self._member_with_user(user).name)
+
+        self.assertEqual(self._dropdown(user.name), set())
+
+    def test_an_inactive_board_seat_does_not_offer_the_chapter(self):
+        chapter = self.create_test_chapter()
+        user = self._unprivileged_user("lapsed")
+        volunteer = self.create_test_volunteer(member=self._member_with_user(user).name)
+        doc = self._seat_on_board(chapter, volunteer)
+        doc.board_members[-1].is_active = 0
+        doc.save()
+
+        self.assertNotIn(chapter.name, self._dropdown(user.name))
+
+    def test_search_text_narrows_what_a_board_member_is_offered(self):
+        from frappe.desk.search import search_link
+
+        user = self._unprivileged_user("narrow")
+        volunteer = self.create_test_volunteer(member=self._member_with_user(user).name)
+        first, second = self.create_test_chapter(), self.create_test_chapter()
+        self._seat_on_board(first, volunteer)
+        self._seat_on_board(second, volunteer)
+
+        with self.as_user(user.name):
+            rows = search_link("Chapter", first.name, query=self.QUERY, page_length=500)
+
+        self.assertEqual({r["value"] for r in rows}, {first.name})

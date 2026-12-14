@@ -26,10 +26,10 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 RECONCILIATION_WINDOW_DAYS = 90
 
 # MemberFinancialHistoryManager._trim_history keeps at most this many payment
-# history rows per member (get_payment_history_manager's max_entries). Which rows
-# survive depends on drain order, not on invoice date, so a member already at the
-# cap cannot be repaired invoice-by-invoice: a drain re-drops some invoices and
-# they would read as "missing" every hour (#3190 review).
+# history rows per member (get_payment_history_manager's max_entries), keeping the
+# newest by posting_date (#3240). An invoice older than a full member's 30th-newest
+# row is re-dropped by every drain, so it would read as "missing" every hour: a
+# member already at the cap is skipped rather than repaired (#3190 review).
 PAYMENT_HISTORY_MAX_ROWS = 30
 
 # Upper bound on drain jobs enqueued per hourly run, so a wide window with many
@@ -250,11 +250,21 @@ This may indicate issues with the bulk invoice generation payment history update
 Please review the Payment History Validator logs for details.
             """.strip()
 
+            # No commit here: the alert is the last write of the hourly job (or of a
+            # whitelisted request), which commits at its end. A bare commit made the
+            # alert durable at once, so tests could not roll it back (#4218).
             alert_doc.insert()
-            frappe.db.commit()
 
     except Exception as e:
-        frappe.logger("payment_history_validator").error(f"Failed to create payment history alert: {e}")
+        # frappe.logger() goes to a rotating file nobody reads; an Error Log row is what staff see (#4238).
+        frappe.log_error(
+            title="Payment History Alert Creation Failed",
+            message=(
+                f"Could not create the System Alert for {missing_count} missing payment history "
+                f"entries (repaired {repaired_count}, repair errors {error_count}): {e}\n\n"
+                f"{frappe.get_traceback()}"
+            ),
+        )
 
 
 @frappe.whitelist()

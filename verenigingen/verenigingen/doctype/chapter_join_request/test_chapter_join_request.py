@@ -314,9 +314,9 @@ class TestChapterJoinRequest(EnhancedTestCase):
         # Mock justified: fault injection of a DB error no fixture can produce; the assertions
         # exercise approve_request's rollback, not the stub.
         with patch(target, side_effect=frappe.QueryTimeoutError("1205")):
-            result = approve_join_request(request.name)
+            with self.assertRaises(frappe.QueryTimeoutError):
+                approve_join_request(request.name)
 
-        self.assertFalse(result["success"])
         self.assertEqual(frappe.db.get_value("Chapter Join Request", request.name, "status"), "Pending")
 
     def test_member_status_validation(self):
@@ -901,6 +901,116 @@ class TestChapterJoinRequest(EnhancedTestCase):
 
         self.assertEqual(doc.status, "Pending")
         self.assertFalse(doc.reviewed_by)
+
+    # ----- #3446: a lock error at the approve path's history write must not be swallowed -----
+
+    def _history_write_fails_3446(self, error, release_savepoint=False):
+        """Context manager: the join request's OWN history write raises *error*.
+
+        Injected at ChapterMembershipHistoryManager.add_membership_history, the call
+        ChapterJoinRequest.add_membership_history makes, so it sits BELOW that method's
+        `except Exception` and the one in approve_join_request. It is not injected lower
+        (safe_child_table_update) because on the real path the roster write has already stored the
+        same Active row, so this second write is a dedupe no-op that never reaches the save. Only
+        the call whose reason names the approved request fails; assign_member_to_chapter's own
+        history writes run for real. With release_savepoint the open savepoint is destroyed, as a
+        real 1213 does server-side.
+        """
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        from verenigingen.utils.chapter_membership_history_manager import ChapterMembershipHistoryManager
+
+        real_add = ChapterMembershipHistoryManager.add_membership_history
+        savepoints = []
+        real_savepoint = frappe.local.db.savepoint
+
+        def recording_savepoint(name):
+            savepoints.append(name)
+            return real_savepoint(name)
+
+        def failing_add(*args, **kwargs):
+            if not (kwargs.get("reason") or "").startswith("Joined via approved join request"):
+                return real_add(*args, **kwargs)
+            if release_savepoint:
+                frappe.db.sql(f"RELEASE SAVEPOINT {savepoints[-1]}")
+            raise error
+
+        @contextmanager
+        def ctx():
+            # Mock justified: fault injection of a DB lock error no fixture can produce; the
+            # assertions exercise approve_request / approve_join_request, not the stub.
+            with patch.object(frappe.local.db, "savepoint", recording_savepoint), patch.object(
+                ChapterMembershipHistoryManager, "add_membership_history", staticmethod(failing_add)
+            ):
+                yield
+
+        return ctx()
+
+    def test_a_deadlock_at_the_history_write_makes_approve_request_raise_3446(self):
+        request = self._submitted_request(self.test_member)
+        doc = frappe.get_doc("Chapter Join Request", request.name)
+
+        with self._history_write_fails_3446(frappe.QueryDeadlockError("1213"), release_savepoint=True):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                doc.approve_request()
+
+        self.assertEqual(doc.status, "Pending")
+
+    def test_a_lock_timeout_at_the_history_write_makes_approve_request_raise_3446(self):
+        request = self._submitted_request(self.test_member)
+        doc = frappe.get_doc("Chapter Join Request", request.name)
+
+        with self._history_write_fails_3446(frappe.QueryTimeoutError("1205")):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                doc.approve_request()
+
+        self.assertEqual(self._status_in_db(request), "Pending")
+
+    def test_approve_join_request_api_raises_on_a_history_write_lock_error_3446(self):
+        """The whitelisted wrapper must not flatten the lock error into {"success": False}."""
+        from verenigingen.verenigingen.doctype.chapter_join_request.chapter_join_request import (
+            approve_join_request,
+        )
+
+        for error, release in (
+            (frappe.QueryDeadlockError("1213"), True),
+            (frappe.QueryTimeoutError("1205"), False),
+        ):
+            with self.subTest(error=type(error).__name__):
+                request = self._submitted_request(self.create_test_member(status="Active"))
+                with self._history_write_fails_3446(error, release_savepoint=release):
+                    with self.assertRaises(type(error)):
+                        approve_join_request(request.name)
+
+    def test_an_ordinary_history_write_failure_still_approves_3446(self):
+        """Control: a non-lock error at the same injection point keeps today's behaviour, logged
+        and the approval standing (the history row is best-effort)."""
+        self.expectErrorLog("Failed to add membership history")
+        request = self._submitted_request(self.test_member)
+        doc = frappe.get_doc("Chapter Join Request", request.name)
+
+        with self._history_write_fails_3446(ValueError("history boom")):
+            result = doc.approve_request()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(self._status_in_db(request), "Approved")
+
+    def test_approve_join_request_api_still_envelopes_an_ordinary_failure_3446(self):
+        """Control for the wrapper: a non-lock failure (already-approved request) is still
+        returned as {"success": False}."""
+        from verenigingen.verenigingen.doctype.chapter_join_request.chapter_join_request import (
+            approve_join_request,
+        )
+
+        self.expectErrorLog("Failed to approve join request")
+        request = self._submitted_request(self.test_member)
+        self.assertTrue(approve_join_request(request.name)["success"])
+
+        again = approve_join_request(request.name)
+
+        self.assertFalse(again["success"])
+        self.assertIn("pending", again["error"].lower())
 
     # ----- #1786: the request must name the caller's own member ----------------------------
 

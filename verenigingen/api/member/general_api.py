@@ -45,7 +45,8 @@ def create_member_user_account(member_name: str, send_welcome_email: bool = True
         get_member_user_account_service,
     )
 
-    return get_member_user_account_service().create_member_user_account(member_name, send_welcome_email)
+    # Queues the account (#3544); the request carries send_welcome_email for the job.
+    return get_member_user_account_service().request_member_user_account(member_name, send_welcome_email)
 
 
 @frappe.whitelist()
@@ -86,9 +87,9 @@ def test_member_form_functionality(member_name: str):
 
     Note: This is a testing/debugging utility intended for development.
     """
-    from verenigingen.services.member.testing.member_test_utilities import test_member_form_functionality
+    from verenigingen.services.member.testing.member_test_utilities import run_member_form_functionality
 
-    return test_member_form_functionality(member_name)
+    return run_member_form_functionality(member_name)
 
 
 @frappe.whitelist()

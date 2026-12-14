@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import frappe
 from frappe.model import child_table_fields, default_fields, optional_fields
-from frappe.utils import now
+from frappe.utils import getdate, now
 
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
@@ -39,7 +39,15 @@ class MemberFinancialHistoryManager:
     - Standardized error handling
     """
 
-    def __init__(self, doc, history_field_name: str, max_entries: int = 30):
+    def __init__(
+        self,
+        doc,
+        history_field_name: str,
+        max_entries: int = 30,
+        date_field: Optional[str] = None,
+        id_field: str = "invoice",
+        sort_newest_first: bool = False,
+    ):
         """
         Initialize the financial history manager.
 
@@ -50,10 +58,20 @@ class MemberFinancialHistoryManager:
                 what let a `tabMember` lock sit unnoticed on the Donor path.
             history_field_name: Field name ('payment_history' or 'volunteer_expenses')
             max_entries: Maximum entries to maintain (default 30)
+            date_field: Date column of the child row. When set, an over-cap trim
+                keeps the newest `max_entries` rows by this date (#3240); when
+                None the trim keeps the first `max_entries` rows of the list.
+            id_field: Column that names the row (tie-break for equal dates).
+            sort_newest_first: With a date_field, also rewrite the table newest
+                first on every trim (payment_history, #3240). When False the trim
+                only drops the oldest rows and the survivors keep their order.
         """
         self.doc = doc
         self.history_field = history_field_name
         self.max_entries = max_entries
+        self.date_field = date_field
+        self.id_field = id_field
+        self.sort_newest_first = sort_newest_first
 
     def add_or_update_entry(
         self, entry_id: str, entry_builder: Callable, id_field_name: str = "invoice"
@@ -380,17 +398,51 @@ class MemberFinancialHistoryManager:
         return kept or None
 
     def _trim_history(self):
-        """Trim history to max entries, keeping newest entries."""
+        """Trim history to max entries, keeping newest entries.
+
+        With a date_field and sort_newest_first the persisted order is also made
+        deterministic: newest first by (date, id), whatever order rows were
+        drained in (#3240). Without sort_newest_first rows are left in place
+        until the cap is exceeded, and then only the oldest are dropped (#3437).
+        """
         history_list = getattr(self.doc, self.history_field, [])
 
-        if len(history_list) > self.max_entries:
-            # Keep only the first N entries (newest)
-            trimmed_history = history_list[: self.max_entries]
+        if (self.date_field and self.sort_newest_first) or len(history_list) > self.max_entries:
+            kept = self._newest_entries(history_list)
 
-            # Clear and rebuild
+            # Clear and rebuild. Appending an existing child keeps its old idx
+            # while a new row gets len+1, so renumber or two rows share an idx.
             setattr(self.doc, self.history_field, [])
-            for entry in trimmed_history:
-                self.doc.append(self.history_field, entry)
+            for position, entry in enumerate(kept, start=1):
+                row = self.doc.append(self.history_field, entry)
+                row.idx = position
+
+    def _newest_entries(self, history_list):
+        """The `max_entries` rows to keep.
+
+        Without a date_field the list order is trusted (newest first). Rows are
+        inserted at index 0 and updated in place, so that order follows drain
+        order, not row date, and the "first N" it yields is not the newest N (#3240).
+        With one, rows are ranked by date (missing = oldest) and then by the id
+        column, so a date tie never depends on which row was drained first.
+        """
+        if not self.date_field:
+            return list(history_list[: self.max_entries])
+
+        def rank(entry):
+            return (
+                getdate(getattr(entry, self.date_field, None) or "1900-01-01"),
+                str(getattr(entry, self.id_field, None) or ""),
+            )
+
+        newest = sorted(history_list, key=rank, reverse=True)[: self.max_entries]
+        if self.sort_newest_first:
+            return newest
+        # Drop only the oldest rows; survivors keep the order their writer gave
+        # them. fee_change_history is appended oldest-first and read as
+        # history[-1] = latest, so re-sorting it broke those readers (#3437).
+        kept_ids = {id(entry) for entry in newest}
+        return [entry for entry in history_list if id(entry) in kept_ids]
 
     def _has_invalid_chapter_references(self) -> bool:
         """True when the owning doc has a chapter history row whose Chapter no longer exists.
@@ -507,14 +559,37 @@ class MemberFinancialHistoryManager:
 
 def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for payment history manager."""
-    return MemberFinancialHistoryManager(member_doc, "payment_history", max_entries=30)
+    return MemberFinancialHistoryManager(
+        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_newest_first=True
+    )
 
 
 def get_expense_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for expense history manager."""
-    return MemberFinancialHistoryManager(member_doc, "volunteer_expenses", max_entries=30)
+    return MemberFinancialHistoryManager(
+        member_doc, "volunteer_expenses", max_entries=30, date_field="posting_date", id_field="expense_claim"
+    )
 
 
 def get_fee_change_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for fee change history manager."""
-    return MemberFinancialHistoryManager(member_doc, "fee_change_history", max_entries=50)
+    # change_date is a Datetime and getdate() truncates it, so it is also the
+    # tie-break id: two changes on one day rank by their full timestamp (#3437).
+    return MemberFinancialHistoryManager(
+        member_doc,
+        "fee_change_history",
+        max_entries=50,
+        date_field="change_date",
+        id_field="change_date",
+    )
+
+
+def get_donor_history_manager(donor_doc) -> MemberFinancialHistoryManager:
+    """Factory function for the Donor's donor_history (Mollie webhook path)."""
+    return MemberFinancialHistoryManager(
+        donor_doc,
+        "donor_history",
+        max_entries=30,
+        date_field="donation_date",
+        id_field="donation_reference",
+    )

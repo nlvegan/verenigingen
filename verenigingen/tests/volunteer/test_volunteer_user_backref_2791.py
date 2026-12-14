@@ -17,6 +17,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.employee_user_link import (
     create_employee_for_approved_volunteer,
     enhanced_create_minimal_employee,
+    fix_existing_employee_user_links,
     _fix_one_employee_link,
 )
 
@@ -146,3 +147,61 @@ class TestVolunteerUserBackref2791(EnhancedTestCase):
         self.assertEqual((fixed, error), (True, None))
         self.assertEqual(frappe.db.get_value("Employee", employee.name, "user_id"), user.name)
         self.assertEqual(self._volunteer_user_2791(), user.name)
+
+    def _userless_employee_3348(self, email, user_id_value=None):
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Scan3348",
+                "last_name": frappe.generate_hash(length=5),
+                "personal_email": email,
+                "company": frappe.get_single("Verenigingen Settings").company,
+                "status": "Active",
+                "gender": "Prefer not to say" if frappe.db.exists("Gender", "Prefer not to say") else None,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": frappe.utils.today(),
+            }
+        ).insert()
+        self.factory.track_document("Employee", employee.name, priority=0)
+        # '' is how a cleared Link is stored by some writers; NULL is the insert default.
+        frappe.db.set_value("Employee", employee.name, "user_id", user_id_value, update_modified=False)
+        return employee
+
+    def _user_3348(self, email):
+        user = frappe.get_doc(
+            {"doctype": "User", "email": email, "first_name": "Scan3348", "send_welcome_email": 0}
+        ).insert()
+        self.factory.track_document("User", user.name, priority=0)
+        return user
+
+    def test_the_site_wide_scan_skips_a_userless_employee_without_a_volunteer_3348(self):
+        # Real flow: the whitelisted function, as Administrator, over rows we created.
+        loner_email = f"loner3348-{frappe.generate_hash(length=6)}@test.invalid"
+        self._user_3348(loner_email)
+        loner = self._userless_employee_3348(loner_email)
+        # control: a volunteer-linked user-less Employee with an existing User IS fixed
+        self._user_3348(self.email_2791)
+        vol_emp = self._userless_employee_3348(self.email_2791)
+        frappe.db.set_value("Volunteer", self.volunteer.name, "employee_id", vol_emp.name, update_modified=False)
+
+        result = fix_existing_employee_user_links()
+
+        self.assertTrue(result["success"], result)
+        self.assertFalse(
+            frappe.db.get_value("Employee", loner.name, "user_id"),
+            "an Employee with no Volunteer must not be linked to a User by the volunteer fixer",
+        )
+        self.assertFalse([e for e in result["errors"] if loner.name in e], result["errors"])
+        self.assertTrue(frappe.db.get_value("Employee", vol_emp.name, "user_id"), "control: not processed")
+
+    def test_the_site_wide_scan_still_processes_an_empty_string_user_id_3348(self):
+        # Guards the '' branch of the (IS NULL OR = '') pair against being dropped.
+        self._user_3348(self.email_2791)
+        vol_emp = self._userless_employee_3348(self.email_2791, user_id_value="")
+        frappe.db.set_value("Volunteer", self.volunteer.name, "employee_id", vol_emp.name, update_modified=False)
+        self.assertEqual(frappe.db.get_value("Employee", vol_emp.name, "user_id") or "", "")
+
+        result = fix_existing_employee_user_links()
+
+        self.assertTrue(result["success"], result)
+        self.assertTrue(frappe.db.get_value("Employee", vol_emp.name, "user_id"))

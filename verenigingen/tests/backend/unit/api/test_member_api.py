@@ -11,6 +11,7 @@ Tests the API endpoints that JavaScript calls
 import frappe
 from frappe.utils import add_days, random_string, today
 
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -97,13 +98,16 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
         # Test via API call
         # MemberUserAccountService.create_user_for_member returns (username, action)
         # where action is "already_exists" | "linked_existing" | "created_new".
-        user_name, action = frappe.call(
-            "verenigingen.verenigingen.doctype.member.member.create_user", doc=member.as_dict()
-        )
+        # The button queues the account (#3544); the Account Creation Request job creates the user.
+        with held_button_account_jobs() as jobs:
+            request_name, action = frappe.call(
+                "verenigingen.verenigingen.doctype.member.member.create_user", doc=member.as_dict()
+            )
+            self.assertEqual(action, "queued")
+            user_name = jobs.run(member.name)
 
         # Verify user was created
         self.assertTrue(user_name)
-        self.assertEqual(action, "created_new")
 
         # Reload member to verify link
         member.reload()
@@ -124,11 +128,14 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
         member = test_data["member"]
 
         # Create SEPA mandate
+        # `mandate_id` is the real field; the old `mandate_reference` key is not
+        # a SEPA Mandate field and was silently dropped (#3367).
+        expected_mandate_id = f"TEST-{random_string(8)}"
         mandate = frappe.get_doc(
             {
                 "doctype": "SEPA Mandate",
                 "member": member.name,
-                "mandate_reference": f"TEST-{random_string(8)}",
+                "mandate_id": expected_mandate_id,
                 "iban": member.iban,
                 "account_holder_name": member.bank_account_name,
                 "status": "Active",
@@ -137,6 +144,9 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
         mandate.insert()
         self.track_doc("SEPA Mandate", mandate.name)
         self.track_doc("SEPA Mandate", mandate.name)
+        self.assertEqual(
+            frappe.db.get_value("SEPA Mandate", mandate.name, "mandate_id"), expected_mandate_id
+        )
 
         # Test via API call: signature takes `member` (name).
         active_mandate = frappe.call(

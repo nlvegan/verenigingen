@@ -23,7 +23,7 @@
  *
  * Test Coverage Strategy:
  * - Enforced directory-level coverage floor on the instrumentable JS layer
- *   (public/js utils + services); ratcheted up as unit tests are added
+ *   (public/js utils); ratcheted up as unit tests are added
  * - Excludes vm-loaded doctype controllers (uninstrumentable), test files,
  *   node_modules, and vendor code
  * - Supports branch, function, line, and statement coverage
@@ -40,11 +40,11 @@
  * npm run test:watch
  *
  * # Run specific test file
- * npm test -- member-validation.test.js
+ * npm test -- sepa-utils.test.js
  * ```
  *
  * Test File Organization:
- * - Unit tests: verenigingen/tests/frontend/unit/
+ * - Unit tests: verenigingen/tests/unit/ (*.test.js; the only path the npm scripts match)
  * - Integration tests: verenigingen/tests/frontend/integration/
  * - Component tests: verenigingen/tests/frontend/components/
  * - Setup files: verenigingen/tests/frontend/setup.js
@@ -96,7 +96,6 @@ module.exports = {
 	/** @type {Array<string>} Files to include in coverage collection - directly-imported source layer */
 	collectCoverageFrom: [
 		'verenigingen/public/js/utils/**/*.js',
-		'verenigingen/public/js/services/**/*.js',
 		'!**/*frappe*/**', // Exclude Frappe-dependent files
 		'!**/node_modules/**',
 		'!**/vendor/**',

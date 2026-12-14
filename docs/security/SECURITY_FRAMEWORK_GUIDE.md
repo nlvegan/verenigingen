@@ -24,7 +24,7 @@ The Verenigingen Security Framework implements a layered security approach for a
 
 - **Critical Operation Rules**: Runtime-configurable security policies stored in database
 - **API Security Framework**: Decorator-based security layers for API endpoints
-- **Security Monitoring**: Business logic monitoring and anomaly detection
+- **Security Monitoring**: Threat detection, incident tracking and the security dashboard
 - **Audit Logging**: Tracking of security events
 
 ### Design Philosophy
@@ -125,8 +125,7 @@ Critical Operation Rules are stored in the database and provide runtime configur
     "enable_business_validation": True,
     "amount_threshold": 1000.0,
     "audit_level": "detailed",
-    "requires_justification": True,
-    "alert_on_execution": True
+    "requires_justification": True
 }
 ```
 
@@ -167,8 +166,6 @@ Critical Operation Rules are stored in the database and provide runtime configur
 
 - **audit_level**: Logging detail level (minimal, standard, detailed, critical)
 - **requires_justification**: Whether operation requires justification
-- **alert_on_execution**: Send alerts when operation executes
-- **notification_recipients**: Email addresses for alerts
 
 #### Monitoring
 
@@ -397,77 +394,6 @@ When a Critical Operation Rule exists for the function name, the framework will:
 
 ## Security Monitoring
 
-### Business Logic Monitoring
-
-The security framework includes business logic monitoring that goes beyond technical security to detect suspicious patterns:
-
-#### High-Value Payment Detection
-
-```python
-def check_high_value_payments(threshold: float = 5000) -> List[Dict]:
-    """Alert on payments exceeding threshold"""
-    # Implementation detects payments over threshold in last 24 hours
-    # Sends immediate alerts to administrators
-```
-
-#### Financial Pattern Anomalies
-
-- **Round Amount Detection**: Alerts on invoices with round amounts (potential fraud indicator)
-- **Excessive Discount Patterns**: Detects invoices with >30% discounts
-- **Rapid Financial Operations**: Monitors for unusual financial activity patterns
-
-#### Member Operation Anomalies
-
-- **Bulk Member Updates**: Alerts when users update >10 members in one hour
-- **Unusual Access Patterns**: Detects abnormal member data access
-
-#### SEPA Operation Monitoring
-
-- **Rapid Mandate Creation**: Alerts on >5 SEPA mandates created per hour by one user
-- **Mandate Pattern Analysis**: Monitors SEPA mandate creation patterns
-
-#### Policy Change Monitoring
-
-Immediate alerts when Critical Operation Rules are modified:
-
-```python
-def monitor_policy_changes() -> List[Dict]:
-    """Send immediate alert on any Critical Operation Rule changes"""
-    # Sends email to all System Managers when rules are modified
-```
-
-### Running Monitoring
-
-#### Background Job Setup
-
-```bash
-# Add to hooks.py or scheduler configuration
-scheduler_events = {
-    "cron": {
-        "*/15 * * * *": [  # Every 15 minutes
-            "verenigingen.utils.security.security_monitoring.run_business_rule_monitoring"
-        ]
-    }
-}
-```
-
-#### Manual Monitoring Execution
-
-```python
-from verenigingen.utils.security.security_monitoring import run_business_rule_monitoring
-
-# Run all business rule monitoring
-run_business_rule_monitoring()
-
-# Run specific monitoring
-from verenigingen.utils.security.security_monitoring import get_security_monitor
-
-monitor = get_security_monitor()
-alerts = monitor.detect_business_rule_anomalies()
-for alert in alerts:
-    print(f"Alert: {alert['type']} - {alert['message']}")
-```
-
 ### Security Dashboard
 
 Access real-time security metrics:
@@ -553,9 +479,6 @@ Set up background monitoring jobs:
 # In hooks.py
 scheduler_events = {
     "cron": {
-        "*/15 * * * *": [
-            "verenigingen.utils.security.security_monitoring.run_business_rule_monitoring"
-        ],
         "0 */6 * * *": [  # Every 6 hours
             "verenigingen.utils.security.security_monitoring.analyze_security_trends"
         ]
@@ -747,17 +670,7 @@ def financial_operation(data):
 
 ### Monitoring and Alerting
 
-#### 1. Configure Appropriate Alert Recipients
-
-```python
-# System administrators for critical operations
-notification_recipients = "admin@company.com,security@company.com"
-
-# Department managers for specific operations
-notification_recipients = "finance@company.com"  # For financial operations
-```
-
-#### 2. Set Meaningful Thresholds
+#### 1. Set Meaningful Thresholds
 
 ```python
 # Amount thresholds based on business context
@@ -766,7 +679,7 @@ amount_threshold = 5000.0  # For large transactions
 amount_threshold = 10000.0  # For exceptional transactions
 ```
 
-#### 3. Monitor Execution Time
+#### 2. Monitor Execution Time
 
 ```python
 # Set realistic execution time thresholds
@@ -807,6 +720,29 @@ if operation_type != "financial":
 def validate_amount_threshold(amount, threshold):
     return amount <= threshold
 ```
+
+### Known limit: Frappe skips CSRF for sessions that never rendered a page (#2367)
+
+Accepted upstream Frappe behaviour; this app makes no code change for it.
+
+Frappe's `validate_csrf_token` (`apps/frappe/frappe/auth.py`, frappe 16.63.1, `HTTPRequest.validate_csrf_token`) returns early when the session has no stored token:
+
+```python
+or not (saved_token := frappe.session.data.csrf_token)
+```
+
+The token is only minted when a page is rendered. A cookie session that never rendered a page therefore
+passes the CSRF check on POST/PUT/DELETE/PATCH with no token. `@require_csrf_token` in
+`utils/security/csrf_protection.py` is a no-op stub and does not close this.
+
+- **Exposed:** API-only or script logins (`/api/method/login`, then whitelisted calls) and portal
+  sessions that never loaded a page.
+- **Not exposed:** desk users and any session that has rendered a page (its token is enforced).
+- **Mitigation for new endpoints:** never rely on CSRF alone for a state-changing endpoint. Use the
+  security decorators this app already has: `critical_api`, `high_security_api`, `standard_api`
+  (`utils/security/api_security_framework.py`), `require_role` and the `require_sepa_*` family
+  (`utils/security/authorization.py`), plus explicit `frappe.has_permission` / `doc.check_permission`
+  checks. Do not expose state changes through `allow_guest=True`.
 
 ## Troubleshooting
 
@@ -947,7 +883,7 @@ def debug_rules():
 @frappe.whitelist()
 def debug_security_events():
     events = frappe.get_all("Activity Log",
-        filters={"reference_doctype": ["in", ["Critical Operation Rule", "Security Alert"]]},
+        filters={"reference_doctype": ["in", ["Critical Operation Rule"]]},
         fields=["subject", "creation", "user"],
         order_by="creation desc",
         limit=20

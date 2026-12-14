@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import frappe
 
+from verenigingen.e_boekhouden.utils.party_resolver import AmbiguousPartyMatch
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -189,9 +190,13 @@ class EBoekhoudenPartyExtractor:
 
             # If we have a relation_id, use existing party resolution
             if party_info.get("relation_id"):
-                resolved_party = self._resolve_party_by_relation_id(
-                    party_info["relation_id"], expected_party_type
-                )
+                try:
+                    resolved_party = self._resolve_party_by_relation_id(
+                        party_info["relation_id"], expected_party_type
+                    )
+                except AmbiguousPartyMatch:
+                    # #3189: refused on purpose; the name chain below would pick one twin arbitrarily
+                    return None
                 if resolved_party:
                     return (expected_party_type, resolved_party)
 
@@ -389,16 +394,17 @@ class EBoekhoudenPartyExtractor:
                 resolver = EBoekhoudenPartyResolver()
 
                 if party_type == "Customer":
-                    return resolver.resolve_customer(relation_id)
+                    return resolver.resolve_customer(relation_id, raise_on_ambiguous=True)
                 else:
-                    return resolver.resolve_supplier(relation_id)
+                    return resolver.resolve_supplier(relation_id, raise_on_ambiguous=True)
 
             except ImportError:
                 frappe.log_error("EBoekhoudenPartyResolver not available", "EBoekhoudenPartyExtractor")
                 return None
 
-        except NON_RESUMABLE_DB_ERRORS:
+        except (*NON_RESUMABLE_DB_ERRORS, AmbiguousPartyMatch):
             # A 1213 rolled the migration batch back; returning None carries on without the party (#3029).
+            # AmbiguousPartyMatch (#3189) is a deliberate refusal the caller must see.
             raise
         except Exception as e:
             frappe.log_error(
@@ -413,10 +419,9 @@ class EBoekhoudenPartyExtractor:
 
         Uses the same matching strategy as MT940 import:
         1. IBAN match (not applicable here - no IBAN available)
-        2. Exact name match (case-sensitive)
-        3. Case-insensitive name match
-        4. Fuzzy name match (handles initials, prefixes)
-        5. Create new party if no match found
+        2. Exact name match, then case-insensitive/trimmed (#3487: no fuzzy matching;
+           several matches are refused, not guessed)
+        3. Create new party if no match found
 
         Args:
             party_name: Party name extracted from description
@@ -436,6 +441,7 @@ class EBoekhoudenPartyExtractor:
                 party_name=party_name,
                 party_type=party_type,
                 iban=None,  # E-boekhouden descriptions don't have structured IBAN data
+                exact_only=True,  # #3487: no fuzzy first-match; ambiguity is refused
             )
 
             if created:
@@ -453,6 +459,8 @@ class EBoekhoudenPartyExtractor:
         except NON_RESUMABLE_DB_ERRORS:
             # A 1213 rolled the migration batch back; returning None carries on without the party (#3029).
             raise
+        except AmbiguousPartyMatch:
+            return None  # #3487: already logged by the matcher; the transaction stays unassigned
         except Exception as e:
             frappe.log_error(
                 title="EBoekhoudenPartyExtractor",
