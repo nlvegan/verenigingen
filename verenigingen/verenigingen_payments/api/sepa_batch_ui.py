@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.utils.email_utils import get_association_name
 from verenigingen.utils.error_handling import SEPAError, handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -701,7 +702,7 @@ def preview_sepa_xml(batch_name: str):
         "payment_info": {
             "collection_date": str(batch.batch_date),
             "batch_type": batch.batch_type,
-            "creditor_name": frappe.db.get_single_value("Verenigingen Settings", "company_name"),
+            "creditor_name": require_creditor_name(),
             "creditor_iban": frappe.db.get_single_value("Verenigingen Payments Settings", "company_iban"),
             "creditor_id": frappe.db.get_single_value("Verenigingen Payments Settings", "creditor_id"),
         },
@@ -740,6 +741,24 @@ def preview_message_id(batch):
     ``_secure`` twin.
     """
     return batch.get("sepa_message_id") or MESSAGE_ID_PENDING_PLACEHOLDER
+
+
+def require_creditor_name():
+    """The creditor name a preview shows, refusing when none is configured (#4150).
+
+    Same resolver as the notices (Settings.company_name, then the Company); an unset field
+    used to preview ``creditor_name: None``. Shared by the ``_secure`` twin.
+    """
+    name = get_association_name()
+    if not name:
+        frappe.throw(
+            _(
+                "No creditor name is configured. Set the organization name in Verenigingen Settings "
+                "(or its company) before generating SEPA files."
+            ),
+            title=_("Creditor name missing"),
+        )
+    return name
 
 
 @frappe.whitelist()
