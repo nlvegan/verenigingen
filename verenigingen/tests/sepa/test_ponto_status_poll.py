@@ -44,7 +44,7 @@ from verenigingen.tests.payment.test_ponto_payment_entry_creation import _ensure
 from verenigingen.patches.v2_2.add_ponto_executed_on_cancelled_row_notification import (
     execute as register_alert_notification_type,
 )
-from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.payment.test_ponto_submitted_documents import (
     _create_client,
     _PontoUsers,
@@ -1328,7 +1328,7 @@ class TestPollOnReallySubmittedAndCancelledRows(_PontoUsers, _PollBase):
 
     def _unseed_alert_key(self):
         """Fresh installs run no patches: the key has no row and counts as disabled."""
-        backup = SingletonBackup("Verenigingen Email Configuration")
+        backup = CommittingSingletonBackup("Verenigingen Email Configuration")
         backup.backup()
         self.addCleanup(backup.restore)
         config = frappe.get_single("Verenigingen Email Configuration")

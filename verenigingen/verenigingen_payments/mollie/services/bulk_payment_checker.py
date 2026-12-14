@@ -275,6 +275,7 @@ class BulkPaymentChecker:
             payment.status == "paid"
             and payment_type == "dues"
             and not idempotency_check["already_processed"]
+            and not idempotency_check.get("config_error")
             and currency_warning is None
             and amount_value != "Unknown"
         ):
@@ -297,8 +298,12 @@ class BulkPaymentChecker:
         payment, payment_type, idempotency_check, amount_value, currency, currency_warning, matching_invoice
     ):
         """Build the payment info dict for a single Mollie payment."""
+        # #2698: an unresolvable Mollie account makes "processed?" unknown, never processable.
         is_processable_dues = (
-            payment.status == "paid" and payment_type == "dues" and not idempotency_check["already_processed"]
+            payment.status == "paid"
+            and payment_type == "dues"
+            and not idempotency_check["already_processed"]
+            and not idempotency_check.get("config_error")
         )
 
         return {
@@ -313,6 +318,7 @@ class BulkPaymentChecker:
             "subscription_id": payment.subscription_id,
             "payment_type": payment_type,
             "already_processed": idempotency_check["already_processed"],
+            "config_error": idempotency_check.get("config_error"),
             "payment_entry": idempotency_check.get("payment_entry"),
             "bank_transaction": idempotency_check.get("bank_transaction"),
             "currency_warning": currency_warning,

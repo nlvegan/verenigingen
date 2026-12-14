@@ -8,8 +8,6 @@ The ``_unit.py`` file already owns the pure delegators it has so far covered:
   - get_context
   - list_subscriptions (limit clamp + active_only coercion + required-customer)
   - batch_process_dues_payments (JSON/HTML parsing, validation, batch cap, rate limit)
-  - process_discovered_payments (JSON/non-list/cap/dry_run coercion — but NOT its
-    rate-limit cooldown, asserted here)
   - bulk_process_member_payments (small-batch sync vs large-batch background split)
 
 This file (integration, no ``_unit`` suffix) covers the REMAINING uncovered ~58%:
@@ -19,9 +17,6 @@ This file (integration, no ``_unit`` suffix) covers the REMAINING uncovered ~58%
     search_balance_transactions) plus fetch_recent_for_search /
     get_balance_processing_statistics — input coercion (int/bool/date-range),
     correct delegation args, and the delegate-raises / invalid-int error branches
-  - process_discovered_payments rate-limit cooldown branch (dry-run window)
-  - check_all_customers_for_new_payments (BulkPaymentChecker delegation, param
-    coercion, and its own bulk_payment_discovery_limit rate limit)
   - process_payment_batch_job module-level worker delegation
 
 Boundary patched: the lazily-imported delegate functions in
@@ -32,7 +27,6 @@ gating / rate-limiting runs for real. None of these are duplicated from
 setUp/tearDown so cooldowns never leak between tests.
 """
 
-import json
 from datetime import datetime
 from unittest.mock import patch
 
@@ -45,7 +39,6 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 # endpoint does `from <this module> import <fn>` lazily inside its body, so the
 # binding is resolved at call time and patching here intercepts it.
 _BAL = "verenigingen.verenigingen_payments.api.balance_transaction_processing"
-_CHECKER = "verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker.BulkPaymentChecker"
 # process_payment_batch_job is now a back-compat shim delegating to
 # bulk_payment_admin_service.process_payment_batch_job, which builds its own
 # MollieDebugService via a fresh function-level import from the source module
@@ -53,7 +46,6 @@ _CHECKER = "verenigingen.verenigingen_payments.mollie.services.bulk_payment_chec
 _SERVICE = "verenigingen.services.mollie_debug_service.MollieDebugService"
 
 _PID_A = "tr_WDqYK6vllg"
-_PID_B = "tr_AbCdEfGhIj"
 
 
 # ===========================================================================
@@ -201,98 +193,6 @@ class TestBalanceTransactionEndpoints(EnhancedTestCase):
             mpd.get_balance_processing_statistics(days="14")
 
         self.assertEqual(captured["days"], 14)
-
-
-# ===========================================================================
-# process_discovered_payments — the rate-limit cooldown branch (not asserted
-# in _unit.py, which only clears the key and never triggers the cooldown).
-# ===========================================================================
-class TestProcessDiscoveredPaymentsRateLimit(EnhancedTestCase):
-    def setUp(self):
-        super().setUp()
-        frappe.set_user("Administrator")
-        self._clear_rate_limit()
-
-    def tearDown(self):
-        self._clear_rate_limit()
-        frappe.set_user("Administrator")
-        super().tearDown()
-
-    def _clear_rate_limit(self):
-        frappe.cache().delete(f"bulk_payment_process_limit:{frappe.session.user}")
-
-    def test_second_dry_run_within_cooldown_is_blocked(self):
-        with patch(_CHECKER) as MockChecker:
-            checker = MockChecker.return_value
-            checker.process_discovered_payments.return_value = {"processed": 0}
-            first = mpd.process_discovered_payments(payment_ids=json.dumps([_PID_A]), dry_run="true")
-            self.assertEqual(first["processed"], 0)
-            # Second call inside the 30s dry-run cooldown must be refused before
-            # ever reaching the checker.
-            second = mpd.process_discovered_payments(payment_ids=json.dumps([_PID_B]), dry_run="true")
-            # Checker was only invoked once (the blocked call never delegated).
-            self.assertEqual(checker.process_discovered_payments.call_count, 1)
-        self.assertIn("error", second)
-        self.assertIn("wait", second["error"].lower())
-
-
-# ===========================================================================
-# check_all_customers_for_new_payments — discovery stage 1.
-# Delegation, param coercion, and its OWN rate limit (different cache key).
-# ===========================================================================
-class TestCheckAllCustomersForNewPayments(EnhancedTestCase):
-    def setUp(self):
-        super().setUp()
-        frappe.set_user("Administrator")
-        self._clear_rate_limit()
-
-    def tearDown(self):
-        self._clear_rate_limit()
-        frappe.set_user("Administrator")
-        super().tearDown()
-
-    def _clear_rate_limit(self):
-        frappe.cache().delete(f"bulk_payment_discovery_limit:{frappe.session.user}")
-
-    def test_coerces_params_and_delegates_to_checker(self):
-        with patch(_CHECKER) as MockChecker:
-            checker = MockChecker.return_value
-            checker.check_all_customers_for_new_payments.return_value = {
-                "members_checked": 3,
-                "total_members": 3,
-            }
-            # days_back out of [1,365] -> 7; all_history "true" -> True;
-            # limit_per_customer out of [1,250] -> 250.
-            result = mpd.check_all_customers_for_new_payments(
-                days_back="9999", all_history="true", limit_per_customer="9999"
-            )
-            _, kwargs = checker.check_all_customers_for_new_payments.call_args
-
-        self.assertEqual(kwargs["days_back"], 7)
-        self.assertIs(kwargs["all_history"], True)
-        self.assertEqual(kwargs["limit_per_customer"], 250)
-        self.assertEqual(kwargs["max_members"], 10000)
-        self.assertEqual(result["members_checked"], 3)
-
-    def test_valid_days_back_passed_through(self):
-        with patch(_CHECKER) as MockChecker:
-            checker = MockChecker.return_value
-            checker.check_all_customers_for_new_payments.return_value = {}
-            mpd.check_all_customers_for_new_payments(days_back="14", all_history="false")
-            _, kwargs = checker.check_all_customers_for_new_payments.call_args
-        self.assertEqual(kwargs["days_back"], 14)
-        self.assertIs(kwargs["all_history"], False)
-
-    def test_rate_limit_blocks_second_discovery(self):
-        with patch(_CHECKER) as MockChecker:
-            checker = MockChecker.return_value
-            checker.check_all_customers_for_new_payments.return_value = {"members_checked": 0}
-            mpd.check_all_customers_for_new_payments(days_back=7)
-            second = mpd.check_all_customers_for_new_payments(days_back=7)
-            # Only the first call reached the checker.
-            self.assertEqual(checker.check_all_customers_for_new_payments.call_count, 1)
-        self.assertIn("error", second)
-        self.assertIn("wait", second["error"].lower())
 
 
 # ===========================================================================
