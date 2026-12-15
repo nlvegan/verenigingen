@@ -150,3 +150,73 @@ class TestLinkExistingUserAdditive3826(EnhancedTestCase):
 
         self.assertEqual((result["users_linked"], result["requests_created"]), (0, 1))
         self.assertFalse(frappe.db.get_value("Member", self.member.name, "user"))
+
+    def _volunteer_of_member_3826(self):
+        volunteer = self.create_test_volunteer(self.member.name)
+        frappe.db.set_value("Volunteer", volunteer.name, "user", None)
+        self.assertFalse(frappe.db.get_value("Volunteer", volunteer.name, "user"))  # control: unlinked to start
+        return volunteer
+
+    def test_member_with_volunteer_still_gets_an_acr_that_links_the_volunteer_user(self):
+        # Round 2 (review): the inline grant must not hide the Volunteer link the ACR pipeline does
+        # (_link_records_phase "Link 4 & 5") and the profile recalculation (_sync_role_profile).
+        user = self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826])
+        volunteer = self._volunteer_of_member_3826()
+
+        result = self._queue_3826(["Verenigingen Member"])
+
+        self.assertEqual((result["users_linked"], result["requests_created"]), (0, 1), result)
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), user.name)
+        AccountCreationManager(result["request_names"][0]).process_complete_pipeline()  # inline, no RQ worker
+        self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), user.name)
+        self.assertIn(ACCOUNTS_PROFILE_3826, self._profiles_3826(user.name))
+
+    def test_member_without_volunteer_stays_inline_only(self):
+        # Control: same call, no Volunteer row -> nothing for an ACR to do.
+        self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826])
+        self.assertFalse(frappe.db.exists("Volunteer", {"member": self.member.name}))
+
+        result = self._queue_3826(["Verenigingen Member"])
+
+        self.assertEqual((result["users_linked"], result["requests_created"]), (1, 0), result)
+
+    def test_member_with_already_linked_volunteer_stays_inline_only(self):
+        # Control with a real row: a Volunteer whose user is already set needs no ACR.
+        user = self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826])
+        volunteer = self._volunteer_of_member_3826()
+        frappe.db.set_value("Volunteer", volunteer.name, "user", user.name)
+
+        result = self._queue_3826(["Verenigingen Member"])
+
+        self.assertEqual((result["users_linked"], result["requests_created"]), (1, 0), result)
+
+    def test_grant_survives_a_later_rollback_in_the_same_bulk_loop(self):
+        # Member A links (+ grant). Member B then fails at its ACR insert, whose except does
+        # frappe.db.rollback(). A's grant must already be committed. Fault injected: B's ACR insert is
+        # made to raise (patch on the Account Creation Request insert), everything else is the real flow.
+        from unittest.mock import patch
+
+        user = self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826])
+        member_b = self.create_test_member(first_name="Link", last_name=f"Other{self.tag}", status="Active")
+        frappe.db.set_value("Member", member_b.name, {"email": f"nouser3826-{self.tag}@example.com", "user": None})
+        self.assertNotIn(MEMBER_PROFILE_3826, self._profiles_3826(user.name))  # control
+
+        from frappe.model.document import Document
+
+        real_insert = Document.insert
+
+        def failing_insert(doc, *a, **kw):
+            if doc.doctype == "Account Creation Request":
+                raise frappe.ValidationError("forced ACR insert failure (test)")
+            return real_insert(doc, *a, **kw)
+
+        frappe.local.message_log = []
+        with patch.object(Document, "insert", failing_insert):
+            result = self.svc.queue_bulk_requests(
+                [self.member.name, member_b.name], roles=["Verenigingen Member"], role_profile=MEMBER_PROFILE_3826
+            )
+
+        self.assertEqual(result["users_linked"], 1, result)  # A linked, B failed after its rollback
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), user.name)
+        self.assertIn(MEMBER_PROFILE_3826, self._profiles_3826(user.name), "the rollback dropped A's grant")
+        self.assertIn("Verenigingen Member", self._roles_3826(user.name))

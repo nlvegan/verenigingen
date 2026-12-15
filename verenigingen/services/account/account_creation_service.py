@@ -174,6 +174,11 @@ class AccountCreationService(StatelessService):
             if not frappe.db.exists("Volunteer", {"member": member_name}):
                 missing_artifacts.append("Volunteer record")
 
+        # A Volunteer of this member that does not point at the user yet: only the ACR pipeline links it
+        # (_link_records_phase) and recalculates the board/team-derived role profile (_sync_role_profile) (#3826)
+        if frappe.db.exists("Volunteer", {"member": member_name, "user": ["is", "not set"]}):
+            missing_artifacts.append("Volunteer link")
+
         # Check if required roles are missing
         if roles:
             user_doc = frappe.get_doc("User", user_name)
@@ -317,6 +322,10 @@ class AccountCreationService(StatelessService):
 
         MemberUserAccountService._add_member_roles_or_tell_staff(user_name, linked_existing=True)
         MemberUserAccountService._warn_linked_user_disabled(user_name)
+        # Pattern 1: the bulk loop has no final commit, and a later member's rollback (this method's own
+        # except, or create_account_request's ACR-insert except) would otherwise drop this grant while the
+        # Member stays linked and counted.
+        frappe.db.commit()
 
     def create_account_request(
         self,
