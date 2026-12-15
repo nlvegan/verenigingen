@@ -822,6 +822,10 @@ class TestPollTable(EnhancedTestCase):
 
     def _poll_division_with_failing_email_join_3430(self, run_id, row_id):
         """Real client + real _poll_table; only the remote DB connection is faked."""
+        client = self._division_client_with_failing_email_join_3430(row_id)
+        return self.service._poll_table(client, "admin_division", run_id)
+
+    def _division_client_with_failing_email_join_3430(self, row_id):
         from verenigingen.mijnrood_sync.client import MijnRoodDatabaseClient
 
         client = MijnRoodDatabaseClient(settings=MagicMock(db_name="rood"))
@@ -849,7 +853,7 @@ class TestPollTable(EnhancedTestCase):
         counter = iter(range(1, 10))
         conn.cursor.side_effect = lambda: _Cursor(next(counter))
         client._connection = conn
-        return self.service._poll_table(client, "admin_division", run_id)
+        return client
 
     def test_division_row_with_failed_email_lookup_writes_no_event_and_no_state_3430(self):
         run_id, row_id = "polltest-3430", 710034
@@ -864,6 +868,45 @@ class TestPollTable(EnhancedTestCase):
         self.assertIsNone(state)
         self.assertEqual(stats["new"], 0)
         self.assertEqual(len(frappe.get_all("Error Log", filters={"method": title})), 1)
+
+    def test_division_row_skipped_by_failed_email_lookup_is_counted_in_stats_3890(self):
+        """#3890: the skip is invisible unless the poller's stats carry it (errors = rows skipped)."""
+        run_id, row_id = "polltest-3890", 710035
+        title = "MijnRood division email lookup failed: admin_division"
+        self._event_run_id = run_id
+        self._state_keys.append(f"admin_division-{row_id}")
+        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": title}))
+        frappe.db.delete("Error Log", {"method": title})
+        stats = self._poll_division_with_failing_email_join_3430(run_id, row_id)
+        self.assertEqual(stats["errors"], 1)
+
+    def test_run_summary_reports_rows_skipped_by_failed_division_email_lookup_3890(self):
+        """#3890 through run_sync: last_sync_message (what staff read) names the skipped rows."""
+        from verenigingen.mijnrood_sync.services import polling_service as ps
+
+        run_id, row_id = "polltest-3890-run", 710036
+        title = "MijnRood division email lookup failed: admin_division"
+        self._event_run_id = run_id
+        self._state_keys.append(f"admin_division-{row_id}")
+        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": title}))
+        frappe.db.delete("Error Log", {"method": title})
+        settings = MagicMock(tables_to_sync='["admin_division"]')
+
+        client = self._division_client_with_failing_email_join_3430(row_id)
+
+        with patch.object(ps, "MijnRoodDatabaseClient", return_value=client), patch.object(
+            type(client), "__enter__", lambda s: s
+        ), patch.object(type(client), "__exit__", lambda s, *a: False), patch.object(
+            MijnRoodPollingService, "_poll_division_contacts", return_value=0
+        ), patch.object(
+            ps.ApplicationApprovalCorrelator, "correlate", return_value=0
+        ), patch.object(
+            ps.frappe.db, "commit"
+        ):
+            totals = self.service._run_sync_locked(settings, run_id, ps.now_datetime())
+        self.assertEqual(totals["errors"], 1)
+        message = settings.db_set.call_args.args[0]["last_sync_message"]
+        self.assertIn("1 rows skipped", message)
 
     def test_new_row_deleted_before_fetch_is_skipped(self):
         run_id, row_id = "polltest-3391-new", 710031
