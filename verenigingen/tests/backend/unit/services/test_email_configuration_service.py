@@ -433,12 +433,16 @@ class TestEmailConfigurationServiceErrorPaths(FrappeTestCase):
 
     def test_cooldown_check_handles_cache_connection_error(self):
         """Test check_cooldown gracefully handles Redis connection errors."""
-        with patch("frappe.cache") as mock_cache:
-            mock_cache.return_value.get_value.side_effect = Exception("Redis connection failed")
+        # A real cooldown is stubbed in: without one check_cooldown returns True before it reads the cache,
+        # and patching frappe.cache wholesale would also break the config's get_cached_doc (#4258).
+        with patch.object(self.service, "get_notification_config", return_value={"cooldown_minutes": 5}):
+            with patch("frappe.cache") as mock_cache:
+                mock_cache.return_value.get_value.side_effect = Exception("Redis connection failed")
 
-            # Should not raise, should return True (allow send on error)
-            result = self.service.check_cooldown("test_key", "user@example.com")
-            self.assertTrue(result, "Should allow send when cache fails")
+                # Should not raise, should return True (allow send on error)
+                result = self.service.check_cooldown("test_key", "user@example.com")
+                self.assertTrue(result, "Should allow send when cache fails")
+                mock_cache.return_value.get_value.assert_called_once()
 
     def test_cooldown_record_handles_cache_error(self):
         """Test record_send gracefully handles Redis write errors."""
@@ -465,8 +469,8 @@ class TestEmailConfigurationServiceErrorPaths(FrappeTestCase):
 
     def test_get_config_handles_database_error(self):
         """Test _get_config handles database errors gracefully."""
-        with patch("frappe.get_single") as mock_get_single:
-            mock_get_single.side_effect = Exception("Database connection failed")
+        with patch("frappe.get_cached_doc") as mock_get_cached_doc:
+            mock_get_cached_doc.side_effect = Exception("Database connection failed")
 
             # Should return None or empty, not raise
             result = self.service._get_config()
