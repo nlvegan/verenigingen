@@ -92,17 +92,23 @@ try:
         else:
             r=c.post("/api/method/run_doc_method",data={"method":m,"docs":json.dumps(doc)},headers=who["hdr"])
         return r.status_code if not detail else (r, name)
-    def channels(dt, name, m):
+    def channels(dt, name, m, extra=None, v2=False, who=None):
         frappe.init(site=SITE); frappe.connect(); before=frappe.db.count("Error Log"); frappe.destroy()
-        r,_n=call(attacker,dt,name,m,attacker["email"],detail=True)
+        r,_n=call(who or attacker,dt,name,m,(who or attacker)["email"],v2=v2,detail=True,extra=extra)
         frappe.init(site=SITE); frappe.connect(); delta=frappe.db.count("Error Log")-before; frappe.destroy()
         body=r.get_data(as_text=True).replace(name,"<NAME>")
         j=json.loads(body)
-        return {"status":r.status_code,"exc_type":j.get("exc_type"),"messages":j.get("_server_messages"),"error_logs":delta}
+        errs=[{k:e.get(k) for k in ("type","message")} for e in (j.get("errors") or [])]  # v2 body; v1 has none
+        return {"status":r.status_code,"exc_type":j.get("exc_type"),"messages":j.get("_server_messages"),"errors":errs,"keys":sorted(j),"error_logs":delta}
     if "Donation Campaign" in cases:
         n=cases["Donation Campaign"][0]
         out["oracle.forged"]=channels("Donation Campaign",n,"get_project_summary")
         out["oracle.unknown"]=channels("Donation Campaign",n+"-nope","get_project_summary")
+    # #3848: a posted __islocal must not change how a forged id and an unknown id are answered
+    for dt,(name,methods) in cases.items():
+        for ver in ("v1","v2"):
+            for kind,n in (("forged",name),("unknown",name+"-nope")):
+                out[f"islocal.{dt}.{ver}.{kind}"]=channels(dt,n,methods[0],extra={"__islocal":1},v2=ver=="v2")
     for dt,(name,methods) in cases.items():
         for m in methods:
             out[f"{dt}.{m}"]={"forged_v1":call(attacker,dt,name,m,attacker["email"]),
@@ -133,12 +139,19 @@ try:
     def perm_row(role, **rights):
         return mk({"doctype":"Custom DocPerm","parent":"Donation Campaign","parenttype":"DocType","parentfield":"permissions","role":role,"permlevel":0,**rights})
     perm_row(role_a, read=1); perm_row(role_a, write=1, if_owner=1); perm_row(role_b, read=1, write=1)
+    role_c="Forge C "+tag
+    mk({"doctype":"Role","role_name":role_c,"desk_access":1})
+    ucr=user(f"forge-cr-{tag}@example.org",[role_c,"Verenigingen Volunteer","Verenigingen Member"])
+    perm_row(role_c, read=1, create=1)
     frappe.db.commit(); frappe.clear_cache()
     for label,who in (("ifowner_write",uno),("unrestricted",uall)):
         n=camp.name; m="get_recent_donations"
         out[f"custom.{label}.v1"]=call(who,"Donation Campaign",n,m,who["email"])
         out[f"custom.{label}.v2"]=call(who,"Donation Campaign",n,m,who["email"],v2=True)
         out[f"custom.{label}.unknown_v2"]=call(who,"Donation Campaign",n+"-nope",m,who["email"],v2=True)
+    # a create-grant holder WITHOUT write: v2 asks `create` for an unknown unsaved id, `write` for a stored one
+    for kind,nn in (("forged",camp.name),("unknown",camp.name+"-nope")):
+        out[f"createonly.v2.{kind}"]=channels("Donation Campaign",nn,"get_recent_donations",extra={"__islocal":1},v2=True,who=ucr)
 finally:
     frappe.init(site=SITE); frappe.connect(); frappe.set_user("Administrator")
     for dt,n in reversed(made):
@@ -215,6 +228,24 @@ class TestRunDocMethodForgedOwner2562(EnhancedTestCase):
             if isinstance(row, dict) and "unknown_forged_v1" in row:
                 self.assertEqual(row["unknown_forged_v1"], row["honest_foreign_v1"])
                 self.assertEqual(row["unknown_forged_v2"], row["forged_v2"])
+
+    def test_a_posted_islocal_answers_a_forged_and_an_unknown_id_identically_on_every_channel(self):
+        """#3848. A caller with only if_owner grants (Volunteer + Member) posts __islocal=1 with their own
+        owner: the forged id (a real row, someone else's) and the unknown id must produce the same status,
+        message / _server_messages / v2 errors, response keys and Error Log delta, on v1 and v2, for all four
+        guarded doctypes. Red on develop: Donation Campaign, Member and Contribution Amendment Request
+        differ in message on v1; Member v2 is 403 against 200. Names are normalised to <NAME> in the probe."""
+        for key, forged in self.out.items():
+            if key.startswith("islocal.") and key.endswith(".forged"):
+                with self.subTest(key=key):
+                    self.assertEqual(forged, self.out[key[: -len("forged")] + "unknown"])
+                    self.assertEqual(forged["status"], 403)
+
+    def test_a_create_grant_without_write_cannot_tell_a_forged_id_from_an_unknown_one_on_v2(self):
+        """#3848, the 403-vs-200 the issue describes: a Custom DocPerm role holding read+create (no write)
+        on Donation Campaign. Frappe asks `create` for an unknown unsaved id and `write` for a stored one."""
+        self.assertEqual(self.out["createonly.v2.forged"], self.out["createonly.v2.unknown"])
+        self.assertEqual(self.out["createonly.v2.forged"]["status"], 403)
 
     def test_staff_can_still_run_the_methods(self):
         """Control: a real row exists and a blanket-access caller still gets a 200."""
