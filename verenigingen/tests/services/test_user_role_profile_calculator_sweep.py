@@ -181,7 +181,7 @@ class TestUserRoleProfileCalculatorSweep(VereningingenTestCase):
         """Second call within TTL is served from the module-global cache."""
         chapter = self.create_test_chapter()
         first = _get_cached_chapter_profile_config(chapter.name)
-        cache_key = f"chapter_profile:{chapter.name}"
+        cache_key = calc._profile_config_cache_key("chapter", chapter.name)
         self.assertIn(cache_key, calc._profile_config_cache)
         second = _get_cached_chapter_profile_config(chapter.name)
         # Cache hit hands back the *same* dict object stored on the first miss.
@@ -198,7 +198,7 @@ class TestUserRoleProfileCalculatorSweep(VereningingenTestCase):
     def test_team_config_cache_hit_returns_same_object(self):
         team = self._make_team()
         first = _get_cached_team_profile_config(team)
-        self.assertIn(f"team_profile:{team}", calc._profile_config_cache)
+        self.assertIn(calc._profile_config_cache_key("team", team), calc._profile_config_cache)
         second = _get_cached_team_profile_config(team)
         self.assertIs(first, second)
 

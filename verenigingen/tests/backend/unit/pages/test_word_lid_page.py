@@ -3,6 +3,7 @@
 import re
 
 import frappe
+import lxml.html
 from frappe.website.serve import get_response
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
@@ -244,6 +245,73 @@ class TestWordLidPage(ApplicationDoorMixin, VereningingenUnitTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(f'href="/word-lid/{door.slug}"', response.get_data(as_text=True))
 
+    def _set_landing_text(self, title="", intro=""):
+        """Singles are not rolled back by every path, so restore the two values explicitly (#4255)."""
+        for field, value in (("landing_title", title), ("landing_intro", intro)):
+            previous = frappe.db.get_single_value("Verenigingen Settings", field)
+            frappe.db.set_single_value("Verenigingen Settings", field, value)
+            self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", field, previous)
+
+    def _landing_h1_and_title(self):
+        html = self._page_get("word-lid").get_data(as_text=True)
+        h1 = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.S)
+        page_title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S)
+        self.assertTrue(h1 and page_title, "control: the landing page has an h1 and a <title>")
+        return html, h1.group(1).strip(), page_title.group(1).strip()
+
+    def test_landing_text_defaults_when_settings_are_empty_4255(self):
+        self._set_landing_text("", "")
+        html, h1, page_title = self._landing_h1_and_title()
+        self.assertEqual(h1, "Become a member")
+        self.assertIn("Become a member", page_title)
+        self.assertIn("Choose the membership that suits you.", html)
+
+    def test_a_cleared_editor_counts_as_empty_4255(self):
+        """Frappe's Text Editor saves an emptied editor as an empty paragraph, not as "": that must still
+        mean "use the default", not suppress the subtitle behind an empty block."""
+        cleared = '<div class="ql-editor read-mode"><p><br></p></div>'
+        self._set_landing_text("", cleared)
+        html = self._page_get("word-lid").get_data(as_text=True)
+        self.assertIn("Choose the membership that suits you.", html)
+        self.assertNotIn("ql-editor", html)
+
+        door = self._door(title="Lege introdeur")
+        frappe.db.set_value("Membership Application Door", door.name, "intro_text", cleared)
+        self.assertNotIn("ql-editor", self._render_page_html(door.slug), "no empty intro block on a door")
+
+    def test_an_image_only_intro_is_not_treated_as_empty_4255(self):
+        self._set_landing_text("", '<p><img src="/files/landing-4255.png"></p>')
+        html = self._page_get("word-lid").get_data(as_text=True)
+        self.assertIn("/files/landing-4255.png", html)
+        self.assertNotIn("Choose the membership that suits you.", html)
+
+    def test_configured_landing_title_fills_h1_and_page_title_4255(self):
+        self._set_landing_text("Zorgvuldig Kiezen Vandaag", "")
+        _html, h1, page_title = self._landing_h1_and_title()
+        self.assertEqual(h1, "Zorgvuldig Kiezen Vandaag")
+        self.assertIn("Zorgvuldig Kiezen Vandaag", page_title)
+        self.assertNotIn("Become a member", page_title)
+
+    def test_configured_landing_intro_replaces_the_subtitle_4255(self):
+        self._set_landing_text("", "<p>Welkom bij <b>onze</b> toegangspoort</p>")
+        html, _h1, _title = self._landing_h1_and_title()
+        self.assertTrue("<b>onze</b>" in html, "intro renders as HTML")
+        self.assertFalse("Choose the membership that suits you." in html, "intro replaces the subtitle")
+
+    def test_landing_title_is_escaped_and_intro_is_sanitised_4255(self):
+        hostile = (
+            '<p>Intro-tekst</p><script>alert(1)</script><a href="/elders">x</a>'
+            '<form action="//evil.example"><input name="iban"></form>'
+        )
+        self._set_landing_text("Titel <b>vet</b>", hostile)
+        html, h1, page_title = self._landing_h1_and_title()
+        self.assertTrue("Intro-tekst" in html, "control: the intro is rendered")
+        self.assertFalse("<b>vet</b>" in html, "title markup must not render")
+        self.assertIn("&lt;b&gt;vet&lt;/b&gt;", h1)
+        self.assertIn("&lt;b&gt;vet&lt;/b&gt;", page_title)
+        self.assertFalse("<script>alert(1)" in html, "script must be stripped")
+        self.assertFalse("evil.example" in html, "no form posting elsewhere")
+
     def test_door_title_is_rendered_escaped(self):
         door = self._door(title="Deur <b>x</b>")
         for html in (self._render_page_html(door.slug), self._page_get("word-lid").get_data(as_text=True)):
@@ -273,6 +341,41 @@ class TestWordLidPage(ApplicationDoorMixin, VereningingenUnitTestCase):
                 self.assertTrue("<b>daar</b>" in html, "editor markup must render as HTML")
                 self.assertFalse("&lt;div" in html, "editor markup must not be shown escaped")
                 self.assertFalse("<script>alert(1)" in html, "script must be stripped")
+
+    def test_door_page_has_hidden_submitted_panel_with_default_text_outside_the_hidden_body_4251(self):
+        door = self._door(title="Paneeldeur")
+        frappe.db.set_value("Membership Application Door", door.name, "intro_text", "<p>Introzin4251</p>")
+        html = self._render_page_html(door.slug)
+        body_start, panel_start = html.index('id="wl-door-body"'), html.index('id="wl-submitted"')
+        self.assertLess(body_start, html.index("Introzin4251"), "the intro sits inside the body that is hidden")
+        self.assertLess(html.index("Introzin4251"), html.index('id="short-application-form"'))
+        self.assertLess(html.index("</form>"), panel_start, "the panel is outside the hidden body")
+        # what the success click hides is #wl-door-body: the form must be in it and the panel must not be
+        tree = lxml.html.fromstring(html)
+        (door_body,) = tree.xpath('//*[@id="wl-door-body"]')
+        self.assertTrue(door_body.xpath('.//*[@id="short-application-form"]'), "the form is in the hidden body")
+        self.assertFalse(door_body.xpath('.//*[@id="wl-submitted"]'), "the panel is not hidden with the body")
+        panel = html[panel_start : html.index("</section>", panel_start)]
+        self.assertIn("display:none", html[panel_start - 80 : panel_start + 200])
+        self.assertIn(frappe._("Check your inbox"), panel)
+        self.assertIn(frappe._("Can't find the email? Check your spam folder."), panel)
+        self.assertIn(
+            frappe._(
+                "We have sent you an email with a confirmation link. Click the link in that email to complete your application."
+            ),
+            panel,
+        )
+
+    def test_submitted_text_replaces_the_default_explanation_and_is_sanitised_4251(self):
+        door = self._door(title="Eigen tekstdeur")
+        hostile = '<p>Eigenzin4251</p><script>alert(1)</script><form action="//evil.example"><input name="x"></form>'
+        frappe.db.set_value("Membership Application Door", door.name, "submitted_text", hostile)
+        html = self._render_page_html(door.slug)
+        panel = html[html.index('id="wl-submitted"') :]
+        self.assertTrue("Eigenzin4251" in panel, "the configured text is shown")
+        self.assertFalse("We have sent you an email with a confirmation link" in panel, "default is replaced")
+        self.assertFalse("<script>alert(1)" in html or "evil.example" in html, "unsafe markup is stripped")
+        self.assertIn(frappe._("Check your inbox"), panel, "heading stays")
 
     def test_confirm_page_sends_no_referrer(self):
         html = self._page_get("word-lid/bevestig", submission="x", token="y").get_data(as_text=True)

@@ -330,7 +330,9 @@ def add_eboekhouden_id_field():
         custom_field.fieldname = "eboekhouden_id"
         custom_field.fieldtype = "Data"
         custom_field.insert_after = "disabled"
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+        # A Custom Field is a schema change: kept System-Manager-only (#3544 review). The decorator's ADMIN
+        # operation type is security level HIGH, which Staff and Chapter Board Member profiles also hold, so
+        # the tier proves nothing here; the doctype permission does.
         result = secure_document_operation(
             operation="insert",
             doc=custom_field,

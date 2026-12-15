@@ -33,6 +33,7 @@ from datetime import datetime, timedelta
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 
 
 class ChapterBoardTestFactory:
@@ -556,7 +557,17 @@ class TestChapterBoardPermissionsComprehensive(VereningingenTestCase):
             try:
                 retrieved_request = frappe.get_doc("Membership Termination Request", termination_request.name)
 
-                # Process the termination
+                # Control: Approved is a proof state owned by the approval flow
+                # (#3997), so the same board member's unmarked write is refused.
+                unowned = frappe.get_doc("Membership Termination Request", termination_request.name)
+                unowned.status = "Approved"
+                with self.assertRaises(frappe.PermissionError):
+                    unowned.save()
+
+                # Process the termination through the owning approval flow, as
+                # TerminationApprovalService does, so the board permission is still
+                # what this test exercises.
+                mark_doc_in_status_flow(retrieved_request, "termination_approval")
                 retrieved_request.status = "Approved"
                 retrieved_request.processed_by = self.treasurer_a["user"].email
                 retrieved_request.processed_on = frappe.utils.now()

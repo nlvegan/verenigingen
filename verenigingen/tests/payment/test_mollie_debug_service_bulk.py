@@ -51,6 +51,7 @@ import frappe
 from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
 
 # ---------------------------------------------------------------------------
@@ -370,6 +371,7 @@ class TestRetrieveCustomerPaymentsForProcessing(_BulkServiceTest):
         cid = self._unique_cid()
         member = self.create_test_member(mollie_customer_id=cid)
 
+        pin_mollie_bank_account(self)  # #2698: an unresolvable account now fails closed
         pid = self._unique_pid()
         payment = _Payment(payment_id=pid, status="paid", customer_id=cid)
         sdk = FakeSDKClient(customer_payments=[payment])
@@ -429,6 +431,7 @@ class TestBatchProcessDuesPayments(_BulkServiceTest):
             customer = self.create_test_customer()
             member.db_set("customer", customer.name)
 
+        pin_mollie_bank_account(self)  # #2698: an unresolvable account now fails closed
         paid_pid = self._unique_pid()
         open_pid = self._unique_pid()
         paid = _Payment(payment_id=paid_pid, status="paid", customer_id=cid)
