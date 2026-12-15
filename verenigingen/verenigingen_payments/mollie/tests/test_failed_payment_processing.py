@@ -2,8 +2,8 @@
 Mollie Failed Payment Processing Tests
 =====================================
 
-Integration tests using the actual service layer architecture and real data.
-Tests the complete webhook processing workflow without mocks.
+Integration tests for failed-payment handling on real data. Webhook processing itself is
+covered elsewhere (e.g. test_mollie_gap_donation_financial_chain, test_unified_webhook_wrapper_service).
 """
 
 import frappe
