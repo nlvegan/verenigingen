@@ -54,6 +54,7 @@ INTENDED_GUEST_ENDPOINTS = {
     "verenigingen.api.membership_application.check_application_status": "applicant checks own application status",
     "verenigingen.api.membership_application.check_application_status_endpoint": "applicant status check (endpoint wrapper)",
     "verenigingen.api.membership_application.get_application_form_data": "application form bootstrap data (REQUIRED_GUEST_ENDPOINTS)",
+    "verenigingen.api.membership_application.get_income_contribution_suggestion": "application form: suggested contribution for an income (rate-limited, #2129)",
     "verenigingen.api.membership_application.get_member_field_info_endpoint": "application form: field metadata",
     "verenigingen.api.membership_application.get_membership_fee_info": "application form: fee display",
     "verenigingen.api.membership_application.get_membership_fee_info_endpoint": "application form: fee display (endpoint wrapper)",
@@ -61,10 +62,6 @@ INTENDED_GUEST_ENDPOINTS = {
     "verenigingen.api.membership_application.get_membership_type_details_endpoint": "application form: membership type details (endpoint wrapper)",
     "verenigingen.api.membership_application.get_payment_methods": "application form: payment method choices",
     "verenigingen.api.membership_application.get_payment_methods_endpoint": "application form: payment method choices (endpoint wrapper)",
-    "verenigingen.api.membership_application.load_draft_application": "applicant resumes a saved draft",
-    "verenigingen.api.membership_application.load_draft_application_endpoint": "applicant resumes a saved draft (endpoint wrapper)",
-    "verenigingen.api.membership_application.save_draft_application": "applicant saves a draft",
-    "verenigingen.api.membership_application.save_draft_application_endpoint": "applicant saves a draft (endpoint wrapper)",
     "verenigingen.api.membership_application.submit_application": "membership application submission",
     "verenigingen.api.membership_application.submit_application_with_tracking": "membership application submission with tracking (rate-limited, #2926)",
     "verenigingen.api.membership_application.suggest_chapters_for_postal_code": "application form: chapter suggestion (REQUIRED_GUEST_ENDPOINTS)",
@@ -82,6 +79,7 @@ INTENDED_GUEST_ENDPOINTS = {
     "verenigingen.api.short_application.confirm_short_application": "short application: email confirmation link",
     "verenigingen.api.short_application.submit_short_application": "short application submission",
     "verenigingen.api.suspension_api.get_suspension_status_safe": "self-service status lookup; PUBLIC tier by design",
+    "verenigingen.api.volunteer_application.confirm_volunteer_reapplication": "dormant volunteer follows the emailed re-application link (token-checked, rate-limited, #3067)",
     "verenigingen.api.volunteer_application.submit_volunteer_application": "volunteer application submission",
     "verenigingen.monitoring.zabbix_integration.get_metrics_for_zabbix": "Zabbix poller; token-checked inside (_require_zabbix_auth)",
     "verenigingen.monitoring.zabbix_integration.health_check": "monitoring health probe; token-checked inside",
@@ -102,7 +100,6 @@ INTENDED_GUEST_ENDPOINTS = {
     "verenigingen.verenigingen_payments.doctype.ing_checkout_settings.ing_checkout_settings.is_ing_checkout_enabled": "checkout page: is ING offered",
     "verenigingen.verenigingen_payments.hooks.api.get_payment_methods": "payment gateway hook API: payment methods",
     "verenigingen.verenigingen_payments.hooks.api.get_payment_status": "payment gateway hook API: payment status",
-    "verenigingen.verenigingen_payments.hooks.api.initiate_payment": "payment gateway hook API: start a payment",
     "verenigingen.verenigingen_payments.ing_checkout.api.webhook.handle_direct_debit": "ING provider webhook",
     "verenigingen.verenigingen_payments.ing_checkout.api.webhook.handle_mandate": "ING provider webhook",
     "verenigingen.verenigingen_payments.ing_checkout.api.webhook.handle_payment": "ING provider webhook",
@@ -114,7 +111,6 @@ INTENDED_GUEST_ENDPOINTS = {
     "verenigingen.verenigingen_payments.ponto.api.oauth2_callback.handle_callback": "Ponto OAuth2 redirect callback",
     "verenigingen.verenigingen_payments.ponto.api.payment_callback.payment_callback": "Ponto payment callback",
     "verenigingen.verenigingen_payments.ponto.api.webhook.handle_ponto_webhook": "Ponto provider webhook",
-    "verenigingen.verenigingen_payments.templates.pages.mollie_checkout.make_payment": "Mollie checkout page (lives in a dir with no __init__.py: the #1067 blind spot)",
     "verenigingen.verenigingen_payments.utils.payment_gateways.mollie_webhook": "Mollie provider webhook (legacy gateway util)",
     "verenigingen.verenigingen_payments.utils.sepa_zabbix_enhanced.get_enhanced_metrics_for_zabbix": "Zabbix poller (SEPA metrics)",
     "verenigingen.verenigingen_payments.utils.sepa_zabbix_enhanced.get_sepa_zabbix_discovery": "Zabbix poller (SEPA discovery)",
@@ -124,7 +120,13 @@ _PREFIX = "verenigingen."
 
 
 def _is_test_module(modname):
-    return ".tests." in modname or ".node_modules." in modname
+    # basename test_*: importing a test module (e.g. doctype/<x>/test_<x>.py) pulls in fixtures
+    # and registers nothing a guest can reach; the review of the first version flagged it.
+    return (
+        ".tests." in modname
+        or ".node_modules." in modname
+        or modname.rsplit(".", 1)[-1].startswith("test_")
+    )
 
 
 def _guest_census_1067(package_path, prefix, discover=None):
@@ -175,6 +177,12 @@ class TestGuestMethodsCensus1067(unittest.TestCase):
             [],
             "listed in INTENDED_GUEST_ENDPOINTS but no longer guest-dispatchable: remove the entry.",
         )
+
+    def test_test_modules_are_skipped_by_basename_and_real_modules_are_not(self):
+        self.assertTrue(_is_test_module("verenigingen.verenigingen.doctype.member.test_member"))
+        self.assertTrue(_is_test_module("verenigingen.tests.security.anything"))
+        self.assertFalse(_is_test_module("verenigingen.api.membership_application"))
+        self.assertFalse(_is_test_module("verenigingen.utils.contest_utils"))
 
     def test_every_intended_entry_has_a_reason(self):
         blank = [name for name, why in INTENDED_GUEST_ENDPOINTS.items() if not why.strip()]
