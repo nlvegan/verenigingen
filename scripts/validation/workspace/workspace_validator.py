@@ -267,7 +267,7 @@ class WorkspaceValidator:
         }
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def validate_workspace(workspace_name: str = "Verenigingen") -> Dict:
     """API endpoint for workspace validation"""
     validator = WorkspaceValidator(workspace_name)

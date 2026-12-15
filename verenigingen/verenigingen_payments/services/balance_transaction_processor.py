@@ -22,7 +22,7 @@ Audit: Full logging of all processing activities
 """
 
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional
 
 import frappe
@@ -31,7 +31,45 @@ from frappe.utils import getdate
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.verenigingen_payments.clients.balances_client import BalancesClient
+from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import build_reversal_key
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
+
+#: Balance transaction types that reverse a payment, with the context field carrying the
+#: reversal's own id and the id suffix the webhook path appends (``{id}_reversed`` for the
+#: counter-entry of a reversed chargeback, see ``process_chargeback_reversed``).
+_REVERSAL_BALANCE_TYPES = {
+    "refund": ("refund", "refundId", ""),
+    "chargeback": ("chargeback", "chargebackId", ""),
+    "chargeback-reversal": ("chargeback", "chargebackId", "_reversed"),
+}
+
+#: Types that carrying a paymentId IS the payment's own inflow: they stay keyed by the payment id,
+#: the cross-API contract with DuesPaymentProcessor. Every OTHER type with a paymentId (failed-payment,
+#: unauthorized-direct-debit, returned-refund, fees, compensations, ...) is a separate money movement
+#: and gets its own Bank Transaction (#4009, maintainer ruling 2).
+_PAYMENT_KEYED_TYPES = frozenset({"payment", "capture", "split-payment", "post-payment-split-payment"})
+
+#: Fee/commission types are NOT booked at all (maintainer ruling 2026-12-09, #4009): the settlement's
+#: fee entry (#4008 flow) is the single place fees are booked. Every ``*-fee`` / ``*-commission`` type in
+#: Mollie's documented list, with or without a paymentId. They return ``skipped_fee`` with no row and no
+#: key (keying one by the payment id swallowed the payment's real deposit when the fee came first).
+#: A named set, so an unknown new type still gets its own row.
+_FEE_TYPES = frozenset(
+    {
+        "payment-fee",
+        "failed-payment-fee",
+        "payment-commission",
+        "capture-commission",
+        "reimbursement-fee",
+        "application-fee",
+        "managed-fee",
+        "returned-managed-fee",
+        "balance-charge-fee",
+        "bank-charged-failure-fee",
+        "fee-prepayment",
+        "platform-connected-organizations-fee",
+    }
+)
 
 
 class BalanceTransactionProcessor:
@@ -73,6 +111,7 @@ class BalanceTransactionProcessor:
                 "total_transactions": int,
                 "processed": int,
                 "already_processed": int,
+                "skipped": int (fee types and zero-amount rows, nothing booked),
                 "errors": int,
                 "results": List[Dict] with individual transaction results
             }
@@ -81,6 +120,7 @@ class BalanceTransactionProcessor:
             "total_transactions": 0,
             "processed": 0,
             "already_processed": 0,
+            "skipped": 0,
             "errors": 0,
             "results": [],
         }
@@ -111,6 +151,8 @@ class BalanceTransactionProcessor:
                         result["processed"] += 1
                     elif tx_result["status"] == "already_processed":
                         result["already_processed"] += 1
+                    elif tx_result["status"] in ("skipped_fee", "skipped_zero_amount"):
+                        result["skipped"] += 1
                     elif tx_result["status"] == "error":
                         result["errors"] += 1
 
@@ -133,6 +175,7 @@ class BalanceTransactionProcessor:
                 f"✅ Balance transaction processing complete: "
                 f"{result['processed']} processed, "
                 f"{result['already_processed']} already processed, "
+                f"{result['skipped']} skipped, "
                 f"{result['errors']} errors"
             )
 
@@ -177,6 +220,17 @@ class BalanceTransactionProcessor:
             settlement_id = context.get("settlementId") or context.get("settlement_id")
             payment_description = context.get("paymentDescription") or context.get("payment_description")
 
+            if transaction_type in _FEE_TYPES:
+                result["status"] = "skipped_fee"
+                result["message"] = f"{transaction_type} is booked by the settlement fee entry, not here"
+                return result
+
+            # A refund/chargeback/failed-payment/... shares its payment's paymentId but is a different money
+            # movement; keyed by the payment it would be swallowed as that payment (#4009).
+            # `None` for payment-keyed types, which keeps the payment id as its key.
+            reversal_key = self._reversal_reference(transaction_type, payment_id, context, transaction_id)
+            payment_key = reversal_key or payment_id
+
             # Detect settlement transactions via settlement_id in context
             # Settlement transactions represent payouts from Mollie virtual balance to real bank
             is_settlement = bool(settlement_id)
@@ -215,8 +269,8 @@ class BalanceTransactionProcessor:
 
             # Strategy 2: Check by payment ID in reference_number (if available)
             # This prevents duplicates when DuesPaymentProcessor already created a Bank Transaction
-            if payment_id:
-                by_payment = creator._find_matching_bank_transaction(payment_id, bank_account, company)
+            if payment_key:
+                by_payment = creator._find_matching_bank_transaction(payment_key, bank_account, company)
                 existing_bt_by_payment = by_payment.name if by_payment else None
 
                 if existing_bt_by_payment:
@@ -224,10 +278,10 @@ class BalanceTransactionProcessor:
                     result["bank_transaction"] = existing_bt_by_payment
                     result[
                         "message"
-                    ] = f"Bank Transaction {existing_bt_by_payment} already exists (payment ID: {payment_id})"
+                    ] = f"Bank Transaction {existing_bt_by_payment} already exists (payment ID: {payment_key})"
                     frappe.logger().info(
                         f"⏭️ Skipping balance transaction {transaction_id} - "
-                        f"Bank Transaction {existing_bt_by_payment} already created from payment {payment_id}"
+                        f"Bank Transaction {existing_bt_by_payment} already created from payment {payment_key}"
                     )
                     return result
 
@@ -236,7 +290,7 @@ class BalanceTransactionProcessor:
             existing_bt_by_txid = frappe.db.get_value(
                 "Bank Transaction",
                 {
-                    "transaction_id": payment_id if payment_id else transaction_id,
+                    "transaction_id": payment_key if payment_key else transaction_id,
                     "docstatus": ["!=", 2],
                     "bank_account": bank_account,
                     "company": company,
@@ -264,16 +318,27 @@ class BalanceTransactionProcessor:
 
             # Balance transactions need BOTH result_amount (net) and initial_amount (gross)
             # For now, extract manually since extractor doesn't support dual extraction yet
-            result_amount = (
-                float(transaction.result_amount.decimal_value)
-                if transaction.result_amount and hasattr(transaction.result_amount, "decimal_value")
-                else 0.0
+            strict_result = self._strict_amount(transaction.result_amount)
+            strict_initial = self._strict_amount(transaction.initial_amount)
+            booked_name, booked = (
+                ("resultAmount", strict_result) if is_settlement else ("initialAmount", strict_initial)
             )
-            initial_amount = (
-                float(transaction.initial_amount.decimal_value)
-                if transaction.initial_amount and hasattr(transaction.initial_amount, "decimal_value")
-                else 0.0
-            )
+            if booked is None:
+                # The amount that would be booked is missing or unparseable. That is NOT a zero: refuse it
+                # and leave it unprocessed so the next run retries it (#4212; ruling 2026-12-11, #4224).
+                result["status"] = "error"
+                result["error"] = f"Balance transaction {transaction_id} has no valid {booked_name}"
+                self._log_invalid_amount_once(transaction_id, result["error"], transaction_type)
+                return result
+            # The other amount only feeds the description, so an absent one stays 0.0 there.
+            result_amount = strict_result if strict_result is not None else 0.0
+            initial_amount = strict_initial if strict_initial is not None else 0.0
+
+            # A zero-amount transaction moves no money; booking it made an empty 0.00 Bank Transaction.
+            if (result_amount if is_settlement else initial_amount) == 0:
+                result["status"] = "skipped_zero_amount"
+                result["message"] = f"Balance transaction {transaction_id} has amount 0; nothing to book"
+                return result
 
             # Extract deductions (fees)
             total_deductions = float(transaction.get_total_deductions())
@@ -308,10 +373,11 @@ class BalanceTransactionProcessor:
             # Determine transaction_id (unique identifier) for cross-API idempotency
             # Priority: payment_id > settlement_id > balance transaction ID
             # This ensures the same transaction from different Mollie APIs uses the same unique ID
-            if payment_id:
-                # Payment transaction: Use payment ID for compatibility with DuesPaymentProcessor
-                stored_transaction_id = payment_id
-                reference_number = payment_id
+            if payment_key:
+                # Payment transaction: Use payment ID for compatibility with DuesPaymentProcessor.
+                # A refund/chargeback uses its reversal key, the one the webhook path writes (#4009).
+                stored_transaction_id = payment_key
+                reference_number = payment_key
             elif settlement_id:
                 # Settlement transaction: Use settlement ID as primary identifier
                 stored_transaction_id = settlement_id
@@ -381,7 +447,7 @@ class BalanceTransactionProcessor:
                     {
                         "reference_number": [
                             "in",
-                            [transaction_id, payment_id] if payment_id else [transaction_id],
+                            [transaction_id, payment_key] if payment_key else [transaction_id],
                         ],
                         "docstatus": ["!=", 2],
                         "bank_account": bank_account,
@@ -412,6 +478,66 @@ class BalanceTransactionProcessor:
             )
 
         return result
+
+    @staticmethod
+    def _log_invalid_amount_once(transaction_id: str, error: str, transaction_type) -> None:
+        """One Error Log row per balance transaction id, however many runs retry it.
+
+        Read from the table itself (MyISAM, so it survives a rollback) as
+        ``payment_classification._log_once`` does, so "once" holds across a cache expiry. The
+        trailing space in the pattern keeps ``baltr_1`` from matching ``baltr_10``. The id comes
+        from the authenticated Mollie API, not from a caller, so it is a safe dedupe key.
+        """
+        title = "Balance Transaction Amount Invalid"
+        if frappe.db.exists(
+            "Error Log", {"method": title, "error": ["like", f"%transaction {transaction_id} %"]}
+        ):
+            return
+        frappe.log_error(title=title, message=f"{error} (type {transaction_type}); nothing was booked.")
+
+    @staticmethod
+    def _strict_amount(amount) -> Optional[float]:
+        """The amount as a float, or None when it is absent, unparseable or not finite.
+
+        Reads the raw ``value``: ``Amount.decimal_value`` is 0 for both a missing and a garbled
+        value, which cannot be told apart from a genuine 0.00.
+        """
+        raw = getattr(amount, "value", None)
+        if not isinstance(raw, str):
+            return None
+        try:
+            parsed = Decimal(raw)
+        except InvalidOperation:
+            return None
+        return float(parsed) if parsed.is_finite() else None
+
+    @classmethod
+    def _reversal_reference(
+        cls, transaction_type: Optional[str], payment_id: Optional[str], context: Dict, transaction_id: str
+    ) -> Optional[str]:
+        """The key of a balance transaction that is its OWN movement, not the payment itself, else None.
+
+        Refund/chargeback use the webhook reversal key; every other type carrying a paymentId
+        (see ``_PAYMENT_KEYED_TYPES`` for the exceptions) is keyed ``{payment}_{type}_{own id}``.
+
+        Falls back to the balance transaction id when Mollie's context names no reversal id,
+        so such a reversal is still keyed by something that is its own and stable.
+        """
+        if not (payment_id and transaction_type) or transaction_type in _PAYMENT_KEYED_TYPES:
+            return None
+        # The type itself is the key's reversal_type for types outside the table, so a
+        # returned-refund never collides with the refund it returns (same refundId).
+        reversal_type, id_field, suffix = _REVERSAL_BALANCE_TYPES.get(
+            transaction_type, (transaction_type, None, "")
+        )
+        id_fields = (id_field,) if id_field else ("refundId", "chargebackId")
+        reversal_id = next(filter(None, (cls._context_value(context, f) for f in id_fields)), None)
+        return build_reversal_key(payment_id, reversal_type, f"{reversal_id or transaction_id}{suffix}")
+
+    @staticmethod
+    def _context_value(context: Dict, camel_field: str) -> Optional[str]:
+        snake_field = "".join(f"_{c.lower()}" if c.isupper() else c for c in camel_field)
+        return context.get(camel_field) or context.get(snake_field)
 
     def _build_transaction_description(
         self,
@@ -556,6 +682,7 @@ class BalanceTransactionProcessor:
             "total_processed": 0,
             "total_errors": 0,
             "total_already_processed": 0,
+            "total_skipped": 0,
             "batches": [],
         }
 
@@ -602,6 +729,7 @@ class BalanceTransactionProcessor:
                 overall_result["total_processed"] += batch_result["processed"]
                 overall_result["total_errors"] += batch_result["errors"]
                 overall_result["total_already_processed"] += batch_result["already_processed"]
+                overall_result["total_skipped"] += batch_result["skipped"]
 
                 current_date = batch_end
                 batch_num += 1

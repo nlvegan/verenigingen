@@ -82,8 +82,14 @@ class TestBoardReadersInactiveRole3349(EnhancedTestCase):
         self.assertTrue(self.svc._is_user_board_member_of_chapter(self.live.user, self.chapter.name))
 
     def test_seat_whose_role_row_is_gone_confers_nothing(self):
-        """Fail closed (#3315/#3144): a dangling chapter_role is not 'no restriction'."""
-        frappe.delete_doc("Chapter Role", self.dead.chapter_role, force=True, ignore_permissions=True)
+        """Fail closed (#3315/#3144): a dangling chapter_role is not 'no restriction'.
+
+        The dangling row is built with a raw delete, not ``delete_doc``: since #3480 a Chapter
+        Role still named by a board row cannot be deleted, forced or not, so ``delete_doc`` can
+        no longer produce the already-corrupt state this test exists to prove is fail-closed
+        (rows written before that guard, or by a raw delete, still carry it).
+        """
+        frappe.db.delete("Chapter Role", {"name": self.dead.chapter_role})
         self.assertFalse(frappe.db.exists("Chapter Role", self.dead.chapter_role))
         self.assertTrue(
             frappe.db.exists(

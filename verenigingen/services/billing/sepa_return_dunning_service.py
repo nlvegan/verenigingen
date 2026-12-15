@@ -234,21 +234,66 @@ def _has_clean_collection_since(schedule_name: str, last_failure) -> bool:
         """,
         {"schedule": schedule_name, "last_failure": last_failure, "cutoff": getdate(cutoff)},
     )
-    return bool(rows) and not _has_open_dues_invoice(schedule_name)
+    cleared_by_payment = bool(rows)
+    return (
+        cleared_by_payment or _has_waiver_since(schedule_name, last_failure)
+    ) and not _has_open_dues_invoice(schedule_name)
+
+
+def _has_waiver_since(schedule_name: str, last_failure) -> bool:
+    """A credit note against a dues invoice of the schedule was submitted after the latest failure.
+
+    Maintainer ruling on #4062 (2026-12-10): a full waiver alone ends Grace Period, no payment
+    needed. Only the credit note's existence is checked here; whether it cleared the arrears
+    is ``_has_open_dues_invoice``'s net-outstanding test, so a partial waiver still holds.
+
+    Accepted edge: a waiver plus a young SEPA payment can
+    exit before that payment's SEPA_RETURN_WINDOW_DAYS window closes; a later bank return
+    cancels the PE, reopens the invoice and counts as a new failure.
+    """
+    rows = frappe.db.sql(
+        """
+        SELECT ret.name
+        FROM `tabSales Invoice` ret
+        INNER JOIN `tabSales Invoice` si ON si.name = ret.return_against
+        WHERE si.membership_dues_schedule_display = %(schedule)s
+            AND ret.docstatus = 1
+            AND ret.is_return = 1
+            AND ret.creation > %(last_failure)s
+        LIMIT 1
+        """,
+        {"schedule": schedule_name, "last_failure": last_failure},
+    )
+    return bool(rows)
 
 
 def _has_open_dues_invoice(schedule_name: str) -> bool:
-    return bool(
-        frappe.db.exists(
-            "Sales Invoice",
-            {
-                "membership_dues_schedule_display": schedule_name,
-                "docstatus": 1,
-                "is_return": 0,
-                "outstanding_amount": [">", 0],
-            },
-        )
+    """True when some dues invoice of the schedule is still owed, net of its own credit notes.
+
+    ``make_sales_return`` books a credit note against itself by default
+    (``update_outstanding_for_self=1``), so a waived invoice keeps ``outstanding_amount > 0``
+    and the credit note carries the matching negative outstanding until staff reconcile them
+    (#4062). Netting per invoice, through ``return_against``, counts a credit note only
+    against the invoice it waives; once reconciled the credit note's outstanding is 0 and
+    nothing is netted twice.
+    """
+    rows = frappe.db.sql(
+        """
+        SELECT si.name
+        FROM `tabSales Invoice` si
+        LEFT JOIN `tabSales Invoice` ret
+            ON ret.return_against = si.name AND ret.docstatus = 1 AND ret.is_return = 1
+        WHERE si.membership_dues_schedule_display = %(schedule)s
+            AND si.docstatus = 1
+            AND si.is_return = 0
+            AND si.outstanding_amount > 0
+        GROUP BY si.name, si.outstanding_amount
+        HAVING ROUND(si.outstanding_amount + COALESCE(SUM(ret.outstanding_amount), 0), 2) > 0
+        LIMIT 1
+        """,
+        {"schedule": schedule_name},
     )
+    return bool(rows)
 
 
 def _reset_schedule(schedule_name: str) -> int:
@@ -271,7 +316,7 @@ def _reset_schedule(schedule_name: str) -> int:
         schedule.save()
         schedule.add_comment(
             "Info",
-            f"SEPA collection went {SEPA_RETURN_WINDOW_DAYS} days without a return: failure count reset",
+            "Arrears cleared (payment or credit note): failure count reset",
         )
         frappe.db.release_savepoint(savepoint)
         return 1

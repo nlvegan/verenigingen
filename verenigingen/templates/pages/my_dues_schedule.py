@@ -292,7 +292,7 @@ def get_next_payment(member):
     return next_invoice
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 @self_service_api(operation_type=OperationType.MEMBER_DATA, implicit_allowed=True)
 def export_schedule():
     """Export dues schedule as CSV via Frappe response download."""

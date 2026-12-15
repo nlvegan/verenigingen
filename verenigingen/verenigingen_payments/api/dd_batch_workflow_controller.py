@@ -19,6 +19,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 @high_security_api(operation_type=OperationType.FINANCIAL)
@@ -430,6 +431,10 @@ def trigger_sepa_generation(batch_name: str):
 
         return {"success": True, "sepa_file": sepa_file, "message": "SEPA file generated successfully"}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 must reach the caller as itself, not as a permanent-looking
+        # ValidationError (#958, uniform rule of #3002).
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error generating SEPA file for batch {batch_name}: {str(e)}", "DD SEPA Generation Error"

@@ -26,6 +26,9 @@ after_install = [
     # A notification key with no Email Configuration row counts as disabled, and a fresh site never
     # runs the per-key patches, so every alert would be skipped silently -- see #1959.
     "verenigingen.setup.notification_registry_setup.ensure_notification_registry_rows",
+    # Dutch is the site language, so a fresh site's Guests get nl.csv too -- see #3586 (existing sites
+    # get it from the set_site_language_nl_3586 patch).
+    "verenigingen.setup.site_language.set_site_language_nl",
 ]
 
 # Run at the end of `install-app`, AFTER sync_fixtures (frappe/installer.py: after_install hooks

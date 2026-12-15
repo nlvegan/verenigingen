@@ -415,23 +415,28 @@ class TestEveryOfferedRemedyIsImplemented(_ConflictResolutionBase):
         self.assertFalse(outcome["success"])
         self.assertIn("Unknown resolution action", outcome["message"])
 
-    def test_update_iban_actually_writes_the_iban(self):
+    def test_update_iban_is_not_a_silent_no_op(self):
         """The sibling gap #615 names by implication: `update_iban` was offered for
-        every IBAN-flavoured failure and had no branch, so an operator correcting a
-        wrong account was told "success" while the batch still debited the old one.
+        every IBAN-flavoured failure and had no branch, so an operator was told
+        "success" while nothing changed. Since #3048 it refills the row from the
+        member's Active mandate; the caller's `new_iban` is ignored, so the proof is
+        that a stale row IBAN (planted with db.set_value, a probe shortcut) is
+        replaced by the MANDATE's IBAN and not by the payload's.
         """
-        batch, _member, _mandate = self._batch_for_one_member([25.0])
+        batch, _member, mandate = self._batch_for_one_member([25.0])
         row_name = batch.invoices[0].name
-        new_iban = "NL39RABO0300065264"
-        self.assertNotEqual(frappe.db.get_value("Direct Debit Batch Invoice", row_name, "iban"), new_iban)
+        stale = "NL39RABO0300065264"
+        frappe.db.set_value("Direct Debit Batch Invoice", row_name, "iban", stale)
 
         result = apply_conflict_resolutions(
             batch.name,
-            [{"action": "update_iban", "entry_id": row_name, "new_iban": new_iban}],
+            [{"action": "update_iban", "entry_id": row_name, "new_iban": stale}],
         )
 
         self.assertTrue(result["resolution_results"][0]["success"])
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch Invoice", row_name, "iban"), new_iban)
+        written = frappe.db.get_value("Direct Debit Batch Invoice", row_name, "iban")
+        self.assertEqual(written, mandate.iban.replace(" ", "").upper())
+        self.assertNotEqual(written, stale)
 
     def test_manual_review_says_it_has_no_automated_remedy(self):
         batch, _member, _mandate = self._batch_for_one_member([25.0])
