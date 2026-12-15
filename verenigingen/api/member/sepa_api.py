@@ -26,7 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     self_service_api,
 )
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
 )
@@ -439,42 +439,46 @@ def setup_sepa_direct_debit(
         # been left behind to block the new mandate.
         # Membership self-service: supersede only the membership mandate, so a
         # member's separate donation mandate keeps collecting (#584).
-        superseded = cancel_active_mandates(
-            member_name,
-            f"Replaced by a new mandate on {today()}",
-            purposes=["used_for_memberships"],
-        )
+        # Cancel and insert are one unit (#3920): the except below returns a failure dict,
+        # which Frappe commits, so without the savepoint a failed insert left the member's
+        # old mandate Cancelled and no replacement (same shape as #3252).
+        with atomic_status_transition("sepa_setup_mandate"):
+            superseded = cancel_active_mandates(
+                member_name,
+                f"Replaced by a new mandate on {today()}",
+                purposes=["used_for_memberships"],
+            )
 
-        # Generate unique mandate ID
-        mandate_id = sepa_mandate_identity_service.generate_mandate_id()
+            # Generate unique mandate ID
+            mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
-        # Create new SEPA mandate
-        mandate = frappe.get_doc(
-            {
-                "doctype": "SEPA Mandate",
-                "mandate_id": mandate_id,
-                "member": member_name,
-                "account_holder_name": account_holder_name,
-                "iban": iban,
-                "bic": bic,
-                "status": "Active",
-                "is_active": 1,
-                "mandate_type": "RCUR",
-                "scheme": "SEPA",
-                "sign_date": today(),
-                # This is the membership self-service flow, so memberships stays on
-                # (set below); donations/other are carried forward from whatever was
-                # superseded, so a replacement cannot silently narrow what the member
-                # is collected for (#584).
-                "used_for_donations": 1 if superseded["purposes"]["used_for_donations"] else 0,
-                "used_for_other": 1 if superseded["purposes"]["used_for_other"] else 0,
-                "first_collection_date": frappe.utils.add_days(today(), 5),
-                "used_for_memberships": 1,
-                "frequency": "Monthly",
-            }
-        )
-        record_member_consent(mandate, consent_text)
-        mandate.insert()
+            # Create new SEPA mandate
+            mandate = frappe.get_doc(
+                {
+                    "doctype": "SEPA Mandate",
+                    "mandate_id": mandate_id,
+                    "member": member_name,
+                    "account_holder_name": account_holder_name,
+                    "iban": iban,
+                    "bic": bic,
+                    "status": "Active",
+                    "is_active": 1,
+                    "mandate_type": "RCUR",
+                    "scheme": "SEPA",
+                    "sign_date": today(),
+                    # This is the membership self-service flow, so memberships stays on
+                    # (set below); donations/other are carried forward from whatever was
+                    # superseded, so a replacement cannot silently narrow what the member
+                    # is collected for (#584).
+                    "used_for_donations": 1 if superseded["purposes"]["used_for_donations"] else 0,
+                    "used_for_other": 1 if superseded["purposes"]["used_for_other"] else 0,
+                    "first_collection_date": frappe.utils.add_days(today(), 5),
+                    "used_for_memberships": 1,
+                    "frequency": "Monthly",
+                }
+            )
+            record_member_consent(mandate, consent_text)
+            mandate.insert()
 
         frappe.db.commit()
 
@@ -490,6 +494,10 @@ def setup_sepa_direct_debit(
             "redirect": "/payment_dashboard?success=sepa_mandate_created",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A deadlock/lock wait leaves no transaction to answer from; a failure dict
+        # would be committed over discarded state (#3252).
+        raise
     except Exception as e:
         frappe.log_error(f"SEPA setup failed for member {member_name}: {str(e)}", "SEPA Setup Error")
         return {"success": False, "error": _("Failed to set up SEPA Direct Debit: {0}").format(str(e))}
