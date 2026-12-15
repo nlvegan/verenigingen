@@ -247,7 +247,8 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
         )
 
         fn = MembershipTerminationRequest.approve_request
-        self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+        # list(): newer Frappe stores the allowed methods as a tuple, older ones as a list.
+        self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
         for user in (self.admin, self.staff, self.own_board):
             name = self._pending_request_3286()
             result = self._approve_3286(user, name, http="GET")
