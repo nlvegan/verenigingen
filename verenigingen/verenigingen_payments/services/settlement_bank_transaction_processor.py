@@ -97,7 +97,9 @@ class SettlementBankTransactionProcessor:
             result["settlement_reference"] = settlement.reference
 
             # Refuse before reconciling: a NaN amount would crash the reconciliation maths, and a missing
-            # one would reconcile as 0.
+            # one would reconcile as 0. This deliberately precedes the duplicate check (Step 4): an
+            # already-booked settlement whose amount is now corrupt reports "error" (logged once),
+            # and nothing is rebooked.
             settlement_amount = strict_amount_value(settlement.amount)
             if settlement_amount is None:
                 # Missing or unparseable is NOT a zero: refuse, book nothing, leave the settlement
