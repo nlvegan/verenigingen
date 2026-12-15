@@ -20,16 +20,17 @@ from frappe.utils import add_days, add_months, getdate, now_datetime, today
 
 from verenigingen.services.communication.email_service import EmailService
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
+from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 
 NOTIFICATION_KEY = "member_application_approved"
-ACCOUNT_JOB_ENTRY = "process_approved_account_creation_request"
 APPROVAL_ERRORS = ["Approval Email Exception", "Approval Email Failed", "Approval Notification Failed"]
 
 
 class TestApprovalWithoutInvoice(ApprovalCase):
     def setUp(self):
         super().setUp()
+        hold_account_creation_jobs(self)  # every approval path of the module (#3809)
         # CI's fresh site has no outgoing Email Account, so every approval mail was refused and
         # 12 tests went red in the PR census job (#1879 class).
         ensure_outgoing_email_account(self)
@@ -66,7 +67,7 @@ class TestApprovalWithoutInvoice(ApprovalCase):
 
         errors_before = self._approval_error_rows()
         # Mock justified: spy on the mail boundary; the real service (and template render) still runs
-        with patch.object(EmailService, "_send_email_internal", spy), self._account_job_off_the_real_queue():
+        with patch.object(EmailService, "_send_email_internal", spy):
             response = self._approve_as(application, user=user, send_mail=True, **kwargs)
         mine = [m for m in mails if self.email in (m.get("recipients") or [])]
         new_errors = [row for row in self._approval_error_rows() if row not in errors_before]
@@ -88,26 +89,13 @@ class TestApprovalWithoutInvoice(ApprovalCase):
 
         # Mock justified: Infrastructure - the RQ push, observed to see what would reach a worker
         with patch.object(Queue, "enqueue_call", record):
-            response = self._approve_capturing_mail(application, create_invoice=False)[0]
+            response = self._approve_as(application, create_invoice=False)
 
         request = frappe.db.get_value(
             "Account Creation Request", {"source_record": response["member"], "request_type": "Member"}
         )
         self.assertTrue(request, "control: the approval did file an account request")
         self.assertNotIn(f"account_creation_{request}", queued, "its job must not reach a real queue")
-
-    def _account_job_off_the_real_queue(self):
-        """Keep the applicant's account job off the real RQ queue (#3809): a bench worker would run it
-        against the uncommitted approval and log a refusal at a random moment. Other enqueues go through."""
-        real = frappe.enqueue
-
-        def enqueue(method, *args, **kw):
-            if str(method).endswith(ACCOUNT_JOB_ENTRY):
-                return None
-            return real(method, *args, **kw)
-
-        # Mock justified: Infrastructure - only the account job's RQ push
-        return patch("frappe.enqueue", enqueue)
 
     def _approval_error_rows(self):
         return frappe.get_all("Error Log", {"method": ["in", APPROVAL_ERRORS]}, pluck="name")
@@ -208,6 +196,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
     test_no_invoice_requested_as_least_privileged_board_member = None
     test_failed_invoice_sends_no_approval_mail_and_is_not_a_clean_approval = None
     test_invoiced_approval_mail_has_no_payment_link_but_the_response_reports_the_invoice = None
+    test_the_approval_hands_its_account_job_to_no_real_queue = None
 
     def _make_invoicing_fail(self):
         self._company = frappe.db.get_single_value("Verenigingen Settings", "company")
