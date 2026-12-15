@@ -218,6 +218,11 @@ frappe.ui.form.on('Membership Termination Request', {
  * Draft, Pending, Rejected and Cancelled remain selectable: the guard does not protect them.
  */
 function limit_status_options(frm) {
+	// Administrator is exempt from the server guard (#3997), so keep the full list as a repair path.
+	if (frappe.session.user === 'Administrator') {
+		frm.set_df_property('status', 'options', TERMINATION_CONFIG.ALL_STATUSES.join('\n'));
+		return;
+	}
 	const offered = TERMINATION_CONFIG.ALL_STATUSES.filter(
 		(status) => !TERMINATION_CONFIG.PROTECTED_STATUSES.includes(status) || status === frm.doc.status
 	);

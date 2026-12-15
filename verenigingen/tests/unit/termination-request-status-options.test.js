@@ -14,13 +14,13 @@ const SRC = fs.readFileSync(
 	'utf8'
 );
 
-function loadHandlers() {
+function loadHandlers(user = 'x@example.com') {
 	const handlers = {};
 	const ctx = {
 		frappe: {
 			ui: { form: { on: (_dt, h) => Object.assign(handlers, h) } },
 			user_roles: [],
-			session: { user: 'x@example.com' },
+			session: { user },
 			datetime: { get_today: () => '2026-12-15' }
 		},
 		__: (t) => t,
@@ -33,8 +33,8 @@ function loadHandlers() {
 	return handlers;
 }
 
-function offeredFor(status) {
-	const handlers = loadHandlers();
+function offeredFor(status, user) {
+	const handlers = loadHandlers(user);
 	const options = {};
 	const addBtn = () => ({ addClass: () => {} });
 	const frm = {
@@ -72,5 +72,9 @@ describe('Membership Termination Request status options (#4254)', () => {
 
 	test('an Approved form does not offer Executed', () => {
 		expect(offeredFor('Approved')).not.toContain('Executed');
+	});
+
+	test('Administrator, whom the server guard exempts, keeps every state as a repair path', () => {
+		expect(offeredFor('Pending', 'Administrator')).toEqual(expect.arrayContaining(['Approved', 'Executed']));
 	});
 });
