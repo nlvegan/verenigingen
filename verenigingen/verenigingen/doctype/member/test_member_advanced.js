@@ -439,7 +439,8 @@ QUnit.test('test: Member - Browser Compatibility', (assert) => {
 			const now = new Date();
 			const payment_row = frappe.model.add_child(cur_frm.doc, 'Member Payment History', 'payment_history');
 			frappe.model.set_value(payment_row.doctype, payment_row.name, {
-				transaction_date: now.toISOString().split('T')[0],
+				// local day, not the UTC day (#4272)
+				transaction_date: now.toLocaleDateString('en-CA'),
 				amount: 50
 			});
 		},
