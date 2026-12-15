@@ -653,6 +653,17 @@ NOTIFICATION_KEYS = {
         "priority": PRIORITY_HIGH,
         "recipient_policy": POLICY_ROLE_BASED,
     },
+    "mollie_orphan_subscription": {
+        "label": "Mollie Subscription Without a Local Record (Admin)",
+        "category": CATEGORY_PAYMENT,
+        "description": "Sent when a new subscription for a member was refused because Mollie already holds a live "
+        "subscription for that member that no local record references (an earlier create whose answer was lost). "
+        "It is NOT adopted and no second one is created; staff reconcile by hand. Sent at most once per member "
+        "per hour, however often the member retries. The mail names the member, the Mollie customer and "
+        "subscription ids.",
+        "priority": PRIORITY_HIGH,
+        "recipient_policy": POLICY_ROLE_BASED,
+    },
     "mollie_invoice_payment_unbookable": {
         "label": "Mollie Invoice Payment Could Not Be Booked (Admin)",
         "category": CATEGORY_PAYMENT,
@@ -700,6 +711,18 @@ NOTIFICATION_KEYS = {
         "cannot end some (the Chapter will not save), so those holders keep board "
         "access. The mail names each chapter, its seat rows and the reason. At most once a week per chapter "
         "and reason while the problem lasts.",
+        "priority": PRIORITY_HIGH,
+        "recipient_policy": POLICY_ROLE_BASED,
+        "cooldown_minutes": 0,
+    },
+    "department_approver_sync_skipped": {
+        "label": "Department Missing For Approver Sync (Admin)",
+        "category": CATEGORY_ADMIN,
+        "description": "Sent when a Financial seat change cannot update or clear the expense approvers of a "
+        "Chapter department because no such department exists for the company in Verenigingen Settings "
+        "(the company was changed after department setup, or the chapter has no department yet). "
+        "A stale approver may remain until department setup is re-run. At most once a week per "
+        "company and department while the problem lasts.",
         "priority": PRIORITY_HIGH,
         "recipient_policy": POLICY_ROLE_BASED,
         "cooldown_minutes": 0,
@@ -819,15 +842,6 @@ NOTIFICATION_KEYS = {
         # Administrator PROFILE, which a role list cannot name (#2254). A row an admin sets to Fixed or
         # Role-Based still wins.
         "recipient_policy": POLICY_CUSTOM,
-    },
-    "business_logic_alert": {
-        "label": "Business Logic Alert",
-        "category": CATEGORY_SYSTEM,
-        "description": "Alert triggered by business logic monitoring rules detecting anomalies.",
-        "priority": PRIORITY_MEDIUM,
-        "recipient_policy": POLICY_ROLE_BASED,
-        # Seeded roles: System Managers only (#2095).
-        "recipient_roles": "System Manager",
     },
     "system_alert": {
         "label": "System Alert",
@@ -1009,11 +1023,13 @@ REQUIRES_ACTION_KEYS = frozenset(
         "mollie_payment_not_found",
         "ponto_orphaned_payment",
         "mollie_forward_payment_staff_cancelled",
+        "mollie_orphan_subscription",
         "mollie_ambiguous_party",
         "mollie_invoice_payment_unbookable",
         "door_unavailable",
         "chapter_role_holder_withdrawal_failed",
         "board_seat_expiry_failed",
+        "department_approver_sync_skipped",
         "sepa_batch_error",
         "sepa_batch_scheduler_alert",
         "sepa_monitoring_alert",
@@ -1025,7 +1041,6 @@ REQUIRES_ACTION_KEYS = frozenset(
         "mollie_security_alert",
         "audit_alert",
         "auth_monitoring_alert",
-        "business_logic_alert",
         "termination_overdue",
         "termination_pending_approval",
         "expense_approval_request",

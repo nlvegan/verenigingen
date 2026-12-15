@@ -259,6 +259,7 @@ class ChapterBoardMember(Document):
             },
             reference_doctype="Chapter Board Member",
             reference_name=self.name,
+            cooldown_scope=chapter_name,
         )
 
     def _send_board_removed_notification(self):
@@ -279,6 +280,7 @@ class ChapterBoardMember(Document):
             },
             reference_doctype="Chapter Board Member",
             reference_name=self.name,
+            cooldown_scope=chapter_name,
         )
 
 

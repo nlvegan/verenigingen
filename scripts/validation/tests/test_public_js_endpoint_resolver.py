@@ -142,6 +142,24 @@ class FindTargetsTest(unittest.TestCase):
         found = list(resolver.find_targets(["public/js"]))
         self.assertEqual([t for _, _, t in found], ["verenigingen.api.mod.func"])
 
+    def test_extracts_get_query_query_target(self):
+        """#3789: `get_query() { return { query: '<dotted>' } }` names a server function too."""
+        _write(
+            self.root,
+            "public/js/thing.js",
+            "get_query() {\n    return {\n        query: 'verenigingen.api.mod.pick_rows'\n    };\n}\n",
+        )
+        found = list(resolver.find_targets(["public/js"]))
+        self.assertEqual([t for _, _, t in found], ["verenigingen.api.mod.pick_rows"])
+
+    def test_get_query_query_target_that_resolves_is_not_dead(self):
+        """Control: the new form is resolved like any other, so a real function is not flagged."""
+        _write(self.root, "verenigingen/api/mod.py", "def pick_rows():\n    pass\n")
+        _write(self.root, "public/js/a.js", "x = { query: 'verenigingen.api.mod.pick_rows' };\n")
+        _write(self.root, "public/js/b.js", "x = { query: 'verenigingen.api.mod.gone' };\n")
+        dead = [t for _, _, t in resolver.find_targets(["public/js"]) if not resolver.resolve(t)]
+        self.assertEqual(dead, ["verenigingen.api.mod.gone"])
+
     def test_skips_non_verenigingen_targets(self):
         _write(
             self.root,
@@ -234,6 +252,63 @@ class RealTreeEBoekhoudenScopeTest(unittest.TestCase):
         self.assertTrue(
             resolver.resolve("verenigingen.e_boekhouden.utils.eboekhouden_api.test_api_connection")
         )
+
+
+class DefaultScanRootsReportDeadCallTest(unittest.TestCase):
+    """#812 tail: doctype/page/report JS outside public/js and e_boekhouden was unscanned.
+
+    Drives main() with NO path arguments (the way CI and pre-commit run it) against a
+    temp tree, so the verdict comes from SCAN_ROOTS itself.
+    """
+
+    DEAD = "frappe.call({method: 'verenigingen.nope.gone.func'});\n"
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmpdir.name)
+        self._orig_root = resolver.REPO_ROOT
+        resolver.REPO_ROOT = self.root
+        self.baseline = self.root / "baseline.txt"
+        self.baseline.write_text("# empty\n", encoding="utf-8")
+
+    def tearDown(self):
+        resolver.REPO_ROOT = self._orig_root
+        self._tmpdir.cleanup()
+
+    def _reported(self, rel):
+        import contextlib
+        import io
+
+        _write(self.root, rel, self.DEAD)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = resolver.main(["prog", "--strict", "--baseline", str(self.baseline)])
+        return rc, buf.getvalue()
+
+    def test_control_dead_call_in_public_js_is_reported(self):
+        rc, out = self._reported("verenigingen/public/js/x.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen.nope.gone.func", out)
+
+    def test_dead_call_in_doctype_js_is_reported(self):
+        rc, out = self._reported("verenigingen/verenigingen/doctype/m/m.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen/verenigingen/doctype/m/m.js", out)
+
+    def test_dead_call_in_payments_doctype_js_is_reported(self):
+        rc, out = self._reported("verenigingen/verenigingen_payments/doctype/m/m.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("verenigingen_payments/doctype/m/m.js", out)
+
+    def test_dead_call_in_mijnrood_sync_js_is_reported(self):
+        rc, out = self._reported("verenigingen/mijnrood_sync/doctype/m/m.js")
+        self.assertEqual(rc, 1)
+        self.assertIn("mijnrood_sync/doctype/m/m.js", out)
+
+    def test_control_call_outside_every_scan_root_stays_unreported(self):
+        # tests/ is deliberately out of scope (Jest mock strings)
+        rc, _ = self._reported("verenigingen/tests/frontend/x.js")
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

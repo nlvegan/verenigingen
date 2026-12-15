@@ -4,6 +4,7 @@ from frappe.model.document import Document
 from frappe.utils import add_days, getdate, now_datetime, today
 from frappe.utils.background_jobs import is_job_enqueued
 
+from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
@@ -15,6 +16,13 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
     standard_api,
 )
+from verenigingen.utils.status_transition_guard import (
+    AMENDMENT_FLOW,
+    AMENDMENT_PROTECTED,
+    mark_doc_in_status_flow,
+    refuse_unowned_status_change,
+)
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator, DocumentExistenceValidator
 
 # Configuration Constants
@@ -50,6 +58,7 @@ def format_error_for_logging(error, context=""):
 class ContributionAmendmentRequest(Document):
     def validate(self):
         """Validate amendment request"""
+        refuse_unowned_status_change(self, "status", AMENDMENT_PROTECTED, AMENDMENT_FLOW)
         self.validate_replacement_billing_frequency()
         # For existing documents, only run essential validations
         # New documents get full validation in before_insert()
@@ -442,7 +451,9 @@ class ContributionAmendmentRequest(Document):
                 frappe.db.commit()
 
                 # Queue background job for Mollie sync
-                frappe.enqueue(
+                # enqueue_deduplicated: a dedupe race must not abort this save (#3186). If the
+                # retry races too, the job was NOT queued, so the row must not stay "Queued".
+                enqueue_deduplicated(
                     "verenigingen.verenigingen_payments.mollie.events.amendment_events.sync_mollie_subscription_on_amendment_applied",
                     queue="default",
                     timeout=60,
@@ -450,9 +461,17 @@ class ContributionAmendmentRequest(Document):
                     is_async=True,
                     job_name=job_id,
                     job_id=job_id,
-                    deduplicate=True,
                     enqueue_after_commit=True,
+                    on_not_queued=self._mark_mollie_sync_not_queued,
                 )
+
+    def _mark_mollie_sync_not_queued(self):
+        """The sync job was lost to a dedupe race: "Failed" is what the guard above retries (#3186)."""
+        frappe.db.set_value(
+            "Contribution Amendment Request", self.name, "mollie_sync_status", "Failed", update_modified=False
+        )
+        # Committed like the "Queued" write it undoes: a later rollback must not restore "Queued".
+        frappe.db.commit()
 
     def handle_mollie_sync_failure(self, error_message):
         """Handle Mollie sync failure notification.
@@ -535,6 +554,9 @@ class ContributionAmendmentRequest(Document):
                         message=f"Failed to send Mollie sync failure notification: {result.error_message}",
                     )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as email_error:
             frappe.log_error(
                 title="Mollie Sync Notification Error",
@@ -773,6 +795,7 @@ def process_pending_amendments():
                     )
                 else:
                     error_count += 1
+                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
                     amendment.status = "Failed"
                     amendment.internal_notes = (
                         amendment.internal_notes or ""
@@ -789,6 +812,7 @@ def process_pending_amendments():
                 error_count += 1
                 try:
                     amendment = frappe.get_doc("Contribution Amendment Request", amendment_data.name)
+                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
                     amendment.status = "Failed"
                     amendment.internal_notes = (
                         amendment.internal_notes or ""

@@ -28,6 +28,11 @@ Usage:
     # Check with baseline (only new additions)
     python permission_bypass_validator.py --baseline
 
+Known blind spot (#3388): text inside a string literal is never a finding, so
+an EXECUTED string is not flagged: frappe.safe_eval / exec / eval of a code
+string, or a code template written to a file and imported later. Review those
+by hand; the AST cannot tell a docstring from a program held in a string.
+
 Exit Codes:
     0 - No issues found
     1 - Issues found (new permission bypasses without justification)
@@ -106,6 +111,9 @@ MEDIUM_RISK_PATTERNS = [
     r'webhook.*\.py$',
 ]
 
+# scripts/ files are rated by content, not path (see classify_risk_level)
+SCRIPTS_PATH_PATTERN = re.compile(r'(?:^|/)scripts/')
+
 # HIGH risk path patterns (require explicit justification)
 HIGH_RISK_PATTERNS = [
     r'/api/',
@@ -118,14 +126,50 @@ HIGH_RISK_PATTERNS = [
 ]
 
 
-def classify_risk_level(file_path: str) -> RiskLevel:
-    """Classify risk level based on file path"""
+def _is_whitelist_decorator(node: ast.expr) -> bool:
+    """True for `@whitelist`, `@frappe.whitelist` and their called forms."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute):
+        return node.attr == "whitelist"
+    return isinstance(node, ast.Name) and node.id == "whitelist"
+
+
+def has_whitelisted_function(content: str) -> bool:
+    """Whether the source defines any `@frappe.whitelist()` function (#3388).
+
+    Falls back to a text match when the file does not parse, so a syntax error
+    cannot downgrade an endpoint file to MEDIUM.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return re.search(r'^\s*@(?:frappe\.)?whitelist\b', content, re.MULTILINE) is not None
+    return any(
+        _is_whitelist_decorator(dec)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for dec in node.decorator_list
+    )
+
+
+def classify_risk_level(file_path: str, content: Optional[str] = None) -> RiskLevel:
+    """Classify risk level based on file path (and, for scripts/, its content)"""
     path_str = str(file_path)
 
     # Check LOW risk first
     for pattern in LOW_RISK_PATTERNS:
         if re.search(pattern, path_str):
             return RiskLevel.LOW
+
+    # #3388: scripts/ files have no /api/ in their path, so a whitelisted
+    # function there fell through to MEDIUM, where the check is comment-only
+    # (exit 1 needs HIGH). A bare scripts/ module is not HTTP-dispatchable
+    # (frappe.get_attr raises AppNotInstalledError), but a wrapper under
+    # verenigingen/ can expose it (verenigingen/monitoring/zabbix_integration.py
+    # does), so HIGH is a deliberately conservative tier, not "user-facing".
+    if content is not None and SCRIPTS_PATH_PATTERN.search(path_str) and has_whitelisted_function(content):
+        return RiskLevel.HIGH
 
     # Check HIGH risk
     for pattern in HIGH_RISK_PATTERNS:
@@ -209,6 +253,122 @@ def find_variable_bypass_lines(content: str) -> List[int]:
     return sorted(set(lines))
 
 
+def _is_bypass_value(node: ast.AST) -> bool:
+    """False only for a literal falsy constant (False/None/0); anything else may bypass."""
+    return not (isinstance(node, ast.Constant) and not node.value)
+
+
+def _dict_expr_sets_bypass(node: ast.AST) -> bool:
+    """True for a literal `{"ignore_permissions": X}` or `dict(ignore_permissions=X)`."""
+    if isinstance(node, ast.Dict):
+        return any(
+            isinstance(k, ast.Constant) and k.value == "ignore_permissions" and _is_bypass_value(v)
+            for k, v in zip(node.keys, node.values)
+        )
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
+        return any(kw.arg == "ignore_permissions" and _is_bypass_value(kw.value) for kw in node.keywords)
+    return False
+
+
+def _scope_bypass_names(scope: ast.AST) -> Set[str]:
+    """Names bound, directly in this scope (not nested defs), to a bypass dict.
+
+    Binding = `n = {...}` / `n = dict(...)` / `n: T = ...`, or a later
+    `n["ignore_permissions"] = X`. Flow order is ignored on purpose: a name that
+    carries the key anywhere in the scope is treated as carrying it at the call.
+    """
+    names: Set[str] = set()
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+        targets, value = [], None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if value is None:
+            continue
+        for t in targets:
+            if isinstance(t, ast.Name) and _dict_expr_sets_bypass(value):
+                names.add(t.id)
+            elif (
+                isinstance(t, ast.Subscript)
+                and isinstance(t.value, ast.Name)
+                and isinstance(t.slice, ast.Constant)
+                and t.slice.value == "ignore_permissions"
+                and _is_bypass_value(value)
+            ):
+                names.add(t.value.id)
+    return names
+
+
+def find_unpacked_bypass_lines(content: str) -> List[int]:
+    """Line numbers of `f(**D)` where D carries an `ignore_permissions` key (#3532).
+
+    Scope, stated precisely: D is either a dict literal / `dict(...)` written in
+    the call itself, or a plain local name bound (in the same or an enclosing
+    function/module scope) to such a literal or assigned
+    `name["ignore_permissions"] = ...`. A dict built elsewhere (a parameter, a
+    call result, `dict.update`, `setdefault`, a comprehension) is NOT resolved.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+    lines: Set[int] = set()
+
+    def visit(scope: ast.AST, inherited: Set[str]) -> None:
+        bound = inherited | _scope_bypass_names(scope)
+        stack = list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(node, bound)
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+            if not isinstance(node, ast.Call):
+                continue
+            for kw in node.keywords:
+                if kw.arg is None and (
+                    _dict_expr_sets_bypass(kw.value)
+                    or (isinstance(kw.value, ast.Name) and kw.value.id in bound)
+                ):
+                    lines.add(kw.value.lineno)
+
+    visit(tree, set())
+    return sorted(lines)
+
+
+def find_string_literal_spans(content: str) -> List[Tuple[int, int, int, int]]:
+    """(lineno, col, end_lineno, end_col) of every str literal / f-string.
+
+    Columns are UTF-8 byte offsets, as the ast module reports them. Returns []
+    when the source does not parse, which keeps the plain text scan.
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+    return [
+        (n.lineno, n.col_offset, n.end_lineno, n.end_col_offset)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, str))
+    ]
+
+
+def _inside_string_literal(spans, line_number: int, line: str, char_col: int) -> bool:
+    """Whether the text at char_col of the line sits inside a string literal.
+
+    A bypass named in a docstring or in a code template held in a string is
+    not executed, so it is not a finding.
+    """
+    pos = (line_number, len(line[:char_col].encode("utf-8")))
+    return any(s[0] <= line_number <= s[2] and (s[0], s[1]) <= pos < (s[2], s[3]) for s in spans)
+
+
 def find_permission_bypasses(file_path: str) -> List[PermissionBypassFinding]:
     """Find all ignore_permissions=True usages in a file"""
     findings = []
@@ -221,15 +381,24 @@ def find_permission_bypasses(file_path: str) -> List[PermissionBypassFinding]:
         print(f"Warning: Could not read {file_path}: {e}", file=sys.stderr)
         return findings
 
-    risk_level = classify_risk_level(file_path)
+    risk_level = classify_risk_level(file_path, content)
 
     # Pattern to find ignore_permissions=True
     pattern = r'ignore_permissions\s*=\s*True'
 
-    variable_lines = set(find_variable_bypass_lines(content))
+    variable_lines = set(find_variable_bypass_lines(content)) | set(find_unpacked_bypass_lines(content))
+    string_spans = None  # parsed lazily: most lines never match
 
     for i, line in enumerate(lines, 1):
-        if re.search(pattern, line) or i in variable_lines:
+        # Every match on the line is examined: a string mention must not hide a
+        # real bypass later on the same line.
+        matches = list(re.finditer(pattern, line))
+        if matches and string_spans is None:
+            string_spans = find_string_literal_spans(content)
+        match = any(not _inside_string_literal(string_spans, i, line, m.start()) for m in matches)
+        if matches and not match and i not in variable_lines:
+            continue
+        if match or i in variable_lines:
             # Skip commented lines
             stripped = line.strip()
             if stripped.startswith('#'):

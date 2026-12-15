@@ -7,6 +7,7 @@ from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def contact_request_key(urgency):
@@ -137,6 +138,9 @@ class MemberContactRequest(Document):
                 notification_key=notification_key,
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Notification Error",
@@ -233,7 +237,11 @@ class MemberContactRequest(Document):
                         reference_doctype=self.doctype,
                         reference_name=self.name,
                         notification_key="contact_request_assigned",
+                        cooldown_scope=self.name,
                     )
+            except NON_RESUMABLE_DB_ERRORS:
+                # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 frappe.log_error(f"Failed to notify assigned user: {str(e)}", "Assignment Notification Error")
 

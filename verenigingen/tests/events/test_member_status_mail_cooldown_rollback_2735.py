@@ -17,7 +17,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.services.communication.email_service import EmailService
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.reminder_mail_state import clear_email_cooldowns, ensure_outgoing_email_account
 
@@ -46,7 +46,7 @@ class TestMemberStatusMailCooldownRollback2735(VereningingenTestCase):
         ensure_outgoing_email_account(self)
         clear_email_cooldowns()
         self.addCleanup(clear_email_cooldowns)
-        self._backup_2735 = singleton_backup(CONFIG)
+        self._backup_2735 = committing_singleton_backup(CONFIG)
         self._backup_2735.__enter__()
         self._enable_suspended_key_with_cooldown_2735()
         self.member = self.create_test_member(

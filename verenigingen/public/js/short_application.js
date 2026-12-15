@@ -81,7 +81,8 @@
 	function initApplicationForm(form) {
 		const plans = JSON.parse(form.dataset.plans || '[]');
 		const isRegular = form.dataset.shape === 'Regular';
-		const state = { form, plans, isRegular, plan: null };
+		const requireIban = form.dataset.requireIban === '1';
+		const state = { form, plans, isRegular, requireIban, plan: null };
 		form.addEventListener('change', (event) => {
 			if (event.target.name === 'plan_choice') {
 				selectPlan(state, event.target.value);
@@ -137,7 +138,12 @@
 		const hint = document.getElementById('wl-minimum-hint');
 		hint.textContent = minimum ? __('Minimum amount: {0}', [format(minimum)]) : '';
 		const ibanHint = document.getElementById('wl-iban-hint');
-		ibanHint.style.fontWeight = plan && plan.frequency === 'Monthly' ? '600' : '';
+		ibanHint.style.fontWeight = ibanRequired(state) ? '600' : '';
+	}
+
+	// The door can demand an IBAN for every plan; otherwise only a Monthly plan does.
+	function ibanRequired(state) {
+		return state.requireIban || Boolean(state.plan && state.plan.frequency === 'Monthly');
 	}
 
 	function format(amount) {
@@ -145,7 +151,9 @@
 	}
 
 	function refreshDeliveryOptions(form) {
-		const abroad = value(form, 'country') !== 'Netherlands';
+		// Paper goes only to the home country the page was rendered with; with none configured, to nobody.
+		const home = form.dataset.homeCountry || '';
+		const abroad = !home || value(form, 'country') !== home;
 		form.querySelectorAll('.delivery-select').forEach((select) => {
 			Array.from(select.options).forEach((option) => {
 				option.disabled = abroad && (option.value === 'Papier' || option.value === 'Beide');
@@ -329,6 +337,9 @@
 				found.push(__('Please fill in all required fields.'));
 			}
 		});
+		if (state.form.elements.access_code && !data.access_code) {
+			found.push(__('Please enter your access code.'));
+		}
 		if (state.isRegular) {
 			found.push(...regularProblems(state, data));
 		} else if (!data.housemate_of_name || !data.housemate_confirmed) {
@@ -351,8 +362,12 @@
 				minimum ? __('The amount must be at least {0}.', [format(minimum)]) : __('Please choose an amount.')
 			);
 		}
-		if (state.plan && state.plan.frequency === 'Monthly' && !data.iban) {
-			found.push(__('A monthly contribution requires an IBAN (direct debit).'));
+		if (ibanRequired(state) && !data.iban) {
+			found.push(
+				state.requireIban
+					? __('An IBAN is required (direct debit).')
+					: __('A monthly contribution requires an IBAN (direct debit).')
+			);
 		}
 		if (!data.consent) {
 			found.push(__('Please agree to the membership terms.'));
@@ -362,6 +377,19 @@
 			found.push(__('Please choose how you want to receive the magazine and the starter guide.'));
 		}
 		return found;
+	}
+
+	// Depends on `success` alone: the server answers alike whether or not the address belongs to a member.
+	function showSubmitted(email) {
+		document.getElementById('wl-door-body').style.display = 'none';
+		const typed = email.trim();
+		if (typed) {
+			document.getElementById('wl-submitted-address').textContent = typed;
+			document.getElementById('wl-submitted-address-row').style.display = '';
+		}
+		document.getElementById('wl-submitted').style.display = '';
+		window.scrollTo(0, 0);
+		document.getElementById('wl-submitted-heading').focus();
 	}
 
 	async function submit(state) {
@@ -376,10 +404,7 @@
 		button.disabled = true;
 		const response = await post(SUBMIT, data);
 		if (response.success) {
-			state.form.style.display = 'none';
-			const done = document.getElementById('wl-done');
-			done.textContent = response.message;
-			done.style.display = '';
+			showSubmitted(state.form.elements.email ? state.form.elements.email.value : '');
 		} else {
 			error.textContent = response.message;
 			button.disabled = false;

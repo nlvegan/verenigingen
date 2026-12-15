@@ -267,10 +267,16 @@ class TestPaymentHistoryRaceCondition(EnhancedTestCase):
         self.assertEqual(len(self.test_member.payment_history), max_entries,
                          f"Payment history should contain exactly {max_entries} entries after trimming")
 
-        # The most-recently-queued invoice prepends to the front and survives trimming.
+        # #3240: the trim keeps the NEWEST rows by posting_date, whatever the drain order.
+        # invoices[i] is dated i days ago, so [0] is the newest and [-1] (queued last) the oldest.
         payment_history_invoices = [entry.invoice for entry in self.test_member.payment_history]
-        self.assertIn(invoices[-1].name, payment_history_invoices,
-                      "The most recently added invoice should remain in payment history")
+        self.assertEqual(
+            sorted(payment_history_invoices),
+            sorted(invoice.name for invoice in invoices[:max_entries]),
+            "Payment history should hold the 30 newest invoices by posting_date",
+        )
+        self.assertNotIn(invoices[-1].name, payment_history_invoices,
+                         "The oldest invoice, although queued last, is the one trimmed away")
 
     def test_the_inline_drain_does_not_commit(self):
         """#411. Draining the queue must not end the caller's transaction.

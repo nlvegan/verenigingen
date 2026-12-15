@@ -87,11 +87,16 @@ class SEPAMandate(Document):
         expired mandate must not be reverted to Active/Suspended. The correct
         workflow is to create a NEW mandate. Without this guard the status field
         could be flipped back to Active on a later save, silently resurrecting a
-        revoked authorization. (set_value already treats these states specially.)
+        revoked authorization.
+
+        Expired -> Cancelled is the one allowed exit (maintainer ruling 2026-11-25,
+        #3266): an explicit Cancelled sticks on an expired mandate.
         """
         if self.is_new():
             return
         previous_status = frappe.db.get_value("SEPA Mandate", self.name, "status")
+        if previous_status == "Expired" and self.status == "Cancelled":
+            return
         if previous_status in ("Cancelled", "Expired") and self.status != previous_status:
             # Keep the terminal status; do not allow resurrection. We restore
             # silently (rather than throw) so unrelated saves of a terminal mandate
@@ -291,39 +296,6 @@ class SEPAMandate(Document):
         ``validate_status_transition``.
         """
         self.status = sepa_mandate_lifecycle_service.set_status_based_on_dates(self)
-
-    def set_value(self, fieldname, value):
-        """Override set_value for special field handling"""
-        # If setting is_active flag, update status accordingly
-        if fieldname == "is_active":
-            # Only update status if not in these special statuses
-            if self.status not in ["Cancelled", "Expired", "Draft"]:
-                if value:
-                    # When activating, set status to Active
-                    super().set_value(fieldname, value)
-                    super().set_value("status", "Active")
-                else:
-                    # When deactivating, set status to Suspended
-                    super().set_value(fieldname, value)
-                    super().set_value("status", "Suspended")
-            else:
-                # Just set the is_active value without changing status
-                super().set_value(fieldname, value)
-        # If setting status, update is_active flag accordingly
-        elif fieldname == "status":
-            if value == "Active":
-                super().set_value(fieldname, value)
-                super().set_value("is_active", 1)
-            elif value in ["Suspended", "Cancelled", "Expired"]:
-                super().set_value(fieldname, value)
-                super().set_value("is_active", 0)
-            else:
-                # Just set the status without changing is_active
-                super().set_value(fieldname, value)
-        else:
-            # For other fields, just use the parent class implementation
-            super().set_value(fieldname, value)
-        return self
 
     def stamp_cancelled_date(self):
         """Record cancelled_date when this save moves the mandate into Cancelled (#2997).

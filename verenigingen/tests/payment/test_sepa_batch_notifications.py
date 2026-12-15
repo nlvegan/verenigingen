@@ -32,6 +32,7 @@ import frappe
 
 from verenigingen.services.communication.email_service import EmailService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.select_options import get_select_options
 from verenigingen.verenigingen_payments.api import sepa_batch_notifications as notif
 
 
@@ -100,17 +101,16 @@ class TestGetFinancialAdminEmails(EnhancedTestCase):
             self.assertTrue(isinstance(r, str) and r)
 
     def test_resolves_role_holder_emails(self):
-        # Administrator carries System Manager, which is one of the financial
-        # admin roles, so a real Has Role lookup should surface a real email.
+        # Control: a live holder of an admin role must be resolved.
+        live = f"va-live-4202-{self.uid}@example.org"
+        self.create_test_user(live, roles=["Verenigingen Administrator"])
         recipients = notif.get_financial_admin_emails()
         admin_email = frappe.db.get_value("User", "Administrator", "email")
-        # The function may return config recipients first; if it falls through
-        # to role holders, Administrator's email should be present.
-        self.assertTrue(len(recipients) >= 1)
-        if admin_email:
-            # not strictly required to contain admin_email (config may win), but
-            # the list must be a sane list of addresses
-            self.assertTrue(all(isinstance(r, str) for r in recipients))
+        self.assertIn(live, recipients)
+        self.assertTrue(all(isinstance(r, str) for r in recipients))
+        # Administrator is never a recipient (not in active use, maintainer ruling #1960).
+        self.assertTrue(admin_email, "Administrator has no email: the exclusion check would be vacuous")
+        self.assertNotIn(admin_email, recipients)
 
 
 class TestNotificationBuilders(EnhancedTestCase):
@@ -236,9 +236,10 @@ class TestHandleAutomatedBatchValidation(EnhancedTestCase):
         self.assertEqual(result["action"], "blocked")
         self.assertTrue(result["requires_intervention"])
         # Status persisted on the real batch.
-        self.assertEqual(
-            frappe.db.get_value("Direct Debit Batch", batch.name, "status"), "Validation Failed"
-        )
+        persisted = frappe.db.get_value("Direct Debit Batch", batch.name, "status")
+        self.assertEqual(persisted, "Failed")
+        # db_set skips Select validation, so also prove the value is a declared option (#2946).
+        self.assertIn(persisted, get_select_options("Direct Debit Batch", "status"))
         # Critical notification dispatched.
         self.assertEqual(len(self.capture.calls), 1)
         self.assertEqual(self.capture.last["kwargs"]["notification_key"], "sepa_batch_error")

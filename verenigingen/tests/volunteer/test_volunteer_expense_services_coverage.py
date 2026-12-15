@@ -976,7 +976,7 @@ class TestNativeExpenseHelpersDeep(_ExpenseFixtureMixin, EnhancedTestCase):
         member = self.create_test_member(first_name="DeepTreas", last_name="Seat")
         treasurer = self.create_test_volunteer(member_name=member.name)
         frappe.db.set_value("Volunteer", treasurer.name, "email", user.email)
-        role = self.factory.ensure_chapter_role(
+        role = self.factory.ensure_throwaway_chapter_role(
             f"DeepFin{frappe.generate_hash(length=6)}", {"permissions_level": "Financial"}
         )
         chapter_doc = frappe.get_doc("Chapter", chapter.name)

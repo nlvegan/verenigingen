@@ -7,7 +7,7 @@ import frappe
 from frappe.utils import flt
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def test_stock_account_handling():
     """Test stock account handling solution"""
     result = {"success": False, "tests": []}

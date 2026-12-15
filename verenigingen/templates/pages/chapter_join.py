@@ -37,8 +37,12 @@ def get_context(context):
     context.already_member = False
 
     if member:
-        # Check if member is already in this chapter
-        chapter_membership = frappe.db.exists("Chapter Member", {"member": member, "parent": chapter_name})
+        # Check if member is already in this chapter: enabled AND Active or Pending (as the join request validator; #2528, #2704), so a
+        # member who left (disabled row) may rejoin (#2431)
+        chapter_membership = frappe.db.exists(
+            "Chapter Member",
+            {"member": member, "parent": chapter_name, "enabled": 1, "status": ["in", ["Active", "Pending"]]},
+        )
 
         if chapter_membership:
             context.already_member = True

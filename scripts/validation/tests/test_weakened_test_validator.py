@@ -424,7 +424,9 @@ class TestGitAndCli(unittest.TestCase):
     def test_end_to_end_against_a_real_repo_and_exit_code_is_zero(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            self.git(root, "init", "-q", "-b", "develop")
+            # `git init -b` needs git >= 2.28; the self-hosted runners have 2.25 (#4118).
+            self.git(root, "init", "-q")
+            self.git(root, "symbolic-ref", "HEAD", "refs/heads/develop")
             (root / "tests").mkdir()
             (root / "tests" / "test_a.py").write_text(THREE_ASSERTS)
             self.git(root, "add", "-A")
@@ -447,7 +449,9 @@ class TestGitAndCli(unittest.TestCase):
 
     def test_unknown_base_ref_still_exits_zero(self):
         with tempfile.TemporaryDirectory() as d:
-            self.git(d, "init", "-q", "-b", "develop")
+            # `git init -b` needs git >= 2.28; the self-hosted runners have 2.25 (#4118).
+            self.git(d, "init", "-q")
+            self.git(d, "symbolic-ref", "HEAD", "refs/heads/develop")
             proc = subprocess.run(
                 [sys.executable, str(_MOD_PATH), "--base", "origin/nope", "--repo", d],
                 capture_output=True, text=True,
@@ -460,7 +464,9 @@ class TestGitAndCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "tests").mkdir()
-            self.git(root, "init", "-q", "-b", "develop")
+            # `git init -b` needs git >= 2.28; the self-hosted runners have 2.25 (#4118).
+            self.git(root, "init", "-q")
+            self.git(root, "symbolic-ref", "HEAD", "refs/heads/develop")
             (root / "tests" / "test_a.py").write_bytes(
                 b"# caf\xe9\nclass TestA(Base):\n    def test_x(self):\n        self.assertTrue(f())\n"
             )

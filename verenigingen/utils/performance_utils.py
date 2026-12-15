@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import frappe
 from frappe import _
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 class QueryOptimizer:
     """Utility class for optimizing database queries"""
@@ -227,6 +229,9 @@ def cached(ttl: int = 300, key_func: Callable = None):
                 cache_key = key_func(*args, **kwargs)
             else:
                 cache_key = f"{func.__module__}.{func.__name__}:{hash(str(args) + str(kwargs))}"
+            # CacheManager._cache is process-wide and one worker can serve several
+            # sites that share a chapter name or user e-mail (#3382, sibling of #1935).
+            cache_key = f"{getattr(frappe.local, 'site', None) or '__no_site__'}:{cache_key}"
 
             # Try to get from cache
             result = CacheManager.get(cache_key)
@@ -325,6 +330,8 @@ def get_user_volunteer_record_optimized(user_email: str) -> Optional[Dict[str, A
 
         return volunteer_data[0] if volunteer_data else None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger("verenigingen.performance").error(
             f"Error in get_user_volunteer_record_optimized: {str(e)}"

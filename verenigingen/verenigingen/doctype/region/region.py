@@ -8,6 +8,7 @@ from frappe import _
 from frappe.utils import validate_email_address
 from frappe.website.website_generator import WebsiteGenerator
 
+from verenigingen.utils.postal_code_patterns import parse_comma_separated_postal_patterns
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 
 
@@ -198,11 +199,7 @@ def _parse_postal_code_patterns(postal_code_patterns):
     Mirrors ``Region.parse_postal_code_patterns()`` exactly (same helper,
     just callable without a loaded Document).
     """
-    if not postal_code_patterns:
-        return []
-
-    patterns = [p.strip() for p in postal_code_patterns.split(",")]
-    return [p for p in patterns if p]  # Remove empty patterns
+    return parse_comma_separated_postal_patterns(postal_code_patterns)
 
 
 def _postal_code_pattern_matches(postal_code, pattern):

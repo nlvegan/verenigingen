@@ -42,8 +42,8 @@ from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
-from verenigingen.utils.sepa_sandbox import get_sandbox
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.utils.sepa_sandbox import get_sandbox
 
 
 class UploadBlockReason(str, Enum):

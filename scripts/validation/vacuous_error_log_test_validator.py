@@ -103,6 +103,9 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_call_name import call_name as _call_name  # noqa: E402  (#2932)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Both scan roots hold test files. `scripts/` is live code with its own tests
@@ -169,20 +172,6 @@ class Finding(NamedTuple):
     lineno: int
 
 
-def _call_name(node: ast.Call) -> str:
-    """The called name as written -- ``self.foo(...)`` -> ``foo``.
-
-    ONE source of truth. There were two once; they drifted, and the mute call's
-    own argument became evidence that the test checked the log.
-    """
-    f = node.func
-    if isinstance(f, ast.Attribute):
-        return f.attr
-    if isinstance(f, ast.Name):
-        return f.id
-    return ""
-
-
 def _own_calls(fn: ast.AST):
     """Yield ``(name, node)`` for calls textually inside `fn`, EXCLUDING the
     bodies of nested functions and lambdas.
@@ -210,7 +199,7 @@ def _own_calls(fn: ast.AST):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             continue
         if isinstance(node, ast.Call):
-            yield _call_name(node), node
+            yield (_call_name(node) or ""), node
         stack.extend(ast.iter_child_nodes(node))
 
 
@@ -359,7 +348,9 @@ def _rel(path: Path) -> str:
         return str(path)
 
 
-def scan_file(path: Path, name_pattern=None) -> tuple[list[Finding], list[tuple[int, str]]]:
+def scan_file(
+    path: Path, name_pattern=None, unscannable: list | None = None
+) -> tuple[list[Finding], list[tuple[int, str]]]:
     """Return (findings, bad_pragmas) for one test file.
 
     `name_pattern` defaults to the GATE's pattern. It is threaded through as an
@@ -370,7 +361,11 @@ def scan_file(path: Path, name_pattern=None) -> tuple[list[Finding], list[tuple[
     try:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
-    except (OSError, SyntaxError):
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        # A file the scan never examined must not count as clean (#2815): this
+        # gate has NO baseline, so a skipped file hides a finding for good.
+        if unscannable is not None:
+            unscannable.append(path)
         return [], []
 
     lines = source.splitlines()
@@ -430,10 +425,10 @@ def default_paths() -> list[str]:
     return [str(REPO_ROOT / root) for root in SCAN_ROOTS]
 
 
-def scan(paths, name_pattern=None) -> list[Finding]:
+def scan(paths, name_pattern=None, unscannable: list | None = None) -> list[Finding]:
     findings: list[Finding] = []
     for path in _iter_test_files(paths):
-        found, _bad = scan_file(path, name_pattern)
+        found, _bad = scan_file(path, name_pattern, unscannable)
         findings.extend(found)
     return findings
 
@@ -460,10 +455,18 @@ def main(argv: list[str]) -> int:
 
     findings: list[Finding] = []
     problems: list[str] = []
+    unscannable: list[Path] = []
     for path in _iter_test_files(paths):
-        found, bad = scan_file(path, pattern)
+        found, bad = scan_file(path, pattern, unscannable)
         findings.extend(found)
         problems.extend(f"{_rel(path)}:{ln}: {msg}" for ln, msg in bad)
+
+    if unscannable:
+        # Fails --stats/--audit too: their counts would silently omit these files.
+        print("\n\U0001f6d1 Cannot scan these test file(s), so the gate cannot vouch for them (#2815):\n")
+        for path in unscannable:
+            print(f"  {_rel(path)}")
+        return 1
 
     if args.stats or args.audit:
         label = "candidates (wide classification pattern)" if args.audit else "vacuous log-claiming tests"

@@ -61,7 +61,6 @@
  * - `show_volunteer_info()`: Display volunteer profile within member form
  * - `create_volunteer_from_member()`: Generate volunteer profile from member data
  * - `show_volunteer_activities()`: Navigate to volunteer activity listings
- * - `show_volunteer_assignments()`: Access volunteer assignment management
  *
  * ## Usage Examples
  * ```javascript
@@ -290,13 +289,6 @@ function show_volunteer_activities(member_name) {
 	frappe.set_route('List', 'Volunteer Activity');
 }
 
-function show_volunteer_assignments(member_name) {
-	frappe.route_options = {
-		volunteer: member_name
-	};
-	frappe.set_route('List', 'Volunteer Assignment');
-}
-
 /**
  * Show volunteer activation dialog
  * Shared function used by both Member and Volunteer forms
@@ -397,6 +389,5 @@ window.VolunteerUtils = {
 	show_volunteer_info,
 	create_volunteer_from_member,
 	show_volunteer_activities,
-	show_volunteer_assignments,
 	show_volunteer_activation_dialog
 };

@@ -478,7 +478,9 @@ def main():
     parser.add_argument("files", nargs="*", help="Specific files to validate")
     args = parser.parse_args()
     
-    app_path = "/home/frappe/frappe-bench/apps/verenigingen"
+    # The app root from this file's location (scripts/validation/production/ -> repo root), not a
+    # hardcoded absolute path that exists on no other machine (#2955).
+    app_path = str(Path(__file__).resolve().parents[3])
     validator = SQLFieldValidator(app_path)
     
     # Validate specific files if provided

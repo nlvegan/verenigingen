@@ -95,8 +95,10 @@ class TestSuspensionAPISecurityHTTPIntegration(CommittedLoginUsersMixin, Enhance
         )
 
         self.assertEqual(out["member"]["status"], 403, out["member"]["body"][:300])
-        # The framework's generic refusal, raised before the endpoint body ran.
-        self.assertIn("Access denied", out["member"]["body"])
+        # The framework's refusal, raised before the endpoint body ran. Frappe returns the exception
+        # text only to System Users, and #2860 made a member a Website User, so the body is the bare
+        # exc_type; the DOES_NOT_EXIST check below is what proves the body did not run.
+        self.assertIn("PermissionError", out["member"]["body"])
         self.assertNotIn("DOES_NOT_EXIST", out["member"]["body"])
         # Control: a CRITICAL profile gets through to the body.
         self.assertEqual(operation_result(out["admin"])["error"]["code"], "DOES_NOT_EXIST")

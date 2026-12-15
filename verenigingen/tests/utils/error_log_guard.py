@@ -148,6 +148,39 @@ class ErrorLogGuardMixin:
         existing = list(getattr(self, "_expected_error_log_patterns", ()))
         existing.extend(patterns)
         self._expected_error_log_patterns = tuple(existing)
+        self._register_expected_error_log_cleanup()
+
+    def _register_expected_error_log_cleanup(self):
+        """``tabError Log`` is MyISAM, so a row an expected-error test provokes survives
+        the rollback and accumulates run after run (#2633). Delete it once the test is
+        over. ``addCleanup`` runs after tearDown, so the automatic check has already
+        captured (and judged) every row first -- its behaviour is unchanged."""
+        if not getattr(self, "_expected_error_log_cleanup_registered", False):
+            self._expected_error_log_cleanup_registered = True
+            self.addCleanup(self._delete_expected_error_logs)
+
+    def _delete_expected_error_logs(self):
+        """Delete rows matching the expected patterns that were created after THIS test
+        started. Scoping by the start marker (not title alone) keeps a pre-existing
+        same-title row, which a title-only delete would wrongly remove (#1174).
+
+        Trade-off: this deletes ANY process's row matching the expected patterns (title or
+        body substring) created in this test's window -- e.g. an RQ worker's genuine error --
+        not only rows this test wrote. That is exactly the set the automatic check already
+        ignores for this test, so nothing the guard would have reported is removed."""
+        start = getattr(self, "_test_start_time", None)
+        patterns = tuple(getattr(self, "_expected_error_log_patterns", ()))
+        if not start or not patterns:
+            return
+        try:
+            rows = frappe.get_all(
+                "Error Log", filters={"creation": [">=", start]}, fields=["name", "method", "error"]
+            )
+            names = [r.name for r in rows if _row_matches(r, patterns)]
+            if names:
+                frappe.db.delete("Error Log", {"name": ["in", names]})
+        except Exception as e:  # cleanup must never fail the test
+            get_harness_logger("error-log-guard").error("Expected Error Log cleanup failed: %s", e)
 
     def _ignored_patterns(self, extra=None, *, use_expected=True):
         # ``use_expected`` folds in the per-test expectErrorLog() set. The automatic

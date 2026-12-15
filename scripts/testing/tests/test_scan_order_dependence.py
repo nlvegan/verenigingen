@@ -39,13 +39,23 @@ def data_lines(path):
         return [ln for ln in fh.read().splitlines() if ln and not ln.startswith("#")]
 
 
-class BaselineWriterTest(unittest.TestCase):
+class _TmpFileWriterMixin:
+    """The one `_write(tmp, name, body)` fixture these test classes share (#2932).
+
+    Six byte-identical copies lived in this file; the superset is kept (parent dirs are
+    created), which changes nothing for the flat names the former no-makedirs copies were
+    given, since `os.makedirs(tmp, exist_ok=True)` is a no-op on an existing directory.
+    """
+
     def _write(self, tmp, name, body):
         path = os.path.join(tmp, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(body)
         return path
 
+
+class BaselineWriterTest(_TmpFileWriterMixin, unittest.TestCase):
     def test_counts_are_aggregated_per_file(self):
         # Two offending sites in one file must produce ONE key with ::2, not two keys.
         # The gate sums the ::N field, so per-site lines would double-count on every read.
@@ -101,16 +111,10 @@ class BaselineWriterTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class FilePathScanTest(unittest.TestCase):
+class FilePathScanTest(_TmpFileWriterMixin, unittest.TestCase):
     """#851: a FILE path used to silently report 0 findings via os.walk(). Reproduce
     the exact scenario -- same content, run once against the directory and once
     against the file -- and require identical findings, not a fake all-clear."""
-
-    def _write(self, tmp, name, body):
-        path = os.path.join(tmp, name)
-        with open(path, "w") as fh:
-            fh.write(body)
-        return path
 
     def test_file_path_finds_what_the_directory_finds(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,16 +187,10 @@ class UnscannableFileFailsLoudlyTest(unittest.TestCase):
                 os.chmod(sub, 0o700)
 
 
-class CommitExemptionVisibilityTest(unittest.TestCase):
+class CommitExemptionVisibilityTest(_TmpFileWriterMixin, unittest.TestCase):
     """#825: a rename into a _create_*/_cleanup_*/tearDown-prefixed function used to
     erase a COMMIT finding with no trace anywhere. It must now surface as the
     non-blocking COMMIT_EXEMPT kind instead of vanishing."""
-
-    def _write(self, tmp, name, body):
-        path = os.path.join(tmp, name)
-        with open(path, "w") as fh:
-            fh.write(body)
-        return path
 
     def test_renamed_helper_is_exempt_but_still_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,7 +274,7 @@ class ImplicitCommitCallsTest(unittest.TestCase):
                 self.assertEqual(self._kinds(call), [])
 
 
-class SelfCheckControlTest(unittest.TestCase):
+class SelfCheckControlTest(_TmpFileWriterMixin, unittest.TestCase):
     """The mandatory control (#851/#825 aftermath): the scanner must never be able to
     silently report 0 findings again. Prove the self-check both passes against the
     real scanner and fails loudly when the scanner is broken."""
@@ -339,12 +337,6 @@ class SelfCheckControlTest(unittest.TestCase):
         self.assertIn("SELF-CHECK FAILED", result.stdout + result.stderr)
         self.assertNotIn("Total findings", result.stdout)
 
-    def _write(self, tmp, name, body):
-        path = os.path.join(tmp, name)
-        with open(path, "w") as fh:
-            fh.write(body)
-        return path
-
     def test_main_refuses_to_scan_when_self_check_fails(self):
         # End-to-end: a scanner whose control no longer fires must exit non-zero and
         # print the self-check failure -- never fall through to "Total findings: 0".
@@ -371,19 +363,12 @@ class SelfCheckControlTest(unittest.TestCase):
         self.assertNotIn("Total findings", result.stdout)
 
 
-class HelperModuleScanTest(unittest.TestCase):
+class HelperModuleScanTest(_TmpFileWriterMixin, unittest.TestCase):
     """#1311: the walk used to visit only `test_*.py`, so a bare commit in a shared,
     non-`test_`-prefixed helper module under `tests/` -- e.g. `tests/utils/*.py`,
     `tests/fixtures/*.py` -- was invisible even though every test importing it
     executes it. PR #1290's round 2 named a helper specifically so its filename
     would NOT match `test_*.py` and would escape this scan."""
-
-    def _write(self, tmp, name, body):
-        path = os.path.join(tmp, name)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as fh:
-            fh.write(body)
-        return path
 
     def test_commit_in_a_non_test_prefixed_helper_under_tests_dir_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -428,18 +413,11 @@ class HelperModuleScanTest(unittest.TestCase):
         self.assertIn("Total findings: 0", result.stdout, result.stdout)
 
 
-class GetValueReuseTest(unittest.TestCase):
+class GetValueReuseTest(_TmpFileWriterMixin, unittest.TestCase):
     """#1311: REUSE detection covered get_all/get_list only. An unscoped
     frappe.db.get_value(DT, {}, ...) in setUp picks an arbitrary row the same way,
     and made two tests in test_harness_cleanup_tracked_docs_dangling_link.py pass
     on test_site_3 and error on test_site_8."""
-
-    def _write(self, tmp, name, body):
-        path = os.path.join(tmp, name)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as fh:
-            fh.write(body)
-        return path
 
     def _scan(self, tmp, body, name="test_probe.py"):
         self._write(tmp, name, body)

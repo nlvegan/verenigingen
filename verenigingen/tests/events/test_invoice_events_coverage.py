@@ -309,7 +309,10 @@ class TestInvoiceEventsCoverage(EnhancedTestCase):
         FinancialHistoryBatchProcessor.force_process_all()
         self.assertIn(invoice.name, self._payment_history_invoices(member.name))
 
-        # Now cancel -> queued removal -> forced -> row gone.
+        # Now cancel -> queued removal -> forced -> row gone. The invoice must really
+        # be cancelled: a removal is applied only for a cancelled document (#3426).
+        invoice.cancel()
+        FinancialHistoryBatchProcessor.force_process_all()
         with self.assertNoErrorLog():
             phs.handle_invoice_cancelled("e", {"customer": customer, "invoice": invoice.name})
         FinancialHistoryBatchProcessor.force_process_all()

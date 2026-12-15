@@ -152,10 +152,11 @@ class TestConsumerBankDataSave(EnhancedTestCase):
         self.assertEqual(saved.replace(" ", "").upper(), VALID_IBAN.replace(" ", "").upper())
         # A Bank Account link should now exist for the member's customer
         customer = frappe.db.get_value("Member", self.member.name, "customer")
-        if customer:
-            ba = frappe.db.get_value("Bank Account", {"iban": VALID_IBAN}, ["party_type", "party"], as_dict=True)
-            self.assertIsNotNone(ba)
-            self.assertEqual(ba.party, customer)
+        # #4202: create_test_member builds a customer; a missing one is a fixture failure, not a skip.
+        self.assertTrue(customer, "test member should have a customer")
+        ba = frappe.db.get_value("Bank Account", {"iban": VALID_IBAN}, ["party_type", "party"], as_dict=True)
+        self.assertIsNotNone(ba)
+        self.assertEqual(ba.party, customer)
 
     def test_existing_iban_not_overwritten(self):
         frappe.db.set_value(
@@ -185,13 +186,9 @@ class TestCreateSimpleInvoice(EnhancedTestCase):
         self.assertTrue(self.member.customer)
         self.settings = frappe.get_single("Verenigingen Settings")
         # _create_simple_invoice takes membership_type as a free-text label used
-        # only in the item name/description, so any string works; prefer an
-        # existing Membership Type for realism.
-        self.membership_type = (
-            self.settings.default_membership_type
-            or frappe.get_value("Membership Type", {}, "name")
-            or "Coverage B3 Test Type"
-        )
+        # only in the item name/description, so any string works; never adopt
+        # whichever Membership Type exists (#1332).
+        self.membership_type = self.settings.default_membership_type or "Coverage B3 Test Type"
 
     def test_creates_backdated_invoice_with_coverage_fields(self):
         member_doc = frappe.get_doc("Member", self.member.name)

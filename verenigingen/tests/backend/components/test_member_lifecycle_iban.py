@@ -70,9 +70,8 @@ class TestMemberLifecycleIBAN(unittest.TestCase):
         member.bank_account_name = "New Bank Account"
         member.save()
 
-        # Check history - may only track changes, not initial IBAN
         member.reload()
-        self.assertGreaterEqual(len(member.iban_history), 1, "Should have at least 1 IBAN history entry")
+        self.assertEqual(len(member.iban_history), 2, "Initial IBAN and the changed IBAN must both be recorded")
 
         # Verify new IBAN is active
         new_history = next((h for h in member.iban_history if "INGB" in h.iban), None)
@@ -80,12 +79,10 @@ class TestMemberLifecycleIBAN(unittest.TestCase):
         self.assertTrue(new_history.is_active)
         self.assertEqual(new_history.bic, "INGBNL2A")
 
-        # If we have 2 entries, verify old IBAN is inactive
-        if len(member.iban_history) >= 2:
-            # Fixed: initial IBAN was MOCK, not RABO
-            old_history = next((h for h in member.iban_history if "MOCK" in h.iban), None)
-            if old_history:
-                self.assertFalse(old_history.is_active, "Old IBAN should be inactive")
+        # Unconditional (#4222): the initial IBAN is recorded, and closed by the change
+        old_history = next((h for h in member.iban_history if "MOCK" in h.iban), None)
+        self.assertIsNotNone(old_history, "Initial IBAN (MOCK) should be in history")
+        self.assertFalse(old_history.is_active, "Old IBAN should be inactive")
 
     def test_payment_processing_with_iban_validation(self):
         """Test payment processing with IBAN validation"""

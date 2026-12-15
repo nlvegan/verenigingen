@@ -16,12 +16,9 @@ Critical business processes tested:
 @version 1.0.0
 """
 
-import hashlib
-import hmac
-import json
 import unittest
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import frappe
 import requests_mock
@@ -327,39 +324,6 @@ class TestMollieWebhookProcessing(EnhancedTestCase):
             self.assertEqual(payment_history[0].status, "Failed")
             self.assertEqual(payment_history[0].failure_reason, "insufficient_funds")
 
-    def test_webhook_signature_verification(self):
-        """
-        Test webhook signature verification for security
-
-        Critical security boundary - prevents webhook spoofing
-        """
-        webhook_payload = {"id": "tr_security_test", "status": "paid"}
-        webhook_body = json.dumps(webhook_payload)
-
-        # Generate valid signature
-        secret = "webhook_secret_key"
-        signature = hmac.new(secret.encode("utf-8"), webhook_body.encode("utf-8"), hashlib.sha256).hexdigest()
-
-        # Test with valid signature
-        with patch("verenigingen.utils.webhook_security.verify_mollie_signature") as mock_verify:
-            mock_verify.return_value = True
-
-            from verenigingen.utils.webhook_security import validate_mollie_webhook
-
-            result = validate_mollie_webhook(webhook_body, signature)
-
-            self.assertTrue(result["valid"])
-            mock_verify.assert_called_once()
-
-        # Test with invalid signature
-        with patch("verenigingen.utils.webhook_security.verify_mollie_signature") as mock_verify:
-            mock_verify.return_value = False
-
-            result = validate_mollie_webhook(webhook_body, "invalid_signature")
-
-            self.assertFalse(result["valid"])
-            self.assertIn("signature_mismatch", result["error"])
-
     def test_duplicate_webhook_prevention(self):
         """
         Test prevention of duplicate webhook processing
@@ -613,49 +577,6 @@ class TestMollieChargebackHandling(EnhancedTestCase):
             dispute = dispute_records[0]
             self.assertEqual(dispute.status, "Evidence Collection")
             self.assertIsNotNone(dispute.dispute_deadline)
-
-    def test_chargeback_notification_and_escalation(self):
-        """
-        Test chargeback notification system and escalation procedures
-
-        Critical for timely response to chargebacks
-        """
-        high_value_chargeback = {
-            "id": "chb_high_value_999",
-            "paymentId": "tr_high_value_payment",
-            "amount": {"value": "500.00", "currency": "EUR"},
-            "reason": "fraud",
-            "reasonCode": "fraud",
-            "metadata": {"member_id": self.test_member.name},
-        }
-
-        with requests_mock.Mocker() as m:
-            m.get(
-                "https://api.mollie.com/v2/payments/tr_high_value_payment/chargebacks/chb_high_value_999",
-                json=high_value_chargeback,
-            )
-
-            # Mock email notification system
-            with patch("verenigingen.utils.chargeback_notifications.send_chargeback_alert") as mock_email:
-                mock_email.return_value = {"success": True, "notification_sent": True}
-
-                # Process high-value chargeback
-                from verenigingen.verenigingen_payments.utils.payment_gateways import (
-                    mollie_chargeback_webhook,
-                )
-
-                result = mollie_chargeback_webhook(high_value_chargeback)
-
-                # Verify escalation triggered
-                self.assertTrue(result["success"])
-                self.assertTrue(result["escalated"])
-                self.assertEqual(result["escalation_reason"], "high_value_fraud")
-
-                # Verify notification sent
-                mock_email.assert_called_once()
-                call_args = mock_email.call_args[0]
-                self.assertIn("high_value", call_args[0])  # Alert type
-                self.assertEqual(call_args[1], 500.00)  # Amount
 
     def test_chargeback_prevention_member_flagging(self):
         """

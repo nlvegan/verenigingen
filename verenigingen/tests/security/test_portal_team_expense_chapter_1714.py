@@ -42,15 +42,8 @@ class TestPortalTeamExpenseChapter(LimitBase):
         cat.expense_account = self.expense_account
         cat.insert()
         self._track_test_document("Expense Category", cat.name, priority=0)
-        # The portal files the category NAME as the claim line's Expense Claim Type
-        claim_type = frappe.get_doc(
-            {
-                "doctype": "Expense Claim Type",
-                "expense_type": cat.name,
-                "accounts": [{"company": self.company, "default_account": self.expense_account}],
-            }
-        ).insert()
-        self._track_test_document("Expense Claim Type", claim_type.name, priority=1)
+        # The portal files the category NAME as the claim line's Expense Claim Type;
+        # Expense Category.after_insert creates that same-named type (#2529).
         return cat.name
 
     def _team(self, chapter):
