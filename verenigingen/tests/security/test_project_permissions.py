@@ -192,13 +192,10 @@ class TestChapterPermissions(EnhancedTestCase):
         """Test Admin level has all permissions"""
         # Run-scoped role, same reason as the chair test (#3967): this asserts on
         # permissions_level, which a leaked global "Administrator" row may not carry.
-        admin_role = frappe.get_doc({
-            "doctype": "Chapter Role",
-            "role_name": f"Administrator {frappe.generate_hash(length=8)}",
-            "permissions_level": "Admin",
-            "is_active": 1,
-        }).insert()
-        self.track_doc("Chapter Role", admin_role.name)
+        admin_role = self.factory.ensure_throwaway_chapter_role(
+            f"Administrator {frappe.generate_hash(length=8)}",
+            {"permissions_level": "Admin", "is_active": 1},
+        )
 
         # Add volunteer to chapter board with Admin role and required fields
         self.chapter.append("board_members", {
@@ -220,14 +217,10 @@ class TestChapterPermissions(EnhancedTestCase):
         # Run-scoped role: Chapter Role is autonamed on role_name, so the bare name "Chair"
         # is a global key that other modules create with is_chair=0 and never drain (#3967).
         # This test asserts on is_chair, so it must own the row it asserts on.
-        chair_role = frappe.get_doc({
-            "doctype": "Chapter Role",
-            "role_name": f"Chair {frappe.generate_hash(length=8)}",
-            "permissions_level": "Basic",
-            "is_chair": 1,
-            "is_active": 1,
-        }).insert()
-        self.track_doc("Chapter Role", chair_role.name)
+        chair_role = self.factory.ensure_throwaway_chapter_role(
+            f"Chair {frappe.generate_hash(length=8)}",
+            {"permissions_level": "Basic", "is_chair": 1, "is_active": 1},
+        )
 
         # Add volunteer as chair with required fields
         self.chapter.append("board_members", {
