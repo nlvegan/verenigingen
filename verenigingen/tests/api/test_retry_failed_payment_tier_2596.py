@@ -15,6 +15,7 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
 from verenigingen.utils.constants import Roles
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 CMD = "verenigingen.api.payment_dashboard.retry_failed_payment"
 UNKNOWN_INVOICE = "ACC-SINV-DOES-NOT-EXIST-2596"
@@ -406,7 +407,7 @@ class TestRetryFailedPaymentTier2596(EnhancedTestCase):
         # Error Log is MyISAM: rows from earlier runs survive rollback and invoice names are
         # reused, so count only the rows this act wrote, not every row naming the invoice.
         seen = set(frappe.get_all("Error Log", pluck="name"))
-        handle_payment_rejection(f"E2E-{self.invoice.name}", "AC04", "Closed account")
+        handle_payment_rejection(build_end_to_end_id(self.invoice.name), "AC04", "Closed account")
         self.assertFalse(frappe.db.exists("SEPA Payment Retry", {"invoice": self.invoice.name}))
         rows = [
             r
@@ -430,7 +431,7 @@ class TestRetryFailedPaymentTier2596(EnhancedTestCase):
         )
 
         errors_before = frappe.db.count("Error Log", {"method": "SEPA rejection: retry not scheduled"})
-        handle_payment_rejection(f"E2E-{self.invoice.name}", "AC04", "Closed account")
+        handle_payment_rejection(build_end_to_end_id(self.invoice.name), "AC04", "Closed account")
         self.assertTrue(frappe.db.exists("SEPA Payment Retry", {"invoice": self.invoice.name}))  # it WAS scheduled
         self.assertEqual(
             frappe.db.count("Error Log", {"method": "SEPA rejection: retry not scheduled"}), errors_before
