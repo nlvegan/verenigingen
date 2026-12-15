@@ -289,7 +289,6 @@ _allow('the suspend/reinstate WRITER: must touch every row', 'events/subscribers
 _allow('admin notification text listing every chapter the member still has a row in', 'mijnrood_sync/services/event_application/related_records_orchestrator.py', 'MijnRoodRelatedRecordsOrchestrator._send_chapter_move_failed_alert')
 _allow("listing that returns each row's own status/enabled", 'services/chapter/chapter_membership_manager.py', 'ChapterMembershipManager.get_member_chapter_status')
 _allow("ruling 2026-12-03 (#2768): a chapter's board MAY see a Pending applicant of that chapter; enabled=1 keeps Pending, a disabled row does not count", 'services/chapter/chapter_permission_service.py', 'ChapterPermissionService._has_shared_chapter_access')
-_allow("filters on a field Chapter Member does not have ('chapter'); separate defect, see report", 'services/communication/compatibility.py', 'get_segment_recipients')
 _allow("listing that returns each row's own status", 'services/member/chapter/chapter_management_service.py', 'ChapterManagementService.get_member_chapters')
 _allow("listing that returns each row's own status", 'services/member/chapter/chapter_management_service.py', 'ChapterManagementService.get_member_chapters_optimized')
 _allow('counts every row by status in Python', 'templates/pages/chapter_dashboard.py', 'get_chapter_key_metrics')
