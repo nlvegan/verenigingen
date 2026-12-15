@@ -139,6 +139,9 @@ class TestCategoryClaimType2529(LimitBase):
         before = frappe.db.count("Error Log")
         # A message queued earlier in the request: trimming must keep it (control against
         # a "clear everything" fix) while dropping Frappe's "Duplicate Name" dialog (#3994).
+        start = len(frappe.local.message_log)
+        # Do not leak the planted message into later tests that read message_log.
+        self.addCleanup(frappe.local.message_log.__delitem__, slice(start, None))
         frappe.local.message_log.append({"message": "queued before the race", "title": "Earlier"})
         logged = len(frappe.local.message_log)
         with patch.object(frappe.db, "exists", side_effect=exists_once_stale):
