@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.hand_driven_setup_flags import restore_local_flags_on_cleanup
 from verenigingen.tests.support.verenigingen_settings import pin_setting
 from verenigingen.tests.utils.base import VereningingenTestCase
 
@@ -78,6 +79,8 @@ class TestEnsureMembershipTypeTearsDownItsTemplate4056b(VereningingenTestCase):
 
 class TestEnhancedFactoryMembershipTypeTemplate4056b(unittest.TestCase):
     def test_template_of_an_enhanced_factory_type_does_not_outlive_its_test(self):
+        # #3961: `_Inner(...).run()` below skips setUpClass, so EnhancedTestCase.setUp's flags are never restored.
+        restore_local_flags_on_cleanup(self)
         seen = {}
 
         class _Inner(EnhancedTestCase):
