@@ -19,7 +19,6 @@ from types import SimpleNamespace
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.verenigingen_payments.core.compliance.audit_trail import AuditEventType
 from verenigingen.verenigingen_payments.monitoring.balance_monitor import BalanceMonitor
 
 
@@ -51,7 +50,7 @@ class TestBalanceMonitorAuditEvents3660(VereningingenTestCase):
 
         self.assertEqual(result["status"], "success", result.get("error"))
         self.assertEqual(result["balances_checked"], 1)
-        self.assertEqual(self._event_types_3660(monitor), [AuditEventType.MONITORING_CHECK.value])
+        self.assertEqual(self._event_types_3660(monitor), ["monitoring_check"])
 
     def test_the_automated_action_records_its_audit_event(self):
         monitor = self._monitor_3660([_balance_3660("50.00")])  # below critical_balance_eur
@@ -62,21 +61,34 @@ class TestBalanceMonitorAuditEvents3660(VereningingenTestCase):
         self.assertEqual(result["status"], "success", result.get("error"))
         self.assertEqual(
             self._event_types_3660(monitor),
-            [AuditEventType.AUTOMATED_ACTION.value, AuditEventType.MONITORING_CHECK.value],
+            ["automated_action", "monitoring_check"],
         )
 
     def test_the_cycle_audit_events_survive_a_flush_to_the_audit_log(self):
-        """The details carry datetimes (cycle timestamp, action executed_at): the flush must store them."""
+        """The details carry datetimes (cycle timestamp, action executed_at): the flush must store them.
+
+        Rows are matched by the buffered entries' own hashes, so rows left by other runs cannot satisfy it.
+        The rows are removed again by hash: they are the newest chain links, so deleting exactly them
+        leaves the chain as it was.
+        """
         monitor = self._monitor_3660([_balance_3660("50.00")])
         monitor.run_monitoring_cycle()
+        expected = {entry["hash"]: entry["event_type"] for entry in monitor.audit_trail.buffer}
+        self.assertEqual(sorted(expected.values()), ["automated_action", "monitoring_check"])
+        self.addCleanup(self._remove_audit_rows_3660, list(expected))
+
         monitor.audit_trail._flush_buffer()
 
         self.assertEqual(monitor.audit_trail.buffer, [], "flush left the events unstored")
-        for event_type in ("automated_action", "monitoring_check"):
-            self.assertTrue(
-                frappe.db.exists("Mollie Audit Log", {"event_type": event_type}),
-                f"no Mollie Audit Log row for {event_type}",
-            )
+        stored = frappe.get_all(
+            "Mollie Audit Log",
+            filters={"integrity_hash": ["in", list(expected)]},
+            fields=["integrity_hash", "event_type"],
+        )
+        self.assertEqual({r.integrity_hash: r.event_type for r in stored}, expected)
+
+    def _remove_audit_rows_3660(self, hashes):
+        frappe.db.delete("Mollie Audit Log", {"integrity_hash": ["in", hashes]})
 
     def test_a_cycle_that_really_fails_is_still_failed(self):
         """Control with a real row: a balances client that raises is still reported as failed."""
@@ -90,7 +102,7 @@ class TestBalanceMonitorAuditEvents3660(VereningingenTestCase):
 
         self.assertEqual(result["status"], "failed")
         self.assertIn("mollie down 3660", result["error"])
-        self.assertEqual(self._event_types_3660(monitor), [AuditEventType.ERROR_OCCURRED.value])
+        self.assertEqual(self._event_types_3660(monitor), ["error_occurred"])
 
     def test_an_overdue_settlement_raises_the_delay_alert(self):
         created = (datetime.now(timezone.utc) - timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%SZ")

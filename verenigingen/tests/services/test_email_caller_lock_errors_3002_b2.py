@@ -257,12 +257,12 @@ class TestEmailCallerLockErrors3002B2(EmailCallerLockErrorAssertions, Vereningin
         self.assertEqual(result["status"], "failed")
         self.assertIn("ordinary 3002", result["error"])
         # and an ordinary mail error inside the cycle is still swallowed by the notifier: the escalation
-        # action is still recorded (final status not asserted, see #3660:
-        # AuditEventType.MONITORING_CHECK does not exist)
+        # action is still recorded and the cycle itself still succeeds
         with driver_error_on(QUEUE_INSERT_B2, 1064) as state:
             cycle = self._monitoring_cycle_call()()
         self.assertGreaterEqual(state["hits"], 1)
         self.assertEqual([a["type"] for a in cycle["actions_taken"]], ["emergency_escalation"])
+        self.assertEqual(cycle["status"], "success", cycle.get("error"))
 
     def _request_plan_call(self):
         """``request_payment_plan`` as Administrator (skips the member-ownership gate, stated), real
