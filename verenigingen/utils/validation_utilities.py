@@ -115,7 +115,14 @@ class AgeValidator:
                 validate_age catches it below and converts it to a soft
                 AgeValidationResult when throw_on_error is False.
         """
-        birth_date_obj = getdate(birth_date) if isinstance(birth_date, str) else birth_date
+        if not birth_date:
+            # validate_age skips a missing birth date before it gets here (#3798); a direct
+            # caller gets a refusal it can read, not a TypeError at the comparison below.
+            raise ValidationError(_("Birth date is required to calculate age"))
+
+        # getdate also turns a datetime into its date, which a bare `>` against the
+        # reference date cannot compare (#3798).
+        birth_date_obj = getdate(birth_date)
         reference_date_obj = getdate(reference_date) if reference_date else getdate(today())
 
         if birth_date_obj > reference_date_obj:
@@ -147,6 +154,12 @@ class AgeValidator:
         Returns:
             AgeValidationResult object
         """
+        if not birth_date:
+            # Maintainer ruling 2026-12-05 (#3798): no birth date (None or "") skips the
+            # age validation and counts as valid. getdate("") is today, so "" used to be
+            # computed as age 0 and refused as under-age.
+            return AgeValidationResult(True, None)
+
         try:
             age_years = cls.calculate_age(birth_date)
         except ValidationError as e:
