@@ -137,7 +137,7 @@ class TestDonorMemberReconciliation(FrappeTestCase):
 
     def test_get_donor_for_member_no_donor(self):
         """Verify returns None when no donor exists"""
-        from verenigingen.utils.donor_member_reconciliation import get_donor_for_member
+        from verenigingen.services.member.donor.donor_member_reconciliation import get_donor_for_member
 
         # Create a mock member object
         class MockMember:
@@ -150,7 +150,7 @@ class TestDonorMemberReconciliation(FrappeTestCase):
 
     def test_get_donor_for_member_single_donor(self):
         """Verify returns donor when single match exists"""
-        from verenigingen.utils.donor_member_reconciliation import get_donor_for_member
+        from verenigingen.services.member.donor.donor_member_reconciliation import get_donor_for_member
 
         # Create test donor
         donor = frappe.get_doc(
@@ -173,7 +173,7 @@ class TestDonorMemberReconciliation(FrappeTestCase):
     def test_get_donor_for_member_multiple_donors_refuses(self):
         """Verify an ambiguous (multi-donor) match refuses rather than picking
         one arbitrarily (#1384)."""
-        from verenigingen.utils.donor_member_reconciliation import get_donor_for_member
+        from verenigingen.services.member.donor.donor_member_reconciliation import get_donor_for_member
 
         # Create multiple donors with same email
         frappe.get_doc(
@@ -209,7 +209,7 @@ class TestDonorMemberReconciliation(FrappeTestCase):
 
     def test_get_all_donors_for_email_with_donation_counts(self):
         """Verify get_all_donors_for_email includes donation counts"""
-        from verenigingen.utils.donor_member_reconciliation import get_all_donors_for_email
+        from verenigingen.services.member.donor.donor_member_reconciliation import get_all_donors_for_email
 
         # Create donor
         donor = frappe.get_doc(
@@ -229,7 +229,7 @@ class TestDonorMemberReconciliation(FrappeTestCase):
 
     def test_check_donor_member_consistency(self):
         """Verify consistency check detects multiple donors"""
-        from verenigingen.utils.donor_member_reconciliation import (
+        from verenigingen.services.member.donor.donor_member_reconciliation import (
             check_donor_member_consistency,
             get_all_donors_for_email,
         )

@@ -145,6 +145,7 @@ class TestProcessDuesPaymentStatusGating(DuesProcessorTestBase):
     def test_non_dues_payment_is_skipped(self):
         # A "Bestelling 2025-123" description classifies as ORDER, not dues.
         payment = FakeMolliePayment(id="tr_order", description="Bestelling 2025-123")
+        pin_mollie_bank_account(self)  # #2698: an unresolvable account now fails closed
         result = self.processor.process_dues_payment("tr_order", payment=payment)
         self.assertEqual(result["status"], "skipped")
         self.assertIn("not membership dues", result["skipped_reason"])
@@ -156,6 +157,7 @@ class TestProcessDuesPaymentStatusGating(DuesProcessorTestBase):
         payment = FakeMolliePayment(
             id="tr_nomember", description="contributie 2025", customer_id="cst_nobody"
         )
+        pin_mollie_bank_account(self)  # #2698: an unresolvable account now fails closed
         result = self.processor.process_dues_payment("tr_nomember", payment=payment)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["error"], "No member found for this payment")

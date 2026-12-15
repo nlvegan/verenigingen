@@ -78,6 +78,22 @@ class TestMergeSecondaryEmailLock3493(VereningingenTestCase):
     def _lock_error(self, errno):
         return frappe.db.OperationalError(errno, f"{MARKER} {errno}")
 
+    def _drive_service(self, make_error):
+        """Call the service (not the wrapper) so the abort is visible as an exception."""
+        hits = []
+        savepoint = f"test3893_{frappe.generate_hash(length=8)}"
+        frappe.db.savepoint(savepoint)
+        with _fault_on_contact_write(hits, make_error):
+            with self.assertRaises(frappe.ValidationError) as ctx:
+                member_merge_service_module.MemberMergeService().execute_merge(
+                    self.source.name, self.target.name, {"email": "source"}
+                )
+        self.assertTrue(hits, "the injected fault never fired inside _add_secondary_emails")
+        frappe.db.rollback(save_point=savepoint)  # a commit would have destroyed it (1305)
+        self.assertTrue(frappe.db.exists("Member", self.source.name), "source Member was deleted")
+        self.assertEqual(frappe.db.get_value("Member", self.target.name, "email"), self.target_email)
+        return ctx.exception
+
     def _drive(self, errno, expected):
         hits = []
         savepoint = f"test3493_{frappe.generate_hash(length=8)}"
@@ -104,21 +120,23 @@ class TestMergeSecondaryEmailLock3493(VereningingenTestCase):
         self.assertTrue(result["success"], result)
         self.assertIn(self.target_email, self._contact_emails())
 
-    def _control(self, make_error):
-        self.expectErrorLog(MARKER)
+    def test_ordinary_db_error_in_secondary_email_save_aborts_the_merge(self):
+        # #3893 (maintainer ruling 2026-12-05): a failed email copy stops the merge, for ANY reason
+        self._drive_service(lambda: self._lock_error(2013))
+
+    def test_validation_error_in_secondary_email_save_aborts_the_merge(self):
+        self._drive_service(lambda: frappe.ValidationError(MARKER))
+
+    def test_the_abort_names_the_contact_and_the_email(self):
+        exc = self._drive_service(lambda: frappe.ValidationError(MARKER))
+        self.assertIn(self.contact.name, str(exc))
+        self.assertIn(self.target_email, str(exc))
+
+    def test_whitelisted_endpoint_reports_the_failure_and_changes_nothing(self):
         hits = []
-        with _fault_on_contact_write(hits, make_error):
-            result = self._merge()
+        with _fault_on_contact_write(hits, lambda: frappe.ValidationError(MARKER)):
+            result = self._merge()  # module-level wrapper: returns a fail dict, never throws
         self.assertTrue(hits, "the injected fault never fired")
-        # current behaviour: logged, merge continues and completes, secondary email is lost
-        self.assertTrue(result["success"], result)
-        self.assertFalse(frappe.db.exists("Member", self.source.name))
-        self.assertNotIn(self.target_email, self._contact_emails())
-
-    def test_control_ordinary_db_error_is_still_logged_and_merge_continues(self):
-        self._control(lambda: frappe.db.OperationalError(2013, f"{MARKER} 2013"))
-
-    # Pins CURRENT behaviour, not a decision: the secondary email is lost here. That is
-    # tracked as #3893 (product call pending); change this test when #3893 is ruled.
-    def test_control_non_db_error_is_still_logged_and_merge_continues(self):
-        self._control(lambda: frappe.ValidationError(MARKER))
+        self.assertFalse(result["success"], result)
+        self.assertTrue(frappe.db.exists("Member", self.source.name), "source Member was deleted")
+        self.assertEqual(frappe.db.get_value("Member", self.target.name, "email"), self.target_email)

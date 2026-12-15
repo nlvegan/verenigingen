@@ -17,6 +17,7 @@
   "section_texts",
   "card_text",
   "intro_text",
+  "submitted_text",
   "section_dues",
   "plans",
   "require_iban",
@@ -108,6 +109,12 @@
    "fieldname": "intro_text",
    "fieldtype": "Text Editor",
    "label": "Intro Text"
+  },
+  {
+   "description": "Shown instead of the default explanation once the application has been submitted. Leave empty for the standard text.",
+   "fieldname": "submitted_text",
+   "fieldtype": "Text Editor",
+   "label": "Text After Submitting"
   },
   {
    "fieldname": "section_dues",

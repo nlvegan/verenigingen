@@ -16,7 +16,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import cint
 
 from verenigingen.notification_registry import NOTIFICATION_KEYS
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
 DOCTYPE = "Verenigingen Email Configuration"
 PATCH = "verenigingen.patches.v2_2.seed_missing_notification_registry_rows"
@@ -79,7 +79,7 @@ class TestSeedMissingNotificationRegistryRows(FrappeTestCase):
         self.assertEqual(set(_config_rows()), {DISABLED_KEY, CUSTOM_KEY}, "control: most keys have no row")
 
     def test_missing_rows_are_added_enabled_and_existing_rows_are_untouched(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._existing_site_state()
             before = {k: _row_fields(r) for k, r in _config_rows().items()}
 
@@ -96,7 +96,7 @@ class TestSeedMissingNotificationRegistryRows(FrappeTestCase):
                 self.assertEqual(cint(rows[key].enabled), 1, key)
 
     def test_a_second_run_changes_nothing(self):
-        with singleton_backup(DOCTYPE):
+        with singleton_snapshot(DOCTYPE):
             self._existing_site_state()
             _run_seed_patch()
             first = [(r.name, r.notification_key, r.modified) for r in _config_rows().values()]

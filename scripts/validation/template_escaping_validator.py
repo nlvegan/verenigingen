@@ -141,6 +141,15 @@ ALLOWED_EXPRESSIONS = {
         "verenigingen/www/word-lid.html",
         "intro_html | safe",
     ): "Door.intro_text, sanitised by word_lid._editor_html() as card_html (always_sanitize=True)",
+    (
+        "verenigingen/www/word-lid.html",
+        "submitted_html | safe",
+    ): "Door.submitted_text, sanitised by word_lid._editor_html() as intro_html (always_sanitize=True)",
+    (
+        "verenigingen/www/word-lid.html",
+        "landing_intro_html | safe",
+    ): "Verenigingen Settings.landing_intro is a Text Editor field, sanitised by word_lid._editor_html() "
+    "exactly as intro_html (always_sanitize=True, form controls disallowed)",
 }
 
 # URL-attribute sites traced to a writer that is NOT a non-staff user (#2884). Keyed like
@@ -171,7 +180,6 @@ URL_ATTR_BASELINE = {
     ("verenigingen/templates/pages/member_portal.html", "organization_logo|e"): "Brand Settings (staff)",
     ("verenigingen/templates/pages/volunteer/skills.html", "organization_logo|e"): "Brand Settings (staff)",
     ("verenigingen/templates/pages/brand_management.html", "active_settings.logo|e"): "Brand Settings (staff)",
-    ("verenigingen/verenigingen_payments/templates/pages/mollie_checkout.html", "header_image|e"): "Mollie Settings (staff)",
     # Donation Campaign write is Verenigingen Administrator / Accounts User only
     ("verenigingen/templates/pages/campaign.html", "campaign.campaign_image|e"): "Donation Campaign (staff)",
     # server-built or already guarded

@@ -62,6 +62,7 @@ Date: 2025-08-02
 Version: 1.0
 """
 
+import inspect
 import re
 import time
 import traceback
@@ -456,6 +457,25 @@ def log_error(error: Exception, context: Dict[str, Any] = None, module: str = No
     return trace_id
 
 
+def _loggable_call_arguments(func: Callable, args: tuple, kwargs: dict) -> str:
+    """The call's arguments as a short string that is safe to write to the Error Log (#4030).
+
+    Positional and keyword arguments are bound to the parameter NAMES first and scrubbed by
+    name afterwards. Scrubbing ``str(kwargs)`` cannot work: once the dict is a string the key
+    ``token`` is just text, and a guest's emailed confirm token was stored verbatim. Binding
+    also covers the in-process positional call ``confirm_short_application(name, token)``,
+    which has no key at all until it is bound.
+    """
+    try:
+        named = dict(inspect.signature(func).bind_partial(*args, **kwargs).arguments)
+        return str(scrub_metadata(named))[:200]
+    except Exception:
+        # Runs inside the caller's except handler, so it must never raise (scrub_metadata
+        # calls key.lower() and fails on a non-string nested key). Cannot name or scrub the
+        # values, so log none of them: names only.
+        return f"{len(args)} positional, keyword names: {sorted(map(str, kwargs))}"
+
+
 def handle_api_error(func: Callable) -> Callable:
     """
     Decorator to provide standardized error handling for API endpoints.
@@ -517,8 +537,7 @@ def handle_api_error(func: Callable) -> Callable:
                 e,
                 context={
                     "function": func.__name__,
-                    "args": str(args)[:200],
-                    "kwargs": str(kwargs)[:200],
+                    "arguments": _loggable_call_arguments(func, args, kwargs),
                     "traceback": traceback.format_exc(),
                 },
                 module=func.__module__,
@@ -570,8 +589,7 @@ def handle_api_error(func: Callable) -> Callable:
                 e,
                 context={
                     "function": func.__name__,
-                    "args": str(args)[:200],  # Limit arg length
-                    "kwargs": str(kwargs)[:200],
+                    "arguments": _loggable_call_arguments(func, args, kwargs),
                     "traceback": traceback.format_exc(),
                 },
                 module=func.__module__,
@@ -813,7 +831,11 @@ def cache_with_ttl(ttl=300, per_user=True):
                 user = _cache_session_segment()
             else:
                 user = "__shared__"
-            cache_key = f"{func.__name__}:{user}:{hash(str(args) + str(sorted(kwargs.items())))}"
+            # The site belongs in the key too: this dict is process-wide, one worker
+            # can serve several sites, and args such as an Address name repeat across
+            # them (#1935). Read via frappe.local so an unbound context degrades.
+            site = getattr(frappe.local, "site", None) or "__no_site__"
+            cache_key = f"{site}:{func.__name__}:{user}:{hash(str(args) + str(sorted(kwargs.items())))}"
             current_time = time.time()
 
             # Check if we have a cached result that's still valid

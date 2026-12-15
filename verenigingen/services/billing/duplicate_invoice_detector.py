@@ -178,7 +178,11 @@ class DuplicateInvoiceDetector(StatelessService):
         Delegates to the shared coverage_overlap_detector module for consistent
         overlap detection across all invoice generation codepaths.
 
-        Only checks SUBMITTED invoices (docstatus=1) with explicit coverage dates.
+        Counts submitted AND draft invoices (docstatus < 2) with explicit coverage
+        dates. Drafts must count (#4016): with auto-submit off, or after a failed
+        submit, a draft is the only record that the period was already billed, and
+        the coverage calculator that proposes the period reads submitted invoices
+        only, so nothing else stops a second invoice for the same period.
 
         Args:
             customer: Customer name to check
@@ -190,17 +194,13 @@ class DuplicateInvoiceDetector(StatelessService):
         """
         from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
 
-        # Use shared function - filter to submitted invoices only for schedule-based generation
-        all_overlapping = find_overlapping_invoices(
+        return find_overlapping_invoices(
             customer=customer,
             proposed_start=proposed_start,
             proposed_end=proposed_end,
             exclude_cancelled=True,
             only_with_outstanding=False,  # Include paid invoices - they still represent coverage
         )
-
-        # Filter to only submitted invoices (docstatus=1) for schedule-based detection
-        return [inv for inv in all_overlapping if inv.get("docstatus") == 1]
 
     def _analyze_overlap(
         self, overlapping_invoices: List[Dict[str, Any]], proposed_start: date, proposed_end: date
