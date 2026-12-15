@@ -391,6 +391,9 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             # stays in the auto-reconciliation pool.
             if result.get("type") == "full_reconciliation":
                 bank_transaction.custom_processing_status = "Fully Reconciled"
+                _link_payment_entries_to_bank_transaction(
+                    bank_transaction, [d["payment_entry"] for d in result["details"]]
+                )
 
         elif received_amount < expected_amount:
             # Partial success - hold for manual review
@@ -416,6 +419,34 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
     except Exception as e:
         frappe.log_error(f"Error processing SEPA transaction: {str(e)}")
         return {"success": False, "error": str(e)}
+
+
+def _link_payment_entries_to_bank_transaction(bank_transaction, payment_entry_names) -> bool:
+    """Append the booked Payment Entries to ``bank_transaction.payment_entries`` (#3713).
+
+    ERPNext derives ``allocated_amount`` / ``unallocated_amount`` from that child table, so
+    without the rows a reconciled deposit reads as wholly unallocated (#521 did this for the
+    other writer). The row is added to the caller's in-memory document and persisted by the
+    caller's ``save()``. When the entries (plus rows already on the document) total MORE
+    than the deposit no row is written, as in #521: ``unallocated_amount`` would go negative.
+    Returns whether the rows were appended.
+    """
+    from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
+        allocate_submitted_payment_entries,
+    )
+
+    entries = [frappe.get_doc("Payment Entry", name) for name in payment_entry_names]
+    new_names = {entry.name for entry in entries}
+    booked = sum(flt(entry.received_amount) for entry in entries if entry.docstatus == 1)
+    already = sum(
+        flt(row.allocated_amount)
+        for row in (bank_transaction.payment_entries or [])
+        if row.payment_entry not in new_names
+    )
+    if flt(booked + already, 2) > flt(bank_transaction.deposit, 2):
+        return False
+    allocate_submitted_payment_entries(bank_transaction, entries)
+    return True
 
 
 def _validate_batch_reconciliation(batch_items: List[Dict], bank_transaction) -> List[Dict]:
@@ -1523,6 +1554,9 @@ def manual_sepa_reconciliation(bank_transaction_name: str, batch_items_json: str
                     reconciled_items.append(result)
 
             # Update bank transaction status
+            _link_payment_entries_to_bank_transaction(
+                bank_transaction, [r["payment_entry"] for r in reconciled_items]
+            )
             bank_transaction.custom_processing_status = "Manually Reconciled"
             bank_transaction.save()
 

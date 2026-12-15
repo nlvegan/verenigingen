@@ -88,6 +88,58 @@ def _log_error_with_traceback(title, reason):
     frappe.log_error(title=title, message=f"{reason}\n\n{frappe.get_traceback(with_context=True)}")
 
 
+def allocate_submitted_payment_entries(bank_trans, payment_entries):
+    """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).
+
+    Additive: ``custom_bank_transaction`` on the Payment Entry stays as it was. The row
+    carries the bank-side amount the entry actually received (``received_amount``), not
+    the deposit, so a batch's rows add up to the deposit only when it was fully covered.
+    A draft entry (submit permission missing) is on no ledger and is skipped. ERPNext
+    removes the row itself when the entry is cancelled.
+    """
+    for payment_entry in payment_entries:
+        if payment_entry is None or payment_entry.docstatus != 1:
+            continue
+        ensure_deposit_allocated(
+            bank_trans,
+            payment_entry.name,
+            flt(payment_entry.received_amount),
+            payment_document="Payment Entry",
+        )
+
+
+def ensure_deposit_allocated(bank_trans, journal_entry_name, amount, payment_document="Journal Entry"):
+    """Allocate the deposit to its payout leg, idempotently.
+
+    Without an allocation the deposit is marked Reconciled with
+    ``allocated_amount = 0``, which is what ERPNext's own bank reconciliation view --
+    and ``reconcile_bank_transactions``' own fetch filter,
+    ``allocated_amount in (0, None)`` -- read as UNRECONCILED.
+
+    The row is appended to the caller's in-memory document and persisted by the caller's
+    ``bank_trans.save()``; ERPNext recomputes ``allocated_amount`` from this child table in
+    ``before_validate``, so nothing sets that field directly. Callers that never save
+    (the direct-call tests) get the row in memory and drop it, which is why this is
+    idempotent rather than assuming it runs once.
+    """
+    already = [
+        row
+        for row in (bank_trans.payment_entries or [])
+        if row.payment_document == payment_document and row.payment_entry == journal_entry_name
+    ]
+    if already:
+        return
+
+    bank_trans.append(
+        "payment_entries",
+        {
+            "payment_document": payment_document,
+            "payment_entry": journal_entry_name,
+            "allocated_amount": amount,
+        },
+    )
+
+
 class PaymentReconciliationManager:
     """
     Manages automatic reconciliation of all payment types (SEPA, Mollie) with bank transactions.
@@ -2746,55 +2798,16 @@ class PaymentReconciliationManager:
     def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
         """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).
 
-        Additive: ``custom_bank_transaction`` on the Payment Entry stays as it was. The row
-        carries the bank-side amount the entry actually received (``received_amount``), not
-        the deposit, so a batch's rows add up to the deposit only when it was fully covered.
-        A draft entry (submit permission missing) is on no ledger and is skipped. ERPNext
-        removes the row itself when the entry is cancelled.
+        Thin wrapper: the SEPA reconciliation writers (#3713) call the module-level
+        ``allocate_submitted_payment_entries`` directly, so there is one implementation.
         """
-        for payment_entry in payment_entries:
-            if payment_entry is None or payment_entry.docstatus != 1:
-                continue
-            self._ensure_deposit_allocated(
-                bank_trans,
-                payment_entry.name,
-                flt(payment_entry.received_amount),
-                payment_document="Payment Entry",
-            )
+        allocate_submitted_payment_entries(bank_trans, payment_entries)
 
     def _ensure_deposit_allocated(
         self, bank_trans, journal_entry_name, amount, payment_document="Journal Entry"
     ):
-        """Allocate the deposit to its payout leg, idempotently.
-
-        Without an allocation the deposit is marked Reconciled with
-        ``allocated_amount = 0``, which is what ERPNext's own bank reconciliation view --
-        and ``reconcile_bank_transactions``' own fetch filter,
-        ``allocated_amount in (0, None)`` -- read as UNRECONCILED.
-
-        The row is appended to the caller's in-memory document and persisted by the
-        ``bank_trans.save()`` in ``create_reconciliation``'s mollie_settlement branch;
-        ERPNext recomputes ``allocated_amount`` from this child table in
-        ``before_validate``, so nothing sets that field directly. Callers that never save
-        (the direct-call tests) get the row in memory and drop it, which is why this is
-        idempotent rather than assuming it runs once.
-        """
-        already = [
-            row
-            for row in (bank_trans.payment_entries or [])
-            if row.payment_document == payment_document and row.payment_entry == journal_entry_name
-        ]
-        if already:
-            return
-
-        bank_trans.append(
-            "payment_entries",
-            {
-                "payment_document": payment_document,
-                "payment_entry": journal_entry_name,
-                "allocated_amount": amount,
-            },
-        )
+        """Allocate the deposit to its payout leg, idempotently (see ``ensure_deposit_allocated``)."""
+        ensure_deposit_allocated(bank_trans, journal_entry_name, amount, payment_document)
 
     def _get_payment_processing_fees_account(self):
         """Get configured payment processing fees account"""
