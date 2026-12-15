@@ -33,6 +33,9 @@ BOOK_YEAR_FIELDS_4089 = (
 )
 
 
+MARKER_4213 = "catch-up item processed 4213:"
+
+
 class TestCatchupInvoicesSavepoint4089(VereningingenTestCase):
     def setUp(self):
         super().setUp()
@@ -95,30 +98,53 @@ class TestCatchupInvoicesSavepoint4089(VereningingenTestCase):
 
         return patch.object(SalesInvoice, "submit", faulting)
 
+    def _toast_per_item(self):
+        """Make every item queue a toast naming its member, from INSIDE the item's savepoint.
+
+        Patched at InvoiceGenerator.generate_invoice, which generate_catchup_invoices calls inside
+        ``atomic_status_transition`` and which sits below every layer that could swallow or filter a
+        message (the rollback under test happens in its caller). The real method still runs, so A's
+        injected submit failure still produces the failed result.
+        """
+        real = InvoiceGenerator.generate_invoice
+
+        def with_toast(generator, coverage_start, coverage_end, member_doc):
+            frappe.msgprint(f"{MARKER_4213} {member_doc.name}", alert=True)
+            return real(generator, coverage_start, coverage_end, member_doc)
+
+        return patch.object(InvoiceGenerator, "generate_invoice", with_toast)
+
     def test_failed_item_leaves_no_draft_and_others_still_generate(self):
         before_a = self._invoices_4089(self.member_a)
-        # The toast exists only while the dues Item has no Item Price yet, and a price left by an earlier
-        # module of the same shard (or an earlier test) silences it, which made the toast count below
-        # order-dependent (#4213: red in merge-queue shard 1, green alone). Start from a known "no price"
-        # state; the delete is inside the test's transaction and is rolled back with it.
-        frappe.db.delete("Item Price", {"item_code": ["like", "Membership Dues - %"]})
         messages_before = len(frappe.local.message_log)
-        with self._fail_submit_for_a():
+        with self._fail_submit_for_a(), self._toast_per_item():
             result = self._run_4089()
-        # ERPNext toasts "Item Price added for ..." when an invoice first prices the dues Item. Member A's
-        # insert of that price is rolled back by the savepoint, so its toast must go with it (#4213); B then
-        # adds the price again and ITS toast is the one the user sees. Anything else, toast or popup, would be
-        # the app reporting the failure to the user, which the errors list and Error Log already do.
-        toasts = [m for m in frappe.local.message_log[messages_before:] if m.get("alert")]
-        self.assertEqual(
-            len(toasts), 1, f"only the successful item's toast may remain, got {[m.get('message') for m in toasts]}"
-        )
-        new_messages = [
-            m
-            for m in frappe.local.message_log[messages_before:]
-            if not str(m.get("message", "")).startswith("Item Price added for")
+        # Each item queues its OWN marker toast inside its savepoint (see _toast_per_item), so the
+        # assertion does not lean on ERPNext's incidental "Item Price added for ..." toast, which only
+        # appears while the dues Item has no price and so depended on what an earlier test left (#4213).
+        # Member A's work is rolled back, so its toast must go with it; B's survives.
+        new_messages = frappe.local.message_log[messages_before:]
+        marker_toasts = [
+            m for m in new_messages if m.get("alert") and str(m.get("message", "")).startswith(MARKER_4213)
         ]
-        self.assertEqual(new_messages, [], "a failed item must not add a popup or toast to the message_log")
+        self.assertEqual(
+            [m for m in marker_toasts if self.member_a.name in m["message"]],
+            [],
+            "the rolled-back item's toast must be dropped",
+        )
+        self.assertEqual(
+            [m["message"] for m in marker_toasts],
+            [f"{MARKER_4213} {self.member_b.name}"],
+            "exactly the successful item's toast must remain",
+        )
+        # Anything else that is not ERPNext's incidental price toast would be the app reporting the failure
+        # to the user, which the errors list and Error Log already do.
+        unexpected = [
+            m
+            for m in new_messages
+            if m not in marker_toasts and not str(m.get("message", "")).startswith("Item Price added for")
+        ]
+        self.assertEqual(unexpected, [], "a failed item must not add a popup or toast to the message_log")
         for m in frappe.local.message_log[messages_before:]:
             self.assertNotIn(self.member_a.name, str(m), "the failed item must not be named in the message_log")
             self.assertNotIn("injected submit failure", str(m))
