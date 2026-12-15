@@ -137,9 +137,18 @@ class TestCategoryClaimType2529(LimitBase):
             return real_exists(doctype, name, *args, **kwargs)
 
         before = frappe.db.count("Error Log")
+        # A message queued earlier in the request: trimming must keep it (control against
+        # a "clear everything" fix) while dropping Frappe's "Duplicate Name" dialog (#3994).
+        frappe.local.message_log.append({"message": "queued before the race", "title": "Earlier"})
+        logged = len(frappe.local.message_log)
         with patch.object(frappe.db, "exists", side_effect=exists_once_stale):
             self.assertEqual(ensure_expense_claim_type_for_category(cat.name), cat.name)
         self.assertEqual(calls, [1], "the stale check must actually have been served")
+        self.assertEqual(
+            [m.get("message") for m in frappe.local.message_log[logged - 1 :]],
+            ["queued before the race"],
+            "the recovered duplicate insert must not leave a red dialog in message_log",
+        )
         calls.clear()
         with patch.object(frappe.db, "exists", side_effect=exists_once_stale):
             self.assertEqual(get_or_create_expense_type(cat.name), cat.name)

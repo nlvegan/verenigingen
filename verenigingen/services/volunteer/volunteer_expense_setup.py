@@ -245,12 +245,15 @@ def ensure_expense_claim_type_for_category(category):
     company = frappe.db.get_value("Account", expense_account, "company") if expense_account else None
     if expense_account and company:
         expense_type.append("accounts", {"company": company, "default_account": expense_account})
+    logged = len(frappe.local.message_log)
     try:
         expense_type.insert(ignore_permissions=True)
     except frappe.DuplicateEntryError:
         # A concurrent first submit created it between our check and insert; the
-        # type now exists, which is all the caller needs.
-        pass
+        # type now exists, which is all the caller needs. Frappe's db_insert queued
+        # a red "Duplicate Name" dialog before raising; drop it (and only it) so the
+        # volunteer who lost the race is not shown an error for a submit that worked (#3994).
+        del frappe.local.message_log[logged:]
     return category
 
 
