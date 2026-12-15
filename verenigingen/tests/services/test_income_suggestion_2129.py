@@ -132,7 +132,11 @@ class TestIncomeSuggestion2129(VereningingenTestCase):
             get_progressive_dues_service().validate_progressive_configuration(template)
 
     def test_a_misconfigured_template_is_a_configuration_error_not_bad_input(self):
-        template = self._template_2129(progressive_reference_income=1000, progressive_lower_threshold=2000)
+        # #3715: a template can no longer be SAVED with lower > reference, so build it valid and
+        # break it in memory; the service must still refuse a doc that reaches it in this state.
+        template = self._template_2129()
+        template.progressive_reference_income = 1000
+        template.progressive_lower_threshold = 2000
         with self.assertRaises(InvalidProgressiveConfiguration):
             self._suggest_2129(template, 1500)
 
