@@ -92,6 +92,12 @@ const TERMINATION_CONFIG = {
 		EXECUTED: 'Executed'
 	}),
 
+	/** @type {string[]} Every value of the status Select, in the DocType's order */
+	ALL_STATUSES: Object.freeze(['Draft', 'Pending', 'Approved', 'Rejected', 'Executed', 'Cancelled']),
+
+	/** @type {string[]} Statuses owned by their action buttons (mirrors TERMINATION_REQUEST_PROTECTED) */
+	PROTECTED_STATUSES: Object.freeze(['Approved', 'Executed']),
+
 	/** @type {Object.<string, string>} Status indicator colors for UI */
 	INDICATOR_COLORS: Object.freeze({
 		Draft: 'blue',
@@ -156,6 +162,9 @@ frappe.ui.form.on('Membership Termination Request', {
 		// Set indicators based on status
 		set_status_indicator(frm);
 
+		// Protected states are reachable only through their action buttons
+		limit_status_options(frm);
+
 		// Add custom buttons based on status
 		add_action_buttons(frm);
 
@@ -202,6 +211,18 @@ frappe.ui.form.on('Membership Termination Request', {
 		validate_required_fields(frm);
 	}
 });
+
+/**
+ * The server's status guard (#3997) refuses a hand-picked Approved/Executed, so the dropdown must
+ * not offer them. The current value stays listed so an Approved/Executed form still renders it.
+ * Draft, Pending, Rejected and Cancelled remain selectable: the guard does not protect them.
+ */
+function limit_status_options(frm) {
+	const offered = TERMINATION_CONFIG.ALL_STATUSES.filter(
+		(status) => !TERMINATION_CONFIG.PROTECTED_STATUSES.includes(status) || status === frm.doc.status
+	);
+	frm.set_df_property('status', 'options', offered.join('\n'));
+}
 
 function set_status_indicator(frm) {
 	if (frm.doc.status && TERMINATION_CONFIG.INDICATOR_COLORS[frm.doc.status]) {
