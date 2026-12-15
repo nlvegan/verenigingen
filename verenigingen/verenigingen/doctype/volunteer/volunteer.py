@@ -66,6 +66,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.volunteer.account_deferral_service import account_is_deferred
 from verenigingen.services.volunteer.member_back_link_service import (
     clear_member_back_link,
     release_member_back_link_on_trash,
@@ -317,10 +318,11 @@ class Volunteer(Document):
                     frappe.logger().info(f"Linked volunteer {self.name} to existing user {existing_user}")
                 return  # Skip account creation since user already exists
 
-        # Queue secure account creation only if no existing user account
-        if self.email:
+        # Queue secure account creation only if no existing user account; a public application gets
+        # its account only once approved (#4245)
+        if self.email and not account_is_deferred(self):
             self.queue_secure_account_creation()
-        else:
+        elif not self.email:
             frappe.logger().warning(
                 f"No email provided for volunteer {self.name} - skipping account creation"
             )

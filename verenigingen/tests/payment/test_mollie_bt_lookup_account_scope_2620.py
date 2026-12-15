@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.core.models.base import Amount
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
     BankTransactionCreator,
     get_bank_transaction_creator,
@@ -360,7 +361,7 @@ class TestBalanceRaceAndConfig2620(BankTransactionScopeCase):
             result_amount=None,
             # Non-zero: a zero-amount balance transaction is skipped before Bank Transaction
             # creation (#4009), which would bypass the create/duplicate-entry path under test.
-            initial_amount=SimpleNamespace(decimal_value="10.00"),
+            initial_amount=Amount({"value": "10.00", "currency": "EUR"}),
             created_at=None,
             get_total_deductions=lambda: 0,
         )

@@ -371,12 +371,15 @@ def _seed_comprehensive_email_templates(overwrite: bool = False) -> OperationRes
                             "enabled": 1,
                         }
                     )
-                    # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+                    # WHY system_operation (#3544): the stock templates are created by an ADMIN-tier caller
+                    # (a Treasurer) who holds no Email Template create right, and the creation user may no
+                    # longer hold System Manager to escalate to. The name and content come from the shipped
+                    # list, never from the caller; only this insert skips the DocPerm check.
                     result = secure_document_operation(
                         operation="insert",
                         doc=template_doc,
                         justification=f"Create email template {template_name} for system communications - template management",
-                        required_permissions=["Email Template:create"],
+                        system_operation=True,
                     )
 
                     if result.success:

@@ -282,8 +282,10 @@ class PostalCodeValidator(BaseValidator):
 
         return False
 
-    # Full Dutch postal code: 4 digits, optional space, 2 letters ("1099AB", "3500 ab").
-    _NL_FULL_POSTAL_CODE = re.compile(r"^([1-9][0-9]{3}) ?([A-Z]{2})$")
+    # Full Dutch postal code: 4 digits, optional whitespace, 2 letters ("1099AB", "3500 ab").
+    # [^\S\r\n] is any Unicode whitespace except line breaks: a double space, tab or NBSP
+    # (U+00A0) counts (#3934), an embedded newline does not; "6533  DW" exists in real address data.
+    _NL_FULL_POSTAL_CODE = re.compile(r"^([1-9][0-9]{3})[^\S\r\n]*([A-Z]{2})$")
 
     def _postal_code_candidates(self, postal_code: str) -> List[str]:
         """Forms of ``postal_code`` to test against each pattern.
