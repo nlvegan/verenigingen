@@ -187,7 +187,6 @@ class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
             update_modified=False,
         )
         frappe.clear_cache(doctype="Verenigingen Payments Settings")
-        sepa_mandate_identity_service.clear_settings_cache()
         with site_timezone_diverging_from_process() as site_today:
             reference = sepa_mandate_identity_service.generate_mandate_id()
             self.assertTrue(
@@ -207,7 +206,6 @@ class TestMandateReferenceUsesSiteToday(EnhancedTestCase):
             update_modified=False,
         )
         frappe.clear_cache(doctype="Verenigingen Payments Settings")
-        sepa_mandate_identity_service.clear_settings_cache()
 
 
 class TestNoNaiveProcessClockCalendarReads(FrappeTestCase):
