@@ -913,20 +913,23 @@ class TestPollTable(EnhancedTestCase):
         self._event_run_id = run_id
         self._state_keys.append(f"admin_member-{row_id}")
         client = self._make_client(checksums={row_id: "cs-live"}, rows_by_id={})
-        self.service._poll_table(client, "admin_member", run_id)
+        stats = self.service._poll_table(client, "admin_member", run_id)
         events, state = self._stats_and_artifacts("admin_member", row_id, run_id)
         self.assertEqual(events, [])
         self.assertIsNone(state)
+        # #3890: a row deleted before the fetch is not a skipped row; it must not be counted as one.
+        self.assertEqual(stats["errors"], 0)
 
     def test_changed_row_deleted_before_fetch_is_skipped(self):
         run_id, row_id = "polltest-3391-chg", 710032
         self._event_run_id = run_id
         self._make_seed_state("admin_member", row_id, "cs-old", {"id": row_id, "first_name": "Old"})
         client = self._make_client(checksums={row_id: "cs-live"}, rows_by_id={})
-        self.service._poll_table(client, "admin_member", run_id)
+        stats = self.service._poll_table(client, "admin_member", run_id)
         events, state = self._stats_and_artifacts("admin_member", row_id, run_id)
         self.assertEqual(events, [])
         self.assertEqual(json.loads(state), {"id": row_id, "first_name": "Old"})
+        self.assertEqual(stats["errors"], 0)
 
     def test_persistently_failing_changed_row_logs_its_cause_once_per_day(self):
         run_id, row_id = "polltest-3391-fail", 710033
