@@ -17,6 +17,7 @@ import frappe
 from frappe.model import child_table_fields, default_fields, optional_fields
 from frappe.utils import getdate, now
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Frappe's own list of the columns every row has outside the doctype's `fields`.
@@ -127,6 +128,8 @@ class MemberFinancialHistoryManager:
                 # Build entry data
                 try:
                     entry_data = entry_builder()
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise  # 1213/1205 from the builder's own reads (#4101)
                 except Exception as e:
                     reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                     frappe.log_error(
@@ -198,6 +201,11 @@ class MemberFinancialHistoryManager:
                         "Financial History Race Condition",
                     )
                     return False
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 (at the row lock above, the builder or the write) has already rolled the
+                # whole transaction back; a False here let the caller mark the history written
+                # and commit over it (#4101). Same contract as #4095 / #3606.
+                raise
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 frappe.log_error(
@@ -252,6 +260,8 @@ class MemberFinancialHistoryManager:
 
             return True  # Entry wasn't found, consider it successful
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # #4101
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             frappe.log_error(
@@ -304,6 +314,8 @@ class MemberFinancialHistoryManager:
 
             return False  # Entry not found
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # #4101
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             frappe.log_error(
@@ -502,6 +514,10 @@ class MemberFinancialHistoryManager:
                 self.doc.update_child_table(self.history_field)
                 return True
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # Never retried in place: 1213 discarded the savepoints, 1205 left the unit of
+                # work half-applied (#4101).
+                raise
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 # #2931: a chapter-reference failure is recognised by the exception TYPE
