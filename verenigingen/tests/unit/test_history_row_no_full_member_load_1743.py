@@ -9,6 +9,7 @@ child table, and the write must still go through ``safe_child_table_update``.
 import frappe
 from frappe.model.document import Document
 
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.chapter_membership_history_manager import ChapterMembershipHistoryManager
 
@@ -75,11 +76,8 @@ class TestHistoryRowDoesNotLoadFullMember1743(VereningingenTestCase):
             statements.append(str(query))
             return real_sql(query, *a, **k)
 
-        frappe.db.sql = recording_sql
-        try:
+        with patch_db_attr("sql", recording_sql):
             self.assertTrue(self._history_write(member, chapter))
-        finally:
-            del frappe.db.sql  # drop the instance override, back to the class method
 
         lock = next(
             (i for i, s in enumerate(statements) if "tabMember`" in s and "FOR UPDATE" in s.upper()), None

@@ -18,6 +18,7 @@ import frappe
 from frappe.exceptions import QueryDeadlockError
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import swap_db_attr
 from verenigingen.utils.error_handling import PermissionError as VPermissionError
 from verenigingen.utils.security.api_security_framework import self_service_api
 from verenigingen.utils.security.types import OperationType
@@ -64,8 +65,8 @@ class TestGetUserMemberFailClosed2297(EnhancedTestCase):
                     raise exc
             return real(doctype, filters, *args, **kwargs)
 
-        frappe.db.get_value = flaky  # Mock justified: a real transient DB error needs a second session
-        self.addCleanup(setattr, frappe.db, "get_value", real)
+        # Mock justified: a real transient DB error needs a second session
+        self.addCleanup(swap_db_attr("get_value", flaky))
         return calls
 
     def test_control_clean_own_request_passes(self):

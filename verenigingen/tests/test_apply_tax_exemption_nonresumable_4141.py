@@ -19,6 +19,7 @@ import sys
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import swap_db_attr
 
 _HOOK = "apply_tax_exemption_from_source"
 _KEY = ("Verenigingen Settings", "tax_exempt_for_contributions")
@@ -46,8 +47,8 @@ class TestApplyTaxExemptionNonResumable4141(EnhancedTestCase):
                 raise exc_factory()
             return real(doctype, fieldname, *args, **kwargs)
 
-        self.addCleanup(setattr, frappe.db, "get_single_value", real)
-        frappe.db.get_single_value = _fake  # Mock justified: fault injection, call-through spy
+        # Mock justified: fault injection, call-through spy
+        self.addCleanup(swap_db_attr("get_single_value", _fake))
         return hits
 
     def _new_draft(self):
