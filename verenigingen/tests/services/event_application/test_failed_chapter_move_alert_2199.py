@@ -210,15 +210,15 @@ class TestFailedChapterMoveAlert2199(EnhancedTestCase):
         self.assertEqual(len(self._staff_alert_events()), 1)
         self.assertGreater(self._sent(self.member.name), 0)
 
-    def test_a_lock_timeout_during_the_move_abandons_the_event_instead_of_consuming_it(self):
-        """#3750 (uniform #3002 ruling): a 1205/1213 is re-raised, never turned into a message.
+    def test_a_lock_timeout_during_the_move_re_raises_and_alerts_once_after_the_rollback(self):
+        """#3750 + #2199 (maintainer ruling): a 1205/1213 during the move is re-raised (#3002) AND staff
+        are told, once, by an alert sent AFTER apply_event's rollback so the rollback cannot take it back.
 
-        This test used to expect an ALERT for a lock timeout (the move was swallowed and the event
-        consumed, so staff had to be told, #2199). The harm #2199 describes is gone for this fault:
-        apply_event rolls back, records the error on the event and re-raises, so the event stays
-        Approved with its error_message (re-appliable, not consumed) and the failing job surfaces it.
-        An alert on top would announce a move that is simply retried. The control above keeps the
-        alert for every resumable failure.
+        apply_event rolls back, records the error on the event (still Approved, error_message set; patched
+        here only because the real record commits the harness's fixtures), then sends the alert and
+        re-raises. Nothing retries MijnRood events on its own; an operator re-applies the event, and the
+        alert is what tells staff the move did not happen. It goes through the same 24h claim (per
+        member, chapter and reason) as the other chapter-move alerts, so a re-apply does not repeat it.
         """
         # Mock justified: infrastructure fault injection; a real 1205 needs a second committed connection.
         self.expectErrorLog("MijnRood Event Application Failed")
@@ -231,11 +231,46 @@ class TestFailedChapterMoveAlert2199(EnhancedTestCase):
 
         record_failure.assert_called_once()
         self.assertIn("lock-2199", record_failure.call_args.args[1])
-        # The recording of the error on the (still Approved) event is _record_event_failure, asserted
-        # above; the real rollback also undoes the harness's uncommitted fixtures, so the event row and
-        # chapter rows are not read back here.
-        self.assertEqual(self._staff_alert_events(), [])
-        self.assertEqual(self._sent(self.member.name), 0, "an abandoned event must not alert")
+        (alert,) = self._staff_alert_events()
+        self.assertEqual(alert.outcome, "Delivered", alert)
+        self.assertEqual(alert.requires_action, 1)
+        first = self._sent(self.member.name)  # one Notification Log row per administrator
+        self.assertGreater(first, 0, "the alert reached nobody")
+        recipients = frappe.get_all(
+            "Notification Log",
+            filters={"subject": f"MijnRood chapter move failed for {self.member.name}"},
+            pluck="for_user",
+        )
+        self.assertEqual(len(recipients), len(set(recipients)), "an administrator was alerted twice")
+        self.assertIn("lock-2199", self._notification_text())
+
+    def test_apply_event_discards_alerts_queued_before_a_non_resumable_error(self):
+        """Pins the discard the lock-timeout test above relies on: an alert queued during an event that
+        then raises 1205/1213 is thrown away with the event, not flushed after a commit that never ran."""
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        self.expectErrorLog("MijnRood Event Application Failed")
+        orch = get_related_records_orchestrator()
+        sent = []
+
+        def _queue_then_raise(*args, **kwargs):
+            orch.queue_alert("claim-2199-discard", lambda: sent.append(1) or True, "x-2199")
+            raise frappe.QueryTimeoutError("lock-2199-discard")
+
+        # Mock justified: fault injection after an alert was queued.
+        with patch(
+            "verenigingen.mijnrood_sync.services.event_application.member_sync_service."
+            "MijnRoodMemberSyncService.apply_changed_member",
+            side_effect=_queue_then_raise,
+        ), patch.object(EventApplicationService, "_record_event_failure"):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._apply_division_change()
+
+        self.assertEqual(orch._pending_alerts, [], "the queued alert survived the abandoned event")
+        orch.flush_pending_alerts()
+        self.assertEqual(sent, [], "the alert of an abandoned event was sent")
 
     # ---- the alert must survive the event's own rollbacks (review F1) --------------------------------
     def _member_update_fails(self):

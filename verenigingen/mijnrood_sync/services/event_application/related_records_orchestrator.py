@@ -71,6 +71,9 @@ class MijnRoodRelatedRecordsOrchestrator:
         # once-a-day claim must not be taken inside a transaction the event may still roll back.
         # Entries: (claim key, sender returning True when delivered, Error Log title if the send raises).
         self._pending_alerts: list[tuple[str, Callable[[], bool], str]] = []
+        # Alerts for an event that is about to be ABANDONED by a 1205/1213 (#3750/#2199): sent by the
+        # dispatcher after its rollback, so (unlike _pending_alerts) discard_pending_alerts() leaves them.
+        self._post_rollback_alerts: list[tuple[str, Callable[[], bool], str]] = []
 
     def reset_acr_dedup(self) -> None:
         """Clear the per-event ACR dedup set.
@@ -81,6 +84,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         self._acr_queued_members.clear()
         self._acr_blocked_reported.clear()
         self.discard_pending_alerts()
+        self._post_rollback_alerts.clear()
 
     def is_acr_queued(self, member_name: str) -> bool:
         """True if an ACR has already been queued for this member in the
@@ -261,9 +265,12 @@ class MijnRoodRelatedRecordsOrchestrator:
         except frappe.ValidationError as e:
             self.logger.info("Chapter assignment skipped for %s: %s", member_name, e)
             return None
-        except NON_RESUMABLE_DB_ERRORS:
+        except NON_RESUMABLE_DB_ERRORS as e:
             # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
-            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises.
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#2199, maintainer ruling), but only AFTER that rollback: an alert queued now
+            # would be thrown away with the event.
+            self._queue_post_rollback_chapter_move_alert(member_name, chapter_name, str(e), event)
             raise
         except Exception as e:
             self.logger.error("Chapter assignment failed for %s: %s", member_name, e)
@@ -280,6 +287,25 @@ class MijnRoodRelatedRecordsOrchestrator:
         reason = result.get("message", "unknown")
         self._alert_chapter_move_failed(member_name, chapter_name, reason, event)
         return _("Chapter assignment failed: {0}").format(reason)
+
+    def _queue_post_rollback_chapter_move_alert(
+        self, member_name: str, chapter_name: str, reason: str, event
+    ) -> None:
+        event_name = getattr(event, "name", "") or ""
+        self._post_rollback_alerts.append(
+            (
+                move_failed_alert_claim_key(member_name, chapter_name, reason),
+                lambda: self._send_chapter_move_failed_alert(member_name, chapter_name, reason, event_name),
+                "MijnRood chapter-move alert failed",
+            )
+        )
+
+    def flush_post_rollback_alerts(self) -> None:
+        """Send the alerts of an event abandoned by a 1205/1213. Call only AFTER its rollback; each alert
+        goes out at most once per 24h per claim, like every other chapter-move alert."""
+        pending, self._post_rollback_alerts = self._post_rollback_alerts, []
+        for claim, send, failure_title in pending:
+            self._send_alert_once_a_day(claim, send, failure_title)
 
     def discard_pending_alerts(self) -> None:
         """Forget the alerts of an event that was rolled back: its re-apply will raise them again."""
