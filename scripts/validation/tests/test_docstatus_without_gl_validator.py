@@ -51,6 +51,21 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(len(_keys_dsgl('x = "Journal Entry"\nassert je.docstatus == 1')), 1)
         self.assertEqual(len(_keys_dsgl('x = "Payment Entry"\nself.assertTrue(pe.docstatus == 1)')), 1)
 
+    def test_dict_get_docstatus_on_a_journal_entry_is_flagged(self):
+        # For `.get` the first argument is the KEY, not a doctype; the doctype comes from the unit.
+        body = 'je = frappe.get_doc("Journal Entry", n)\nself.assertEqual(je.get("docstatus"), 1)'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_non_constant_doctype_getter_stays_in_scope(self):
+        # Kills "a non-constant doctype counts as not ledger".
+        body = 'x = "Journal Entry"\nself.assertEqual(frappe.db.get_value(dt_var, n, "docstatus"), 1)'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_other_constant_doctype_getter_is_not_flagged(self):
+        # Kills a denylist (`!= "Bank Transaction"`): any non-ledger constant doctype drops out.
+        body = 'x = "Payment Entry"\nself.assertEqual(frappe.db.get_value("Sales Invoice", n, "docstatus"), 1)'
+        self.assertEqual(_keys_dsgl(body), [])
+
     def test_one_key_per_unit_however_many_assertions(self):
         keys = _keys_dsgl('x = "Journal Entry"\nself.assertEqual(a.docstatus, 1)\nself.assertEqual(b.docstatus, 1)')
         self.assertEqual(len(keys), 1)
