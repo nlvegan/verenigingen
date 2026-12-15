@@ -4,6 +4,7 @@
  */
 
 // Import all test modules
+const { localYmd, toLocalDate } = require('../../setup/local-date');
 const memberTests = require('../unit/member-form.spec');
 const chapterTests = require('../unit/chapter-form.spec');
 const volunteerTests = require('../unit/volunteer-form.spec');
@@ -34,9 +35,9 @@ describe('Doctype JavaScript Integration Tests', () => {
 				str_to_user: jest.fn((date) => date),
 				get_today: jest.fn(() => '2024-01-01'),
 				add_months: jest.fn((date, months) => {
-					const d = new Date(date);
+					const d = toLocalDate(date);
 					d.setMonth(d.getMonth() + months);
-					return d.toISOString().split('T')[0];
+					return localYmd(d);
 				})
 			},
 			utils: {

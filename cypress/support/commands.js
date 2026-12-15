@@ -1066,7 +1066,8 @@ Cypress.Commands.add('createTerminationRequest', (memberName, options = {}) => {
 	const defaults = {
 		termination_type: 'Voluntary',
 		termination_reason: 'Test termination reason',
-		member_request_date: new Date().toISOString().split('T')[0],
+		// Local calendar day: toISOString() is the UTC day, wrong 00:00-01:00 CET (#4272)
+		member_request_date: new Date().toLocaleDateString('en-CA'),
 		apply_grace_period: false
 	};
 
@@ -1119,8 +1120,8 @@ Cypress.Commands.add('approveTerminationRequest', (requestName, decision = 'appr
 				method: `verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request.approve_request`,
 				args: {
 					docname: requestName,
-					decision: decision,
-					notes: notes
+					decision,
+					notes
 				}
 			})
 			.then((r) => {
