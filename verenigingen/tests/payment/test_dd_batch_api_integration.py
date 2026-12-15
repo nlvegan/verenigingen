@@ -12,10 +12,12 @@ profile that holds Accounts Manager, not System Manager / Administrator), and an
 holding no SEPA-batch role is refused.
 
 PROBE SHORTCUTS (declared, per the harness rules):
-  * the mandate's `status` is flipped with `db.set_value` to reach "not Active" -- the
-    discriminating state is the persisted status, not the transition that wrote it;
-  * the invoice's `due_date` and the member's `payment_method`/`iban` are set directly so the
-    chain is selectable by the optimizer (it also needs a SEPA Direct Debit member).
+  * the invoice's `due_date` and the member's `payment_method`/`iban` are written with
+    `db.set_value` so the chain is selectable (the optimizer also needs a SEPA Direct Debit
+    member); the member `status` ("Quit") and `selected_membership_type` likewise;
+  * mandate states are NOT shortcut: Suspended / Cancelled go through `doc.status = X; doc.save()`
+    (a real save also clears `is_active`), and the donations-only mandate is saved with
+    `used_for_donations=1, used_for_memberships=0`.
 The open-batch state is NOT shortcut: the batch is a real Direct Debit Batch document, and the
 released control is a batch that was really submitted and then cancelled.
 
@@ -88,6 +90,12 @@ class DDEligibilityFixture4204(SepaBatchUITestBase):
     def _optimizer_rows4204(self, chain):
         return [r for r in get_eligible_invoices_for_batching() if r["invoice"] == chain["invoice"].name]
 
+    def _set_mandate_status4204(self, chain, status):
+        mandate = frappe.get_doc("SEPA Mandate", chain["mandate"].name)
+        mandate.status = status
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "is_active"), 0)
+
     def _batch_holding4204(self, chain, cancel=False):
         """A real Direct Debit Batch with one Pending row for the chain's invoice."""
         self._batch_days4204 += 1
@@ -146,7 +154,7 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
         chain = self._chain4204("ApiMandOff")
         for status in ("Suspended", "Cancelled"):
             with self.subTest(status=status):
-                frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", status)
+                self._set_mandate_status4204(chain, status)
                 self.assertEqual(self._api_rows4204(chain), [])
                 # A real row for a wrong "ignore the mandate" behaviour to find, and proof the
                 # endpoint still offers an Active one in the same state of the site.
@@ -154,7 +162,11 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
 
     def test_an_invoice_whose_only_active_mandate_is_not_for_memberships_is_excluded(self):
         chain = self._chain4204("ApiDonationOnly")
-        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "used_for_memberships", 0)
+        mandate = frappe.get_doc("SEPA Mandate", chain["mandate"].name)
+        mandate.used_for_donations = 1
+        mandate.used_for_memberships = 0
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
         self.assertEqual(self._api_rows4204(chain), [])
 
     def test_an_invoice_in_a_live_batch_is_excluded_and_one_in_a_cancelled_batch_is_offered(self):
@@ -167,7 +179,7 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
         self.assertEqual(len(self._api_rows4204(released)), 1, "a cancelled batch releases its invoice")
 
     def test_another_members_invoice_is_not_offered_under_this_members_type_filter(self):
-        """#662: the member_type filter must not surface an invoice of a different member."""
+        """Generic filter test: member_type must not surface an invoice of a different member."""
         mine = self._chain4204("ApiTypeMine")
         other = self._chain4204("ApiTypeOther")
         my_type = self._membership_type(mine)
@@ -199,19 +211,35 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
         self.assertEqual(self._api_rows4204(chain), [])
         self.assertEqual(len(self._api_rows4204(chain, due_date=add_days(today(), 60))), 1)
 
-    def test_a_caller_without_a_sepa_batch_role_is_refused(self):
-        """Refused by the security-tier decorator, which is the gate that fires first.
-
-        Measured on test_site_20: every Role Profile that clears that gate also holds Accounts User
-        (or is an admin), so `can_create_dd_batches()`'s own refusal inside the endpoint is not
-        reachable through a direct call as any real profile or any single explicit role. This test
-        therefore pins the observable contract (a plain Member is refused, a Treasurer is served),
-        not that inner check; it is deliberately not claimed to cover it.
-        """
+    def test_a_caller_without_a_sepa_batch_role_is_refused_by_the_tier_gate(self):
+        """A plain Member is refused by the security-tier decorator, which fires first."""
         chain = self._chain4204("ApiOutsider")
         self.assertEqual(len(self._api_rows4204(chain)), 1, "control: the operator is served")
         with self.assertRaisesRegex(frappe.PermissionError, "Access denied"):
             self._api_rows4204(chain, user=self.outsider4204)
+
+    def test_a_tier_cleared_caller_without_accounts_roles_is_refused_by_the_inner_gate(self):
+        """A National Board Member clears the tier decorator but `can_create_dd_batches()` is False
+        for them, so the endpoint's own gate refuses. `handle_api_error` swallows the
+        PermissionError, so the caller sees `success: False` and no invoice rows."""
+        chain = self._chain4204("ApiBoard")
+        board = self._user_with_profile4204("Verenigingen National Board Member", "ddbd4204")
+        self.expectErrorLog("You do not have permission to create direct debit batches")
+        original = frappe.session.user
+        frappe.set_user(board)
+        try:
+            from verenigingen.verenigingen_payments.api.dd_batch_api import can_create_dd_batches
+
+            self.assertFalse(can_create_dd_batches(), "fixture precondition: the user lacks the batch roles")
+            result = get_eligible_invoices(
+                filters={"amount_min": chain["grand_total"], "amount_max": chain["grand_total"]}
+            )
+        finally:
+            frappe.set_user(original)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("permission to create direct debit batches", str(result))
+        self.assertFalse(result.get("invoices"), result)
+        self.assertEqual(len(self._api_rows4204(chain)), 1, "control: the operator is served")
 
 
 class TestOptimizerEligibility4204(DDEligibilityFixture4204):
@@ -229,7 +257,7 @@ class TestOptimizerEligibility4204(DDEligibilityFixture4204):
         chain = self._chain4204("OptMandOff")
         for status in ("Suspended", "Cancelled"):
             with self.subTest(status=status):
-                frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", status)
+                self._set_mandate_status4204(chain, status)
                 self.assertEqual(self._optimizer_rows4204(chain), [])
                 self.assertEqual(len(self._optimizer_rows4204(control)), 1)
 
