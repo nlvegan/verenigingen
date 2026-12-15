@@ -2,7 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
-from verenigingen.utils.email_utils import get_support_contact_email
+from verenigingen.utils.email_utils import get_association_name, get_support_contact_email
 from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
@@ -27,21 +27,6 @@ class SEPAMandateNotificationManager:
                 # Fallback if settings don't exist
                 self.settings = type("FallbackSettings", (), {"company_name": "Verenigingen"})()
         return self.settings
-
-    def _get_company_name(self, settings=None):
-        """The association name for notice headers and signatures, or "" when none is configured.
-
-        Settings.company_name first, then the Company named by Settings.company (or the global
-        default company), the same order the donation description uses. An unset field reads as
-        None and used to print "None" in every notice (#4130); the templates drop the name
-        lines for "".
-        """
-        settings = settings or self._get_settings()
-        name = getattr(settings, "company_name", None)
-        if not name:
-            company = getattr(settings, "company", None) or frappe.defaults.get_global_default("company")
-            name = frappe.db.get_value("Company", company, "company_name") if company else None
-        return name or ""
 
     def _get_template(self, template_name):
         """Get cached template"""
@@ -145,7 +130,7 @@ class SEPAMandateNotificationManager:
             "iban": self._mask_iban(mandate.iban),
             "bank_name": self._get_bank_name(mandate.iban),
             "sign_date": frappe.utils.format_date(mandate.sign_date),
-            "company_name": self._get_company_name(),
+            "company_name": get_association_name(self._get_settings()),
         }
 
         # MIGRATED: Use unified EmailService instead of custom _send_email.
@@ -192,7 +177,7 @@ class SEPAMandateNotificationManager:
             "iban": self._mask_iban(mandate.iban),
             "cancellation_date": frappe.utils.format_date(today()),
             "cancellation_reason": reason or _("Cancelled by member request"),
-            "company_name": self._get_company_name(),
+            "company_name": get_association_name(self._get_settings()),
             "support_email": get_support_contact_email(allow_placeholder=False),
         }
 
@@ -240,7 +225,7 @@ class SEPAMandateNotificationManager:
             "expiry_date": frappe.utils.format_date(mandate.expiry_date),
             "days_until_expiry": days_until_expiry,
             "iban": self._mask_iban(mandate.iban),
-            "company_name": self._get_company_name(),
+            "company_name": get_association_name(self._get_settings()),
             "renewal_link": f"{frappe.utils.get_url()}/payment_dashboard",
         }
 
@@ -296,7 +281,7 @@ class SEPAMandateNotificationManager:
             "retry_count": retry_record.retry_count,
             "max_retries": self.get_max_retries(),
             "failure_reason": retry_record.last_failure_reason or _("Payment failed"),
-            "company_name": self._get_company_name(),
+            "company_name": get_association_name(self._get_settings()),
             "payment_link": f"{frappe.utils.get_url()}/payment-dashboard",
         }
 
@@ -345,7 +330,7 @@ class SEPAMandateNotificationManager:
             ),
             "payment_date": frappe.utils.format_date(payment_entry.posting_date),
             "payment_method": payment_entry.mode_of_payment,
-            "company_name": self._get_company_name(),
+            "company_name": get_association_name(self._get_settings()),
             "receipt_link": f"{frappe.utils.get_url()}/payment-dashboard",
         }
 
@@ -465,7 +450,7 @@ class SEPAMandateNotificationManager:
                 "iban": self._mask_iban(mandate.iban),
                 "bank_name": self._get_bank_name(mandate.iban),
                 "sign_date": frappe.utils.format_date(mandate.sign_date),
-                "company_name": self._get_company_name(settings),
+                "company_name": get_association_name(settings),
             }
         )
 
@@ -478,7 +463,7 @@ class SEPAMandateNotificationManager:
                 "iban": self._mask_iban(mandate.iban),
                 "cancellation_date": frappe.utils.format_date(frappe.utils.today()),
                 "cancellation_reason": reason or "Cancelled by member request",
-                "company_name": self._get_company_name(settings),
+                "company_name": get_association_name(settings),
                 "support_email": get_support_contact_email(allow_placeholder=False),
             }
         )
@@ -492,7 +477,7 @@ class SEPAMandateNotificationManager:
                 "expiry_date": frappe.utils.format_date(mandate.expiry_date),
                 "days_until_expiry": days_until_expiry,
                 "iban": self._mask_iban(mandate.iban),
-                "company_name": self._get_company_name(settings),
+                "company_name": get_association_name(settings),
                 "renewal_link": f"{frappe.utils.get_url()}/payment_dashboard",
             }
         )

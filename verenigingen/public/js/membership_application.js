@@ -1449,9 +1449,9 @@ class _MembershipApplication {
 		successHTML += '<div class="success-icon mb-4">';
 		successHTML += '<i class="fa fa-check-circle text-success" style="font-size: 4rem;"></i>';
 		successHTML += '</div>';
-		successHTML += '<h2 class="text-success">Check your email</h2>';
+		successHTML += `<h2 class="text-success">${__('Check your email')}</h2>`;
 		// #1765: nothing is created until the applicant confirms by email, so there is no ID to show.
-		successHTML += '<p class="lead">Check your email to confirm your application.</p>';
+		successHTML += `<p class="lead">${__('Check your email to confirm your application.')}</p>`;
 		successHTML += '</div>';
 
 		// Fix: Use ID selector instead of class selector
@@ -4113,9 +4113,9 @@ class _UIManager {
 		successHTML += '<div class="success-icon mb-4">';
 		successHTML += '<i class="fa fa-check-circle text-success" style="font-size: 4rem;"></i>';
 		successHTML += '</div>';
-		successHTML += '<h2 class="text-success">Check your email</h2>';
+		successHTML += `<h2 class="text-success">${__('Check your email')}</h2>`;
 		// #1765: nothing is created until the applicant confirms by email, so there is no ID or status link.
-		successHTML += '<p class="lead">Check your email to confirm your application.</p>';
+		successHTML += `<p class="lead">${__('Check your email to confirm your application.')}</p>`;
 		successHTML += '</div>';
 
 		$('.membership-application-form').html(successHTML);

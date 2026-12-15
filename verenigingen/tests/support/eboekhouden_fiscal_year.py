@@ -30,6 +30,12 @@ def ensure_company_scoped_fiscal_year(company: str) -> str:
     Fiscal Year already lists ``company``, that check fails loudly on insert; that is
     intended, clean the row rather than hide it.
 
+    Known failure mode (#4038): if a restricted current Fiscal Year lacking ``company``
+    re-appears mid-shard, ``ensure_fiscal_year_exists`` ->
+    ``date_utils._ensure_company_in_fiscal_year`` appends the company to it while this
+    committed row also lists it, and erpnext raises "Year start date or end date is
+    overlapping". Loud, not silent sharing.
+
     Needs Administrator or an Accounts/System Manager: Fiscal Year is created without
     ``ignore_permissions`` (a plain user raises PermissionError).
     """

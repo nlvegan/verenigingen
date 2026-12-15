@@ -15,6 +15,7 @@
 // Import centralized test infrastructure
 const { createControllerTestSuite } = require('../../setup/controller-test-base');
 const { createDomainTestBuilder } = require('../../setup/domain-test-builders');
+const { localYmd } = require('../../setup/local-date');
 
 // Initialize test environment
 require('../../setup/frappe-mocks').setupTestMocks();
@@ -318,7 +319,7 @@ const customBatchTests = {
 			const futureDate = new Date(today);
 			futureDate.setDate(today.getDate() + 3);
 
-			getControllerTest().mockForm.doc.collection_date = futureDate.toISOString().split('T')[0];
+			getControllerTest().mockForm.doc.collection_date = localYmd(futureDate);
 
 			expect(() => {
 				getControllerTest().testEvent('refresh');
