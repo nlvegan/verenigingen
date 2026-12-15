@@ -3042,7 +3042,6 @@ def start_full_rest_import(migration_name, mutation_types=None):
         # Use the simpler REST iterator approach
         from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
             EBoekhoudenRESTIterator,
-            IncompleteMutationFetchError,
         )
 
         iterator = EBoekhoudenRESTIterator()
@@ -3223,9 +3222,10 @@ def start_full_rest_import(migration_name, mutation_types=None):
                 if not (isinstance(abort_error, NON_RESUMABLE_DB_ERRORS) or _is_connection_lost(abort_error)):
                     errors.append(f"Error importing mutation type {mutation_type}: {str(abort_error)}")
                     total_failed += 1
-                    if isinstance(abort_error, IncompleteMutationFetchError):
-                        # #3896: a partial fetch must not end as a plain "Import completed"
-                        aborted_type_names.append(type_name)
+                    # #3896/#3927: a type that raised (an incomplete fetch or any other
+                    # whole-type error) was not imported, so the run must not end as a
+                    # plain "Import completed" with success True.
+                    aborted_type_names.append(type_name)
                 else:
                     # _import_rest_mutations_batch_enhanced already aborted its own batch
                     # and logged the operator-visible report (_report_batch_abort); it

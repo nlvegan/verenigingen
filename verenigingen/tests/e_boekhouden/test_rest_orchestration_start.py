@@ -29,6 +29,7 @@ Run with:
         --module verenigingen.tests.e_boekhouden.test_rest_orchestration_start
 """
 
+import re
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -551,15 +552,136 @@ class TestStartImportIncompleteFetchNotMarkedDone(_StartImportBase):
         self.assertIn("WITH ABORTS", doc.current_operation)
         self.assertNotEqual(doc.current_operation, "Import completed")
 
-    def test_other_fetch_errors_still_end_as_plain_completed_control(self):
-        """Control: unchanged behaviour for a generic error (pinned by the test above in
-        section 6), so the marker above is specific to the incomplete-fetch error."""
+    def test_generic_whole_type_error_is_not_reported_as_success_3927(self):
+        """#3927: the #3896 control pinned a generic whole-type exception (RuntimeError
+        from the fetch) as "Import completed" with success True. That test encoded a
+        false premise: the type raised before anything was imported, which is exactly the
+        outcome #3896 refuses to call success for IncompleteMutationFetchError. The
+        control below keeps the clean run as the real "plain completed" case."""
         doc = self._make_migration()
         fake = _FakeIterator(per_type={7: []}, raise_for={2})
         with patch(ITERATOR_TARGET, new=fake):
-            start_full_rest_import(doc.name, mutation_types=[2, 7])
+            result = start_full_rest_import(doc.name, mutation_types=[2, 7])
+        self.assertFalse(result["success"], msg=f"generic type failure reported as success: {result}")
+        self.assertEqual(result["aborted_types"], ["Sales Invoices"])
+        doc.reload()
+        self.assertIn("WITH ABORTS", doc.current_operation)
+
+    def test_clean_run_still_ends_as_plain_completed_control_3927(self):
+        """Control: no type raised, so the run is a success with no aborted type (a real
+        row for an always-failing mutant to find)."""
+        doc = self._make_migration()
+        fake = _FakeIterator(per_type={7: []})
+        with patch(ITERATOR_TARGET, new=fake):
+            result = start_full_rest_import(doc.name, mutation_types=[2, 7])
+        self.assertTrue(result["success"])
+        self.assertEqual(result["aborted_types"], [])
         doc.reload()
         self.assertEqual(doc.current_operation, "Import completed")
+
+
+class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
+    """#3927: start_transaction_import enqueues a job whose return value nobody read, so
+    migration_status never reached a terminal value. The tests call the enqueued job
+    function itself; only the e-Boekhouden iterator is stubbed."""
+
+    def _enqueued_job(self):
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        return m.run_full_rest_import_job
+
+    def _run_job(self, doc, fake, types):
+        with patch(ITERATOR_TARGET, new=fake):
+            self._enqueued_job()(doc.name, mutation_types=types)
+        doc.reload()
+        return doc
+
+    def test_start_transaction_import_enqueues_the_status_recording_job(self):
+        """Wiring: the dotted path start_transaction_import hands to frappe.enqueue must
+        resolve to the recording wrapper (enqueue itself is not run: nothing to mock)."""
+        import inspect
+
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        source = inspect.getsource(m.start_transaction_import)
+        enqueued = re.search(r"frappe\.enqueue\(\s*\"([\w.]+)\"", source).group(1)
+        self.assertIs(frappe.get_attr(enqueued), m.run_full_rest_import_job)
+
+    def test_success_ends_completed(self):
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}), [7])
+        self.assertEqual(doc.migration_status, "Completed")
+        self.assertTrue(doc.end_time)
+
+    def test_aborted_type_ends_failed_and_names_the_type(self):
+        doc = self._run_job(
+            self._make_migration(), _IncompleteFetchIterator(per_type={7: []}, raise_for={2}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertIn("Sales Invoices", doc.current_operation)
+        self.assertIn("Sales Invoices", doc.error_log)
+
+    def test_generic_type_error_ends_failed(self):
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}, raise_for={2}), [2, 7])
+        self.assertEqual(doc.migration_status, "Failed")
+
+    def test_error_result_ends_failed_with_the_error(self):
+        # no api token: start_full_rest_import returns {"success": False, "error": ...}
+        doc = self._make_migration()
+        with patch(
+            "frappe.model.document.Document.get_password", return_value=None
+        ), patch(ITERATOR_TARGET, new=_FakeIterator()):
+            self._enqueued_job()(doc.name, mutation_types=[7])
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertIn("token", doc.current_operation)
+
+    def test_job_that_raises_ends_failed(self):
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        doc = self._make_migration()
+        self.expectErrorLog("E-Boekhouden Migration")
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
+            side_effect=RuntimeError("kaboom"),
+        ):
+            m.run_full_rest_import_job(doc.name, mutation_types=[7])
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertIn("kaboom", doc.error_log)
+
+
+class TestEnhancedMigrationDoesNotAnnounceSuccessOnFailure3927(_StartImportBase):
+    def test_incomplete_import_is_not_logged_as_completed_successfully(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_enhanced_migration import (
+            EnhancedEBoekhoudenMigration,
+        )
+
+        doc = self._make_migration()
+        doc.db_set("dry_run", 1)
+        doc.reload()
+        settings = frappe.get_single("E-Boekhouden Settings")
+        fake = _IncompleteFetchIterator(per_type={}, raise_for={2})
+        with patch(ITERATOR_TARGET, new=fake):
+            result = EnhancedEBoekhoudenMigration(doc, settings).execute_migration()
+        self.assertFalse(result["success"])
+        doc.reload()
+        self.assertNotIn("completed successfully", doc.current_operation)
+        self.assertIn("finished with errors", doc.current_operation)
+
+    def test_clean_import_is_logged_as_completed_successfully_control(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_enhanced_migration import (
+            EnhancedEBoekhoudenMigration,
+        )
+
+        doc = self._make_migration()
+        doc.db_set("dry_run", 1)
+        doc.reload()
+        settings = frappe.get_single("E-Boekhouden Settings")
+        with patch(ITERATOR_TARGET, new=_FakeIterator(per_type={})):
+            result = EnhancedEBoekhoudenMigration(doc, settings).execute_migration()
+        self.assertTrue(result["success"], msg=result)
+        doc.reload()
+        self.assertEqual(doc.current_operation, "Migration completed successfully!")
 
 
 # ---------------------------------------------------------------------------

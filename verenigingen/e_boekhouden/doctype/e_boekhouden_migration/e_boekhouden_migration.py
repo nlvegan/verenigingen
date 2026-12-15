@@ -1518,6 +1518,40 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
         }
 
 
+def run_full_rest_import_job(migration_name, mutation_types=None):
+    """Background job behind start_transaction_import (#3927).
+
+    start_full_rest_import reports its outcome only in its return value, and a queued
+    job's return value is discarded, so without this wrapper migration_status never
+    left its non-terminal value. An import with aborted types is only partly imported
+    (#3896) and the doctype has no "partial" option, so it ends as "Failed" (the same
+    status the synchronous path gives a failed phase), with the aborted types in
+    current_operation.
+    """
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import start_full_rest_import
+
+    try:
+        result = start_full_rest_import(migration_name, mutation_types=mutation_types)
+    except Exception as e:
+        result = {"success": False, "error": f"Import job raised: {e}"}
+        frappe.log_error(title="E-Boekhouden Migration", message=frappe.get_traceback())
+    if not isinstance(result, dict):
+        result = {"success": False, "error": "REST import returned an invalid response"}
+
+    values = {"end_time": frappe.utils.now_datetime()}
+    if result.get("success") is True:
+        values["migration_status"] = "Completed"
+    else:
+        values["migration_status"] = "Failed"
+        if not result.get("aborted_types"):
+            # an aborted run already left "Import completed WITH ABORTS: ..." there
+            values["current_operation"] = f"Import failed: {result.get('error') or 'unknown error'}"[:140]
+        values["error_log"] = result.get("error") or "unknown error"
+    frappe.db.set_value("E-Boekhouden Migration", migration_name, values)
+    frappe.db.commit()
+    return result
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def start_transaction_import(
@@ -1624,7 +1658,7 @@ def start_transaction_import(
 
         # Always use REST API import
         frappe.enqueue(
-            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
+            "verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration.run_full_rest_import_job",
             migration_name=migration_name,
             mutation_types=mutation_types,
             queue="long",
