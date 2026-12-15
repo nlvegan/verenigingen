@@ -43,20 +43,25 @@ class EmailConfigurationService:
         self._config_cache_key = "email_configuration:singleton"
 
     def _get_config(self) -> Optional[Any]:
-        """Get Verenigingen Email Configuration document with caching.
+        """Get the Verenigingen Email Configuration document, served from Frappe's document cache.
+
+        A mail reads the configuration 2-3 times (suppression, enabled, user preferences), so this
+        must not reload the Single and its notification_types child rows each time (#4258).
+        ``frappe.get_cached_doc`` is invalidated by every Frappe writer (``doc.save``,
+        ``db.set_single_value``, ``db.set_value``), and again after commit/rollback, so a read
+        never sees a value older than a write in the same or a later request. A writer that
+        bypasses the API (raw SQL, ``db.set_value`` on a child row) must call
+        ``frappe.clear_document_cache`` itself.
 
         Returns:
             Verenigingen Email Configuration document or None if not found.
         """
         try:
-            # Check if Verenigingen Email Configuration DocType exists
-            if not frappe.db.exists("DocType", "Verenigingen Email Configuration"):
-                return None
-
-            return frappe.get_single("Verenigingen Email Configuration")
+            return frappe.get_cached_doc("Verenigingen Email Configuration")
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:
+            # Also covers the DocType not existing yet (fresh install, pre-migrate)
             return None
 
     def is_email_enabled(self) -> bool:
