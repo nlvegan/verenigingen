@@ -17,7 +17,7 @@ from frappe.utils import flt, getdate, nowdate
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 from verenigingen.e_boekhouden.utils.security_helper import atomic_migration_operation, validate_and_insert
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 from verenigingen.verenigingen_payments.utils.bank_transaction_status import RECONCILED, record_pool_outcome
@@ -90,8 +90,8 @@ class PaymentEntryHandler:
         # Use atomic operation only for new payment entries. There is NO in-place retry of a lock
         # error (#3904): a 1213 makes the server roll the WHOLE transaction back, savepoints
         # included, so a retry would "succeed" on top of earlier work that is already gone
-        # (transaction_errors.py); a 1205 leaves the unit half-applied (atomic_migration_operation
-        # re-raises it without rolling its savepoint back). Retry belongs to the transaction owner:
+        # (transaction_errors.py); a 1205 is undone by atomic_migration_operation, which rolls its own
+        # savepoint back before re-raising (#3354). Retry belongs to the transaction owner:
         # the migration aborts the batch and a rerun skips imported mutations.
         try:
             with atomic_migration_operation("payment_processing"):
@@ -107,21 +107,8 @@ class PaymentEntryHandler:
             if isinstance(e, NON_RESUMABLE_DB_ERRORS):
                 # #958/#3904: returning None here made every `except NON_RESUMABLE_DB_ERRORS: raise`
                 # guard above this frame unreachable.
-                self._discard_half_applied_unit(e)
                 raise
             return None
-
-    def _discard_half_applied_unit(self, error: Exception) -> None:
-        """Undo this unit's own writes after a 1205 so no half-applied Payment Entry is stranded.
-
-        atomic_migration_operation re-raises a lock error without rolling its savepoint back. A 1213
-        needs nothing here (the server already discarded the whole transaction, savepoint included);
-        a 1205 only rolled back its failed statement, so the Payment Entry written before it, with
-        no GL Entry, would otherwise stay in the caller's transaction.
-        """
-        if not isinstance(error, frappe.QueryTimeoutError):
-            return
-        rollback_to_savepoint("atomic_migration")
 
     def _process_payment_mutation_internal(self, mutation: Dict) -> Optional[str]:
         """

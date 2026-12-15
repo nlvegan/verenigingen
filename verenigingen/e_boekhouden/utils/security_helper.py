@@ -545,13 +545,12 @@ def atomic_migration_operation(operation_type: str = "general"):
         frappe.logger().info(f"Atomic migration operation completed: {operation_type}")
 
     except NON_RESUMABLE_DB_ERRORS as lock_error:
-        # #3354: only a 1213 discards the whole transaction (savepoint included). A 1205 rolls back
-        # just the failing statement (innodb_rollback_on_timeout=0), so earlier writes in this block
-        # -- a draft Payment Entry -- would survive the re-raise and be committed later by anyone.
-        # Roll back to the savepoint; after a 1213 it is gone and the helper reports that instead
-        # of raising 1305. Whatever the rollback itself raises, the caller must see the ORIGINAL
-        # lock error, never a rollback error.
-        if savepoint_created:
+        # #3354: a 1213 discards the whole transaction (savepoint included), so there is nothing to
+        # roll back to and none is attempted. A 1205 rolls back just the failing statement
+        # (innodb_rollback_on_timeout=0), so earlier writes in this block -- a draft Payment Entry --
+        # would survive the re-raise and be committed later by anyone: roll back to the savepoint.
+        # Whatever the rollback itself raises, the caller must see the ORIGINAL lock error.
+        if savepoint_created and isinstance(lock_error, frappe.QueryTimeoutError):
             try:
                 if rollback_to_savepoint("atomic_migration"):
                     release_savepoint_if_present("atomic_migration")

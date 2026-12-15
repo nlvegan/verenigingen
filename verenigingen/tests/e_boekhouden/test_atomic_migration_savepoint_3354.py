@@ -1,4 +1,4 @@
-"""#3354: atomic_migration_operation must roll back its savepoint on a 1205/1213 before re-raising.
+"""#3354: atomic_migration_operation must roll back its savepoint on a 1205 before re-raising.
 
 A 1205 (``innodb_rollback_on_timeout=0``) rolls back only the statement, so a draft Payment Entry
 written earlier in the block would survive the re-raise and be committed later by an unrelated
@@ -45,8 +45,10 @@ class TestAtomicMigrationSavepoint3354(_PayProcBase):
     def _pe_exists_3354(self, n):
         return frappe.db.exists("Payment Entry", {"eboekhouden_mutation_nr": str(n)})
 
-    def test_a_lock_error_at_a_payment_entry_write_rolls_the_earlier_draft_back(self):
-        for code, error in _ERRORS_3354.items():
+    def test_a_lock_timeout_at_a_payment_entry_write_rolls_the_earlier_draft_back(self):
+        """1205 only: an injected 1213 issues no server ROLLBACK, whereas the real one discards the
+        transaction, so a surviving draft there would be an artefact of the injection."""
+        for code, error in {1205: frappe.QueryTimeoutError}.items():
             with self.subTest(code=code):
                 n = next(self._seq_3354)
                 inject = hits = None
