@@ -157,19 +157,88 @@ class TestLinkExistingUserAdditive3826(EnhancedTestCase):
         self.assertFalse(frappe.db.get_value("Volunteer", volunteer.name, "user"))  # control: unlinked to start
         return volunteer
 
-    def test_member_with_volunteer_still_gets_an_acr_that_links_the_volunteer_user(self):
-        # Round 2 (review): the inline grant must not hide the Volunteer link the ACR pipeline does
-        # (_link_records_phase "Link 4 & 5") and the profile recalculation (_sync_role_profile).
+    def _process_any_acr_3826(self, result):
+        """Run the queued ACR inline (no RQ worker in CI, #4299), if the bulk call queued one."""
+        for request_name in result["request_names"]:
+            AccountCreationManager(request_name).process_complete_pipeline()
+
+    def test_member_with_volunteer_links_the_volunteer_user_inline_without_an_acr(self):
+        # Round 3: the Volunteer link is done inline at link time (volunteer_user_sync's blank-only rule),
+        # followed by the role-profile recalculation; no ACR is queued just for it, because the ACR
+        # pipeline's profile attach strips directly held roles (#1293).
         user = self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826])
         volunteer = self._volunteer_of_member_3826()
 
         result = self._queue_3826(["Verenigingen Member"])
 
-        self.assertEqual((result["users_linked"], result["requests_created"]), (0, 1), result)
+        self.assertEqual((result["users_linked"], result["requests_created"]), (1, 0), result)
         self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), user.name)
-        AccountCreationManager(result["request_names"][0]).process_complete_pipeline()  # inline, no RQ worker
         self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), user.name)
-        self.assertIn(ACCOUNTS_PROFILE_3826, self._profiles_3826(user.name))
+        # The calculator derives the Volunteer profile for an Active Volunteer in place of the plain Member
+        # profile it supersedes (the Volunteer profile carries the member role); the held profile stays.
+        self.assertEqual(self._profiles_3826(user.name), {ACCOUNTS_PROFILE_3826, "Verenigingen Volunteer"})
+        self.assertIn("Verenigingen Member", self._roles_3826(user.name))
+
+    def test_direct_roles_survive_link_volunteer_link_and_any_acr(self):
+        # The strip measured on #3826 round 2: direct roles (no profile) + an Active Volunteer. Real flow:
+        # queue_bulk_requests, then the ACR pipeline for whatever request it queued.
+        user = self._existing_user_3826(roles=["Accounts User", "Sales User"])
+        volunteer = self._volunteer_of_member_3826()
+        self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "status"), "Active")  # control
+        self.assertEqual(self._profiles_3826(user.name), set())  # control: direct roles only
+
+        result = self._queue_3826(["Verenigingen Member"])
+        self._process_any_acr_3826(result)
+
+        roles = self._roles_3826(user.name)
+        self.assertTrue({"Accounts User", "Sales User"} <= roles, f"direct roles stripped: {sorted(roles)}")
+        self.assertIn("Verenigingen Member", roles)
+        self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), user.name)
+        self.assertIn("Verenigingen Volunteer", self._profiles_3826(user.name))
+        self.assertIn("Verenigingen Volunteer", roles)
+
+    def test_volunteer_with_a_different_user_is_not_repointed(self):
+        # Control with a real row: blank-only rule, an independent Volunteer account is left alone.
+        user = self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826])
+        volunteer = self._volunteer_of_member_3826()
+        other = self.create_test_user(f"own3826-{self.tag}@example.com")
+        frappe.db.set_value("Volunteer", volunteer.name, "user", other.name)
+
+        self._queue_3826(["Verenigingen Member"])
+
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "user"), user.name)
+        self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), other.name)
+
+    def test_retired_volunteer_is_linked_but_derives_no_volunteer_profile(self):
+        # Decision: the link is an identity link (volunteer_user_sync and the ACR pipeline both link
+        # regardless of status), so it is made; access follows status, and the calculator derives the
+        # Volunteer profile only for Active/Onboarding, so a Retired Volunteer gets none.
+        user = self._existing_user_3826(roles=["Accounts User"])
+        volunteer = self._volunteer_of_member_3826()
+        frappe.db.set_value("Volunteer", volunteer.name, "status", "Retired")
+
+        result = self._queue_3826(["Verenigingen Member"])
+        self._process_any_acr_3826(result)
+
+        self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "user"), user.name)
+        self.assertNotIn("Verenigingen Volunteer", self._profiles_3826(user.name))
+        self.assertIn("Accounts User", self._roles_3826(user.name))
+
+    def test_validate_member_for_account_agrees_with_check_missing_artifacts(self):
+        # The two used to repeat the same artifact logic; validate now delegates, so a linked user with an
+        # unlinked Volunteer is "complete" in both and no ACR is queued for the link alone.
+        user = self._existing_user_3826(profiles=[ACCOUNTS_PROFILE_3826, MEMBER_PROFILE_3826])
+        self._volunteer_of_member_3826()
+        frappe.db.set_value("Member", self.member.name, "user", user.name)
+        member = frappe.get_doc("Member", self.member.name)
+        roles = ["Verenigingen Member"]
+
+        needs, missing = self.svc._check_missing_artifacts(user.name, member.name, roles, False)
+        valid, message = self.svc.validate_member_for_account(member, roles=[{"role": r} for r in roles])
+
+        self.assertEqual((needs, missing), (False, []))
+        self.assertFalse(valid, message)
+        self.assertIn("already has complete account setup", message)
 
     def test_member_without_volunteer_stays_inline_only(self):
         # Control: same call, no Volunteer row -> nothing for an ACR to do.

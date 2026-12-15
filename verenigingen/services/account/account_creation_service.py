@@ -101,27 +101,10 @@ class AccountCreationService(StatelessService):
             # Verify the linked user actually exists
             if frappe.db.exists("User", member.user):
                 # User exists - check if all requested artifacts are also present
-                missing_artifacts = []
-
-                # Check if volunteer record is required and missing
-                if create_employee and roles and "Verenigingen Volunteer" in [r.get("role") for r in roles]:
-                    if not frappe.db.exists("Volunteer", {"member": member.name}):
-                        missing_artifacts.append("Volunteer record")
-
-                # Only an Active Employee counts as present (#2972 ruling): a retired one is
-                # reused and reactivated by the request this queues
-                if create_employee:
-                    user_has_employee = find_reusable_employee_of_user(member.user)
-                    if not user_has_employee:
-                        missing_artifacts.append("Employee record")
-
-                # Check if required roles are assigned
-                if roles:
-                    user_doc = frappe.get_doc("User", member.user)
-                    current_roles = [r.role for r in user_doc.roles]
-                    missing_roles = [r.get("role") for r in roles if r.get("role") not in current_roles]
-                    if missing_roles:
-                        missing_artifacts.append(f"Roles: {', '.join(missing_roles)}")
+                role_names = [r.get("role") for r in roles] if roles else []
+                _, missing_artifacts = self._check_missing_artifacts(
+                    member.user, member.name, role_names, create_employee
+                )
 
                 # If artifacts are missing, allow ACR creation to complete the setup
                 if missing_artifacts:
@@ -173,11 +156,6 @@ class AccountCreationService(StatelessService):
         if create_employee and roles and "Verenigingen Volunteer" in roles:
             if not frappe.db.exists("Volunteer", {"member": member_name}):
                 missing_artifacts.append("Volunteer record")
-
-        # A Volunteer of this member that does not point at the user yet: only the ACR pipeline links it
-        # (_link_records_phase) and recalculates the board/team-derived role profile (_sync_role_profile) (#3826)
-        if frappe.db.exists("Volunteer", {"member": member_name, "user": ["is", "not set"]}):
-            missing_artifacts.append("Volunteer link")
 
         # Check if required roles are missing
         if roles:
@@ -306,11 +284,11 @@ class AccountCreationService(StatelessService):
             self.logger.error(error_msg)
             return False, error_msg
 
-        self._add_member_access_to_linked_user(user_name)
+        self._add_member_access_to_linked_user(member.name, user_name)
         return True, None
 
     @staticmethod
-    def _add_member_access_to_linked_user(user_name: str) -> None:
+    def _add_member_access_to_linked_user(member_name: str, user_name: str) -> None:
         """Give the linked, already existing User the member profile ON TOP of what it holds (#3826).
 
         Maintainer ruling 2026-12-04 (#1294/#3822): never replace roles or profiles; a disabled account
@@ -322,10 +300,30 @@ class AccountCreationService(StatelessService):
 
         MemberUserAccountService._add_member_roles_or_tell_staff(user_name, linked_existing=True)
         MemberUserAccountService._warn_linked_user_disabled(user_name)
+        AccountCreationService._link_volunteer_inline(member_name, user_name)
         # Pattern 1: the bulk loop has no final commit, and a later member's rollback (this method's own
         # except, or create_account_request's ACR-insert except) would otherwise drop this grant while the
         # Member stays linked and counted.
         frappe.db.commit()
+
+    @staticmethod
+    def _link_volunteer_inline(member_name: str, user_name: str) -> None:
+        """Link the member's Volunteer to the pre-existing user and recalculate its role profile (#3826).
+
+        Done here, not through a queued ACR: the ACR pipeline attaches a profile and saves, and that save
+        re-derives roles from profiles (#1293), which strips a pre-existing user's DIRECT roles and breaks
+        the 2026-12-04 additive ruling. ``auto_sync_on_role_change`` keeps directly held roles (#3269).
+        Blank-only (volunteer_user_sync's rule); a populated Volunteer.user is never repointed.
+        """
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            auto_sync_on_role_change,
+        )
+        from verenigingen.services.volunteer.volunteer_user_sync import fill_blank_volunteer_user
+        from verenigingen.utils.project_permissions import invalidate_volunteer_lookup_memo
+
+        if fill_blank_volunteer_user(member_name, user_name):
+            invalidate_volunteer_lookup_memo()
+            auto_sync_on_role_change(user_name)
 
     def create_account_request(
         self,
