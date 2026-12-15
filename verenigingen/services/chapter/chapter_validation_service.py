@@ -109,15 +109,15 @@ class ChapterValidationService(StatelessService):
         Auto-fix missing required fields if possible to prevent validation errors.
 
         Auto-Fix Rules:
-            - Region: Set to test region for test chapters, "Unspecified Region" for existing,
-              "General" for new chapters
+            - Region: Set to "Unspecified Region" for existing chapters, "General" for
+              unnamed new chapters; a named new chapter is left for the mandatory check
             - Introduction: Set placeholder text for unpublished chapters without introduction
 
         Args:
             chapter_doc: Chapter document instance
 
         Business Logic:
-            - Test chapters (name contains "test"): Use test region and test introduction
+            - Test chapters (name contains "test"): Use test introduction (no region guess, #4215)
             - Existing chapters: Use "Unspecified Region" and generic introduction
             - New chapters: Use "General" region
             - Only fix introduction if chapter is unpublished
@@ -148,12 +148,10 @@ class ChapterValidationService(StatelessService):
             # Auto-fix missing region
             if not chapter_doc.region:
                 if hasattr(chapter_doc, "name") and chapter_doc.name:
-                    if "test" in chapter_doc.name.lower():
-                        # Use the actual test region name from database
-                        test_region = frappe.db.get_value("Region", {"region_code": "TR"}, "name")
-                        chapter_doc.region = test_region or "test-region"
-                        self.logger.info(f"Auto-fixed missing region for test chapter {chapter_doc.name}")
-                    elif not chapter_doc.get("__islocal"):  # If not a new document
+                    # No name-based guessing (#4215): a chapter whose name contains "test" is
+                    # treated like any other. A new regionless chapter is left for the
+                    # mandatory-field check to refuse.
+                    if not chapter_doc.get("__islocal"):  # If not a new document
                         # For existing documents, use a generic region
                         chapter_doc.region = "Unspecified Region"
                         self.logger.info(f"Auto-fixed missing region for existing chapter {chapter_doc.name}")
