@@ -15,8 +15,10 @@ sites come from the already-escaped fixture; bare rows of the create-if-missing 
 (#1984, no overwrite added).
 
 Declared shortcuts: the render is called directly rather than through a full sender (the senders'
-own context building is unchanged); the seeders' ``frappe.db.commit`` is patched out so the rows they
-write are rolled back by the harness teardown instead of leaking into the site.
+own context building is unchanged); the seeders' ``frappe.db.commit`` is patched out, but that does NOT
+make the rows disappear: the class tracks no document, so the harness never rolls back and a later
+commit made the replaced rows permanent (#3978). ``setUp`` therefore snapshots ``tabEmail Template`` and a
+cleanup puts every row back exactly as it was.
 
 Run:
     bench --site test_site_8 run-tests --app verenigingen --module verenigingen.tests.test_email_template_escaping_2351
@@ -38,6 +40,36 @@ class TestSeededTemplateEscaping(VereningingenTestCase):
         super().setUp()
         self.addCleanup(frappe.set_user, frappe.session.user)
         frappe.set_user("Administrator")
+        self.addCleanup(self._restore_templates_3978, self._snapshot_templates_3978())
+
+    def _snapshot_templates_3978(self):
+        return {
+            name: frappe.get_doc("Email Template", name).as_dict()
+            for name in frappe.get_all("Email Template", pluck="name", limit_page_length=0)
+        }
+
+    def _restore_templates_3978(self, snapshot):
+        """Put ``tabEmail Template`` back to ``snapshot``: drop added rows, re-create replaced or
+        deleted ones with their original ``creation``/``modified``. Not committed: the transaction ends
+        in the pre-test state, so a later commit or rollback both leave the site as it was."""
+        for name in frappe.get_all("Email Template", pluck="name", limit_page_length=0):
+            if name not in snapshot:
+                frappe.delete_doc("Email Template", name, force=True, ignore_permissions=True)
+        for name, row in snapshot.items():
+            current = frappe.db.get_value("Email Template", name, "modified")
+            if current == row.modified:
+                continue
+            if current:
+                frappe.delete_doc("Email Template", name, force=True, ignore_permissions=True)
+            doc = frappe.get_doc(row.copy())
+            doc.flags.ignore_links = True
+            doc.insert(ignore_permissions=True)
+            frappe.db.set_value(
+                "Email Template",
+                name,
+                {"creation": row.creation, "modified": row.modified},
+                update_modified=False,
+            )
 
     def _seed(self, seeder, names):
         for name in names:
