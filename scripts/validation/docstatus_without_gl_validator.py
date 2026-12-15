@@ -93,10 +93,21 @@ def _is_docstatus_expr(node) -> bool:
     if isinstance(node, Call):
         func = node.func
         name = func.attr if isinstance(func, Attribute) else getattr(func, "id", None)
-        return name in VALUE_GETTERS and any(
-            isinstance(a, Constant) and a.value == "docstatus" for a in node.args
+        return (
+            name in VALUE_GETTERS
+            and any(isinstance(a, Constant) and a.value == "docstatus" for a in node.args)
+            and _getter_doctype_is_ledger(node)
         )
     return False
+
+
+def _getter_doctype_is_ledger(call) -> bool:
+    """A ``get_value("<DocType>", ...)`` assertion is about that doctype: a Bank Transaction's
+    docstatus has no ledger. A non-constant or absent doctype stays in scope (unit rule)."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, Constant) and isinstance(first.value, str):
+        return first.value in LEDGER_DOCTYPES
+    return True
 
 
 def _is_one(node) -> bool:
