@@ -17,6 +17,7 @@ access.
 from unittest.mock import patch
 
 import frappe
+import pymysql
 
 from verenigingen.setup.role_profile_setup import assign_role_profile_to_user
 from verenigingen.tests.utils.base import VereningingenTestCase
@@ -62,6 +63,22 @@ class TestMergeDuplicateGroupAtomic3618(VereningingenTestCase):
 
         return patch("frappe.delete_doc", side_effect=delete_doc)
 
+    def _merge3618_db_fault_on_delete_of(self, victim):
+        """Fault injected at the DB layer (Database.sql), below delete_doc and below merge_duplicates'
+        own handling: the real DELETE FROM tabCustomer for `victim` raises a driver error. Everything
+        before it, including the first duplicate's real delete, runs for real."""
+        db_class = frappe.db._get_current_object().__class__
+        real_sql = db_class.sql
+
+        def sql(db, query, *args, **kwargs):
+            text = str(query)
+            bound = str(args[0] if args else kwargs.get("values"))  # values are bound parameters
+            if text.lstrip().startswith("DELETE FROM `tabCustomer` WHERE") and victim in bound:
+                raise pymysql.err.InternalError(1105, "injected fault 3618")
+            return real_sql(db, query, *args, **kwargs)
+
+        return patch.object(db_class, "sql", new=sql)
+
     # --- atomicity -----------------------------------------------------------------------
     def test_a_missing_second_duplicate_rolls_back_the_first(self):
         primary, dup1, _dup2 = self._merge3618_trio()
@@ -84,6 +101,23 @@ class TestMergeDuplicateGroupAtomic3618(VereningingenTestCase):
         self.assertEqual(result["merge_log"], [])
         self.assertTrue(frappe.db.exists("Customer", dup1))
         self.assertTrue(frappe.db.exists("Customer", dup2))
+
+    def test_a_db_fault_on_the_second_delete_leaves_no_partial_merge_persisted(self):
+        """Real flow, fault at the DB layer: the first duplicate really is deleted (DELETE executed),
+        the second DELETE fails. After the call the first duplicate must exist again (read with raw SQL,
+        not through the doc cache)."""
+        self.expectErrorLog("Duplicate merge failed")
+        primary, dup1, dup2 = self._merge3618_trio()
+
+        with self._merge3618_db_fault_on_delete_of(dup2):
+            result = merge_duplicate_group("Customer", primary, [dup1, dup2])
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["merged_count"], 0)
+        fresh = frappe.db.sql(
+            "select name from `tabCustomer` where name in (%s, %s)", (dup1, dup2), pluck="name"
+        )
+        self.assertCountEqual(fresh, [dup1, dup2])
 
     def test_lock_errors_are_not_swallowed(self):
         for exc in (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
