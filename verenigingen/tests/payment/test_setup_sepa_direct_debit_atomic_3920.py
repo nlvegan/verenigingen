@@ -45,15 +45,22 @@ class TestSetupSepaDirectDebitAtomic(PortalSelfServiceTestMixin, EnhancedTestCas
     def _status_3920(self, name):
         return frappe.db.get_value("SEPA Mandate", name, "status")
 
-    def _call_endpoint_3920(self):
+    def _call_endpoint_3920(self, iban=None):
         text = consent_module.get_mandate_consent_text()
         with self._as_user(self.user.name):
             return sepa_api.setup_sepa_direct_debit(
-                iban=generate_test_iban("TEST", "2222222222"),
+                iban=iban or generate_test_iban("TEST", "2222222222"),
                 account_holder_name="New Holder",
                 consent=1,
                 consent_text_hash=hash_consent_text(text),
             )
+
+    def _member_bank_state_3920(self):
+        values = frappe.db.get_value(
+            "Member", self.member.name, ["iban", "bic", "bank_account_name", "payment_method"], as_dict=True
+        )
+        history = frappe.db.count("Member IBAN History", {"parent": self.member.name})
+        return dict(values), history
 
     def _active_rows_3920(self):
         return frappe.get_all(
@@ -62,6 +69,7 @@ class TestSetupSepaDirectDebitAtomic(PortalSelfServiceTestMixin, EnhancedTestCas
 
     def test_failed_new_mandate_insert_leaves_the_old_mandate_active(self):
         self.expectErrorLog("SEPA Setup Error")
+        before = self._member_bank_state_3920()
         error = frappe.ValidationError("injected: new mandate rejected")
         with patch.object(SEPAMandate, "after_insert", side_effect=error):
             result = self._call_endpoint_3920()
@@ -69,6 +77,16 @@ class TestSetupSepaDirectDebitAtomic(PortalSelfServiceTestMixin, EnhancedTestCas
         self.assertEqual(self._status_3920(self.old.name), "Active")
         self.assertEqual(self._active_rows_3920(), [self.old.name])
         self.assertEqual(frappe.db.count("SEPA Mandate", {"member": self.member.name}), 1)
+        # The member's bank fields and IBAN history must not move ahead of the mandate:
+        # create_subscription reads member.iban as the Mollie consumerAccount.
+        self.assertEqual(self._member_bank_state_3920(), before)
+
+    def test_same_iban_early_return_still_saves_the_new_account_holder_name(self):
+        result = self._call_endpoint_3920(iban=self.old.iban)
+        self.assertTrue(result.get("success"), msg=result)
+        self.assertEqual(result["mandate_id"], self.old.mandate_id)
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "bank_account_name"), "New Holder")
+        self.assertEqual(self._status_3920(self.old.name), "Active")
 
     def test_successful_setup_still_supersedes_the_old_mandate(self):
         result = self._call_endpoint_3920()
