@@ -738,6 +738,8 @@ class TestChapterValidationService(EnhancedTestCase):
         svc.auto_fix_required_fields(chapter_doc)
         # The "test" in the name must not pick a Region; an existing chapter gets the
         # generic fallback every other chapter gets.
+        # Pins current behaviour only: "Unspecified Region" is not a real Region row, so this is a
+        # dangling link (#4356). What #4215 guarantees is that the name no longer picks the test region.
         self.assertEqual(chapter_doc.region, "Unspecified Region")
         # Introduction should be auto-set for unpublished chapter
         self.assertIsNotNone(chapter_doc.introduction)
