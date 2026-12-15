@@ -44,6 +44,31 @@ class TestChapterHistoryCacheRollback4293(VereningingenTestCase):
 
         self.assertEqual(self._history_rows_4293(), 1, "the second write was swallowed by the stale dedupe cache")
 
+    def test_an_older_row_of_another_status_does_not_vouch_for_a_rolled_back_key(self):
+        # Pins every field of the existence filter: a row with the same parent, chapter, type and
+        # start_date but another status must not make the rolled-back Active key look still written.
+        older = Manager.add_membership_history(
+            member_id=self.member.name,
+            chapter_name=self.chapter.name,
+            assignment_type="Member",
+            start_date=nowdate(),
+            status="Inactive",
+        )
+        self.assertTrue(older)
+        frappe.db.savepoint("hist4293b")
+        self.assertTrue(self._write_history_4293())
+        frappe.db.rollback(save_point="hist4293b")
+
+        self.assertTrue(self._write_history_4293())
+
+        self.assertTrue(
+            frappe.db.exists(
+                "Chapter Membership History",
+                {"parent": self.member.name, "chapter_name": self.chapter.name, "status": "Active"},
+            ),
+            "the Active write was swallowed: the older Inactive row vouched for the stale key",
+        )
+
     def test_a_cached_key_of_a_member_that_no_longer_exists_is_not_a_success(self):
         self.assertTrue(self._write_history_4293())
         frappe.delete_doc("Member", self.member.name, force=True)
