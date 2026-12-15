@@ -20,7 +20,8 @@ from frappe.tests import IntegrationTestCase
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 from verenigingen.e_boekhouden.utils.import_manager import EBoekhoudenImportManager
 
-DATES = {101: "2024-01-10", 102: "2024-03-15", 103: "2024-06-20"}
+# 104 has no date: a range must drop it (as start_full_rest_import does); no range keeps it.
+DATES = {101: "2024-01-10", 102: "2024-03-15", 103: "2024-06-20", 104: None}
 
 
 def _response(payload):
@@ -36,7 +37,10 @@ def _fake_request(self, method, url, params=None, **kwargs):
             return _response({"items": []})
         return _response({"items": [{"id": i, "type": params["type"]} for i in DATES]})
     mutation_id = int(url.rsplit("/", 1)[1])
-    return _response({"id": mutation_id, "type": 3, "date": DATES[mutation_id], "amount": 1.0})
+    detail = {"id": mutation_id, "type": 3, "amount": 1.0}
+    if DATES[mutation_id]:
+        detail["date"] = DATES[mutation_id]
+    return _response(detail)
 
 
 def _fake_init(self, settings=None):
@@ -71,7 +75,7 @@ class TestImportMutationsDateRange3924(IntegrationTestCase):
 
     def test_no_range_imports_everything_without_error(self):
         results, seen = self._run()
-        self.assertEqual(seen, [101, 102, 103])
+        self.assertEqual(seen, [101, 102, 103, 104])
         self.assertFalse([e for e in results["errors"] if e.startswith("Error fetching")])
 
     def test_range_imports_only_mutations_inside_both_bounds(self):
@@ -90,4 +94,11 @@ class TestImportMutationsDateRange3924(IntegrationTestCase):
     def test_opening_balances_are_not_date_filtered(self):
         # Same exemption as start_full_rest_import: type 0 carries the opening position.
         _, seen = self._run("2024-02-01", "2024-04-30", mutation_types=(0,))
-        self.assertEqual(seen, [101, 102, 103])
+        self.assertEqual(seen, [101, 102, 103, 104])
+
+    def test_undated_mutation_is_dropped_when_any_bound_is_given(self):
+        for bounds in ((None, "2024-12-31"), ("2024-01-01", None), ("2024-01-01", "2024-12-31")):
+            with self.subTest(bounds=bounds):
+                _, seen = self._run(*bounds)
+                self.assertNotIn(104, seen)
+                self.assertIn(102, seen)
