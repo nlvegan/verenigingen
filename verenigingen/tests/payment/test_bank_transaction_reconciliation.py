@@ -566,10 +566,6 @@ class TestRealGeneratorMsgIdMatches4004(BTRBase):
 
         it = self._make_member_with_invoice(first_name="RealGen", grand_total=30.0)
         batch = self._make_batch([it], row_status="Pending", sepa_file_generated=False)
-        config = sepa_xml_service.config_service
-        original_cache = config._settings_cache
-        config._settings_cache = None
-        self.addCleanup(setattr, config, "_settings_cache", original_cache)
         valid = {
             "company_iban": "NL91ABNA0417164300",
             "company_bic": "ABNANL2A",
