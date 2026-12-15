@@ -251,7 +251,7 @@ describe('Direct Debit Batch: Load Unpaid Invoices failure vs empty (#1220)', ()
 				message: { iban: 'NL02', bic: 'B', mandate_reference: 'MR2', mandate_date: '', valid: true }
 			});
 
-			expect(global.frappe.call.mock.calls[0][0].args).toEqual({ invoice: 'SINV-2' });
+			expect(global.frappe.call.mock.calls[0][0].args).toEqual({ invoice: 'SINV-2', batch_name: 'DD-BATCH-1' });
 			expect(global.frappe.model.set_value).toHaveBeenCalledWith(
 				'Direct Debit Batch Invoice',
 				'ROW1',

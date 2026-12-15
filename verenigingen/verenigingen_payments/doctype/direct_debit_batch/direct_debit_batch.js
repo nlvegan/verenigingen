@@ -342,7 +342,7 @@ function fill_row_mandate_from_invoice(frm, cdt, cdn, clear_on_refusal) {
 	};
 	frappe.call({
 		method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
-		args: { invoice: row.invoice },
+		args: { invoice: row.invoice, batch_name: frm.is_new() ? undefined : frm.doc.name },
 		callback(r) {
 			// Unwrap OperationResult format
 			const data = unwrapOperationResult(r.message);
