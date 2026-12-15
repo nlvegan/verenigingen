@@ -21,9 +21,6 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 class SEPAMandateIdentityService:
     """Service for SEPA mandate identity generation and management"""
 
-    def __init__(self):
-        self._settings_cache = None
-
     def generate_mandate_id(self, mandate_doc=None, max_retries: int = 3) -> str:
         """
         THE allocator of `SEPA Mandate.mandate_id` (#4031): every writer that needs a
@@ -264,14 +261,14 @@ class SEPAMandateIdentityService:
         return not existing
 
     def _get_settings(self):
-        """Get cached settings to avoid repeated DB calls"""
-        if self._settings_cache is None:
-            self._settings_cache = get_payments_settings()
-        return self._settings_cache
+        """Current Payments Settings, read fresh on every call.
 
-    def clear_settings_cache(self):
-        """Clear settings cache when settings are updated"""
-        self._settings_cache = None
+        Deliberately NOT cached on this module-level singleton (#4352): per-process state is
+        never invalidated when the settings are saved, and no hook can reach another worker's
+        copy, so an edited naming pattern or starting counter was ignored by every process that
+        had already minted an id. `generate_mandate_id` runs once per new mandate, not per row.
+        """
+        return get_payments_settings()
 
 
 # Singleton instance for global use

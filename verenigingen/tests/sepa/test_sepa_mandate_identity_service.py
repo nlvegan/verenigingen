@@ -31,8 +31,6 @@ class TestSEPAMandateIdentityService(EnhancedTestCase):
         """Set up test environment and service instance"""
         super().setUp()
         self.service = SEPAMandateIdentityService()
-        # Clear any cached settings between tests
-        self.service.clear_settings_cache()
 
     def tearDown(self):
         """Clean up after each test"""
@@ -375,40 +373,19 @@ class TestSEPAMandateIdentityService(EnhancedTestCase):
     # Tests for settings caching and edge cases
     # ========================================================================
 
-    def test_get_settings_caching(self):
-        """Test that settings are cached properly"""
+    def test_get_settings_is_read_fresh_every_call(self):
+        """No per-process cache (#4352): every call reads the settings again."""
         mock_settings = Mock(
-            sepa_mandate_naming_pattern="CACHED-####",
+            sepa_mandate_naming_pattern="FRESH-####",
             sepa_mandate_starting_counter="1"
         )
 
         with patch('frappe.get_single', return_value=mock_settings) as mock_get_single:
-            # First call should hit database
-            settings1 = self.service._get_settings()
-
-            # Second call should use cache
-            settings2 = self.service._get_settings()
-
-            # Should only call database once (SEPA fields now in Payments Settings)
-            mock_get_single.assert_called_once_with("Verenigingen Payments Settings")
-            self.assertEqual(settings1, settings2)
-
-    def test_clear_settings_cache(self):
-        """Test cache clearing functionality"""
-        mock_settings = Mock()
-
-        with patch('frappe.get_single', return_value=mock_settings) as mock_get_single:
-            # Load settings
+            self.service._get_settings()
             self.service._get_settings()
 
-            # Clear cache
-            self.service.clear_settings_cache()
-
-            # Next call should hit database again
-            self.service._get_settings()
-
-            # Should have called database twice
             self.assertEqual(mock_get_single.call_count, 2)
+            mock_get_single.assert_called_with("Verenigingen Payments Settings")
 
     def test_generate_mandate_id_with_invalid_starting_counter(self):
         """Test handling of invalid starting counter values"""
