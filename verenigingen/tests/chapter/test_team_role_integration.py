@@ -716,12 +716,3 @@ class TestTeamRoleEdgeCases(EnhancedTestCase):
         self.assertEqual(set(assigned_roles), set(roles))
         
         print("✅ Cross-team volunteer roles working correctly")
-
-
-if __name__ == "__main__":
-    # Enable test mode
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    # Run the tests
-    unittest.main()

@@ -328,39 +328,3 @@ class TestContributionAmendmentConflicts(EnhancedTestCase):
 
         # Should succeed without validation errors
         self.assertEqual(amendment2.status, "Pending Approval")
-
-
-def run_amendment_tests():
-    """Run the contribution amendment conflict tests"""
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-
-    try:
-        # Run the test suite
-        suite = unittest.TestLoader().loadTestsFromTestCase(TestContributionAmendmentConflicts)
-        runner = unittest.TextTestRunner(verbosity=2)
-        result = runner.run(suite)
-
-        print("\\n=== CONTRIBUTION AMENDMENT CONFLICT TEST RESULTS ===")
-        print(f"Tests run: {result.testsRun}")
-        print(f"Failures: {len(result.failures)}")
-        print(f"Errors: {len(result.errors)}")
-
-        if result.failures:
-            print("\\nFAILURES:")
-            for test, traceback in result.failures:
-                print(f"- {test}: {traceback}")
-
-        if result.errors:
-            print("\\nERRORS:")
-            for test, traceback in result.errors:
-                print(f"- {test}: {traceback}")
-
-        return result.wasSuccessful()
-
-    finally:
-        frappe.destroy()
-
-
-if __name__ == "__main__":
-    run_amendment_tests()

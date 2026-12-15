@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 125 sites across 103 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 13, FALLS_THROUGH 109
+# Totals at generation: 116 sites across 98 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 12, FALLS_THROUGH 101
 
 scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
@@ -28,7 +28,6 @@ scripts/debug/fix_expense_claim_accounts.py::setup_expense_claim_type_accounts::
 scripts/generate_test_database.py::PersistentTestDataGenerator.cleanup_test_data::1
 scripts/generate_test_database.py::PersistentTestDataGenerator.generate_version_tracking_test_data::1
 scripts/migration/add_member_field_to_sales_invoice.py::populate_existing_invoices::1
-scripts/migration/consolidate_chapter_roles.py::migrate_chapter_roles::4
 scripts/migration/create_actual_item_mappings.py::create_actual_failing_mappings::2
 scripts/migration/create_missing_item_mappings.py::create_common_item_mappings::2
 scripts/migration/migrate_to_native_expense_system.py::cleanup_department_hierarchy::1
@@ -36,10 +35,6 @@ scripts/migration/migrate_to_native_expense_system.py::ensure_board_members_have
 scripts/migration/migrate_to_native_expense_system.py::update_employee_approvers::1
 scripts/migration/migration_commands.py::migrate_data::1
 scripts/monitoring/zabbix_integration.py::log_alert::1
-scripts/rollback/phase2_2_rollback.py::Phase22RollbackManager._clear_background_job_queues::1
-scripts/rollback/rollback_manager.py::RollbackManager.drop_performance_indexes::1
-scripts/setup/configure_role_profiles.py::main::1
-scripts/setup/create_all_email_templates.py::create_comprehensive_email_templates::2
 scripts/setup/deploy_role_profiles.py::deploy_module_profiles::1
 scripts/setup/deploy_role_profiles.py::deploy_role_profiles_from_file::1
 scripts/setup/deploy_role_profiles.py::link_module_profiles::1

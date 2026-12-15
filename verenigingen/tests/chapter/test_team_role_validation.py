@@ -662,12 +662,3 @@ class TestTeamRoleBusinessLogic(EnhancedTestCase):
             print("ℹ️  System role assignment may be implemented differently")
         
         print("✅ Role-based permissions inheritance testing completed")
-
-
-if __name__ == "__main__":
-    # Enable test mode
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    # Run the tests
-    unittest.main()

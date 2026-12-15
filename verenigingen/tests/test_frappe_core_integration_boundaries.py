@@ -694,28 +694,3 @@ class TestERPNextAccountsIntegration(TransactionBoundaryTestCase):
         self.assertTrue(result['success'], f"GL entry integration failed: {result.get('error')}")
         self.assertGreater(result['invoice_gl_count'], 0, "Should create invoice GL entries")
         self.assertGreater(result['payment_gl_count'], 0, "Should create payment GL entries")
-
-
-if __name__ == '__main__':
-    frappe.init(site='dev.veganisme.net')
-    frappe.connect()
-    
-    import unittest
-    
-    # Create integration boundary test suite
-    integration_suite = unittest.TestSuite()
-    
-    # Add core integration tests
-    integration_suite.addTest(TestSalesInvoiceCoreIntegration('test_custom_fields_with_core_invoice_workflow'))
-    integration_suite.addTest(TestSalesInvoiceCoreIntegration('test_concurrent_invoice_operations_with_core_posting'))
-    
-    integration_suite.addTest(TestPaymentEntryCoreIntegration('test_mollie_webhook_core_payment_entry_integration'))
-    integration_suite.addTest(TestPaymentEntryCoreIntegration('test_concurrent_webhook_and_manual_payment_core_integration'))
-    
-    integration_suite.addTest(TestCustomerCoreIntegration('test_member_customer_core_integration_workflow'))
-    
-    integration_suite.addTest(TestERPNextAccountsIntegration('test_financial_reporting_core_integration'))
-    integration_suite.addTest(TestERPNextAccountsIntegration('test_gl_entry_integration_with_custom_fields'))
-    
-    runner = unittest.TextTestRunner(verbosity=2)
-    runner.run(integration_suite)

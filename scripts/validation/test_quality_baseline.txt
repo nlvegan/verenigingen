@@ -28,7 +28,6 @@
 
 scripts/validation/features/test_member_portal_fix.py::test_member_portal_expense_query::PERMISSION BYPASS::1
 verenigingen/tests/api/test_volunteer_application.py::TestVolunteerApplication.test_unhandled_exception_does_not_leak_technical_details_to_guest::DATABASE MOCK::1
-verenigingen/tests/backend/business_logic/test_per_type_minimum_period.py::<module>::PERMISSION BYPASS::1
 verenigingen/tests/backend/components/test_anbi_donation_summary_report.py::TestANBIDonationSummaryReport.test_agreement_type_determination::DATABASE MOCK::2
 verenigingen/tests/backend/components/test_anbi_donation_summary_report.py::TestANBIDonationSummaryReport.test_get_data_database_query::DATABASE MOCK::1
 verenigingen/tests/backend/components/test_anbi_donation_summary_report.py::TestANBIDonationSummaryReport.test_reportable_threshold_logic::DATABASE MOCK::1
