@@ -294,13 +294,29 @@ class AccountCreationService(StatelessService):
             invalidate_volunteer_lookup_memo()
 
             self.logger.info(f"Linked existing user {user_name} ({user_data.email}) to member {member.name}")
-            return True, None
 
         except Exception as e:
             frappe.db.rollback()
             error_msg = f"Failed to link user {user_name} to member {member.name}: {str(e)}"
             self.logger.error(error_msg)
             return False, error_msg
+
+        self._add_member_access_to_linked_user(user_name)
+        return True, None
+
+    @staticmethod
+    def _add_member_access_to_linked_user(user_name: str) -> None:
+        """Give the linked, already existing User the member profile ON TOP of what it holds (#3826).
+
+        Maintainer ruling 2026-12-04 (#1294/#3822): never replace roles or profiles; a disabled account
+        stays disabled and staff are told. The link stands even when the profile cannot be added: the
+        shared helper tells staff then, so a refusal is never silent. It runs after the link's commit
+        and outside its try, so a failure here cannot roll the link back.
+        """
+        from verenigingen.services.member.account.member_user_account_service import MemberUserAccountService
+
+        MemberUserAccountService._add_member_roles_or_tell_staff(user_name, linked_existing=True)
+        MemberUserAccountService._warn_linked_user_disabled(user_name)
 
     def create_account_request(
         self,
