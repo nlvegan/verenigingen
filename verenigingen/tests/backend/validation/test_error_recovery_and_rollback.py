@@ -815,3 +815,35 @@ class TestConcurrentAccessFailureRecovery(TransactionBoundaryTestCase):
         # Validate member is in consistent final state
         final_member = frappe.get_doc('Member', member.name)
         self.assertIsNotNone(final_member.notes, "Member should have some update applied")
+
+
+if __name__ == '__main__':
+    frappe.init(site='dev.veganisme.net')
+    frappe.connect()
+    
+    import unittest
+    
+    # Create error recovery test suite
+    error_recovery_suite = unittest.TestSuite()
+    
+    # Add external API failure tests
+    error_recovery_suite.addTest(TestExternalAPIFailureRecovery('test_mollie_payment_creation_api_failure_rollback'))
+    error_recovery_suite.addTest(TestExternalAPIFailureRecovery('test_webhook_processing_with_invalid_payment_data_rollback'))
+    error_recovery_suite.addTest(TestExternalAPIFailureRecovery('test_concurrent_api_failures_isolation'))
+    
+    # Add database constraint violation tests
+    error_recovery_suite.addTest(TestDatabaseConstraintViolationRecovery('test_unique_constraint_violation_rollback'))
+    error_recovery_suite.addTest(TestDatabaseConstraintViolationRecovery('test_foreign_key_constraint_violation_rollback'))
+    error_recovery_suite.addTest(TestDatabaseConstraintViolationRecovery('test_concurrent_constraint_violations_isolation'))
+    
+    # Add business logic failure tests
+    error_recovery_suite.addTest(TestBusinessLogicFailureRecovery('test_member_age_validation_failure_rollback'))
+    error_recovery_suite.addTest(TestBusinessLogicFailureRecovery('test_dues_schedule_validation_failure_rollback'))
+    error_recovery_suite.addTest(TestBusinessLogicFailureRecovery('test_complex_workflow_validation_failure_rollback'))
+    
+    # Add concurrent access failure tests
+    error_recovery_suite.addTest(TestConcurrentAccessFailureRecovery('test_deadlock_recovery_during_invoice_payment_processing'))
+    error_recovery_suite.addTest(TestConcurrentAccessFailureRecovery('test_lock_timeout_graceful_handling'))
+    
+    runner = unittest.TextTestRunner(verbosity=2)
+    runner.run(error_recovery_suite)
