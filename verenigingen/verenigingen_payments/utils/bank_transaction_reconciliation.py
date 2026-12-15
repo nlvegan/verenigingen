@@ -1278,8 +1278,19 @@ class PaymentReconciliationManager:
                     # outstanding, paid_amount would satisfy the check precisely
                     # because of the excess, defeating the shortfall detection it
                     # exists to perform.
+                    #
+                    # #3727: only SUBMITTED entries count. A user without Payment Entry
+                    # submit permission gets DRAFTS back (allow_draft_on_permission_failure);
+                    # a draft is on no ledger, so summing it reported a fully reconciled
+                    # deposit with nothing booked. Drafts fall to the shortfall path below
+                    # (terminal "Reconciliation Failed", visible to staff, and out of the
+                    # pool so a retry cannot stack a second draft per row).
+                    draft_entries = [pe for pe in created_entries if pe.docstatus != 1]
                     allocated_total = sum(
-                        Decimal(str(ref.allocated_amount)) for pe in created_entries for ref in pe.references
+                        Decimal(str(ref.allocated_amount))
+                        for pe in created_entries
+                        if pe.docstatus == 1
+                        for ref in pe.references
                     )
                     deposit_total = Decimal(str(bank_trans.deposit or 0))
 
@@ -1308,8 +1319,16 @@ class PaymentReconciliationManager:
                     self._mark_transaction_unreconciled(
                         transaction,
                         f"Batch reconciliation incomplete: booked {allocated_total} of "
-                        f"deposit {deposit_total} from {len(created_entries)} collected "
-                        f"invoice(s); left Unreconciled for operator review",
+                        f"deposit {deposit_total} from {len(created_entries) - len(draft_entries)} "
+                        f"collected invoice(s)"
+                        + (
+                            f"; {len(draft_entries)} Payment Entr{'y' if len(draft_entries) == 1 else 'ies'} "
+                            f"left as DRAFT (submit permission missing): "
+                            f"{', '.join(pe.name for pe in draft_entries)}"
+                            if draft_entries
+                            else ""
+                        )
+                        + "; left Unreconciled for operator review",
                     )
                     return False
 
