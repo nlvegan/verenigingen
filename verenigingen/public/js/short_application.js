@@ -151,7 +151,9 @@
 	}
 
 	function refreshDeliveryOptions(form) {
-		const abroad = value(form, 'country') !== 'Netherlands';
+		// Paper goes only to the home country the page was rendered with; with none configured, to nobody.
+		const home = form.dataset.homeCountry || '';
+		const abroad = !home || value(form, 'country') !== home;
 		form.querySelectorAll('.delivery-select').forEach((select) => {
 			Array.from(select.options).forEach((option) => {
 				option.disabled = abroad && (option.value === 'Papier' || option.value === 'Beide');
@@ -335,6 +337,9 @@
 				found.push(__('Please fill in all required fields.'));
 			}
 		});
+		if (state.form.elements.access_code && !data.access_code) {
+			found.push(__('Please enter your access code.'));
+		}
 		if (state.isRegular) {
 			found.push(...regularProblems(state, data));
 		} else if (!data.housemate_of_name || !data.housemate_confirmed) {
@@ -374,6 +379,19 @@
 		return found;
 	}
 
+	// Depends on `success` alone: the server answers alike whether or not the address belongs to a member.
+	function showSubmitted(email) {
+		document.getElementById('wl-door-body').style.display = 'none';
+		const typed = email.trim();
+		if (typed) {
+			document.getElementById('wl-submitted-address').textContent = typed;
+			document.getElementById('wl-submitted-address-row').style.display = '';
+		}
+		document.getElementById('wl-submitted').style.display = '';
+		window.scrollTo(0, 0);
+		document.getElementById('wl-submitted-heading').focus();
+	}
+
 	async function submit(state) {
 		const error = document.getElementById('wl-error');
 		const button = document.getElementById('wl-submit');
@@ -386,10 +404,7 @@
 		button.disabled = true;
 		const response = await post(SUBMIT, data);
 		if (response.success) {
-			state.form.style.display = 'none';
-			const done = document.getElementById('wl-done');
-			done.textContent = response.message;
-			done.style.display = '';
+			showSubmitted(state.form.elements.email ? state.form.elements.email.value : '');
 		} else {
 			error.textContent = response.message;
 			button.disabled = false;

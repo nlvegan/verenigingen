@@ -37,6 +37,11 @@ ACCOUNT_JOB = "verenigingen.services.member.account.account_creation_api.process
 APPROVED_ACCOUNT_JOB = (
     "verenigingen.services.member.account.account_creation_api.process_approved_account_creation_request"
 )
+# The job of a request queued from the Member form's user-account buttons (#3544). Not whitelisted; it
+# re-proves the caller's ADMIN tier and that the request is the caller's own member-level request.
+BUTTON_ACCOUNT_JOB = (
+    "verenigingen.services.member.account.account_creation_api.process_button_account_creation_request"
+)
 
 
 def safe_log_error(message, title=None):
@@ -322,11 +327,12 @@ class AccountCreationRequest(Document):
         """Queue this request for background processing with intelligent throttling"""
         return self._queue_for_processing()
 
-    def _queue_for_processing(self):
+    def _queue_for_processing(self, job=None):
         """The body of queue_processing, without its security-tier gate.
 
         Inside `authorised_follow_on_steps` (an approval's own request, #1930) the job queued is the
         approval-proving one: the standard job needs an administrator, which the approver is not.
+        `job` names another job (the Member-form buttons', #3544).
         """
         # Get fresh status from database to avoid stale data
         current_status = frappe.db.get_value(self.doctype, self.name, "status")
@@ -361,7 +367,7 @@ class AccountCreationRequest(Document):
 
         # Queue background job
         frappe.enqueue(
-            APPROVED_ACCOUNT_JOB if follow_on_ignore_permissions() else ACCOUNT_JOB,
+            job or (APPROVED_ACCOUNT_JOB if follow_on_ignore_permissions() else ACCOUNT_JOB),
             request_name=self.name,
             queue="long",
             timeout=600,
@@ -588,7 +594,7 @@ class AccountCreationRequest(Document):
         frappe.logger().info(f"Account creation request cancelled: {self.name}")
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def cancel_account_creation_request(request_name: str, reason: str | None = None):
     """Dashboard entry point: cancel through ``cancel_request`` so the original error is kept."""
     request = frappe.get_doc("Account Creation Request", request_name)
@@ -597,7 +603,7 @@ def cancel_account_creation_request(request_name: str, reason: str | None = None
     return {"success": True, "status": "Cancelled"}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def queue_account_creation_request(request_name: str):
     """Dashboard entry point: queue through ``queue_processing`` (status guarded, enqueued)."""
     request = frappe.get_doc("Account Creation Request", request_name)

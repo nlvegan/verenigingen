@@ -555,7 +555,6 @@ def execute_bulk_payment_action(
 
         valid_actions = [
             "Send Payment Reminders",
-            # "Suspend Memberships",  # DISABLED: Automated suspension causes duplicate log entries
             "Create Payment Plan",
             "Mark for Collection Agency",
             "Apply Late Fees",
@@ -599,9 +598,6 @@ def execute_bulk_payment_action(
                     if not outcome:
                         # skipped or failed: not processed (#2015)
                         continue
-
-                elif action == "Suspend Memberships":
-                    suspend_member_for_nonpayment(payment_info.get("member_name"))
 
                 elif action == "Create Payment Plan":
                     create_payment_plan(payment_info.get("member_name"), payment_info)
@@ -747,6 +743,9 @@ def send_payment_reminder_email(
             frappe.logger().error(f"Payment reminder email failed: {outcome.reason}")
         return outcome
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Failed to send payment reminder to {member.email}: {str(e)}")
         return ReminderOutcome(ReminderOutcome.FAILED, str(e))
@@ -811,6 +810,9 @@ def send_chapter_notification(chapter, overdue_members):
         # A skip (key disabled, cooldown, opt-out) is not a send (#2015)
         return ReminderOutcome.from_result(result)
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Failed to send chapter notification: {str(e)}")
         return ReminderOutcome(ReminderOutcome.FAILED, str(e))

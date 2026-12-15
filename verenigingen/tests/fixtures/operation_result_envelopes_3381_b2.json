@@ -1,0 +1,188 @@
+{
+	"run_audit.fail": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope); fails because the test site has no Mollie Live API key (no fault injected)",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:23:36.253071",
+			"error": {
+				"message": "Unable to complete subscription audit. Please contact support.",
+				"errors": [
+					"Mollie Live API Key not configured. This key is required for payment processing. Get it from: Mollie Dashboard \u2192 Developers \u2192 API keys. Add to: Mollie Settings \u2192 Live Secret Key field. (Format: live_xxx where xxx is your key)"
+				]
+			},
+			"meta": {
+				"context": {
+					"operation": "run_audit"
+				}
+			}
+		}
+	},
+	"get_default_webhook_url.ok": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope)",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 21:23:36.353785",
+			"data": {
+				"webhook_url": null,
+				"test_mode": 1,
+				"mode_label": "Test"
+			},
+			"meta": {
+				"message": "Default webhook URL retrieved"
+			}
+		}
+	},
+	"get_default_webhook_url.fail": {
+		"source": "DERIVED: real OperationResult.to_dict(scrub_sensitive=True) of a hand-written payload with the endpoint's keys; the endpoint's own except-branch call; reaching it needs an exception from MollieWebhookService",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:24:34.792983",
+			"error": {
+				"message": "Failed to retrieve webhook URL from Mollie Settings",
+				"errors": [
+					"boom"
+				]
+			}
+		}
+	},
+	"get_active_subscriptions.ok": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope)",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 21:23:36.494854",
+			"data": {
+				"subscriptions": [],
+				"errors": [],
+				"total_found": 0,
+				"total_errors": 0,
+				"default_webhook_url": null,
+				"test_mode": 1
+			},
+			"meta": {
+				"message": "Found 0 active subscriptions"
+			}
+		}
+	},
+	"get_active_subscriptions.fail": {
+		"source": "DERIVED: real OperationResult.to_dict(scrub_sensitive=True) of a hand-written payload with the endpoint's keys; the endpoint's except-branch shape; needs a live Mollie error",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:24:34.793107",
+			"error": {
+				"message": "Failed to fetch subscriptions from Mollie",
+				"errors": [
+					"boom"
+				]
+			}
+		}
+	},
+	"bulk_update.ok": {
+		"source": "DERIVED: real OperationResult.to_dict(scrub_sensitive=True) of a hand-written payload with the endpoint's keys; success needs a live Mollie key",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 21:24:34.793134",
+			"data": {
+				"results": [],
+				"total": 0
+			},
+			"meta": {
+				"message": "Updated 0 subscriptions"
+			}
+		}
+	},
+	"bulk_update.fail": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope)",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:23:36.813468",
+			"error": {
+				"message": "No subscriptions provided",
+				"errors": [
+					"validation_error"
+				]
+			}
+		}
+	},
+	"bulk_update.fail_invalid_json": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope)",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:23:36.733829",
+			"error": {
+				"message": "Invalid JSON format",
+				"errors": [
+					"Expecting value: line 1 column 1 (char 0)"
+				]
+			}
+		}
+	},
+	"download_payment_receipt.fail": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope); unknown payment id",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:23:37.432773",
+			"error": {
+				"message": "Payment entry not found"
+			}
+		}
+	},
+	"get_member_payment_plans.fail": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope); Administrator has no Member record",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:23:37.694657",
+			"error": {
+				"message": "No member record found for current user"
+			}
+		}
+	},
+	"get_member_payment_plans.ok": {
+		"source": "DERIVED: real OperationResult.to_dict(scrub_sensitive=True) of a hand-written payload with the endpoint's keys; success needs a Member-linked user",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 21:24:34.793173",
+			"data": {
+				"payment_plans": []
+			}
+		}
+	},
+	"request_payment_plan.fail": {
+		"source": "captured from the real decorated endpoint function on test_site_4 as Administrator (called in-process; the value is the decorator output, i.e. the to_dict envelope); Administrator has no Member record",
+		"envelope": {
+			"success": false,
+			"timestamp": "2026-12-03 21:23:37.753455",
+			"error": {
+				"message": "No member record found for current user"
+			}
+		}
+	},
+	"request_payment_plan.ok": {
+		"source": "DERIVED: real OperationResult.to_dict(scrub_sensitive=True) of a hand-written payload with the endpoint's keys; success needs a Member-linked user",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 21:24:34.847120",
+			"data": {
+				"payment_plan_id": "PP-0001",
+				"installment_amount": 33.34,
+				"start_date": "2026-12-03",
+				"end_date": "2027-02-03"
+			},
+			"meta": {
+				"message": "Payment plan request submitted successfully. You will be notified once reviewed."
+			}
+		}
+	},
+	"download_payment_receipt.ok": {
+		"source": "DERIVED: real OperationResult.to_dict(scrub_sensitive=True) of a hand-written payload with the endpoint's keys; success needs a member-owned Payment Entry",
+		"envelope": {
+			"success": true,
+			"timestamp": "2026-12-03 21:24:34.847220",
+			"data": {
+				"filename": "payment_receipt_PE-1.pdf"
+			},
+			"meta": {
+				"message": "Payment receipt generated successfully"
+			}
+		}
+	}
+}

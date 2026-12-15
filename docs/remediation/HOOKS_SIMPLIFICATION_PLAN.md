@@ -155,7 +155,7 @@ from verenigingen.hooks.lifecycle import (
 # Jinja
 jinja = {
     "methods": ["verenigingen.utils.jinja_methods"],
-    "filters": ["verenigingen.utils.jinja_filters"],
+    "filters": ["verenigingen.utils.jinja_safe_url"],
 }
 
 # Workflow action handlers

@@ -26,6 +26,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 class PaymentAlertService:
     """
@@ -252,6 +254,9 @@ class PaymentAlertService:
             )
             # A skip (cooldown, disabled key, opt-out) is not a send (#2096)
             return result.success and not result.skip_reason
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             frappe.logger().warning(f"Failed to send {alert_type} alert email: {e}")
             return False

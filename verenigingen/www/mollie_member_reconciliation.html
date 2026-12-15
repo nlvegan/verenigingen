@@ -249,7 +249,7 @@ function runReconciliation() {
             } else {
                 statusDiv.innerHTML = `
                     <div class="alert alert-danger">
-                        Error: ${escapeHtml(r.message ? (r.message.error_message || r.message.error) : 'Unknown error occurred')}
+                        Error: ${escapeHtml(getErrorMessage(r.message, 'Unknown error occurred'))}
                     </div>`;
             }
 
@@ -484,7 +484,7 @@ function applyQuickFix(memberId, subscriptionId, status, nextInvoiceDate) {
                 // Update just this member's data in place (no full reload/API call needed)
                 updateMemberInPlace(data.updated_member);
             } else {
-                frappe.show_alert({message: 'Update failed: ' + (r.message ? (r.message.error_message || r.message.error) : 'Unknown error'), indicator: 'red'});
+                frappe.show_alert({message: 'Update failed: ' + getErrorMessage(r.message, 'Unknown error'), indicator: 'red'});
             }
         }
     });
@@ -543,7 +543,7 @@ function setMemberSubscription(memberId, subscriptionId) {
                 // Update just this member's data in place (mirrors applyQuickFix)
                 updateMemberInPlace(data.updated_member);
             } else {
-                frappe.show_alert({message: 'Update failed: ' + (r.message ? (r.message.error_message || r.message.error) : 'Unknown error'), indicator: 'red'});
+                frappe.show_alert({message: 'Update failed: ' + getErrorMessage(r.message, 'Unknown error'), indicator: 'red'});
             }
         }
     });
@@ -645,7 +645,7 @@ function applyQuickFixAsync(memberId, subscriptionId, status, nextInvoiceDate) {
                 if (r.message && r.message.success) {
                     resolve({success: true, updated_member: r.message.data.updated_member});
                 } else {
-                    reject(new Error(r.message ? (r.message.error_message || r.message.error) : 'Unknown error'));
+                    reject(new Error(getErrorMessage(r.message, 'Unknown error')));
                 }
             },
             error: function(err) {

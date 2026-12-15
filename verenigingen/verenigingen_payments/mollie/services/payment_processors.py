@@ -10,12 +10,8 @@ from typing import Any, Dict, Optional
 
 import frappe
 
-from verenigingen.utils.bank_utils import get_or_create_unknown_bank
+from verenigingen.utils.bank_account_creation import create_party_bank_account
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
-from verenigingen.verenigingen_payments.utils.invoice_candidates import (
-    log_ambiguous_refusal,
-    unambiguous_invoice,
-)
 
 from .payment_context_resolver import PaymentContext
 from .payment_entry_factory import PaymentEntryFactory
@@ -574,18 +570,7 @@ class DonationPaymentProcessor(AbstractPaymentProcessor):
                 return
 
             # Create Bank Account linking IBAN to Customer
-            # Use migration context for proper permission handling
-            from verenigingen.e_boekhouden.utils.security_helper import migration_context
-
-            with migration_context("party_creation"):
-                bank_account = frappe.new_doc("Bank Account")
-                bank_account.account_name = f"{customer} - {iban[-4:]}"
-                bank_account.bank = get_or_create_unknown_bank()
-                bank_account.iban = iban
-                bank_account.party_type = "Customer"
-                bank_account.party = customer
-                bank_account.is_default = 0
-                bank_account.insert()
+            create_party_bank_account("Customer", customer, iban, source="Mollie")
 
             self.logger.info(
                 f"[Mollie] Created Bank Account link from donation: IBAN {iban} -> Customer {customer}"
@@ -688,237 +673,6 @@ class DonationPaymentProcessor(AbstractPaymentProcessor):
             return None
 
 
-class MembershipPaymentProcessor(AbstractPaymentProcessor):
-    """
-    Payment processor for membership payments.
-
-    Handles member subscription payments, dues payments, and membership-specific logic.
-    """
-
-    def supports_context(self, context: PaymentContext) -> bool:
-        return context.payment_type == "membership"
-
-    def process_successful_payment(
-        self, context: PaymentContext, payment_data: Any, mollie_data: Dict[str, Any]
-    ) -> PaymentProcessingResult:
-        """Process successful membership payment"""
-        try:
-            self.logger.info(f"Processing successful membership payment for {context.target_name}")
-
-            # Check idempotency first
-            idempotency_status = self.check_idempotency(context, mollie_data["payment_id"])
-            if idempotency_status.get("all_complete"):
-                return PaymentProcessingResult(
-                    success=True,
-                    message="Membership payment already processed",
-                    data={"member_id": context.target_name, "status": "already_processed"},
-                )
-
-            # Get member document
-            member = frappe.get_doc("Member", context.target_name)
-
-            # Create Payment Entry using the factory
-            payment_entry = self.payment_factory.create_payment_entry(
-                context=context, mollie_data=mollie_data
-            )
-
-            if not payment_entry:
-                raise Exception("Failed to create Payment Entry")
-
-            # Add payment to member history
-            member.append(
-                "payment_history",
-                {
-                    "posting_date": frappe.utils.getdate(),
-                    "payment_date": frappe.utils.getdate(),
-                    "amount": float(mollie_data["amount"]),
-                    "payment_method": "Mollie",
-                    "payment_status": PaymentStatus.PAID,
-                    "transaction_type": "Membership Payment",
-                    "payment_reference": mollie_data["payment_id"],
-                    "mollie_payment_id": mollie_data["payment_id"],
-                    "notes": f"Mollie payment {mollie_data['payment_id']} via {mollie_data.get('method', 'Unknown method')}",
-                },
-            )
-
-            member.save()
-
-            # Try to find and link to unpaid Sales Invoice (membership dues)
-            invoice_result = self._link_to_membership_invoice(member, mollie_data, payment_entry)
-
-            return PaymentProcessingResult(
-                success=True,
-                message="Membership payment processed successfully",
-                data={
-                    "member_id": member.name,
-                    "payment_entry": payment_entry.name,
-                    "amount": mollie_data["amount"],
-                    "invoice_link": invoice_result,
-                    "status": "completed",
-                },
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error processing membership payment: {e}")
-            return PaymentProcessingResult(
-                success=False, message=f"Failed to process membership payment: {str(e)}"
-            )
-
-    def process_failed_payment(
-        self, context: PaymentContext, payment_data: Any, mollie_data: Dict[str, Any]
-    ) -> PaymentProcessingResult:
-        """Process failed membership payment"""
-        try:
-            self.logger.info(f"Processing failed membership payment for {context.target_name}")
-
-            # Get member document
-            member = frappe.get_doc("Member", context.target_name)
-
-            # Validate payment amount
-            amount = float(mollie_data.get("amount", 0))
-            if amount <= 0:
-                amount = getattr(payment_data, "amount", {}).get("value", 0)
-                if isinstance(amount, str):
-                    amount = float(amount)
-
-            # Add failed payment to member history
-            member.append(
-                "payment_history",
-                {
-                    "posting_date": frappe.utils.getdate(),
-                    "payment_date": frappe.utils.getdate(),
-                    "amount": amount,
-                    "payment_method": "Mollie",
-                    "payment_status": PaymentStatus.CANCELLED,
-                    "transaction_type": "Membership Payment",
-                    "payment_reference": mollie_data["payment_id"],
-                    "mollie_payment_id": mollie_data["payment_id"],
-                    "notes": f"Mollie payment {mollie_data['payment_id']} failed: {getattr(payment_data, 'status', 'Unknown')}",
-                },
-            )
-
-            member.save()
-
-            return PaymentProcessingResult(
-                success=True,
-                message="Failed membership payment recorded",
-                data={"member_id": member.name, "status": "failed_payment_recorded"},
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error processing failed membership payment: {e}")
-            return PaymentProcessingResult(
-                success=False, message=f"Failed to record failed membership payment: {str(e)}"
-            )
-
-    def check_idempotency(self, context: PaymentContext, payment_id: str) -> Dict[str, Any]:
-        """Check membership payment processing status"""
-        # Use unified idempotency manager for Payment Entry check
-        from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
-            get_unified_idempotency_manager,
-        )
-
-        idempotency_manager = get_unified_idempotency_manager()
-        payment_entry_exists = bool(idempotency_manager.payment_entry_exists(payment_id))
-
-        # Check member payment history
-        member = frappe.get_doc("Member", context.target_name)
-        history_exists = False
-        if hasattr(member, "payment_history") and member.payment_history:
-            for payment_record in member.payment_history:
-                if (
-                    getattr(payment_record, "payment_reference", None) == payment_id
-                    or getattr(payment_record, "mollie_payment_id", None) == payment_id
-                ):
-                    history_exists = True
-                    break
-
-        all_complete = payment_entry_exists and history_exists
-
-        return {
-            "payment_entry_created": payment_entry_exists,
-            "payment_history_exists": history_exists,
-            "all_complete": all_complete,
-        }
-
-    def _link_to_membership_invoice(self, member, mollie_data, payment_entry):
-        """Try to find and link payment to an unpaid membership dues invoice"""
-        try:
-            # Find unpaid Sales Invoice for this member
-            customer = member.customer if hasattr(member, "customer") else None
-            if not customer:
-                return {"status": "no_customer", "message": "Member has no linked customer"}
-
-            amount = float(mollie_data["amount"])
-
-            # Which of the member's open invoices this payment is for.
-            #
-            # This took `order_by="posting_date desc", limit=1` with NO amount
-            # comparison at all -- not even a discarded one -- and then appended a
-            # Payment Entry reference against the result. A member with two open
-            # dues invoices had the payment allocated to whichever was posted later
-            # (#567).
-            #
-            # `docstatus: 1` replaces `status != "Cancelled"`, which admitted DRAFTS.
-            # That is not the no-op it sounds like: #559 measured 35 Sales Invoices on
-            # veg11 with an Unpaid/Overdue status and `docstatus = 0`, 28 of them with
-            # a member -- a state `SalesInvoice.set_status` cannot produce, so
-            # something writes `status` directly. Picking one of those made the whole
-            # link fail with "Sales Invoice X must be submitted", so the payment was
-            # received and never linked to anything.
-            choice = unambiguous_invoice(
-                filters={"customer": customer, "docstatus": 1, "outstanding_amount": [">", 0]},
-                amount=amount,
-                fields=["name", "outstanding_amount", "grand_total"],
-            )
-
-            if choice.is_ambiguous:
-                # Leaving the Payment Entry unallocated is recoverable by a human;
-                # settling one invoice with another invoice's money is not.
-                log_ambiguous_refusal(
-                    title="Mollie Membership Payment Ambiguous",
-                    refused=choice,
-                    detail=(
-                        f"Mollie payment of {amount} for customer {customer} matches "
-                        f"none of {choice.candidates} open invoices; refusing to "
-                        "choose one. Allocate the Payment Entry manually."
-                    ),
-                )
-                return {
-                    "status": "ambiguous_invoice",
-                    "message": (
-                        f"{choice.candidates} open invoices and none matching {amount}; "
-                        "manual allocation required"
-                    ),
-                }
-
-            if not choice.invoice:
-                return {"status": "no_unpaid_invoices", "message": "No unpaid invoices found"}
-
-            invoice = choice.invoice
-            allocated = min(amount, float(invoice["outstanding_amount"]))
-            # Link Payment Entry to Sales Invoice through Payment Entry References
-            payment_entry.append(
-                "references",
-                {
-                    "reference_doctype": "Sales Invoice",
-                    "reference_name": invoice["name"],
-                    "allocated_amount": allocated,
-                },
-            )
-            payment_entry.save()
-
-            return {
-                "status": "linked",
-                "invoice": invoice["name"],
-                "allocated_amount": allocated,
-            }
-
-        except Exception as e:
-            self.logger.warning(f"Could not link to membership invoice: {e}")
-            return {"status": "error", "message": str(e)}
-
-
 class PaymentProcessorFactory:
     """
     Factory for creating appropriate payment processors based on context
@@ -927,7 +681,6 @@ class PaymentProcessorFactory:
     def __init__(self):
         self.processors = [
             DonationPaymentProcessor(),
-            MembershipPaymentProcessor(),
         ]
 
     def get_processor(self, context: PaymentContext) -> Optional[AbstractPaymentProcessor]:

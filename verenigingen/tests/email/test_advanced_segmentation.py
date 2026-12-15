@@ -459,37 +459,63 @@ class TestSegmentDonationHistoryBug(SegmentationCohortMixin, EnhancedTestCase):
         self._setup_cohort()
         self.manager = AdvancedSegmentationManager()
 
-    def _make_donor_member(self, tag):
+    def _make_donor_member(self, tag, paid=1):
         member = self._member(tag)
         donor = self.create_test_donor(donor_name=f"Donor {tag}", donor_type="Individual")
         donor.member = member.name
         donor.save()
-        donation = self.create_test_donation(donor=donor.name, amount=25.0)
+        donation = self.create_test_donation(donor=donor.name, amount=25.0, paid=paid)
         if donation.docstatus == 0:
             donation.submit()
         return member
 
-    @unittest.expectedFailure
     def test_donors_segment_contains_members_who_donated(self):
-        """EXPECTED FAILURE - product bug, see class docstring."""
+        """Fixed in #3484: the join goes through Donor.member (see class docstring)."""
         donor_member = self._make_donor_member("donoryes")
         self._member("donorno")
+        # Controls with real rows: a Donor with no donation, and a Donor linked to
+        # nobody who did donate, must not make any cohort member a donor.
+        idle_member = self._member("donoridle")
+        idle_donor = self.create_test_donor(donor_name="Donor idle", donor_type="Individual")
+        idle_donor.member = idle_member.name
+        idle_donor.save()
+        orphan_donor = self.create_test_donor(donor_name="Donor orphan", donor_type="Individual")
+        self.create_test_donation(donor=orphan_donor.name, amount=10.0)
+        self._make_donor_member("donorunpaid", paid=0)
 
         result = self.manager.get_segment_recipients("donors")
 
         self.assertEqual(self._mine(result), {donor_member.email})
 
-    @unittest.expectedFailure
     def test_non_donors_segment_excludes_members_who_donated(self):
-        """EXPECTED FAILURE - product bug, see class docstring."""
+        """Fixed in #3484: the join goes through Donor.member (see class docstring)."""
         donor_member = self._make_donor_member("nondonoryes")
         non_donor = self._member("nondonorno")
+        unpaid_only = self._make_donor_member("nondonorunpaid", paid=0)
 
         result = self.manager.get_segment_recipients("non_donors")
         mine = self._mine(result)
 
         self.assertIn(non_donor.email, mine)
+        self.assertIn(unpaid_only.email, mine, "a member with only an unpaid donation is a non-donor")
         self.assertNotIn(donor_member.email, mine, "an existing donor was targeted as a 'Non-Donor'")
+
+    def test_suggestions_donor_count_counts_chapter_members_who_donated(self):
+        """get_segment_suggestions' `donors` stat (chapter and all-members queries)."""
+        baseline_everyone_donors = self.manager.get_segment_suggestions()["chapter_stats"]["donors"]
+        donor_member = self._make_donor_member("sugdonor")
+        self._join_chapter(donor_member)
+        self._join_chapter(self._member("sugnodonor"))
+        # Control with a real row: only an UNPAID donation does not make a donor.
+        unpaid_member = self._make_donor_member("sugunpaid", paid=0)
+        self._join_chapter(unpaid_member)
+
+        chapter_stats = self.manager.get_segment_suggestions(self.chapter.name)["chapter_stats"]
+        self.assertEqual(chapter_stats["total_members"], 3)
+        self.assertEqual(chapter_stats["donors"], 1)
+
+        everyone = self.manager.get_segment_suggestions()["chapter_stats"]
+        self.assertEqual(everyone["donors"] - baseline_everyone_donors, 1)
 
 
 class TestUnimplementedSegmentsMailEveryone(SegmentationCohortMixin, EnhancedTestCase):

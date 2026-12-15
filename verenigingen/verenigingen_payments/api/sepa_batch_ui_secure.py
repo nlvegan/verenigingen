@@ -38,6 +38,7 @@ from verenigingen.utils.security.authorization import (
 from verenigingen.utils.security.csrf_protection import require_csrf_token
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
     get_open_batch_invoice_names,
+    preview_message_id,
     require_batch_read_permission,
     resolve_batch_row_bank_data,
     set_membership_or_reason,
@@ -51,7 +52,7 @@ from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAI
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
+@critical_api(operation_type=OperationType.FINANCIAL)
 def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | None = None, limit=100):
     """
     Securely load unpaid invoices for batch processing
@@ -571,7 +572,7 @@ def preview_sepa_xml_secure(batch_name: str):
     # Generate preview data
     preview = {
         "header": {
-            "message_id": f"BATCH-{batch.name}",
+            "message_id": preview_message_id(batch),
             "creation_datetime": frappe.utils.now(),
             "number_of_transactions": len(batch.invoices),
             "control_sum": batch.total_amount,
@@ -744,7 +745,7 @@ def create_sepa_batch_validated_secure(**params):
 
             if existing_batch_invoice:
                 batch_doc = frappe.get_doc("Direct Debit Batch", existing_batch_invoice.parent)
-                if batch_status_locks_invoices(batch_doc.status):
+                if batch_status_locks_invoices(batch_doc.status, batch_doc.docstatus):
                     invoice_validation_errors.append(
                         f"Invoice {invoice['invoice']} already in batch {existing_batch_invoice.parent}"
                     )
@@ -943,7 +944,9 @@ def validate_batch_invoices_secure(invoice_list: str | list):
     return result
 
 
-# API endpoint to get SEPA validation constraints with security
+# API endpoint to get SEPA validation constraints with security.
+# Deliberately below its twin `get_sepa_validation_constraints` (HIGH, #1244): this only returns static
+# validation constants (no member or financial data), so it needs neither an audit trail nor CSRF.
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.UTILITY)
 def get_sepa_validation_constraints_secure():

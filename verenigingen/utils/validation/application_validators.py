@@ -118,7 +118,7 @@ def validate_birth_date(birth_date):
         # Apply the SAME minimum-age rule the save path applies. This function backs
         # the applicant-facing pre-check (whitelisted as
         # membership_application.validate_birth_date, called from
-        # public/js/services/validation-service.js), and it used to accept any age
+        # the application form's birth-date field), and it used to accept any age
         # >= 0. So the form green-lit e.g. a 10-year-old and the submission then
         # failed on Member.validate_age_requirements with "Member must be at least
         # 16 years old" -- a rule the applicant had no way to see beforehand.

@@ -32,6 +32,9 @@ CONFIG_FIELDS = [
 ]
 
 
+QUEUE_TTL_SECONDS = 86400  # max retention of queued policy changes
+
+
 class CriticalOperationRule(Document):
     """
     Critical Operation Rule DocType for runtime security configuration
@@ -54,7 +57,6 @@ class CriticalOperationRule(Document):
         self.validate_security_level_consistency()
         self.validate_rate_limit_settings()
         self.validate_business_rules()
-        self.validate_notification_settings()
         self.validate_system_user_settings()
 
     def validate_operation_name(self):
@@ -148,51 +150,6 @@ class CriticalOperationRule(Document):
             if self.amount_threshold and self.amount_threshold < 0:
                 frappe.throw(_("Amount threshold cannot be negative"))
 
-    def validate_notification_settings(self):
-        """Validate notification configuration"""
-        if self.alert_on_execution and not self.notification_recipients:
-            # Skip validation during bulk install/migrate/import operations.
-            # Verenigingen Settings (the source of the auto-populated contact email)
-            # is not configured yet during a fresh install, so enforcing this would
-            # block rule creation entirely. The requirement is still enforced at
-            # runtime; recipients can be auto-populated on a later save. This mirrors
-            # the guard in notify_policy_change().
-            if frappe.flags.in_import or frappe.flags.in_migrate or frappe.flags.in_install:
-                frappe.logger().info(
-                    f"Skipping notification validation for COR {self.name} during bulk operation "
-                    "(import/migrate/install)"
-                )
-                return
-
-            # Auto-populate from Verenigingen Settings if available
-            try:
-                settings = frappe.get_single("Verenigingen Settings")
-                # Try contact_email first, fall back to member_contact_email
-                contact_email = getattr(settings, "contact_email", None) or getattr(
-                    settings, "member_contact_email", None
-                )
-                if contact_email:
-                    self.notification_recipients = contact_email
-                    frappe.logger().info(
-                        f"Auto-populated notification recipients for COR {self.name}: {contact_email}"
-                    )
-                else:
-                    frappe.throw(
-                        _(
-                            "Notification recipients are required when alert on execution is enabled. Please configure contact_email or member_contact_email in Verenigingen Settings."
-                        )
-                    )
-            except Exception:
-                frappe.throw(_("Notification recipients are required when alert on execution is enabled"))
-
-        if self.notification_recipients:
-            from frappe.utils import validate_email_address
-
-            recipients = [r.strip() for r in self.notification_recipients.split(",")]
-            for recipient in recipients:
-                if not validate_email_address(recipient, throw=False):
-                    frappe.throw(_("Invalid email address: {0}").format(recipient))
-
     def validate_system_user_settings(self):
         """Warn when system user fallback is enabled on high-security operations"""
         if self.allow_system_user and self.security_level in ("critical", "high"):
@@ -266,8 +223,9 @@ class CriticalOperationRule(Document):
 
             frappe.cache().lpush(queue_key, json.dumps(change_record))
 
-            # Set expiry on the queue (24 hours max retention)
-            frappe.cache().expire(queue_key, 86400)
+            # Set expiry on the queue (24 hours max retention). expire_key applies the site key prefix;
+            # the raw expire() addressed a different, nonexistent key and left the queue at ttl -1.
+            frappe.cache().expire_key(queue_key, QUEUE_TTL_SECONDS)
 
             frappe.logger("critical_operation_rule").debug(
                 f"Queued policy change notification for '{self.operation_name}'"
@@ -409,12 +367,17 @@ def send_security_policy_change_digest():
     Run frequency: Every 15 minutes (via scheduler_events)
     """
     import json
-    from collections import defaultdict
 
     queue_key = "security_policy_change_queue"
 
-    # Collect all queued changes
+    # Draining deletes the Redis key, taking its TTL with it; remember what was left so a re-queue can
+    # restore it instead of granting a fresh 24h.
+    remaining_ttl = frappe.cache().ttl(frappe.cache().make_key(queue_key))
+
+    # Collect all queued changes. rpop takes the oldest first; `raw_items` keeps what was popped so a
+    # run that does not deliver can put it back (Redis is not rolled back with the transaction).
     changes = []
+    raw_items = []
     while True:
         raw = frappe.cache().rpop(queue_key)
         if not raw:
@@ -423,9 +386,42 @@ def send_security_policy_change_digest():
             changes.append(json.loads(raw))
         except (json.JSONDecodeError, TypeError):
             continue
+        raw_items.append(raw)
 
     if not changes:
         return  # Nothing to send
+
+    # No handler swallows: Scheduled Job Type.execute() records a raised failure as Failed with the
+    # traceback. The old handler wrote only frappe.logger().warning, so an unsent digest read "Complete"
+    # (#4133). A failure re-queues first, so the Failed run does not also lose the changes.
+    try:
+        delivered = _deliver_security_policy_digest(changes)
+    except Exception:
+        _requeue_policy_changes(queue_key, raw_items, remaining_ttl)
+        raise
+    if not delivered:
+        _requeue_policy_changes(queue_key, raw_items, remaining_ttl)  # a configuration state, not a failure
+
+
+def _requeue_policy_changes(queue_key, raw_items, remaining_ttl):
+    """Put popped items back in their original order (lpush oldest first rebuilds the same list)."""
+    for raw in raw_items:
+        frappe.cache().lpush(queue_key, raw)
+    if raw_items:
+        # Keep the producer's deadline so the 24h cap holds: a site that never gets mail configured
+        # re-queues on every run, and a fresh TTL each time would keep the changes forever. Only a key
+        # that had no TTL (ttl -1) gets one.
+        frappe.cache().expire_key(queue_key, remaining_ttl if remaining_ttl > 0 else QUEUE_TTL_SECONDS)
+
+
+def _deliver_security_policy_digest(changes):
+    """Send one digest for the drained changes.
+
+    Returns False when nothing was delivered (no outgoing account, no recipients, or the send was
+    skipped) so the caller keeps the changes queued; True when delivered; raises when the send itself
+    fails.
+    """
+    from collections import defaultdict
 
     # Deduplicate changes by operation_name (keep latest)
     unique_changes = {}
@@ -437,7 +433,7 @@ def send_security_policy_change_digest():
     changes = list(unique_changes.values())
 
     if not changes:
-        return
+        return True  # nothing usable was queued; nothing to keep
 
     # Group changes by security level for the digest
     by_level = defaultdict(list)
@@ -452,7 +448,7 @@ def send_security_policy_change_digest():
         frappe.logger("critical_operation_rule").info(
             f"Skipping security policy digest - email not configured. {len(changes)} changes pending."
         )
-        return
+        return False
 
     # Get admin emails
     admin_emails = _security_policy_digest_recipients()
@@ -461,7 +457,7 @@ def send_security_policy_change_digest():
         frappe.logger("critical_operation_rule").info(
             f"No admin emails found for security policy digest. {len(changes)} changes pending."
         )
-        return
+        return False
 
     # Build digest content
     try:
@@ -484,41 +480,51 @@ def send_security_policy_change_digest():
     digest_text = "\n".join(digest_lines)
 
     # Send digest email using EmailService for UI controllability
-    try:
-        from verenigingen.services.communication.email_service import get_email_service
+    from verenigingen.services.communication.email_service import get_email_service
 
-        email_service = get_email_service()
+    email_service = get_email_service()
 
-        # Build context for the template
-        context = {
-            "member_name": "System Administrator",
-            "notification_message": f"{len(changes)} security rule(s) were modified and require your attention.",
-            "payment_reference": f"Security Digest {frappe.utils.today()}",
-            "amount": f"{len(changes)} rules",
-            "payment_date": str(frappe.utils.now()),
-            "payment_method": "Security Policy Change",
-            "action_required": digest_text,
-            "next_steps": "Please review these changes to ensure they align with security policies.",
-            "company": company,
-        }
+    # Build context for the template
+    context = {
+        "member_name": "System Administrator",
+        "notification_message": f"{len(changes)} security rule(s) were modified and require your attention.",
+        "payment_reference": f"Security Digest {frappe.utils.today()}",
+        "amount": f"{len(changes)} rules",
+        "payment_date": str(frappe.utils.now()),
+        "payment_method": "Security Policy Change",
+        "action_required": digest_text,
+        "next_steps": "Please review these changes to ensure they align with security policies.",
+        "company": company,
+    }
 
-        email_service.send_templated_email(
-            template_name="payment_notification",
-            recipients=admin_emails,
-            context=context,
-            subject_override=f"Security Policy Digest: {len(changes)} rule(s) modified",
-            reference_doctype="Critical Operation Rule",
-            reference_name=None,
-            priority="high",
-            notification_key="security_policy_digest",
-        )
+    result = email_service.send_templated_email(
+        template_name="payment_notification",
+        recipients=admin_emails,
+        context=context,
+        subject_override=f"Security Policy Digest: {len(changes)} rule(s) modified",
+        reference_doctype="Critical Operation Rule",
+        reference_name=None,
+        priority="high",
+        notification_key="security_policy_digest",
+    )
 
+    # send_templated_email returns a failed OperationResult instead of raising, so the result is the
+    # only signal.
+    if not result.success:
+        raise RuntimeError(f"Security policy digest not sent: {result.error_message}")
+
+    # A skipped "success" (cooldown, email paused, opt-out, notification disabled) delivered nothing:
+    # keep the changes queued. The queue's 24h TTL bounds how long they wait.
+    if isinstance(result.data, dict) and result.data.get("skipped"):
         frappe.logger("critical_operation_rule").info(
-            f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
+            f"Security policy digest skipped ({result.data.get('reason')}); {len(changes)} changes pending."
         )
+        return False
 
-    except Exception as e:
-        frappe.logger("critical_operation_rule").warning(f"Could not send security policy digest: {str(e)}")
+    frappe.logger("critical_operation_rule").info(
+        f"Sent security policy digest with {len(changes)} changes to {len(admin_emails)} admins"
+    )
+    return True
 
 
 def _security_policy_digest_recipients():

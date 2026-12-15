@@ -150,7 +150,10 @@ class VolunteerIntegrationManager(BaseManager):
             }
 
             # Process each board member
-            for board_member in self.chapter_doc.board_members or []:
+            # Name order, not idx order: every save locks Volunteer rows in one sequence (#841)
+            for board_member in sorted(
+                self.chapter_doc.board_members or [], key=lambda bm: bm.volunteer or ""
+            ):
                 try:
                     sync_stats["volunteers_processed"] += 1
 
@@ -398,7 +401,10 @@ class VolunteerIntegrationManager(BaseManager):
                 "errors": [],
             }
 
-            for board_member in self.chapter_doc.board_members or []:
+            # Name order, not idx order: every save locks Volunteer rows in one sequence (#841)
+            for board_member in sorted(
+                self.chapter_doc.board_members or [], key=lambda bm: bm.volunteer or ""
+            ):
                 try:
                     migration_stats["board_members_processed"] += 1
 

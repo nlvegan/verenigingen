@@ -1000,3 +1000,147 @@ class TestVereningingenCleanupRemovesAChapterItsMemberIsLinkedTo2745(Vereninging
             "no tracked document may be left undeleted",
         )
         self.assertFalse(frappe.db.exists("Chapter", chapter_name))
+
+
+def _queue_a_mijnrood_step_alert_3478():
+    """Leave one real step-failure alert pending, the way a sync test that skips apply_event does."""
+    from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+        get_related_records_orchestrator,
+    )
+
+    orchestrator = get_related_records_orchestrator()
+    orchestrator.alert_step_failed("membership", "STALE-MEMBER-3478", "left behind by an earlier test")
+    orchestrator.mark_acr_queued("STALE-MEMBER-3478")
+    return orchestrator
+
+
+class TestEnhancedTestCaseMijnroodAlertIsolation3478(EnhancedTestCase):
+    """#3478: the orchestrator singleton's pending alerts must not reach the next test.
+
+    Queue BEFORE super().setUp() (the leaker's alerts are already pending when the victim starts), as
+    the assignment-cache call-site guards above do.
+    """
+
+    def setUp(self):
+        self._leaked_to_this_test = len(_queue_a_mijnrood_step_alert_3478()._pending_alerts)
+        super().setUp()
+
+    def test_alerts_pending_before_setup_are_gone_when_the_test_starts(self):
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        self.assertGreaterEqual(self._leaked_to_this_test, 1, "control: the leaker really queued an alert")
+        self.assertEqual(
+            get_related_records_orchestrator()._pending_alerts,
+            [],
+            "EnhancedTestCase.setUp() must discard the MijnRood orchestrator's pending alerts",
+        )
+        self.assertFalse(
+            get_related_records_orchestrator().is_acr_queued("STALE-MEMBER-3478"),
+            "the per-event ACR dedup set leaks across tests the same way",
+        )
+
+    def test_a_cleanup_drops_the_alert_this_test_queues(self):
+        """Defensive insurance: the cleanup half, so a test's own alert is gone once its cleanups ran."""
+        orchestrator = _queue_a_mijnrood_step_alert_3478()
+        self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
+        self.doCleanups()
+        self.assertEqual(orchestrator._pending_alerts, [], "the cleanup registered in setUp must drop it")
+
+
+class TestVereningingenTestCaseMijnroodAlertIsolation3478(VereningingenTestCase):
+    """Same call-site guard as above, for VereningingenTestCase."""
+
+    def setUp(self):
+        self._leaked_to_this_test = len(_queue_a_mijnrood_step_alert_3478()._pending_alerts)
+        super().setUp()
+
+    def test_alerts_pending_before_setup_are_gone_when_the_test_starts(self):
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        self.assertGreaterEqual(self._leaked_to_this_test, 1, "control: the leaker really queued an alert")
+        self.assertEqual(
+            get_related_records_orchestrator()._pending_alerts,
+            [],
+            "VereningingenTestCase.setUp() must discard the MijnRood orchestrator's pending alerts",
+        )
+
+    def test_a_cleanup_drops_the_alert_this_test_queues(self):
+        """Defensive insurance: the cleanup half, so a test's own alert is gone once its cleanups ran."""
+        orchestrator = _queue_a_mijnrood_step_alert_3478()
+        self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
+        self.doCleanups()
+        self.assertEqual(orchestrator._pending_alerts, [], "the cleanup registered in setUp must drop it")
+
+
+class TestFactoryMemberAddressDomain(EnhancedTestCase):
+    """#3846: factory addresses are RFC 2606 ``@example.com``, which frappe's User accepts.
+
+    frappe d27c529430 makes ``User.validate_email_domain`` throw InvalidEmailAddressError for
+    ``.invalid`` outside ``frappe.in_test``, so a bench worker creating a User for a factory
+    member (member -> user account) failed on the old ``@test.invalid`` default.
+    """
+
+    def test_generated_member_address_is_example_com(self):
+        member = self.create_test_member(first_name="DomainProbe", last_name="Three")
+        self.assertTrue(member.email.endswith("@example.com"), member.email)
+
+    def test_generated_addresses_are_example_com_with_and_without_faker(self):
+        for use_faker in (True, False):
+            with patch.object(self.factory, "use_faker", use_faker):
+                address = self.factory.generate_test_email("member")
+            self.assertTrue(address.endswith("@example.com"), (use_faker, address))
+
+    def test_generated_addresses_stay_unique(self):
+        addresses = [self.factory.generate_test_email("member") for _ in range(200)]
+        addresses += [self.factory.core._generate_email("member") for _ in range(200)]
+        self.assertEqual(len(set(addresses)), len(addresses))
+
+    def test_user_for_a_factory_member_is_accepted_outside_in_test(self):
+        member = self.create_test_member(first_name="WorkerUser", last_name="Account")
+        user = frappe.new_doc("User")
+        user.email = member.email
+        user.first_name = "WorkerUser"
+        user.send_welcome_email = 0
+        previous = frappe.in_test
+        frappe.in_test = False  # what a bench RQ worker sees
+        try:
+            user.insert()
+        finally:
+            frappe.in_test = previous
+        self.track_doc("User", user.name)
+        self.assertTrue(frappe.db.exists("User", member.email))
+
+    def test_user_for_a_factory_volunteer_is_accepted_outside_in_test(self):
+        """create_volunteer rewrites any passed email's domain; that domain must be creatable."""
+        member = self.create_test_member(first_name="VolWorker", last_name="Account")
+        volunteer = self.create_test_volunteer(
+            member_name=member.name, volunteer_name="VolWorker Account", email="volprobe@test.invalid"
+        )
+        self.assertTrue(volunteer.email.endswith("@example.com"), volunteer.email)
+        user = frappe.new_doc("User")
+        user.email = volunteer.email
+        user.first_name = "VolWorker"
+        user.send_welcome_email = 0
+        previous = frappe.in_test
+        frappe.in_test = False  # what a bench RQ worker sees
+        try:
+            user.insert()
+        finally:
+            frappe.in_test = previous
+        self.track_doc("User", user.name)
+        self.assertTrue(frappe.db.exists("User", volunteer.email))
+
+    def test_scratch_role_user_is_accepted_outside_in_test(self):
+        previous = frappe.in_test
+        frappe.in_test = False  # what a bench RQ worker sees
+        try:
+            with self.as_role("System Manager"):
+                scratch_user = frappe.session.user
+        finally:
+            frappe.in_test = previous
+        self.assertTrue(scratch_user.endswith("@example.com"), scratch_user)
+        self.assertTrue(frappe.db.exists("User", scratch_user))

@@ -1406,9 +1406,25 @@ class TestJinjaConfiguration(unittest.TestCase):
             self.assertIsInstance(filter_path, str)
             self.assertIn(".", filter_path, f"Filter path should be dotted: {filter_path}")
 
-        # Note: The actual module import is tested at runtime by Frappe.
-        # Pre-existing configuration issues (like missing jinja_filters module)
-        # are tracked separately and don't block the hooks structure validation.
+    def test_jinja_filter_hook_registers_real_filter_names(self):
+        """Ask Frappe what it registers (#3384).
+
+        A dotted *function* path is registered under the function's own name, so the old entry
+        ``verenigingen.utils.jinja_filters`` produced a bogus filter called ``jinja_filters`` (a
+        zero-argument function, so ``{{ x|jinja_filters }}`` raised TypeError). A dotted *module*
+        path registers the functions defined in it. Control: ``safe_url`` must still be registered.
+        """
+        from frappe.utils.jinja import get_jinja_hooks
+
+        _methods, filters = get_jinja_hooks()
+
+        self.assertIn("safe_url", filters, "control: the module-form entry must keep registering")
+        self.assertNotIn("jinja_filters", filters)
+        self.assertEqual(
+            sorted(set(filters) & {"jinja_filters", "format_currency", "status_color"}),
+            [],
+            "this app ships no format_currency/status_color filter; no template uses one",
+        )
 
 
 class TestCommandsConfiguration(unittest.TestCase):

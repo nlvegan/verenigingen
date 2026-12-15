@@ -158,9 +158,16 @@ class ChapterJoinRequest(Document):
     def validate_not_already_member(self):
         """Validate that member is not already a member of this chapter"""
         if self.is_new():
+            # enabled rows only (#2431): a member who left keeps a disabled row and may rejoin;
+            # approval re-enables that row through add_member.
             existing_membership = frappe.db.exists(
                 "Chapter Member",
-                {"parent": self.chapter, "member": self.member, "status": ["in", ["Active", "Pending"]]},
+                {
+                    "parent": self.chapter,
+                    "member": self.member,
+                    "enabled": 1,
+                    "status": ["in", ["Active", "Pending"]],
+                },
             )
 
             if existing_membership:
@@ -393,6 +400,7 @@ class ChapterJoinRequest(Document):
                     ).format(self.member_name, self.chapter, self.request_date),
                     header=[_("Chapter Join Request"), "blue"],
                     notification_key="chapter_join_request_submitted",
+                    cooldown_scope=self.name,
                     reference_doctype="Chapter Join Request",
                     reference_name=self.name,
                 )
@@ -412,6 +420,7 @@ class ChapterJoinRequest(Document):
                 ).format(self.chapter),
                 header=[_("Request Approved"), "green"],
                 notification_key="chapter_join_request_approved",
+                cooldown_scope=self.name,
                 reference_doctype="Chapter Join Request",
                 reference_name=self.name,
             )
@@ -432,6 +441,7 @@ class ChapterJoinRequest(Document):
                 message=message,
                 header=[_("Request Rejected"), "red"],
                 notification_key="chapter_join_request_rejected",
+                cooldown_scope=self.name,
                 reference_doctype="Chapter Join Request",
                 reference_name=self.name,
             )
@@ -478,6 +488,10 @@ class ChapterJoinRequest(Document):
                 reason=f"Joined via approved join request {self.name}",
                 status="Active",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock already rolled the approval's earlier writes back; logging it and carrying
+            # on would report success with nothing persisted (#3446).
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to add membership history: {str(e)}")
 
@@ -545,6 +559,9 @@ def approve_join_request(request_name: str, notes=None):
         doc.approve_request(notes=notes)
         return {"success": True, "message": _("Chapter join request approved successfully")}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Same as reject_join_request: do not flatten a rolled-back transaction into {"success": False} (#3446).
+        raise
     except Exception as e:
         frappe.log_error(f"Failed to approve join request {request_name}: {str(e)}")
         return {"success": False, "error": str(e)}

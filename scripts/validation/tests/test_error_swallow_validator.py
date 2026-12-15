@@ -2046,6 +2046,8 @@ class SelfCheckControlTest(unittest.TestCase):
             broken_path.write_text(broken_source, encoding="utf-8")
             # the validator imports its shrink_relocation sibling from its own directory (#1858)
             shutil.copy(_MOD_PATH.with_name("shrink_relocation.py"), Path(tmp) / "shrink_relocation.py")
+            # ... and its validator_file_walk sibling (#2932)
+            shutil.copy(_MOD_PATH.with_name("validator_file_walk.py"), Path(tmp) / "validator_file_walk.py")
             result = subprocess.run(
                 [sys.executable, str(broken_path), "--stats"],
                 capture_output=True,

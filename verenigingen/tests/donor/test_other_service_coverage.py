@@ -527,10 +527,10 @@ class TestAccountCreationService(EnhancedTestCase):
         """detect_existing_user finds Administrator by email."""
         svc = self._get_service()
         admin_email = frappe.db.get_value("User", "Administrator", "email")
-        if admin_email:
-            result = svc.detect_existing_user(admin_email)
-            self.assertIsNotNone(result)
-            self.assertEqual(result["user_name"], "Administrator")
+        self.assertTrue(admin_email, "Administrator has no email: the lookup below would be vacuous")
+        result = svc.detect_existing_user(admin_email)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["user_name"], "Administrator")
 
     def test_detect_existing_user_not_found(self):
         """detect_existing_user returns None for nonexistent email."""
@@ -557,20 +557,16 @@ class TestAccountCreationService(EnhancedTestCase):
     def test_link_user_skip_name_validation(self):
         """link_existing_user succeeds when name validation is skipped."""
         svc = self._get_service()
-        # Administrator exists but name won't match - skip validation
-        admin_email = frappe.db.get_value("User", "Administrator", "email")
-        if admin_email:
-            # Only test if Administrator is not already linked to another member
-            existing = frappe.db.get_value("Member", {"user": "Administrator"}, "name")
-            if not existing:
-                success, error = svc.link_existing_user(
-                    self.member, "Administrator", validate_names=False
-                )
-                self.assertTrue(success)
-                self.assertIsNone(error)
-                # Verify the link was set
-                self.member.reload()
-                self.assertEqual(self.member.user, "Administrator")
+        # A dedicated user (not Administrator, which other tests link to Members) whose name
+        # will not match the member's - skip validation. Nothing is skipped silently (#4202).
+        linked_user = f"link-skip-4202-{self.uid}@example.org"
+        self.create_test_user(linked_user)
+        success, error = svc.link_existing_user(self.member, linked_user, validate_names=False)
+        self.assertTrue(success, error)
+        self.assertIsNone(error)
+        # Verify the link was set
+        self.member.reload()
+        self.assertEqual(self.member.user, linked_user)
 
     # --- queue_bulk_requests ---
     def test_queue_bulk_requests_empty_list(self):

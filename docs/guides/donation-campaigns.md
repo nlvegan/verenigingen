@@ -445,6 +445,8 @@ Developers can access campaign data programmatically:
 # Get campaign progress
 campaign = frappe.get_doc("Donation Campaign", "campaign_name")
 progress = campaign.get_project_summary()
+# Returns None for a caller without read access to the linked Project (#2563);
+# tasks, donations and donors likewise only include what the caller may read.
 
 # Get financial data
 accounting_data = campaign.get_accounting_entries(from_date, to_date)

@@ -28,6 +28,7 @@ from verenigingen.services.member.approval.application_helpers import (
     map_payment_method,
 )
 from verenigingen.utils.secure_operations import get_system_user_for_operation, secure_user_context
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 
 # Never taken from an application, whatever it carries: identity and status belong to the Member and to
 # staff. The last four are the fee: they are written only by the dues helpers, and only where the fee on
@@ -76,6 +77,7 @@ _ANSWER_FIELDS = (
     "referral_source",
     "referral_source_other",
     "housemate_of_name",
+    "application_access_code_label",
 )
 _VOLUNTEER_HINTS = (
     "volunteer_skills",
@@ -154,6 +156,7 @@ def _writable_values(application, member) -> dict:
     }
 
 
+@owned_by_status_flow("member_application_submission")
 def _update_member(application, data, member_name, address, application_id):
     member = frappe.get_doc("Member", member_name)
     _apply_application(member, application, data)
@@ -306,10 +309,12 @@ def _set_answers(member, application, keep_blank=True):
     if application.source != "Short Form":
         return
     payload = json.loads(application.payload)
+    previous_source = member.get("referral_source")
     for field in _ANSWER_FIELDS:
         value = payload.get(field) or None
         if value is not None or not keep_blank:
             member.set(field, value)
+    _clear_other_of_changed_source(member, payload, previous_source)
     reasons = payload.get("join_reasons") or []
     if reasons or not keep_blank:
         member.set("join_reasons", [{"join_reason": reason} for reason in reasons])
@@ -321,6 +326,14 @@ def _set_answers(member, application, keep_blank=True):
     member.application_consent_version = payload.get("consent_text_version")
     consent = payload.get("consent_given_at")
     member.application_consent_at = get_datetime(consent) if consent else None
+
+
+def _clear_other_of_changed_source(member, payload, previous_source):
+    """`referral_source_other` explains its source (#3458): when the source changes, a blank "other" does
+    not keep the text that belonged to the old one. An unchanged source still keeps it (Ruling AQ)."""
+    new_source = payload.get("referral_source") or None
+    if new_source and new_source != previous_source and not payload.get("referral_source_other"):
+        member.set("referral_source_other", None)
 
 
 def _add_volunteer_and_chapter(member, application, data):

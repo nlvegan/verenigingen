@@ -365,6 +365,9 @@ class TestGetPaymentProcessingStatus(RecoveryBase):
         self._link_bt_pe(bt.name, pe.name)
         si = self._make_sales_invoice(member.customer, today(), today())
         self._make_pe_reference(pe.name, si.name)
+        # The fixture BT is a draft, and a draft is not a booking (#3379): "complete" needs a
+        # submitted one. Marked directly, like the PE above (the status logic only reads docstatus).
+        frappe.db.set_value("Bank Transaction", bt.name, "docstatus", 1, update_modified=False)
 
         status = rec.get_payment_processing_status(self.pid)
         self.assertTrue(status.get("bt_pe_linked"))
