@@ -15,6 +15,7 @@ import unittest
 import frappe
 
 from verenigingen.tests.fixtures.test_data_factory import CoreTestDataFactory
+from verenigingen.tests.support.hand_driven_setup_flags import restore_local_flags_on_cleanup
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -31,6 +32,7 @@ class _ReplacingProbe3020(VereningingenTestCase):
 
 class TestFactoryReplacementIsRewired(unittest.TestCase):
     def _make_probe_3020(self):
+        restore_local_flags_on_cleanup(self)  # #3961: no setUpClass, so nothing else restores the flags
         probe = _ReplacingProbe3020("test_noop")
         probe.setUp()
         self.addCleanup(probe.tearDown)
@@ -83,6 +85,7 @@ class TestFactoryReplacementIsRewired(unittest.TestCase):
             def test_noop(self):
                 pass
 
+        restore_local_flags_on_cleanup(self)  # #3961
         probe = _ClassLevel("test_noop")
         probe.setUp()
         self.addCleanup(probe.tearDown)
