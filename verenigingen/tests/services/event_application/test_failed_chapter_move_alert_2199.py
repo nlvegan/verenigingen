@@ -195,19 +195,47 @@ class TestFailedChapterMoveAlert2199(EnhancedTestCase):
         self.assertEqual(self._staff_alert_events(), [])
         self.assertEqual(self._sent(self.member.name), 0)
 
-    def test_a_lock_timeout_during_the_move_alerts_too(self):
-        # Mock justified: infrastructure fault injection; a real 1205 needs a second committed connection.
-        self.expectErrorLog("MijnRood Chapter Assignment Failed")
+    def test_an_unexpected_error_during_the_move_alerts_too(self):
+        # Mock justified: fault injection; an ordinary (resumable) failure inside the move.
+        self.expectErrorLog("Failed to remove member")
         with patch(
             "verenigingen.verenigingen.doctype.chapter.chapter.Chapter.remove_member",
-            side_effect=frappe.QueryTimeoutError("lock-2199"),
+            side_effect=RuntimeError("boom-2199"),
         ):
             result = self._apply_division_change()
 
-        self.assertIn("Chapter assignment error", result["message"], result)
+        self.assertIn("Chapter assignment failed", result["message"], result)
+        self.assertIn("boom-2199", result["message"], result)
         self.assertEqual(self._chapter_rows_2199(), {self.source.name: 1})
         self.assertEqual(len(self._staff_alert_events()), 1)
         self.assertGreater(self._sent(self.member.name), 0)
+
+    def test_a_lock_timeout_during_the_move_abandons_the_event_instead_of_consuming_it(self):
+        """#3750 (uniform #3002 ruling): a 1205/1213 is re-raised, never turned into a message.
+
+        This test used to expect an ALERT for a lock timeout (the move was swallowed and the event
+        consumed, so staff had to be told, #2199). The harm #2199 describes is gone for this fault:
+        apply_event rolls back, records the error on the event and re-raises, so the event stays
+        Approved with its error_message (re-appliable, not consumed) and the failing job surfaces it.
+        An alert on top would announce a move that is simply retried. The control above keeps the
+        alert for every resumable failure.
+        """
+        # Mock justified: infrastructure fault injection; a real 1205 needs a second committed connection.
+        self.expectErrorLog("MijnRood Event Application Failed")
+        with patch(
+            "verenigingen.verenigingen.doctype.chapter.chapter.Chapter.remove_member",
+            side_effect=frappe.QueryTimeoutError("lock-2199"),
+        ), patch.object(EventApplicationService, "_record_event_failure") as record_failure:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._apply_division_change()
+
+        record_failure.assert_called_once()
+        self.assertIn("lock-2199", record_failure.call_args.args[1])
+        # The recording of the error on the (still Approved) event is _record_event_failure, asserted
+        # above; the real rollback also undoes the harness's uncommitted fixtures, so the event row and
+        # chapter rows are not read back here.
+        self.assertEqual(self._staff_alert_events(), [])
+        self.assertEqual(self._sent(self.member.name), 0, "an abandoned event must not alert")
 
     # ---- the alert must survive the event's own rollbacks (review F1) --------------------------------
     def _member_update_fails(self):
