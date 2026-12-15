@@ -77,13 +77,11 @@ class TestSEPAPerformanceRegression(VereningingenTestCase):
         self.assertIsInstance(result, dict)
         self.assertGreaterEqual(len(result), 6)  # Should have at least 6 sections
 
-        # Test cached configuration (should be much faster)
-        start_time = time.time()
-        cached_result = manager.get_complete_config()
-        cached_time = time.time() - start_time
-
-        print(f"  Cached config: {cached_time:.3f}s")
-        self.assertLess(cached_time, 0.01, "Cached config should be < 10ms")
+        # Not served from a per-process cache (#4362): a second read rebuilds the same content
+        # as a new object, so another worker's save can never be masked by it.
+        again = manager.get_complete_config()
+        self.assertEqual(again, result)
+        self.assertIsNot(again["company_sepa"], result["company_sepa"])
 
     def test_sepa_processor_performance(self):
         """Test Enhanced SEPA Processor performance"""
@@ -237,12 +235,10 @@ class TestSEPAPerformanceRegression(VereningingenTestCase):
         self.assertEqual(result["result"], direct_result)
 
     def test_api_endpoint_performance(self):
-        """The config API is served from the manager's cache after the first read.
+        """The config API returns the full config and is not served from a per-process cache (#4362).
 
         Asserted structurally, not against a wall clock (#3085): the first call in a
-        process measured 2.8s on test_site_3 (imports, lazy first-use work) while a
-        call after clear_cache() measured ~25ms, so a 0.2s bound timed the process
-        warm-up and not the cache.
+        process measured 2.8s on test_site_3 (imports, lazy first-use work).
         """
         from verenigingen.verenigingen_payments.utils.sepa_config_manager import (
             get_sepa_config,
@@ -254,24 +250,9 @@ class TestSEPAPerformanceRegression(VereningingenTestCase):
         )
 
         manager = get_sepa_config_manager()
-        # Populate first: the singleton starts empty, so clearing an empty cache proves nothing.
-        get_sepa_config()
-        self.assertGreater(manager.get_cache_info()["total_cached_items"], 0)
-        manager.clear_cache()
-        self.assertEqual(manager.get_cache_info()["total_cached_items"], 0)
-
         first = get_sepa_config()
         self.assertEqual(set(first), set(manager.get_complete_config()))
-        self.assertGreaterEqual(manager.get_cache_info()["total_cached_items"], 2)
-
-        # A second read must hand back the cached section object, not rebuild it.
-        cached_section = manager._settings_cache["company_sepa"]
-        second = get_sepa_config()
-        self.assertIs(second["company_sepa"], cached_section)
-        self.assertEqual(second, first)
-
-        # A section request goes through the same cache.
-        self.assertIs(get_sepa_config(section="company_sepa"), cached_section)
+        self.assertEqual(get_sepa_config(section="company_sepa"), first["company_sepa"])
 
         # Mandate service API reports the real cache sizes.
         service = get_sepa_mandate_service()
@@ -305,10 +286,9 @@ class TestSEPAPerformanceRegression(VereningingenTestCase):
             service.get_active_mandate_batch(test_members)
             manager.get_complete_config()
 
-            # Clear caches periodically to simulate real usage
+            # Clear the mandate cache periodically to simulate real usage
             if i % 25 == 0:
                 service.clear_cache()
-                manager.clear_cache()
 
         final_memory = process.memory_info().rss / 1024 / 1024  # MB
         memory_increase = final_memory - initial_memory
