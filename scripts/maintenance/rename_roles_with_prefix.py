@@ -202,7 +202,7 @@ def verify_role_rename_success(renamed_roles):
     
     return verification
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_current_role_status():
     """Get current status of roles before renaming"""
     

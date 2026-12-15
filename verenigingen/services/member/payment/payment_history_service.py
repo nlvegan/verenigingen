@@ -474,10 +474,6 @@ class PaymentHistoryService(StatelessService):
             # Step 2: Add missing invoices atomically
             added_count = self._atomic_payment_history_refresh(member_doc)
 
-            # Step 3: Refresh dues schedule history if method exists
-            if hasattr(member_doc, "refresh_dues_schedule_history"):
-                member_doc.refresh_dues_schedule_history()
-
             # Step 4: Update current dues schedule details if method exists
             if hasattr(member_doc, "get_current_dues_schedule_details"):
                 member_doc.get_current_dues_schedule_details()

@@ -46,6 +46,12 @@ class TestEnhancedContributionAmendmentSystem(VereningingenTestCase):
         # 25, which is above the template rate and fails dues-schedule creation
         # with "Template dues rate (€15) cannot be less than minimum (€25)".
         self.test_membership_type = self.create_test_membership_type(minimum_amount=15.0)
+        # Membership Type.after_insert auto-makes a template Dues Schedule that nothing else
+        # tracks; a committing test body puts it beyond the per-test rollback (#3530).
+        self.track_doc(
+            "Membership Dues Schedule",
+            frappe.db.get_value("Membership Type", self.test_membership_type.name, "dues_schedule_template"),
+        )
 
         # Create test membership and submit so it is ACTIVE (the factory only
         # inserts a Draft; amendments require a submitted Active membership).
@@ -528,6 +534,12 @@ class TestAmendmentApprovalGenuineThrows(VereningingenTestCase):
         # Template rate is €15; match the type minimum so dues-schedule creation
         # on submit does not fail with a min>rate error.
         self.membership_type = self.create_test_membership_type(minimum_amount=15.0)
+        # Membership Type.after_insert auto-makes a template Dues Schedule that nothing else
+        # tracks; a committing test body puts it beyond the per-test rollback (#3530).
+        self.track_doc(
+            "Membership Dues Schedule",
+            frappe.db.get_value("Membership Type", self.membership_type.name, "dues_schedule_template"),
+        )
         self.membership = self.create_test_membership(
             member=self.member.name, membership_type=self.membership_type.name, status="Active"
         )

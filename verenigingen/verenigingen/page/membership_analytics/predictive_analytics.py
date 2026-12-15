@@ -225,10 +225,12 @@ def _churn_risk_member_scope_sql(member_ref):
     if not board_chapters:
         return "AND 1=0"
 
+    # enabled = 1: remove_member(permanent=False) leaves an enabled=0/Active row that is not a seat. Active is
+    # kept: this scopes which members a board member may see (an access gate).
     chapter_list = ",".join(frappe.db.escape(chapter) for chapter in board_chapters)
     return f"""AND {member_ref} IN (
         SELECT cm.member FROM `tabChapter Member` cm
-        WHERE cm.parent IN ({chapter_list}) AND cm.status = 'Active'
+        WHERE cm.parent IN ({chapter_list}) AND cm.enabled = 1 AND cm.status = 'Active'
     )"""
 
 

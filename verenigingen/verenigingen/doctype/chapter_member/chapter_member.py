@@ -105,6 +105,7 @@ class ChapterMember(Document):
             reference_doctype="Chapter",
             reference_name=self.parent,
             notification_key="chapter_member_joined",
+            cooldown_scope=self.parent,
         )
 
     def _send_chapter_farewell_notification(self):
@@ -147,6 +148,7 @@ class ChapterMember(Document):
             reference_doctype="Chapter",
             reference_name=self.parent,
             notification_key="chapter_member_left",
+            cooldown_scope=self.parent,
         )
 
     def _notify_board_of_member_left(self):
@@ -222,4 +224,6 @@ class ChapterMember(Document):
             reference_doctype="Chapter",
             reference_name=self.parent,
             notification_key=notification_key,
+            # The board is mailed once per member per chapter, not once per hour (#2383)
+            cooldown_scope=f"{self.parent}:{self.member}",
         )

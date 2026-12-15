@@ -45,7 +45,7 @@ from enum import Enum
 
 # Import our comprehensive DocType loader
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from doctype_loader import DocTypeLoader, DocTypeMetadata, FieldMetadata
+from doctype_loader import DocTypeLoader, DocTypeMetadata, FieldMetadata, get_unified_doctype_loader
 
 
 class ValidationLevel(Enum):
@@ -110,7 +110,8 @@ class DatabaseFieldReferenceValidator:
         self.config = config or ValidationConfig.for_level(ValidationLevel.BALANCED)
         
         # Use comprehensive DocType loader
-        self.doctype_loader = DocTypeLoader(str(self.bench_path), verbose=False)
+        # Reads this checkout's own DocTypes (worktree-safe), as the SQL validator does (#1839/#2955).
+        self.doctype_loader = get_unified_doctype_loader(str(self.app_path), verbose=False)
         self.doctypes = self._convert_doctypes_for_compatibility()
         self.violations = []
         
@@ -603,8 +604,8 @@ def main():
                         default='balanced',
                         help='Validation level (default: balanced)')
     parser.add_argument('--app-path',
-                        default="/home/frappe/frappe-bench/apps/verenigingen",
-                        help='Path to app directory')
+                        default=str(Path(__file__).resolve().parents[3]),
+                        help='Path to app directory (default: the repo root, from this file\'s location; #2955)')
     parser.add_argument('--stats', action='store_true',
                         help='Show validation statistics')
     parser.add_argument('--pre-commit', action='store_true',

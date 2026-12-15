@@ -26,6 +26,7 @@ from verenigingen.services.volunteer.status_derivation_service import CURRENT_AS
 from verenigingen.utils import append_to_text_field
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Machine-readable marker written into a Team Member row's `notes` when a
@@ -465,6 +466,7 @@ def cancel_future_invoices_safe(customer_name, termination_date):
         return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)]}
 
 
+@owned_by_status_flow("member_termination")
 def update_member_status_safe(member_name, termination_type, termination_date, termination_request=None):
     """
     Update member status safely using standard fields
@@ -1229,22 +1231,26 @@ def _staff_alert_recipients(excluded_user):
     )
 
 
-def _refuse_staff_deactivation(member_name, user_email, failures, cause=None):
+def _refuse_staff_deactivation(
+    member_name, user_email, failures, cause=None, step="Termination", verb="deactivated"
+):
     """#3219: record a refused (or unclassifiable) user deactivation where a human sees it.
+
+    #3436: a suspension records its refusal the same way, with `step`/`verb` worded for it.
 
     An Error Log row plus one ToDo per staff recipient; `failures` carries the operator line
     into the termination's own audit trail. The ToDo is best effort: the refusal itself is
     already in force, so a failure to raise it is logged, never allowed to undo the refusal.
     """
     if cause is None:
-        title = "Termination: staff user account NOT deactivated"
+        title = f"{step}: staff user account NOT {verb}"
         detail = (
             f"User {user_email} (linked to member {member_name}) is a staff account "
             "(Administrator or System Manager). Its roles, role profiles and enabled flag were "
             "left untouched; decide by hand whether the account should be changed."
         )
     else:
-        title = "Termination: user account NOT deactivated, staff check failed"
+        title = f"{step}: user account NOT {verb}, staff check failed"
         detail = (
             f"Could not tell whether {user_email} (linked to member {member_name}) is a staff "
             f"account: {cause}. Failing closed: roles, role profiles and enabled flag were left "
@@ -1254,7 +1260,7 @@ def _refuse_staff_deactivation(member_name, user_email, failures, cause=None):
         failures,
         title,
         detail,
-        f"User account {user_email} was NOT deactivated: staff account, left untouched (see ToDo)",
+        f"User account {user_email} was NOT {verb}: staff account, left untouched (see ToDo)",
     )
     try:
         for recipient in _staff_alert_recipients(user_email) or ["Administrator"]:
@@ -1276,7 +1282,7 @@ def _refuse_staff_deactivation(member_name, user_email, failures, cause=None):
         raise
     except Exception as e:
         frappe.log_error(
-            title="Termination: staff-account ToDo not created",
+            title=f"{step}: staff-account ToDo not created",
             message=f"Member {member_name}, user {user_email}: {e}\n{frappe.get_traceback()}",
         )
 
@@ -1428,6 +1434,7 @@ def reactivate_user_account_safe(member_name, reason):
         return False
 
 
+@owned_by_status_flow("member_suspension")
 def suspend_member_safe(
     member_name, suspension_reason, suspension_date=None, suspend_user=True, suspend_teams=True
 ):
@@ -1491,7 +1498,19 @@ def suspend_member_safe(
             elif member_email and frappe.db.exists("User", member_email):
                 user_email = member_email
 
-            if user_email:
+            # #3436: a staff user is never disabled by a suspension (same guard as #3219);
+            # the member and team suspension still proceed.
+            is_staff, check_error = user_protection(user_email) if user_email else (False, None)
+            if is_staff:
+                _refuse_staff_deactivation(
+                    member_name,
+                    user_email,
+                    results["errors"],
+                    cause=check_error,
+                    step="Suspension",
+                    verb="disabled",
+                )
+            elif user_email:
                 user_doc = frappe.get_doc("User", user_email)
                 user_doc.enabled = 0
 
@@ -1504,10 +1523,10 @@ def suspend_member_safe(
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user suspension: {str(pe)}")
                     # Continue with other operations even if user suspension fails
-                    pass
-
-                results["user_suspended"] = True
-                results["actions_taken"].append(f"User account suspended ({user_email})")
+                else:
+                    # #3564: only a save that went through is a suspension
+                    results["user_suspended"] = True
+                    results["actions_taken"].append(f"User account suspended ({user_email})")
 
         # 3. Suspend team memberships if requested
         if suspend_teams:
@@ -1544,6 +1563,7 @@ def partial_failure_errors(results):
     return [str(e) for e in results.get("errors") or []]
 
 
+@owned_by_status_flow("member_suspension")
 def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
     """
     Unsuspend a member (restore from suspension)
@@ -1628,9 +1648,10 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails
-
-                results["user_unsuspended"] = True
-                results["actions_taken"].append(f"User account reactivated ({user_email})")
+                else:
+                    # #3564: only a save that went through is a reactivation
+                    results["user_unsuspended"] = True
+                    results["actions_taken"].append(f"User account reactivated ({user_email})")
 
         # 3. Restore team memberships that suspension soft-disabled. Suspension
         # records each disabled row with a marker in its `notes`, so this only

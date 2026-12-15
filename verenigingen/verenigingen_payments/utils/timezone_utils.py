@@ -104,8 +104,8 @@ def mollie_timestamp_to_local_date(value: Any) -> Optional[date]:
         else:
             moment = parse_mollie_datetime(text)
         if moment is None:
-            # No Error Log row: safe_extract_date feeds this from guest webhook bodies, and
-            # a row per bogus request is unbounded (#2136). Callers fall back to today.
+            # No Error Log row: Mollie payloads and guest webhook bodies reach this, and
+            # a row per bogus value is unbounded (#2136). Callers fall back to today.
             return None
     return convert_utc_to_system_timezone(ensure_timezone_aware(moment)).date()
 

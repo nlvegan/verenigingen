@@ -73,8 +73,9 @@ def log_mandate_status_change(doc, method=None):
         # set_status_based_on_dates(), so an unrelated save of a date-expired mandate
         # legitimately emits one Active->Expired entry — this captures the real
         # transition at persist time. It is self-limiting: once persisted as Expired
-        # the equality check above suppresses re-logging, and enforce_terminal_status()
-        # prevents a flip-back.
+        # the equality check above suppresses re-logging. The transition map and
+        # enforce_terminal_status() refuse any flip-back out of Expired except the
+        # allowed Expired -> Cancelled exit (#3266), which is logged as its own change.
 
         SEPAAuditLog.log_sepa_event(
             process_type="Mandate Creation",

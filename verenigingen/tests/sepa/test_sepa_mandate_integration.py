@@ -465,7 +465,16 @@ class TestSEPAPerformanceIntegration(EnhancedTestCase):
         # mandate save, was measured unchanged at 3 queries; routing THAT through
         # safe_child_table_update() as well was tried and measured at 75/save (+67%),
         # and rejected for that reason.
-        max_queries_per_save = 60
+        #
+        # Raised 60 -> 65 by #4186 (#4129). A new Active mandate now really sends its one
+        # "mandate created" mail (before, the send died at a missing Email Template row);
+        # that send runs sendmail's unsubscribe checks, the outgoing-account lookup and
+        # reloads the email config (uncached get_single, #4258). Measured on test_site_21,
+        # whole module (how CI runs it): develop 591, develop + #4186 = 601 for 10 saves,
+        # i.e. +1.0/save. (Run alone, the method costs more on both trees: develop 657,
+        # develop + #4186 = 670 on test_site_20.) The mail sent twice (#4257 reverted)
+        # measured 791 in the whole module, so this budget still catches that.
+        max_queries_per_save = 65
         with self.assertQueryCount(max_queries_per_save * len(members)):
             for i, member in enumerate(members):
                 mandate = frappe.new_doc("SEPA Mandate")

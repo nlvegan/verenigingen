@@ -64,13 +64,20 @@ def find_api_endpoints(source):
     return endpoints
 
 
+_SKIPPED_DIR_NAMES = ("tests", "test", "__pycache__")
+
+
 def iter_audit_scan_files():
     for scan_root in SCAN_ROOTS:
         for root, _dirs, files in os.walk(scan_root):
-            if "test" in root.lower() or "__pycache__" in root:
+            # Skip a directory only when a path COMPONENT is named tests/test (or is
+            # __pycache__), not on a substring: 'testing', 'latest', 'contest' are
+            # production code (#3334). Package __init__.py files hold endpoints too.
+            parts = os.path.relpath(root, scan_root).lower().split(os.sep)
+            if any(c in _SKIPPED_DIR_NAMES for c in parts):
                 continue
             for file in files:
-                if file.endswith(".py") and not file.startswith("__"):
+                if file.endswith(".py"):
                     yield os.path.join(root, file)
 
 

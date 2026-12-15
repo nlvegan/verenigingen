@@ -410,7 +410,7 @@ class TestChapterMembershipValidationEdgeCases(unittest.TestCase):
 
     def test_volunteer_with_member_valid_chapter(self):
         """Test volunteer with member link submitting to valid chapter"""
-        from verenigingen.utils.volunteer_expense_portal_utils import get_user_volunteer_record
+        from verenigingen.services.volunteer.volunteer_expense_portal_utils import get_user_volunteer_record
         from verenigingen.templates.pages.volunteer.expenses import submit_expense
 
         # Test get_user_volunteer_record first
@@ -473,7 +473,7 @@ class TestChapterMembershipValidationEdgeCases(unittest.TestCase):
     )
     def test_volunteer_without_member_link(self):
         """Test volunteer without member link submitting expense"""
-        from verenigingen.utils.volunteer_expense_portal_utils import get_user_volunteer_record
+        from verenigingen.services.volunteer.volunteer_expense_portal_utils import get_user_volunteer_record
         from verenigingen.templates.pages.volunteer.expenses import submit_expense
 
         # Test get_user_volunteer_record
@@ -501,7 +501,7 @@ class TestChapterMembershipValidationEdgeCases(unittest.TestCase):
 
     def test_member_without_volunteer_link(self):
         """Test member without volunteer link trying to access system"""
-        from verenigingen.utils.volunteer_expense_portal_utils import get_user_volunteer_record
+        from verenigingen.services.volunteer.volunteer_expense_portal_utils import get_user_volunteer_record
 
         with _as_session_user("edge3@example.com"):
             volunteer_record = get_user_volunteer_record()
@@ -629,7 +629,7 @@ class TestChapterMembershipValidationEdgeCases(unittest.TestCase):
 
     def test_empty_member_field_vs_none(self):
         """A volunteer with an empty member field and only a matching email is not resolved (#2461)"""
-        from verenigingen.utils.volunteer_expense_portal_utils import get_user_volunteer_record
+        from verenigingen.services.volunteer.volunteer_expense_portal_utils import get_user_volunteer_record
 
         # Create volunteer with empty string member field
         volunteer_empty = frappe.get_doc(

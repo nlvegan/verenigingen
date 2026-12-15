@@ -78,6 +78,14 @@ class TestCampaignProjectSummaryClaimLeak(StaffExpenseBase):
                 user if isinstance(user, str) else user.name,
                 update_modified=False,
             )
+        caller = user if isinstance(user, str) else user.name
+        if caller != "Guest":
+            # Since #2563 the summary needs Project read; these tests are about the claims, so every
+            # caller gets it: the role (doctype level) plus a share on THIS project, because project
+            # access here is otherwise team/chapter based (utils/project_permissions.py).
+            frappe.get_doc("User", caller).add_roles("Projects Manager")
+            for project_name in {frappe.db.get_value("Donation Campaign", (campaign or self.campaign).name, "project")}:
+                frappe.share.add("Project", project_name, caller, read=1, flags={"ignore_share_permission": True})
         doc = frappe.get_doc("Donation Campaign", (campaign or self.campaign).name).as_dict()
         request = SimpleNamespace(  # Mock justified: Infrastructure (security decorator reads it)
             method="POST", path="/api/method/run_doc_method", headers={}, remote_addr="127.0.0.1",
