@@ -112,6 +112,8 @@ def _may_apply_profile_from_approval(request_name) -> bool:
 
 def _refuse_elevated_approval_request(request_name) -> OperationResult:
     """Fail the request visibly (status Failed, reason, Error Log row); the member approval stays done."""
+    if not frappe.db.exists("Account Creation Request", request_name):
+        return _request_no_longer_exists_result(request_name, "process_approved_account_creation")
     profile = frappe.db.get_value("Account Creation Request", request_name, "role_profile")
     reason = (
         f"Role Profile '{profile}' is above member level; an approval cannot create an account with it. "
@@ -144,6 +146,8 @@ def process_button_account_creation_request(request_name: str) -> OperationResul
     from verenigingen.utils.secure_operations import authorised_follow_on_steps
 
     if not _is_own_member_level_request(request_name):
+        if not frappe.db.exists("Account Creation Request", request_name):
+            return _request_no_longer_exists_result(request_name, "process_button_account_creation")
         reason = f"Not a member-level request filed by {frappe.session.user}; nothing processed."
         frappe.log_error(title="Button Account Creation Refused", message=f"{request_name}: {reason}")
         # Fail it visibly like the approval job does: left Queued, it would block the member's next request
@@ -160,6 +164,16 @@ def process_button_account_creation_request(request_name: str) -> OperationResul
     frappe.flags.button_account_request = True
     with authorised_follow_on_steps():
         return _run_account_creation_job(request_name)
+
+
+def _request_no_longer_exists_result(request_name, operation) -> OperationResult:
+    """The standard job's contract for a request deleted after it was queued (see `_run_account_creation_job`):
+    a benign race, so a clean fail result and no Error Log row. Nothing is left to mark failed."""
+    return OperationResult.fail(
+        _("Account creation request no longer exists."),
+        errors=[f"Account Creation Request {request_name} not found"],
+        context={"operation": operation, "params": {"request_name": request_name}},
+    )
 
 
 def _is_own_member_level_request(request_name) -> bool:
