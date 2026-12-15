@@ -190,15 +190,12 @@ class TestChapterPermissions(EnhancedTestCase):
 
     def test_admin_level_permissions(self):
         """Test Admin level has all permissions"""
-        # Create Admin role (or get existing)
-        if not frappe.db.exists("Chapter Role", "Administrator"):
-            admin_role = frappe.get_doc({
-                "doctype": "Chapter Role",
-                "role_name": "Administrator",
-                "permissions_level": "Admin",
-            }).insert()
-        else:
-            admin_role = frappe.get_doc("Chapter Role", "Administrator")
+        # Run-scoped role, same reason as the chair test (#3967): this asserts on
+        # permissions_level, which a leaked global "Administrator" row may not carry.
+        admin_role = self.factory.ensure_throwaway_chapter_role(
+            f"Administrator {frappe.generate_hash(length=8)}",
+            {"permissions_level": "Admin", "is_active": 1},
+        )
 
         # Add volunteer to chapter board with Admin role and required fields
         self.chapter.append("board_members", {
@@ -217,16 +214,13 @@ class TestChapterPermissions(EnhancedTestCase):
 
     def test_chair_elevated_permissions(self):
         """Test Chapter Chair gets elevated permissions regardless of base level"""
-        # Create Chair role with Basic level (or get existing)
-        if not frappe.db.exists("Chapter Role", "Chair"):
-            chair_role = frappe.get_doc({
-                "doctype": "Chapter Role",
-                "role_name": "Chair",
-                "permissions_level": "Basic",
-                "is_chair": 1,
-            }).insert()
-        else:
-            chair_role = frappe.get_doc("Chapter Role", "Chair")
+        # Run-scoped role: Chapter Role is autonamed on role_name, so the bare name "Chair"
+        # is a global key that other modules create with is_chair=0 and never drain (#3967).
+        # This test asserts on is_chair, so it must own the row it asserts on.
+        chair_role = self.factory.ensure_throwaway_chapter_role(
+            f"Chair {frappe.generate_hash(length=8)}",
+            {"permissions_level": "Basic", "is_chair": 1, "is_active": 1},
+        )
 
         # Add volunteer as chair with required fields
         self.chapter.append("board_members", {

@@ -659,6 +659,9 @@
 
 <script src="/assets/verenigingen/js/contribution_calculator.js"></script>
 <script>
+// Seed the translations membership_application.js reads through __() (#4252). tojson is
+// script-safe, so a translation cannot close this block.
+frappe._messages = Object.assign(frappe._messages || {}, {{ js_messages | tojson }});
 // Initialize the membership application form when Frappe is ready
 frappe.ready(function() {
     console.log('Initializing membership application form...');

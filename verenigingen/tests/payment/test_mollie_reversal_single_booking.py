@@ -626,6 +626,79 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
             "staff must be told the live entry and the bank line need reconciling by hand",
         )
 
+    def test_redelivery_does_not_reconcile_a_half_posted_live_entry_2608(self):
+        """#2608 round 3: the #2754 kept line stays untouched when Mollie redelivers.
+
+        Same real flow as the #2754 test (``je.lock()`` blocks the discard, the entry stays live
+        with an incomplete ledger). The redelivery must not link or reconcile the kept line and
+        must not write another one: the entry was not finished BY discovery, and its ledger is
+        not known to be complete.
+        """
+        self._make_forward_journal_entry()
+        restricted = make_balance_restricted_account(COMPANY, "Income", "Credit")
+        previous = frappe.db.get_single_value("Verenigingen Settings", "unrestricted_donation_account")
+        frappe.db.set_single_value("Verenigingen Settings", "unrestricted_donation_account", restricted)
+        frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
+        self.addCleanup(frappe.clear_document_cache, "Verenigingen Settings", "Verenigingen Settings")
+        self.addCleanup(
+            frappe.db.set_single_value, "Verenigingen Settings", "unrestricted_donation_account", previous
+        )
+        refund_id = f"re_live_{frappe.generate_hash(length=8)}"
+        key = f"{self.payment_id}_refund_{refund_id}"
+        locks = []
+        real_discard = booking_support.discard_unposted_journal_entry
+
+        def lock_then_discard(je_name, *args, **kwargs):
+            je = frappe.get_doc("Journal Entry", je_name)
+            je.lock()
+            locks.append(je)
+            return real_discard(je_name, *args, **kwargs)
+
+        self.expectErrorLog(
+            "Secure Operation Failed: submit on Journal Entry",
+            "Mollie Journal Entry Not Posted",
+            "Mollie Journal Entry Still Claims Its Key",
+            "Mollie Reversal Needs Manual Reconciliation",
+        )
+
+        def deliver():
+            return UnifiedWebhookWrapperService().process_reversal_webhook(
+                payment_id=self.payment_id,
+                reversal_id=refund_id,
+                amount=100.0,
+                reversal_type="refund",
+                reversal_date=today(),
+            )
+
+        try:
+            with patch.object(refund_creator_module, "discard_unposted_journal_entry", lock_then_discard):
+                deliver()
+        finally:
+            for je in locks:
+                je.unlock()
+        (live_je,) = frappe.get_all("Journal Entry", filters={"cheque_no": key, "docstatus": 1}, pluck="name")
+        (kept,) = frappe.get_all("Bank Transaction", filters={"reference_number": key}, pluck="name")
+        before = frappe.db.get_value("Bank Transaction", kept, ["docstatus", "status"])
+        self.assertEqual(
+            frappe.get_all(
+                "Bank Transaction Payments", filters={"parent": kept, "payment_entry": live_je}, pluck="name"
+            ),
+            [],
+            "premise: the kept line is not linked to the live entry",
+        )
+
+        deliver()
+
+        self.assertEqual(frappe.get_all("Bank Transaction", filters={"reference_number": key}, pluck="name"), [kept])
+        self.assertEqual(frappe.db.get_value("Bank Transaction", kept, ["docstatus", "status"]), before)
+        self.assertEqual(
+            frappe.get_all(
+                "Bank Transaction Payments", filters={"parent": kept, "payment_entry": live_je}, pluck="name"
+            ),
+            [],
+            "redelivery reconciled a half-posted entry",
+        )
+
     def test_a_draft_journal_entry_on_the_key_does_not_keep_the_bank_transaction_2754(self):
         """Control for #2754: only a LIVE (docstatus 1) entry keeps the bank line; a draft does not.
 
