@@ -79,6 +79,12 @@ try:
     frappe.db.commit(); frappe.destroy()
     import frappe.app
     c=Client(frappe.app.application,use_cookies=False)
+    # in-process query counter over the WSGI client: count Database.sql calls made while the request runs
+    import frappe.database.database as _dbmod
+    _cnt=[0]; _last_q=[0]; _orig_sql=_dbmod.Database.sql
+    def _counting_sql(self,*a,**k):
+        _cnt[0]+=1; return _orig_sql(self,*a,**k)
+    _dbmod.Database.sql=_counting_sql
     def call(who, dt, name, m, owner, v2=False, detail=False, extra=None):
         frappe.init(site=SITE); frappe.connect()
         mod=frappe.db.get_value(dt,name,"modified") if frappe.db.exists(dt,name) else None
@@ -87,19 +93,25 @@ try:
         for k,v in (extra or {}).items():
             if v is None: doc.pop(k,None)
             else: doc[k]=v
+        _cnt[0]=0
         if v2:
             r=c.post("/api/v2/method/run_doc_method",json={"method":m,"document":doc},headers=who["hdr"])
         else:
             r=c.post("/api/method/run_doc_method",data={"method":m,"docs":json.dumps(doc)},headers=who["hdr"])
+        _last_q[0]=_cnt[0]
         return r.status_code if not detail else (r, name)
-    def channels(dt, name, m, extra=None, v2=False, who=None):
+    def channels(dt, name, m, extra=None, v2=False, who=None, warm=False):
+        if warm:  # two uncounted requests first: the third sees warm caches, so the query count is comparable
+            for _i in range(2): call(who or attacker,dt,name,m,(who or attacker)["email"],v2=v2,extra=extra)
         frappe.init(site=SITE); frappe.connect(); before=frappe.db.count("Error Log"); frappe.destroy()
         r,_n=call(who or attacker,dt,name,m,(who or attacker)["email"],v2=v2,detail=True,extra=extra)
         frappe.init(site=SITE); frappe.connect(); delta=frappe.db.count("Error Log")-before; frappe.destroy()
         body=r.get_data(as_text=True).replace(name,"<NAME>")
         j=json.loads(body)
         errs=[{k:e.get(k) for k in ("type","message")} for e in (j.get("errors") or [])]  # v2 body; v1 has none
-        return {"status":r.status_code,"exc_type":j.get("exc_type"),"messages":j.get("_server_messages"),"errors":errs,"keys":sorted(j),"error_logs":delta}
+        res={"status":r.status_code,"exc_type":j.get("exc_type"),"messages":j.get("_server_messages"),"errors":errs,"keys":sorted(j),"error_logs":delta}
+        if warm: res["queries"]=_last_q[0]
+        return res
     if "Donation Campaign" in cases:
         n=cases["Donation Campaign"][0]
         out["oracle.forged"]=channels("Donation Campaign",n,"get_project_summary")
@@ -108,7 +120,18 @@ try:
     for dt,(name,methods) in cases.items():
         for ver in ("v1","v2"):
             for kind,n in (("forged",name),("unknown",name+"-nope")):
-                out[f"islocal.{dt}.{ver}.{kind}"]=channels(dt,n,methods[0],extra={"__islocal":1},v2=ver=="v2")
+                out[f"islocal.{dt}.{ver}.{kind}"]=channels(dt,n,methods[0],extra={"__islocal":1},v2=ver=="v2",warm=True)
+    # #4357: a plain Verenigingen Member (CAR create if_owner, no write) forges an UNSAVED CAR owned by self
+    # for their own member and runs the self_service_api apply_amendment over v2. Without the preflight the
+    # method body ran (200); real flow, no field shortcut except the Member.user link made as Administrator.
+    frappe.init(site=SITE); frappe.connect(); frappe.set_user("Administrator")
+    pm_user=user(f"forge-pm-{tag}@example.org",["Verenigingen Member"])
+    own=mk({"doctype":"Member","first_name":"Own","last_name":tag,"email":pm_user["email"],"user":pm_user["email"]}, ignore_customer_sync=True)
+    frappe.db.commit(); frappe.destroy()
+    out["selfservice.apply_amendment.v2"]=channels("Contribution Amendment Request","new-car-"+tag,"apply_amendment",
+        extra={"__islocal":1,"member":own.name,"membership":ms.name},v2=True,who=pm_user)
+    out["selfservice.apply_amendment.v2_nameless"]=channels("Contribution Amendment Request","new-car-"+tag,"apply_amendment",
+        extra={"__islocal":1,"name":None,"member":own.name,"membership":ms.name},v2=True,who=pm_user)
     for dt,(name,methods) in cases.items():
         for m in methods:
             out[f"{dt}.{m}"]={"forged_v1":call(attacker,dt,name,m,attacker["email"]),
@@ -151,7 +174,7 @@ try:
         out[f"custom.{label}.unknown_v2"]=call(who,"Donation Campaign",n+"-nope",m,who["email"],v2=True)
     # a create-grant holder WITHOUT write: v2 asks `create` for an unknown unsaved id, `write` for a stored one
     for kind,nn in (("forged",camp.name),("unknown",camp.name+"-nope")):
-        out[f"createonly.v2.{kind}"]=channels("Donation Campaign",nn,"get_recent_donations",extra={"__islocal":1},v2=True,who=ucr)
+        out[f"createonly.v2.{kind}"]=channels("Donation Campaign",nn,"get_recent_donations",extra={"__islocal":1},v2=True,who=ucr,warm=True)
 finally:
     frappe.init(site=SITE); frappe.connect(); frappe.set_user("Administrator")
     for dt,n in reversed(made):
@@ -240,6 +263,14 @@ class TestRunDocMethodForgedOwner2562(EnhancedTestCase):
                 with self.subTest(key=key):
                     self.assertEqual(forged, self.out[key[: -len("forged")] + "unknown"])
                     self.assertEqual(forged["status"], 403)
+
+    def test_a_plain_member_cannot_run_apply_amendment_on_a_forged_unsaved_request_over_v2(self):
+        """#4357: Verenigingen Member holds CAR read+create with if_owner and no write. Posting an unsaved CAR
+        owned by themselves for their own member to v2 run_doc_method reached apply_amendment's body (200)
+        before the preflight covered __islocal. Controls: the user and member rows are real."""
+        for key in ("selfservice.apply_amendment.v2", "selfservice.apply_amendment.v2_nameless"):
+            with self.subTest(key=key):
+                self.assertEqual(self.out[key]["status"], 403, self.out[key])
 
     def test_a_create_grant_without_write_cannot_tell_a_forged_id_from_an_unknown_one_on_v2(self):
         """#3848, the 403-vs-200 the issue describes: a Custom DocPerm role holding read+create (no write)
