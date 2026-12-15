@@ -233,6 +233,10 @@ class _MainCase(unittest.TestCase):
 
         quiet = contextlib.ExitStack()
         quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        # The retry judge echoes each retry's unittest output; unswallowed, a line starting `FAILED (`
+        # reaches this module's own output and rule24's whole-output green check reads it as THIS
+        # module failing (#3528 held 2026-12-01). Tests that assert on stdout capture their own buffer.
+        quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.addCleanup(quiet.close)
 
     def _results(self, text):
@@ -362,3 +366,25 @@ class TestGateHonoursForgiven(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestModuleOutputDoesNotImpersonateAFailure(unittest.TestCase):
+    """rule24 judges a module green only when its WHOLE output has an `OK` line and no `FAILED (` line.
+    The retry judge's scenarios print nested unittest results, so this module must keep them off stdout."""
+
+    def test_running_this_module_prints_no_failed_summary_line(self):
+        import os
+        import subprocess
+        import sys
+
+        if os.environ.get("KRF_OUTPUT_PROBE_NESTED"):
+            self.skipTest("nested probe run")
+        root = Path(__file__).resolve().parents[3]
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "scripts.testing.tests.test_retry_known_flaky_failures"],
+            cwd=root, capture_output=True, text=True, timeout=300,
+            env={**os.environ, "KRF_OUTPUT_PROBE_NESTED": "1"},
+        )
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out[-2000:])
+        self.assertNotRegex(out, r"(?m)^FAILED \(")
