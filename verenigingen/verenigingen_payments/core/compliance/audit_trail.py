@@ -40,6 +40,8 @@ class AuditEventType(Enum):
     SETTLEMENT_PROCESSED = "settlement_processed"
     BALANCE_CHECKED = "balance_checked"
     CHARGEBACK_RECEIVED = "chargeback_received"
+    MONITORING_CHECK = "monitoring_check"
+    AUTOMATED_ACTION = "automated_action"
 
     # Compliance events
     DATA_EXPORT = "data_export"
@@ -380,7 +382,9 @@ class ImmutableAuditTrail:
                         "context": entry["context"],
                         "sequence": entry["sequence"],
                         "previous_hash": entry["previous_hash"],
-                    }
+                    },
+                    # details may carry datetimes (#3660); without this the flush raised and kept the buffer
+                    default=str,
                 )
                 # Legacy fields (kept in sync for backward compatibility)
                 audit_log.action = entry["event_type"]
