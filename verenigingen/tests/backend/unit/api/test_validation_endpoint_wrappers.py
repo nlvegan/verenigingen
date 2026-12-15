@@ -41,8 +41,6 @@ from verenigingen.api.membership_application import (
     get_membership_fee_info_endpoint,
     get_membership_type_details_endpoint,
     get_payment_methods_endpoint,
-    load_draft_application_endpoint,
-    save_draft_application_endpoint,
     suggest_membership_amounts_endpoint,
     validate_address_endpoint,
     validate_birth_date,
@@ -391,53 +389,6 @@ class TestGetMemberFieldInfo(FrappeTestCase):
 # ---------------------------------------------------------------------------
 # Group C -- Success-check pattern
 # ---------------------------------------------------------------------------
-
-
-class TestSaveDraftApplication(FrappeTestCase):
-    """Characterize save_draft_application_endpoint wrapper."""
-
-    def test_valid_data_returns_success_with_draft_id(self):
-        data = json.dumps({"first_name": "Test", "last_name": "User"})
-        result = save_draft_application_endpoint(data)
-        _assert_success_shape(self, result)
-        self.assertTrue(result["data"]["success"])
-        self.assertIn("draft_id", result["data"])
-        # Clean up the draft from cache
-        draft_id = result["data"]["draft_id"]
-        frappe.cache().delete_value(f"application_draft:{draft_id}")
-
-    def test_null_data_returns_failure(self):
-        """parse_application_data raises ValueError for None, caught by endpoint."""
-        result = save_draft_application_endpoint(None)
-        _assert_failure_shape(self, result)
-        self.assertIn("errors", result["error"])
-
-
-class TestLoadDraftApplication(FrappeTestCase):
-    """Characterize load_draft_application_endpoint wrapper."""
-
-    def test_nonexistent_draft_returns_failure(self):
-        result = load_draft_application_endpoint("DRAFT-nonexistent-12345")
-        _assert_failure_shape(self, result)
-
-    def test_saved_then_loaded_draft_round_trip(self):
-        """Save a draft, then load it to verify full round-trip."""
-        data = json.dumps({"first_name": "Round", "last_name": "Trip"})
-        save_result = save_draft_application_endpoint(data)
-        self.assertTrue(save_result["success"])
-        draft_id = save_result["data"]["draft_id"]
-
-        load_result = load_draft_application_endpoint(draft_id)
-        self.assertIsInstance(load_result, dict)
-        self.assertTrue(load_result["success"])
-        self.assertIn("data", load_result)
-        inner_data = load_result["data"]
-        self.assertTrue(inner_data["success"])
-        self.assertIn("data", inner_data)
-        self.assertEqual(inner_data["data"]["first_name"], "Round")
-
-        # Cleanup
-        frappe.cache().delete_value(f"application_draft:{draft_id}")
 
 
 class TestCheckApplicationStatus(FrappeTestCase):

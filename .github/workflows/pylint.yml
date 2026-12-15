@@ -7,8 +7,8 @@ on:
   # matrix, and opening the PR fired it again (hence `2x Pylint` per branch).
   # PRs still run it, so nothing is lost; branch pushes no longer queue 3 jobs
   # against a shared runner ceiling.
-  push:
-    branches: [main, develop]
+  # PR only (#4087): the job runs with --exit-zero and can never fail, so a develop-push
+  # run repeats the PR's result at the cost of a runner.
   pull_request:
     branches: [main, develop]
 
@@ -35,7 +35,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        # One version, already proven green in the old matrix; a 3-version
+        # matrix of an --exit-zero job tripled the runner cost for no signal (#4087).
+        python-version: ["3.12"]
     steps:
     - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}

@@ -1,4 +1,4 @@
-"""#2510 batch 1: no module imports the already-repointed ``verenigingen.utils`` shims.
+"""#2510 batches 1-2: no module imports the already-repointed ``verenigingen.utils`` shims.
 
 The shims re-export from ``services/`` (or ``verenigingen_payments/``) behind a
 DeprecationWarning, so a stale import keeps working and hides the old path. This
@@ -11,6 +11,7 @@ import os
 import unittest
 
 REPOINTED_SHIMS_2510 = (
+    # batch 1
     "billing_constants",
     "chapter_membership_manager",
     "mollie_data_validator",
@@ -19,12 +20,23 @@ REPOINTED_SHIMS_2510 = (
     "sepa_sandbox",
     "volunteer_expense_setup",
     "volunteer_statistics",
+    # batch 2
+    "bank_integration",
+    "chapter_utils",
+    "donor_auto_creation",
+    "donor_customer_sync",
+    "donor_member_reconciliation",
+    "mt940_import",
+    "payment_utils",
+    "volunteer_expense_portal_utils",
 )
 APP_ROOT_2510 = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def shim_imports_in_source_2510(source, shims=REPOINTED_SHIMS_2510):
     """Return (lineno, shim) for every absolute import of ``verenigingen.utils.<shim>``."""
+    if not any(shim in source for shim in shims):  # skip ast.parse unless a shim name appears
+        return []
     found = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -52,11 +64,19 @@ class TestDeprecatedShimImporters2510(unittest.TestCase):
             "def f():\n    from verenigingen.utils.mollie_data_validator import y\n"
             "from verenigingen.utils.error_handling import z\n"
             "from verenigingen.verenigingen_payments.utils.sepa_parser import ok\n"
+            "from verenigingen.utils import donor_auto_creation\n"
         )
         self.assertEqual(
             [s for _, s in shim_imports_in_source_2510(source)],
-            ["sepa_parser", "sepa_sandbox", "billing_constants", "mollie_data_validator"],
+            [
+                "sepa_parser",
+                "sepa_sandbox",
+                "billing_constants",
+                "donor_auto_creation",
+                "mollie_data_validator",
+            ],
         )
+        self.assertEqual(shim_imports_in_source_2510("x = 1  # no shim name here\n"), [])
 
     def test_no_module_imports_a_repointed_shim(self):
         offenders = []
@@ -71,8 +91,6 @@ class TestDeprecatedShimImporters2510(unittest.TestCase):
                     try:
                         with open(path, encoding="utf-8") as handle:
                             source = handle.read()
-                        if "verenigingen.utils" not in source:  # cheap pre-filter before ast.parse
-                            continue
                         hits = shim_imports_in_source_2510(source)
                     except (SyntaxError, UnicodeDecodeError, ValueError):
                         continue

@@ -787,25 +787,39 @@ def get_volunteer_name_for_user(user_email: str) -> Optional[str]:
         2. By Volunteer.member -> Member.user
 
     Error Handling:
-        Returns None if no volunteer found - caller should handle explicitly.
-        Logs errors for debugging purposes.
+        Returns None ONLY if no volunteer is linked - caller should handle explicitly.
+        A database error propagates (#4042), as it does from the wrapped
+        get_member_name_for_board_access: swallowing it to None would read a DB outage
+        or a 1213/1205 lock error as "this user has no Volunteer".
     """
     if not user_email:
         frappe.logger().warning("get_volunteer_name_for_user called with empty user_email")
         return None
 
-    try:
-        volunteer_name = frappe.db.get_value("Volunteer", {"user": user_email}, "name")
+    volunteer_name = frappe.db.get_value("Volunteer", {"user": user_email}, "name")
 
-        if not volunteer_name:
-            member_name = get_member_name_for_board_access(user_email)
-            if member_name:
-                volunteer_name = frappe.db.get_value("Volunteer", {"member": member_name}, "name")
+    if not volunteer_name:
+        member_name = get_member_name_for_board_access(user_email)
+        if member_name:
+            volunteer_name = frappe.db.get_value("Volunteer", {"member": member_name}, "name")
 
-        return volunteer_name
-    except Exception as e:
-        frappe.logger().error(f"Error looking up volunteer for user {user_email}: {str(e)}")
+    return volunteer_name
+
+
+def get_volunteer_record_for_user(user_email: str) -> Optional[frappe._dict]:
+    """The caller's Volunteer as ``{name, volunteer_name, member}``, or None.
+
+    #3902 (maintainer ruling 2026-12-06): the direct ``Volunteer.user`` link wins over
+    ``Volunteer.member`` -> ``Member.user``. The ORDER lives only in
+    ``get_volunteer_name_for_user``; the volunteer portal pages call this accessor
+    instead of re-inlining the lookup.
+    """
+    volunteer_name = get_volunteer_name_for_user(user_email)
+    if not volunteer_name:
         return None
+    return frappe.db.get_value(
+        "Volunteer", volunteer_name, ["name", "volunteer_name", "member"], as_dict=True
+    )
 
 
 # ============================================================================
