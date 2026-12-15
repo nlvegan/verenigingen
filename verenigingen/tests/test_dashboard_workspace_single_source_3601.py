@@ -27,8 +27,8 @@ APP_DIR = frappe.get_app_path("verenigingen")
 DOCTYPES = ("Dashboard", "Dashboard Chart", "Workspace")
 FIXTURE_FILES = ("dashboard", "dashboard_chart", "workspace")
 PATCH = "verenigingen.patches.v2_2.reload_dashboard_workspace_doc_files_3601"
-# Present on the old fixture copy of the Workspace, absent from its doc-file.
-ABSENT_IN_DOC_FILE = {("Workspace", "Verenigingen"): "module_onboarding"}
+# The Workspace's onboarding link lives in its doc-file now (#2349 needs it to survive every sync).
+ONBOARDING_IN_DOC_FILE = ("Workspace", "Verenigingen", "module_onboarding")
 FORMER_FIXTURE_DUPLICATES = [
     ("Dashboard", "Member payment development"),
     ("Dashboard Chart", "Member Count by Chapter"),
@@ -124,8 +124,8 @@ class TestDashboardWorkspaceDocFileWins3601(FrappeTestCase):
             values = {}
             if doctype != "Workspace":
                 values["is_standard"] = 0
-            if (doctype, name) in ABSENT_IN_DOC_FILE:
-                values[ABSENT_IN_DOC_FILE[(doctype, name)]] = "Verenigingen"
+            if (doctype, name) == ONBOARDING_IN_DOC_FILE[:2]:
+                values[ONBOARDING_IN_DOC_FILE[2]] = None
             if values and frappe.db.exists(doctype, name):
                 frappe.db.set_value(doctype, name, values, update_modified=False)
 
@@ -172,9 +172,8 @@ class TestDashboardWorkspaceDocFileWins3601(FrappeTestCase):
                 for key, want in data.items():
                     if isinstance(want, list) and key in ("links", "charts", "cards", "roles"):
                         self.assertEqual(len(doc.get(key) or []), len(want), f"{doctype} {name}: {key} rows")
-                absent = ABSENT_IN_DOC_FILE.get((doctype, name))
-                if absent:
-                    self.assertFalse(doc.get(absent), f"{doctype} {name}: {absent} survives from the fixture")
+                if (doctype, name) == ONBOARDING_IN_DOC_FILE[:2]:
+                    self.assertEqual(doc.get(ONBOARDING_IN_DOC_FILE[2]), "Verenigingen")
 
     def test_the_doc_file_is_the_final_state_after_migrate_and_does_not_flip(self):
         expected = self._doc_file_expected_3601()
