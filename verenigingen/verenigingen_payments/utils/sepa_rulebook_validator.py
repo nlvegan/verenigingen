@@ -1190,27 +1190,36 @@ def validate_batch_against_rulebook(batch_name: str) -> Dict[str, Any]:
         Validation result
     """
     try:
-        # Generate XML for the batch
-        from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import (
-            generate_enhanced_sepa_xml,
+        # The XML the app sends, from the same builder (#3936), built read-only: the generation
+        # service would also mark the batch Generated, attach a File and rewrite row states.
+        # A fresh document, because the build adjusts the in-memory rows and totals.
+        from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
+        from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
+            build_message_id,
         )
 
-        xml_result = generate_enhanced_sepa_xml(batch_name)
-
-        if not xml_result.get("success"):
-            return {"success": False, "error": "Failed to generate XML for validation", "details": xml_result}
+        batch_doc = frappe.get_doc("Direct Debit Batch", batch_name)
+        adapter = get_sepa_xml_adapter()
+        xml_content = adapter.generate_xml_for_batch(
+            batch_doc=batch_doc,
+            message_id=batch_doc.get("sepa_message_id") or build_message_id(batch_name),
+            payment_info_id=batch_doc.get("sepa_payment_info_id") or f"PMT-{batch_name}",
+            dry_run=True,
+        )
+        summary = adapter._validation_summary
 
         # Validate against rulebook
         validator = SEPARulebookValidator()
-        validation_result = validator.validate_sepa_xml(xml_result["xml_content"])
+        validation_result = validator.validate_sepa_xml(xml_content)
 
         return {
             "success": True,
             "batch_name": batch_name,
             "validation_result": validation_result,
             "xml_generation_info": {
-                "statistics": xml_result.get("statistics"),
-                "validation_results": xml_result.get("validation_results"),
+                "transactions": summary.successful_transactions,
+                "skipped_transactions": summary.skipped_transactions,
+                "missing_mandate_dates": summary.missing_mandate_dates,
             },
         }
 
