@@ -22,6 +22,7 @@ from frappe.utils import random_string
 
 from verenigingen.permissions import get_donor_permission_query, has_donor_permission
 from verenigingen.tests.fixtures.enhanced_test_factory import MockRolesContext
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.donor_security_fixtures import create_member_named
 
@@ -505,19 +506,14 @@ class TestDonorPermissionsEdgeCases(VereningingenTestCase):
         non-resumable-DB-errors and deadlock-destroys-savepoints history);
         letting it propagate and abort the request is not a defect.
         """
-        original_get_value = frappe.db.get_value
-        original_exists = frappe.db.exists
-
         def failing_get_value(*args, **kwargs):
             raise frappe.DataError("Simulated database failure")
 
         def failing_exists(*args, **kwargs):
             raise frappe.DataError("Simulated database failure")
 
-        frappe.db.get_value = failing_get_value  # Mock justified: Infrastructure - fault injection
-        frappe.db.exists = failing_exists  # Mock justified: Infrastructure - fault injection
-
-        try:
+        # Mock justified: Infrastructure - fault injection (restored by deleting, #4232)
+        with patch_db_attr("get_value", failing_get_value), patch_db_attr("exists", failing_exists):
             raised = False
             try:
                 result = has_donor_permission("any-donor", "edgecase@example.com")
@@ -532,9 +528,6 @@ class TestDonorPermissionsEdgeCases(VereningingenTestCase):
                     "has_donor_permission must never grant access when the "
                     "database fails",
                 )
-        finally:
-            frappe.db.get_value = original_get_value  # Mock justified: Infrastructure - restore
-            frappe.db.exists = original_exists  # Mock justified: Infrastructure - restore
 
     def _create_permissions_test_donor(self, **kwargs):
         """Helper method to create test donor with proper cleanup tracking"""

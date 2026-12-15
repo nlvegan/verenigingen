@@ -21,6 +21,7 @@ are covered against real Frappe in the integration module.
 import unittest
 from decimal import Decimal
 
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.verenigingen_payments.core.models.settlement import Settlement
 from verenigingen.verenigingen_payments.services.settlement_bank_transaction_processor import (
     SettlementBankTransactionProcessor,
@@ -121,28 +122,16 @@ class TestGetSettlement(unittest.TestCase):
 
 class TestCheckExistingBankTransaction(unittest.TestCase):
     def test_no_existing_returns_false(self):
-        import frappe
-
         proc = _make_processor()
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: None
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: None):
             out = proc._check_existing_bank_transaction("stl_test1")
-        finally:
-            frappe.db.get_value = original
         self.assertFalse(out["exists"])
         self.assertIsNone(out["name"])
 
     def test_existing_returns_true_and_name(self):
-        import frappe
-
         proc = _make_processor()
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: "ACC-BANK-TXN-001"
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: "ACC-BANK-TXN-001"):
             out = proc._check_existing_bank_transaction("stl_test1")
-        finally:
-            frappe.db.get_value = original
         self.assertTrue(out["exists"])
         self.assertEqual(out["name"], "ACC-BANK-TXN-001")
 
@@ -253,12 +242,12 @@ class TestProcessSettlementDeposit(unittest.TestCase):
         return proc
 
     def _no_commit(self):
-        """Replace frappe.db.commit with a no-op (don't pollute the test DB)."""
-        import frappe
+        """Replace frappe.db.commit with a no-op (don't pollute the test DB).
 
-        original = frappe.db.commit
-        frappe.db.commit = lambda *a, **k: None
-        return original
+        Restored by deleting the instance attribute (#4232): re-assigning the saved bound method
+        leaves a permanent `commit` in `frappe.db.__dict__`, which disarms SingletonSnapshot.
+        """
+        return patch_db_attr("commit", lambda *a, **k: None)
 
     def test_missing_identifiers_error(self):
         proc = self._proc(None)
@@ -286,13 +275,8 @@ class TestProcessSettlementDeposit(unittest.TestCase):
         s = _settlement(amount_value="100.00")
         payments = [{"settlementAmount": {"value": "100.00"}}]
         proc = self._proc(s, payments=payments, bt_name="BT-NEW")
-        orig_commit = self._no_commit()
-        try:
+        with self._no_commit():
             out = proc.process_settlement_deposit(settlement_id="stl_test1")
-        finally:
-            import frappe
-
-            frappe.db.commit = orig_commit
         self.assertEqual(out["status"], "success")
         self.assertEqual(out["bank_transaction"], "BT-NEW")
         self.assertEqual(out["amount"], 100.0)
@@ -307,13 +291,8 @@ class TestProcessSettlementDeposit(unittest.TestCase):
         s = _settlement()
         proc = self._proc(s)
         proc.bank_tx_creator = _FakeBTCreator(bt_name=None)  # creation fails
-        orig_commit = self._no_commit()
-        try:
+        with self._no_commit():
             out = proc.process_settlement_deposit(settlement_id="stl_test1")
-        finally:
-            import frappe
-
-            frappe.db.commit = orig_commit
         self.assertEqual(out["status"], "error")
         self.assertIn("Failed to create Bank Transaction", out["error"])
 
