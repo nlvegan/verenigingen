@@ -23,21 +23,11 @@ class TestExpenseBlankCostCenter1520(_ExpenseFixtureMixin, EnhancedTestCase):
         frappe.db.set_single_value("Verenigingen Settings", "company", self.company)
         self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "company", previous)
         frappe.db.set_single_value("Verenigingen Settings", "national_cost_center", None)
+        # Expense Category.after_insert creates the same-named Expense Claim Type (#2529).
         self.category = self._make_expense_category(name_hint="CC1520").name
-        claim_type = frappe.get_doc(
-            {
-                "doctype": "Expense Claim Type",
-                "expense_type": self.category,
-                "accounts": [{"company": self._expense_company(), "default_account": self._expense_account()}],
-            }
-        ).insert()
-        self.factory.track_document("Expense Claim Type", claim_type.name, priority=1)
         self.chapter = self.ensure_test_chapter("CC1520Chap")
         self._add_chapter_member(self.chapter.name, self.member.name)
         frappe.db.set_value("Chapter", self.chapter.name, "cost_center", None)
-
-    def _expense_company(self):
-        return frappe.db.get_value("Account", self._expense_account(), "company")
 
     def _file_chapter_expense(self):
         from verenigingen.services.volunteer.expense_submission_service import (
