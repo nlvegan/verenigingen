@@ -366,8 +366,6 @@ verenigingen/utils/member_financial_history_manager.py::MemberFinancialHistoryMa
 verenigingen/utils/membership_dues_integration.py::create_dues_schedule_from_application::1
 verenigingen/utils/membership_type_role_profile.py::assign_membership_type_role_profile::1
 verenigingen/utils/migration/migration_audit_trail.py::MigrationAuditTrail._flush_to_file::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.log_error::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.log_info::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::clean_duplicate_migration_warehouses::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::get_or_create_migration_warehouse_fixed::1
 verenigingen/utils/notification_helpers.py::create_system_notification::1
@@ -607,7 +605,6 @@ verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_payme
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_refund::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_subscription::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_customer_payments::1
-verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_mandates::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_payment_chargebacks::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_payment_refunds::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.revoke_mandate::1

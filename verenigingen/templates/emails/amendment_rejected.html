@@ -20,7 +20,7 @@
 <body>
     <div class="container">
         <div class="header">
-            <h2 style="margin: 0; color: #0066cc;">{{ company_name|default('Verenigingen', true)|e }}</h2>
+            {% if organization_name %}<h2 style="margin: 0; color: #0066cc;">{{ organization_name|e }}</h2>{% endif %}
         </div>
 
         <div class="content">
@@ -70,13 +70,13 @@
             <p>We're here to help and appreciate your understanding.</p>
 
             <p>Best regards,<br>
-            {{ company_name|default('Verenigingen', true)|e }} Membership Team</p>
+            {% if organization_name %}{{ organization_name|e }} {% endif %}Membership Team</p>
         </div>
 
         <div class="footer">
-            <p>This is an automated message from {{ company_name|default('Verenigingen', true)|e }}.<br>
+            <p>This is an automated message{% if organization_name %} from {{ organization_name|e }}{% endif %}.<br>
             Please do not reply to this email. For support, visit your member portal.<br>
-            © {{ current_year|e }} {{ company_name|default('Verenigingen', true)|e }}. All rights reserved.</p>
+            © {{ current_year|e }}{% if organization_name %} {{ organization_name|e }}{% endif %}. All rights reserved.</p>
         </div>
     </div>
 </body>
