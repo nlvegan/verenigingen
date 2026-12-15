@@ -58,7 +58,7 @@ class TestDirectDebitBatchRowMandateAutofill1262(SepaBatchUITestBase):
         batch.insert()
 
         self._assert_row_carries_mandate_of(batch.invoices[0], chain)
-        info = get_invoice_mandate_info(chain["invoice"].name)
+        info = get_invoice_mandate_info(chain["invoice"].name, batch.name)
         self.assertEqual(batch.invoices[0].bic or "", info["bic"] or "")
         self.assertEqual(str(batch.invoices[0].mandate_sign_date or ""), info["mandate_date"])
 
