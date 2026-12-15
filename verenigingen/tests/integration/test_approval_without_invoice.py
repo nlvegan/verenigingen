@@ -23,6 +23,7 @@ from verenigingen.tests.integration.test_application_record_approval import SUBM
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 
 NOTIFICATION_KEY = "member_application_approved"
+ACCOUNT_JOB_ENTRY = "process_approved_account_creation_request"
 APPROVAL_ERRORS = ["Approval Email Exception", "Approval Email Failed", "Approval Notification Failed"]
 
 
@@ -65,11 +66,48 @@ class TestApprovalWithoutInvoice(ApprovalCase):
 
         errors_before = self._approval_error_rows()
         # Mock justified: spy on the mail boundary; the real service (and template render) still runs
-        with patch.object(EmailService, "_send_email_internal", spy):
+        with patch.object(EmailService, "_send_email_internal", spy), self._account_job_off_the_real_queue():
             response = self._approve_as(application, user=user, send_mail=True, **kwargs)
         mine = [m for m in mails if self.email in (m.get("recipients") or [])]
         new_errors = [row for row in self._approval_error_rows() if row not in errors_before]
         return response, mine, outcomes, new_errors
+
+    def test_the_approval_hands_its_account_job_to_no_real_queue(self):
+        """#3809: the approval queues the applicant's account job on `long`. This bench's RQ workers (CI has
+        none) run it at once against the test site, where the approval is still uncommitted, so the job
+        refuses ("no approval backs this request") and writes an Approved Account Creation Refused Error Log
+        row from outside the test, at a time of its own. Any test that compares Error Log counts across a
+        window then flips. The transport is stubbed instead, as in CI."""
+        from rq import Queue
+
+        application = self._stage_and_confirm()
+        queued = []
+
+        def record(queue, func, *args, **kwargs):
+            queued.append(kwargs["kwargs"]["job_name"])
+
+        # Mock justified: Infrastructure - the RQ push, observed to see what would reach a worker
+        with patch.object(Queue, "enqueue_call", record):
+            response = self._approve_capturing_mail(application, create_invoice=False)[0]
+
+        request = frappe.db.get_value(
+            "Account Creation Request", {"source_record": response["member"], "request_type": "Member"}
+        )
+        self.assertTrue(request, "control: the approval did file an account request")
+        self.assertNotIn(f"account_creation_{request}", queued, "its job must not reach a real queue")
+
+    def _account_job_off_the_real_queue(self):
+        """Keep the applicant's account job off the real RQ queue (#3809): a bench worker would run it
+        against the uncommitted approval and log a refusal at a random moment. Other enqueues go through."""
+        real = frappe.enqueue
+
+        def enqueue(method, *args, **kw):
+            if str(method).endswith(ACCOUNT_JOB_ENTRY):
+                return None
+            return real(method, *args, **kw)
+
+        # Mock justified: Infrastructure - only the account job's RQ push
+        return patch("frappe.enqueue", enqueue)
 
     def _approval_error_rows(self):
         return frappe.get_all("Error Log", {"method": ["in", APPROVAL_ERRORS]}, pluck="name")
