@@ -97,6 +97,11 @@ class TestCatchupInvoicesSavepoint4089(VereningingenTestCase):
 
     def test_failed_item_leaves_no_draft_and_others_still_generate(self):
         before_a = self._invoices_4089(self.member_a)
+        # The toast exists only while the dues Item has no Item Price yet, and a price left by an earlier
+        # module of the same shard (or an earlier test) silences it, which made the toast count below
+        # order-dependent (#4213: red in merge-queue shard 1, green alone). Start from a known "no price"
+        # state; the delete is inside the test's transaction and is rolled back with it.
+        frappe.db.delete("Item Price", {"item_code": ["like", "Membership Dues - %"]})
         messages_before = len(frappe.local.message_log)
         with self._fail_submit_for_a():
             result = self._run_4089()
