@@ -60,6 +60,7 @@ import time
 import frappe
 from frappe.utils import cint
 
+from verenigingen.utils.board_seat import ACTIVE_ROLE_SEAT_JOIN, get_seats_with_active_role
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import (
     get_member_name_for_board_access,
@@ -117,11 +118,12 @@ def _query_user_chapter_memberships(user):
     # No try/except: a DB error must not read as "no seats" nor be memoised as [] for the
     # rest of the request. It propagates, and the caller fails closed.
     user_chapters = frappe.db.sql(
-        """
+        f"""
         SELECT DISTINCT cbm.parent as chapter_name
         FROM `tabChapter Board Member` cbm
         JOIN `tabVolunteer` v ON cbm.volunteer = v.name
         JOIN `tabMember` m ON v.member = m.name
+        {ACTIVE_ROLE_SEAT_JOIN}
         WHERE m.user = %s AND cbm.is_active = 1
     """,
         (user,),
@@ -150,12 +152,12 @@ def get_user_treasurer_chapters_cached(user, cache_key=None):
 def _query_user_treasurer_chapters(user):
     # No try/except, for the same reason as _query_user_chapter_memberships.
     treasurer_chapters = frappe.db.sql(
-        """
+        f"""
         SELECT DISTINCT cbm.parent as chapter_name
         FROM `tabChapter Board Member` cbm
         JOIN `tabVolunteer` v ON cbm.volunteer = v.name
         JOIN `tabMember` m ON v.member = m.name
-        JOIN `tabChapter Role` cr ON cbm.chapter_role = cr.name
+        {ACTIVE_ROLE_SEAT_JOIN}
         WHERE m.user = %s
         AND cbm.is_active = 1
         AND cr.permissions_level = 'Financial'
@@ -355,10 +357,11 @@ def _get_board_chapters_for_member(member_name):
 
     try:
         rows = frappe.db.sql(
-            """
+            f"""
             SELECT DISTINCT cbm.parent as chapter_name
             FROM `tabChapter Board Member` cbm
             JOIN `tabVolunteer` v ON cbm.volunteer = v.name
+            {ACTIVE_ROLE_SEAT_JOIN}
             WHERE v.member = %s AND cbm.is_active = 1
             """,
             member_name,
@@ -918,6 +921,38 @@ has_donor_permission, get_donor_permission_query = _make_member_linked_permissio
 has_sepa_mandate_permission, get_sepa_mandate_permission_query = _make_member_linked_permission(
     "SEPA Mandate"
 )
+
+# Payment Plan has the same shape (a required `member` Link). Its DocPerm gives the member
+# role read/write/create with no record scoping, so without this pair any member could read,
+# edit or create a plan for ANY member.
+_has_payment_plan_scoped_permission, get_payment_plan_permission_query = _make_member_linked_permission(
+    "Payment Plan"
+)
+
+_PAYMENT_PLAN_MUTATING_PTYPES = frozenset({"write", "create", "submit", "cancel", "delete", "amend"})
+
+
+def has_payment_plan_permission(doc, user=None, ptype=None):
+    """Member-linked scoping, but a chapter board member only READS plans of their chapter.
+
+    The shared factory also serves Donor and SEPA Mandate (board read+write there is
+    unchanged); for Payment Plan, board access is read-only: any mutating ptype is refused
+    unless the plan is the caller's OWN, or the caller is admin/staff or a service account.
+    """
+    user = user or frappe.session.user
+    if not _has_payment_plan_scoped_permission(doc, user=user, ptype=ptype):
+        return False
+    if ptype not in _PAYMENT_PLAN_MUTATING_PTYPES:
+        return True
+
+    user_roles = frappe.get_roles(user)
+    if _has_admin_access(user_roles) or Roles.WEBHOOK_USER in user_roles:
+        return True
+    plan_member = (
+        frappe.db.get_value("Payment Plan", doc, "member") if isinstance(doc, str) else doc.get("member")
+    )
+    return bool(plan_member) and plan_member == get_member_name_for_board_access(user)
+
 
 # Membership has the same shape (a required `member` Link) and the same intended policy,
 # so its doc-level check is generated here too. It previously had a hand-written stub that
@@ -1869,11 +1904,7 @@ def can_access_termination_functions(user=None):
     volunteer_records = frappe.get_all("Volunteer", filters={"member": requesting_member}, fields=["name"])
 
     for volunteer_record in volunteer_records:
-        board_positions = frappe.get_all(
-            "Chapter Board Member",
-            filters={"volunteer": volunteer_record.name, "is_active": 1},
-            fields=["name"],
-        )
+        board_positions = get_seats_with_active_role(volunteer_record.name)
 
         if board_positions:
             return True
@@ -1906,15 +1937,11 @@ def get_chapter_member_permission_query(user):
     )
 
     for volunteer_record in volunteer_records:
-        board_positions = frappe.get_all(
-            "Chapter Board Member",
-            filters={"volunteer": volunteer_record.name, "is_active": 1},
-            fields=["parent"],
-        )
+        board_positions = get_seats_with_active_role(volunteer_record.name)
 
         for position in board_positions:
-            if position.parent not in user_chapters:
-                user_chapters.append(position.parent)
+            if position.chapter not in user_chapters:
+                user_chapters.append(position.chapter)
 
     # Build permission filter (escape values to prevent SQL injection)
     conditions = [f"`tabChapter Member`.member = {frappe.db.escape(requesting_member)}"]  # Own records
@@ -1953,15 +1980,11 @@ def get_termination_permission_query(user):
     volunteer_records = frappe.get_all("Volunteer", filters={"member": requesting_member}, fields=["name"])
 
     for volunteer_record in volunteer_records:
-        board_positions = frappe.get_all(
-            "Chapter Board Member",
-            filters={"volunteer": volunteer_record.name, "is_active": 1},
-            fields=["parent"],
-        )
+        board_positions = get_seats_with_active_role(volunteer_record.name)
 
         for position in board_positions:
-            if position.parent not in user_chapters:
-                user_chapters.append(position.parent)
+            if position.chapter not in user_chapters:
+                user_chapters.append(position.chapter)
 
     # Add national chapter if configured
     try:
@@ -2565,6 +2588,14 @@ def has_expense_claim_permission(doc, user=None, ptype=None):
     # Expense approvers can see expense claims for their chapters
     if Roles.EXPENSE_APPROVER in user_roles:
         from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+        from verenigingen.services.volunteer.expense_approval_limits import (
+            has_national_financial_seat,
+            is_view_only_seat,
+        )
+
+        # A Financial seat on the national board acts on every chapter's claims (#1715)
+        if has_national_financial_seat(user):
+            return True
 
         # National expense claims are intentionally not attributed to a chapter
         # (custom_chapter is empty). Their approvers are the board of the configured
@@ -2587,7 +2618,38 @@ def has_expense_claim_permission(doc, user=None, ptype=None):
             if accessible_chapters and effective_chapter in accessible_chapters:
                 return True
 
+            # Basic seats are view-only (#1716): read, never change or decide
+            if is_view_only_seat(user, effective_chapter):
+                return _view_only_seat_allows(doc, ptype, user, effective_chapter)
+
     return False
+
+
+# What a view-only (Basic) seat may do to a claim; ptype None is the form's overall permission probe
+_VIEW_ONLY_PTYPES = (None, "read", "select", "print", "email", "report", "export")
+
+
+def _view_only_seat_allows(doc, ptype, user, chapter):
+    """Read-family rights only. A refused change of a loaded claim says WHY: the refusal is for a
+    claim the user can read (they hold a seat on its chapter), so it tells nothing about one they
+    cannot; a claim they hold no seat on is refused silently, as an unknown one is."""
+    from frappe import _
+
+    if ptype in _VIEW_ONLY_PTYPES:
+        return True
+    if not isinstance(doc, str):
+        frappe.msgprint(view_only_seat_message(chapter), title=_("View-only board seat"), indicator="red")
+    return False
+
+
+def view_only_seat_message(chapter):
+    from frappe import _
+
+    return _(
+        "You hold a Basic board seat on chapter {0}. A Basic seat can view the chapter's expense claims "
+        "but cannot change, approve or reject them. Ask an Admin or Financial board member of the "
+        "chapter."
+    ).format(chapter)
 
 
 def get_expense_claim_permission_query(user):
@@ -2617,9 +2679,17 @@ def get_expense_claim_permission_query(user):
     # Expense Approvers can see expense claims for their chapters
     if Roles.EXPENSE_APPROVER in user_roles:
         from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+        from verenigingen.services.volunteer.expense_approval_limits import has_national_financial_seat
 
+        # A Financial seat on the national board sees every chapter's claims (#1715)
+        if has_national_financial_seat(user):
+            return ""
+
+        # Basic seats read their chapter's claims too (#1716), though they cannot change them
         accessible_chapters = get_user_accessible_chapters(
-            user, admin_roles=Roles.EXPENSE_CLAIM_FULL_ACCESS_ROLES
+            user,
+            required_permission_levels=["Admin", "Financial", "Basic"],
+            admin_roles=Roles.EXPENSE_CLAIM_FULL_ACCESS_ROLES,
         )
 
         # None means admin access (already handled above)

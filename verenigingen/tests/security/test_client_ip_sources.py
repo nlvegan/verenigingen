@@ -146,10 +146,6 @@ class TestNoSpoofableIpSourcesRemain(VereningingenTestCase):
     # path suffix -> reason it may read a raw source
     ALLOWED = {
         "utils/security/client_ip.py": "the canonical resolver itself",
-        "verenigingen_payments/mollie/utils/security.py": (
-            "validate_webhook_origin takes a bare header dict and has no production caller"
-            " (only tests); tracked on #1211"
-        ),
     }
 
     @staticmethod

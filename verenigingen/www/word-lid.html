@@ -22,8 +22,9 @@
 {% block page_content %}
 <div class="max-w-3xl mx-auto px-4 py-8">
 {% if not door %}
-    <h1 class="text-3xl font-bold mb-2">{{ _("Become a member") }}</h1>
-    <p class="mb-6 wl-hint">{{ _("Choose the membership that suits you.") }}</p>
+    <h1 class="text-3xl font-bold mb-2">{{ title | e }}</h1>
+    {% if landing_intro_html %}<div class="mb-6">{{ landing_intro_html | safe }}</div>
+    {% else %}<p class="mb-6 wl-hint">{{ _("Choose the membership that suits you.") }}</p>{% endif %}
     <div class="grid gap-4 md:grid-cols-2">
     {% for d in doors %}
         <a href="/word-lid/{{ d.slug | e }}" class="wl-card block hover:shadow-lg">
@@ -34,6 +35,7 @@
     </div>
 {% else %}
     <h1 class="text-3xl font-bold mb-2">{{ door.title | e }}</h1>
+    <div id="wl-door-body">
     {% if intro_html %}<div class="mb-6">{{ intro_html | safe }}</div>{% endif %}
 
     <form id="short-application-form" novalidate
@@ -210,7 +212,18 @@
         <p class="wl-error mb-3" id="wl-error" role="alert"></p>
         <button type="submit" class="wl-button" id="wl-submit" {{ "disabled" if door.form_shape == "Regular" and not plans else "" }}>{{ _("Submit application") }}</button>
     </form>
-    <div class="wl-card mt-6" id="wl-done" style="display:none"></div>
+    </div>
+    <section class="wl-card mt-6" id="wl-submitted" aria-labelledby="wl-submitted-heading" style="display:none">
+        <h2 class="text-2xl font-semibold mb-3" id="wl-submitted-heading" tabindex="-1">{{ _("Check your inbox") }}</h2>
+        {% if submitted_html %}
+        <div class="mb-3">{{ submitted_html | safe }}</div>
+        {% else %}
+        <p class="mb-3">{{ _("We have sent you an email with a confirmation link. Click the link in that email to complete your application.") }}</p>
+        {% endif %}
+        <p class="mb-3" id="wl-submitted-address-row" style="display:none">{{ _("Sent to") }}: <strong id="wl-submitted-address"></strong></p>
+        <p class="wl-hint mb-1">{{ _("Can't find the email? Check your spam folder.") }}</p>
+        <p class="wl-hint">{{ _("Nothing after a few minutes? Submit the form again later, or contact us.") }}</p>
+    </section>
 {% endif %}
 </div>
 {% endblock %}
@@ -219,10 +232,7 @@
 {% if door %}
 <!-- Plain tag first, as the full form does: frappe.require adds one script per file with no order guarantee -->
 <script src="/assets/verenigingen/js/contribution_calculator.js"></script>
-<script>
-frappe.ready(function() {
-    frappe.require(['/assets/verenigingen/js/short_application.js']);
-});
-</script>
+<!-- A plain tag, not frappe.require inside frappe.ready: a required file loads after the ready queue has run, so its own frappe.ready(init) would never fire (#4225) -->
+<script src="/assets/verenigingen/js/short_application.js"></script>
 {% endif %}
 {% endblock %}

@@ -324,7 +324,7 @@ class TestGeneralAPICreateMemberUserAccount(unittest.TestCase):
     def test_create_account_delegates_to_service(self, mock_get_service):
         """Test that create_member_user_account delegates to service"""
         mock_service = MagicMock()
-        mock_service.create_member_user_account.return_value = {
+        mock_service.request_member_user_account.return_value = {
             "success": True,
             "user": "test@example.com"
         }
@@ -335,7 +335,8 @@ class TestGeneralAPICreateMemberUserAccount(unittest.TestCase):
             send_welcome_email=True
         )
 
-        mock_service.create_member_user_account.assert_called_once_with("MEM-001", True)
+        # The button queues the account (#3544) and forwards its send_welcome_email flag to the request.
+        mock_service.request_member_user_account.assert_called_once_with("MEM-001", True)
         self.assertTrue(result["success"])
 
 

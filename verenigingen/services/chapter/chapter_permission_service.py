@@ -373,21 +373,15 @@ class ChapterPermissionService(StatelessService):
             return False
 
         # Get chapters where requesting member is board member
-        requesting_board_chapters = frappe.db.sql(
-            """
-            SELECT parent FROM `tabChapter Board Member`
-            WHERE volunteer = %s AND is_active = 1
-            """,
-            (requesting_volunteer,),
-            as_dict=True,
-        )
+        # A seat on a deactivated Chapter Role confers nothing (#3135).
+        requesting_board_chapters = get_seats_with_active_role(requesting_volunteer)
 
         if not requesting_board_chapters:
             return False
 
         # Check for intersection
         target_chapter_set = {ch.parent for ch in target_chapters}
-        requesting_chapter_set = {ch.parent for ch in requesting_board_chapters}
+        requesting_chapter_set = {seat.chapter for seat in requesting_board_chapters}
 
         return bool(target_chapter_set & requesting_chapter_set)
 

@@ -121,23 +121,17 @@ class TestDuesScheduleDateValidation(VereningingenTestCase):
         schedule.db_set("last_invoice_date", add_days(self.today, -1))
         schedule.reload()
 
-        try:
-            invoice = schedule.generate_invoice()
-            if invoice:
-                self.track_doc("Sales Invoice", invoice.name)
-                self.assertEqual(
-                    invoice.customer,
-                    member.customer,
-                    "Invoice should be for the correct customer",
-                )
-                self.assertGreater(invoice.grand_total, 0, "Invoice should have a positive amount")
-        except Exception as e:
-            # If generation fails, it should be due to configuration, not date issues
-            self.assertNotIn(
-                "date",
-                str(e).lower(),
-                f"Invoice generation should not fail due to date issues: {e}",
-            )
+        # #4202: no guard, no swallowing try/except: a schedule that is due today must
+        # produce an invoice, and a raised error (date-related or not) must fail the test.
+        invoice = schedule.generate_invoice()
+        self.assertIsNotNone(invoice, "A schedule due today should generate an invoice")
+        self.track_doc("Sales Invoice", invoice.name)
+        self.assertEqual(
+            invoice.customer,
+            member.customer,
+            "Invoice should be for the correct customer",
+        )
+        self.assertGreater(invoice.grand_total, 0, "Invoice should have a positive amount")
 
 
 if __name__ == "__main__":

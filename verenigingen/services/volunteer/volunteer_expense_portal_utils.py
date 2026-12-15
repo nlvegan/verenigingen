@@ -109,13 +109,17 @@ def get_volunteer_expense_statistics(volunteer_name: str) -> tuple[dict, str]:
 def get_volunteer_organizations(volunteer_name: str) -> dict:
     """Get chapters and teams the volunteer belongs to.
 
+    The one implementation behind the expense, dashboard and profile pages (#3902); it
+    emits the union of the keys their templates read. A missing Volunteer yields empty
+    organizations rather than an exception.
+
     Args:
         volunteer_name: Volunteer record name
 
     Returns:
         dict: {
-            "chapters": [{"name": str, "chapter_name": str, "city": str}, ...],
-            "teams": [{"name": str, "chapter": str|None, "team_name": str}, ...]
+            "chapters": [{"name", "chapter_name", "city", "join_date"}, ...],
+            "teams": [{"name", "chapter", "team_name", "role", "joined_date"}, ...]
         }
     """
     organizations = {"chapters": [], "teams": []}
@@ -131,17 +135,18 @@ def get_volunteer_organizations(volunteer_name: str) -> dict:
         chapter_members = frappe.get_all(
             "Chapter Member",
             filters={"member": volunteer_doc.member, "enabled": 1, "status": "Active"},
-            fields=["parent"],
+            fields=["parent", "chapter_join_date"],
+            order_by="chapter_join_date desc",
         )
 
         for cm in chapter_members:
             chapter_data = frappe.db.get_value("Chapter", cm.parent, ["name"], as_dict=True)
             if chapter_data:
-                # Standardize chapter data structure (consistent with dashboard.py)
                 chapter_info = {
                     "name": chapter_data["name"],
                     "chapter_name": chapter_data["name"],  # Chapter name is stored in the 'name' field
                     "city": "",  # Chapters don't have city in this system
+                    "join_date": cm.chapter_join_date,
                 }
                 organizations["chapters"].append(chapter_info)
                 frappe.logger().debug(f"Added chapter to organizations: {chapter_info}")
@@ -150,14 +155,17 @@ def get_volunteer_organizations(volunteer_name: str) -> dict:
     team_members = frappe.get_all(
         "Team Member",
         filters={"volunteer": volunteer_name, "status": "Active"},
-        fields=["parent"],
+        fields=["parent", "role_type", "from_date"],
+        order_by="from_date desc",
     )
 
     for tm in team_members:
         team_info = frappe.db.get_value("Team", tm.parent, ["name", "chapter"], as_dict=True)
         if team_info:
-            # Add team_name field with same value as name for consistency
+            # Team is autonamed from team_name, so name IS the display name
             team_info["team_name"] = team_info["name"]
+            team_info["role"] = tm.role_type
+            team_info["joined_date"] = tm.from_date
             organizations["teams"].append(team_info)
 
     return organizations
