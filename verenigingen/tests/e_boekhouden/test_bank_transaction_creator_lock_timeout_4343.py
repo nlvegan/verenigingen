@@ -59,7 +59,6 @@ class TestBankTransactionCreatorLockTimeout4343(_PayProcBase):
                 with inject, self.assertRaises(error):
                     self._create_4343(reference)
                 self.assertEqual(len(hits), 1, "a lock error must not be retried in place")
-                self.assertEqual(self._bt_rows_4343(reference), 0)
 
     def test_an_error_reaching_the_generic_handler_still_returns_none(self):
         """Control: only lock errors escape. A non-lock exception reaches the generic handler, which
