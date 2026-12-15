@@ -134,8 +134,45 @@ class TestSepaWritersPopulateBankTransactionPayments3713(ReconBase):
         self.assertEqual(len(result["reconciled_items"]), 2, "premise: both PEs were booked")
         self.assertEqual(self._child_rows(bt), [])
 
+    # -- a refused save must not leave a status change behind ----------------------------------
+
+    def test_a_submitted_bank_transaction_keeps_its_status_when_the_save_is_refused(self):
+        # Every importer produces SUBMITTED Bank Transactions (#4003). The save of such a row is
+        # refused ("Not allowed to change SEPA Batch after submission", pre-existing #4369), but
+        # ERPNext's before_update_after_submit has by then db_set status='Reconciled'. The
+        # refused save must take that, and the child rows, back with it.
+        self.expectErrorLog("Fiscal Year")
+        items = [self._make_member_with_invoice(first_name="S3713", grand_total=25.0)]
+        batch = self._make_batch(items)
+        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(), description="SEPA DD", submit=True)
+        before = self._bt_state(bt)
+        status_before = frappe.db.get_value("Bank Transaction", bt.name, "status")
+        self.assertEqual(status_before, "Unreconciled", "premise: a submitted, unallocated deposit")
+
+        recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
+
+        self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "status"), status_before)
+        self.assertEqual(self._child_rows(bt), [])
+        self.assertEqual(flt(self._bt_state(bt).allocated_amount), flt(before.allocated_amount))
+
+    # -- rows already on the Bank Transaction count toward the over-booking guard ------------
+
+    def test_control_a_second_manual_reconcile_that_would_over_book_adds_no_row(self):
+        items, batch, bt = self._batch_and_bt("R3713", [25.0, 30.0], deposit=40.0)
+        first = recon.manual_sepa_reconciliation(bt.name, self._manual_payload(items[:1]))
+        self.assertTrue(first["success"], msg=first)
+        self.assertEqual(len(self._child_rows(bt)), 1, "premise: the first 25 fits the deposit of 40")
+
+        second = recon.manual_sepa_reconciliation(bt.name, self._manual_payload(items[1:]))
+
+        self.assertTrue(second["success"], msg=second)
+        self.assertEqual(len(second["reconciled_items"]), 1, "premise: the 30 Payment Entry was booked")
+        self.assertEqual(len(self._child_rows(bt)), 1, "25 + 30 > 40: the second entry gets no row")
+        self.assertEqual(flt(self._bt_state(bt).allocated_amount), 25.0)
+
     # -- 1213/1205 raised while linking must propagate, not be swallowed -------------------
-    # FAULT INJECTION: the linking helper is patched to raise a real deadlock error, because
+    # These pin the call-site ENCLOSURE (the helper sits inside the NON_RESUMABLE re-raise), not the
+    # allocation behaviour. FAULT INJECTION: the linking helper is patched to raise a real deadlock error, because
     # a genuine 1213 cannot be provoked on one connection. The assertion is on the endpoint.
 
     def test_a_deadlock_while_linking_propagates_from_the_full_batch_writer(self):

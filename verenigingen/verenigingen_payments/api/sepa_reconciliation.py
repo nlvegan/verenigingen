@@ -379,6 +379,7 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
 
         received_amount = flt(bank_transaction.deposit)
         expected_amount = flt(sepa_batch.total_amount)
+        booked_payment_entries = []
 
         if received_amount == expected_amount:
             # Full success - reconcile all items
@@ -391,9 +392,7 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             # stays in the auto-reconciliation pool.
             if result.get("type") == "full_reconciliation":
                 bank_transaction.custom_processing_status = "Fully Reconciled"
-                _link_payment_entries_to_bank_transaction(
-                    bank_transaction, [d["payment_entry"] for d in result["details"]]
-                )
+                booked_payment_entries = [d["payment_entry"] for d in result["details"]]
 
         elif received_amount < expected_amount:
             # Partial success - hold for manual review
@@ -405,7 +404,13 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             result = handle_excess_sepa_payment(bank_transaction, sepa_batch)
             bank_transaction.custom_processing_status = "Excess - Manual Review Required"
 
-        bank_transaction.save()
+        # One unit (#3713): a refused save (a SUBMITTED Bank Transaction rejects the SEPA Batch
+        # change, #4369) must also undo the status ERPNext's before_update_after_submit has
+        # already db_set, and the child rows linked above.
+        with atomic_status_transition("sepa_bt_link"):
+            if booked_payment_entries:
+                _link_payment_entries_to_bank_transaction(bank_transaction, booked_payment_entries)
+            bank_transaction.save()
 
         return {
             "success": True,
