@@ -303,7 +303,7 @@ function createFrappeMock() {
 				}
 				return localYmd(d);
 			}),
-			str_to_obj: jest.fn((dateStr) => new Date(dateStr)),
+			str_to_obj: jest.fn((dateStr) => toLocalDate(dateStr)),
 			obj_to_str: jest.fn((dateObj) => localYmd(dateObj))
 		},
 

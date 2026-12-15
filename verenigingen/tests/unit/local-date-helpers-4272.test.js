@@ -89,4 +89,15 @@ describe('frappe-mocks date utilities are local-calendar correct (#4272)', () =>
 	it('obj_to_str right after local midnight is that local day (the 00:30 case)', () => {
 		expect(frappe.datetime.obj_to_str(new Date(2026, 11, 15, 0, 30))).toBe('2026-12-15');
 	});
+
+	it('str_to_obj reads a bare date as that local day, so obj_to_str round-trips it', () => {
+		const bad = [];
+		for (let i = 0; i < 366; i++) {
+			const ymd = utcYmdPlus('2026-01-01', i);
+			const back = frappe.datetime.obj_to_str(frappe.datetime.str_to_obj(ymd));
+			if (back !== ymd) bad.push(`${ymd} -> ${back}`);
+		}
+		expect(bad).toEqual([]);
+		expect(frappe.datetime.str_to_obj('2026-12-15').getDate()).toBe(15);
+	});
 });
