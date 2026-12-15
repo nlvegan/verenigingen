@@ -1,12 +1,27 @@
-import unittest
-
 import frappe
 
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
-class TestExpenseCategory(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
+
+class TestExpenseCategory(EnhancedTestCase):
+    # Expense Category.after_insert creates a same-named Expense Claim Type
+    # (#2529). category.delete() does not remove it, so the captured-insert
+    # drain must; tearDownClass asserts that it did (#3995).
+    CATEGORY_NAMES = (
+        "Test Travel",
+        "Duplicate Test",
+        "Inactive Test",
+        "Update Test",
+        "Travel & Entertainment (T&E)",
+    )
+    ACCOUNT_NAMES = ("Test Travel Expenses", "Test Asset Account")
+
+    def setUp(self):
         """Seed a Company plus an expense and a non-expense (asset) Account.
+
+        Seeded per test, not per class: the accounts are then captured by
+        EnhancedTestCase and drained after the Expense Claim Types that point at
+        them (reverse creation order), instead of surviving the class.
 
         Previously every test was guarded by ``skipTest`` on account
         availability, so on a bare site the assertions silently no-oped. The
@@ -15,40 +30,39 @@ class TestExpenseCategory(unittest.TestCase):
         sites) and creates the child accounts, then asserts they exist so a
         seeding failure surfaces loudly instead of skipping.
         """
-        cls.company = cls._ensure_company()
-        cls.expense_account = cls._ensure_account(
+        super().setUp()
+        self.company = self._ensure_company()
+        self.expense_account = self._ensure_account(
             account_name="Test Travel Expenses",
             account_type="Expense Account",
             root_type="Expense",
         )
-        cls.asset_account = cls._ensure_account(
+        self.asset_account = self._ensure_account(
             account_name="Test Asset Account",
             account_type="Current Asset",
             root_type="Asset",
         )
         # Fail loudly rather than skip: these are prerequisites, not optionals.
-        assert cls.expense_account, "Failed to seed expense account for tests"
-        assert cls.asset_account, "Failed to seed asset account for tests"
+        assert self.expense_account, "Failed to seed expense account for tests"
+        assert self.asset_account, "Failed to seed asset account for tests"
 
-    @classmethod
-    def _ensure_company(cls):
+    def _ensure_company(self):
         company = frappe.defaults.get_global_default("company")
         if company and frappe.db.exists("Company", company):
             return company
         existing = frappe.get_all("Company", limit=1, pluck="name")
         return existing[0] if existing else None
 
-    @classmethod
-    def _ensure_account(cls, account_name, account_type, root_type):
+    def _ensure_account(self, account_name, account_type, root_type):
         """Get or create a leaf Account of the given type under a root group."""
-        abbr = frappe.get_value("Company", cls.company, "abbr")
+        abbr = frappe.get_value("Company", self.company, "abbr")
         full_name = f"{account_name} - {abbr}"
         if frappe.db.exists("Account", full_name):
             return frappe.get_doc("Account", full_name)
 
         parent = frappe.get_value(
             "Account",
-            {"company": cls.company, "root_type": root_type, "is_group": 1},
+            {"company": self.company, "root_type": root_type, "is_group": 1},
             "name",
         )
         if not parent:
@@ -60,7 +74,7 @@ class TestExpenseCategory(unittest.TestCase):
                 "account_name": account_name,
                 "account_type": account_type,
                 "parent_account": parent,
-                "company": cls.company,
+                "company": self.company,
             }
         )
         account.insert()
@@ -246,11 +260,15 @@ class TestExpenseCategory(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        """Clean up test data"""
-        try:
-            if getattr(cls, "expense_account", None):
-                cls.expense_account.delete()
-            if getattr(cls, "asset_account", None):
-                cls.asset_account.delete()
-        except Exception:
-            pass
+        """Fail loudly if a test left rows behind (replaces a bare except: pass)."""
+        super().tearDownClass()
+        leaked_types = frappe.get_all(
+            "Expense Claim Type", filters={"name": ["in", list(cls.CATEGORY_NAMES)]}, pluck="name"
+        )
+        leaked_accounts = frappe.get_all(
+            "Account",
+            filters={"account_name": ["in", list(cls.ACCOUNT_NAMES)]},
+            pluck="name",
+        )
+        assert not leaked_types, f"Expense Claim Types left behind: {leaked_types}"
+        assert not leaked_accounts, f"Accounts left behind: {leaked_accounts}"
