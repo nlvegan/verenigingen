@@ -65,11 +65,25 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
         if distinguish_by_reason:
             key_parts.append(reason)
         history_key = make_cache_key(*key_parts)
+        # A hit is only honoured while the row it remembers still exists: a rollback (a savepoint
+        # in a request, the test rollback in a test process) removes the row but not this set (#4293).
         if history_key in cache:
-            frappe.logger().debug(
-                f"Skipping duplicate membership history within same request: {member_id} at {chapter_name}"
-            )
-            return True
+            row_filters = {
+                "parent": member_id,
+                "parenttype": ChapterMembershipHistoryManager.PARENT_DOCTYPE,
+                "chapter_name": chapter_name,
+                "assignment_type": assignment_type,
+                "status": status,
+                "start_date": start_date,
+            }
+            if distinguish_by_reason:
+                row_filters["reason"] = reason
+            if frappe.db.exists("Chapter Membership History", row_filters):
+                frappe.logger().debug(
+                    f"Skipping duplicate membership history within same request: {member_id} at {chapter_name}"
+                )
+                return True
+            cache.discard(history_key)
 
         def _callback(member):
             # Check for existing duplicate in database
