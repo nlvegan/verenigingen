@@ -1108,17 +1108,28 @@ def refuse_unknown_run_doc_method_target():
     guarded doctypes only, asks Frappe the permission question for the posted document with its
     ``owner`` dropped, which is what a stored row owned by somebody else looks like to it: the same 403
     with the same message a real forbidden id gets (a posted owner would make ``has_unforged_owner``
-    answer instead, with another message). A caller who passes that check falls through to Frappe, and
-    a posted ``__islocal`` is left to Frappe's own not-stored branch, which already refuses."""
-    if not _is_run_doc_method_dispatch() or not _frappe_loads_run_doc_method_target_by_name():
+    answer instead, with another message). A caller who passes that check falls through to Frappe.
+
+    A posted ``__islocal`` (#3848) does NOT exempt the request: Frappe treats it as "unsaved" and then
+    still asks the stored-row question for an id that exists (v1 ``has_permission(read, name)``, v2
+    ``write``) but a different one for an id that does not (v1 checks the posted dict, v2 asks ``create``),
+    so a forged and an unknown id got different messages, and on v2 403 against 200. The client controls
+    ``__islocal``, so it must not choose which question is asked: the guarded doctypes get the one
+    owner-less question whatever the name, which refuses a caller holding only if_owner grants the same
+    way for both. A desk form on an unsaved document is unaffected for staff (the question passes and
+    Frappe runs as before) and was already refused for an if_owner-only caller by ``has_unforged_owner``."""
+    if not _is_run_doc_method_dispatch():
         return
     posted = _posted_run_doc_method_document()
     doctype = posted.get("doctype") if posted else None
-    if doctype not in _RUN_DOC_METHOD_GUARDED_DOCTYPES or cint(posted.get("__islocal")):
+    if doctype not in _RUN_DOC_METHOD_GUARDED_DOCTYPES:
         return
-    name = posted.get("name")
-    if isinstance(name, str) and name and frappe.db.exists(doctype, name):
-        return  # a stored row: Frappe loads it and the has_permission hook judges it
+    if not cint(posted.get("__islocal")):
+        if not _frappe_loads_run_doc_method_target_by_name():
+            return
+        name = posted.get("name")
+        if isinstance(name, str) and name and frappe.db.exists(doctype, name):
+            return  # a stored row: Frappe loads it and the has_permission hook judges it
     is_v2_write = "/api/v2/" in frappe.request.path and frappe.request.method != "GET"
     unowned = frappe.get_doc({k: v for k, v in posted.items() if k != "owner"})
     frappe.has_permission(doctype, "write" if is_v2_write else "read", doc=unowned, throw=True)
