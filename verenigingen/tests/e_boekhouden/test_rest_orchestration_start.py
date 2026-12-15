@@ -29,7 +29,6 @@ Run with:
         --module verenigingen.tests.e_boekhouden.test_rest_orchestration_start
 """
 
-import re
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -555,8 +554,8 @@ class TestStartImportIncompleteFetchNotMarkedDone(_StartImportBase):
     def test_generic_whole_type_error_is_not_reported_as_success_3927(self):
         """#3927: the #3896 control pinned a generic whole-type exception (RuntimeError
         from the fetch) as "Import completed" with success True. That test encoded a
-        false premise: the type raised before anything was imported, which is exactly the
-        outcome #3896 refuses to call success for IncompleteMutationFetchError. The
+        false premise: a type that raised was not fully imported (a partial commit is possible),
+        which is the outcome #3896 refuses to call success for IncompleteMutationFetchError. The
         control below keeps the clean run as the real "plain completed" case."""
         doc = self._make_migration()
         fake = _FakeIterator(per_type={7: []}, raise_for={2})
@@ -596,16 +595,25 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
         doc.reload()
         return doc
 
-    def test_start_transaction_import_enqueues_the_status_recording_job(self):
-        """Wiring: the dotted path start_transaction_import hands to frappe.enqueue must
-        resolve to the recording wrapper (enqueue itself is not run: nothing to mock)."""
-        import inspect
-
+    def test_start_transaction_import_enqueues_a_job_that_records_the_status(self):
+        """Wiring through the real entry point: capture what start_transaction_import
+        enqueues, run it as the worker would, and the doc must end terminal."""
         from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
 
-        source = inspect.getsource(m.start_transaction_import)
-        enqueued = re.search(r"frappe\.enqueue\(\s*\"([\w.]+)\"", source).group(1)
-        self.assertIs(frappe.get_attr(enqueued), m.run_full_rest_import_job)
+        doc = self._make_migration()
+        with patch.object(m.frappe, "enqueue") as enqueue, patch(
+            "verenigingen.e_boekhouden.doctype.e_boekhouden_settings.e_boekhouden_settings."
+            "EBoekhoudenSettings._get_session_token",
+            return_value="session-token",
+        ):
+            res = m.start_transaction_import(doc.name, mutation_types="[7]")
+        self.assertTrue(res["success"], msg=res)
+        method = enqueue.call_args.args[0] if enqueue.call_args.args else enqueue.call_args.kwargs["method"]
+        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types")}
+        with patch(ITERATOR_TARGET, new=_FakeIterator(per_type={7: []})):
+            frappe.get_attr(method)(**kwargs)
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Completed")
 
     def test_success_ends_completed(self):
         doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}), [7])
@@ -643,11 +651,32 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
         with patch(
             "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
             side_effect=RuntimeError("kaboom"),
-        ):
+        ), patch.object(frappe.db, "rollback") as rollback:
+            # rollback is observed, not run: the fixture doc is uncommitted here and a real
+            # rollback would delete it (in the job the migration doc is already committed)
             m.run_full_rest_import_job(doc.name, mutation_types=[7])
+        rollback.assert_called_once()
         doc.reload()
         self.assertEqual(doc.migration_status, "Failed")
         self.assertIn("kaboom", doc.error_log)
+
+    def test_lock_error_is_reraised_and_status_not_failed(self):
+        """A 1213/1205 raised by the wrapped import must reach execute_job (its lock
+        retry, #3060), not be recorded as Failed. start_full_rest_import's own outer
+        except swallows these today (#4359), so the wrapped function is made to raise."""
+        from frappe.exceptions import QueryDeadlockError
+
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        doc = self._make_migration()
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
+            side_effect=QueryDeadlockError("deadlock"),
+        ):
+            with self.assertRaises(QueryDeadlockError):
+                m.run_full_rest_import_job(doc.name, mutation_types=[7])
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Draft")
 
 
 class TestEnhancedMigrationDoesNotAnnounceSuccessOnFailure3927(_StartImportBase):

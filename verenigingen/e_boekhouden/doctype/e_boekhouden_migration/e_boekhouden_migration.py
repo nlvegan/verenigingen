@@ -1528,11 +1528,21 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     status the synchronous path gives a failed phase), with the aborted types in
     current_operation.
     """
-    from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import start_full_rest_import
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+        _is_connection_lost,
+        start_full_rest_import,
+    )
 
     try:
         result = start_full_rest_import(migration_name, mutation_types=mutation_types)
+    except NON_RESUMABLE_DB_ERRORS:
+        # a 1213/1205 must reach Frappe's execute_job so its lock retry can run (#3060)
+        raise
     except Exception as e:
+        if _is_connection_lost(e):
+            raise
+        # drop any half-applied unit of work so it is not committed with the status
+        frappe.db.rollback()
         result = {"success": False, "error": f"Import job raised: {e}"}
         frappe.log_error(title="E-Boekhouden Migration", message=frappe.get_traceback())
     if not isinstance(result, dict):
