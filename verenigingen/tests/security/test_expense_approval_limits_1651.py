@@ -256,8 +256,8 @@ class TestWhoIsNotLimited(LimitBase):
         self.assertEqual(self.status_of(claim), "Approved")
 
     def test_a_national_financial_seat_without_the_treasurer_role_is_unlimited(self):
-        # identity is the seat on the national board chapter, not a role profile. (Such a user
-        # cannot save a chapter's claim at all without a wide role: chapter-access is separate.)
+        # identity is the seat on the national board chapter, not a role profile. (Such a seat also
+        # acts on every chapter's claims without a wide role: #1715, test_expense_claim_seat_scope_1715.)
         self.set_national(self.national)
         nat_fin, _vol = self.seat_holder("nfin", self.national, "Financial")
         self.assertIsNone(get_approval_limit(nat_fin.name, self.chapter.name))

@@ -1282,14 +1282,11 @@ def suggest_chapter_for_member(
 def is_chapter_management_enabled():
     """Check if chapter management is enabled in settings.
 
-    EXTRACTED: Moved to ChapterMatchingService._is_chapter_management_enabled()
-    for service layer separation (Chapter Phase 4 - Matching Extraction).
-
-    This function remains as a compatibility wrapper.
+    Compatibility wrapper over the one reader in verenigingen.utils.settings_utils (#3906).
     """
-    from verenigingen.services.chapter.chapter_matching_service import get_chapter_matching_service
+    from verenigingen.utils.settings_utils import is_chapter_management_enabled as _enabled
 
-    return get_chapter_matching_service()._is_chapter_management_enabled()
+    return _enabled()
 
 
 @frappe.whitelist()

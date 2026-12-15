@@ -62,7 +62,7 @@ class ZabbixIntegration:
         pass
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def get_metrics_for_zabbix():
     """
     Main metrics endpoint for Zabbix monitoring
@@ -90,9 +90,9 @@ def get_metrics_for_zabbix():
     # Mollie Payment Integration Metrics
     metrics.update(get_mollie_payment_metrics())
 
-    # Performance Metrics (from advanced implementation)
+    # Advanced metrics. The response-time percentiles were dropped (#3922): Activity Log has no
+    # response_time column, so there is no request-latency source (same as #3915).
     if frappe.conf.get("enable_advanced_metrics", False):
-        metrics.update(get_performance_percentiles())
         metrics.update(get_error_breakdown_metrics())
 
     # Add metadata for Zabbix 7.0
@@ -167,8 +167,11 @@ def get_business_metrics():
 
     # Donation metrics
     today_start = datetime.combine(getdate(), datetime.min.time())
-    donations_today = frappe.db.get_value("Donation", {"creation": [">=", today_start]}, "SUM(amount)") or 0
-    metrics["frappe.donations.today"] = float(donations_today)
+    # v16's query builder rejects a raw "SUM(amount)" string in fields; use the dict form.
+    donation_totals = frappe.get_all(
+        "Donation", filters={"creation": [">=", today_start]}, fields=[{"SUM": "amount", "as": "total"}]
+    )
+    metrics["frappe.donations.today"] = float(donation_totals[0].total or 0)
 
     return metrics
 
@@ -229,10 +232,7 @@ def get_system_metrics():
     # Calculate error rate - handle gracefully if Activity Log doesn't exist
     try:
         total_requests = (
-            frappe.db.get_value(
-                "Activity Log", {"creation": [">=", add_days(now_datetime(), -1 / 24)]}, "COUNT(*)"
-            )
-            or 1
+            frappe.db.count("Activity Log", {"creation": [">=", add_days(now_datetime(), -1 / 24)]}) or 1
         )  # Avoid division by zero
         metrics["frappe.error.rate"] = round((error_count / total_requests) * 100, 2)
     except Exception:
@@ -256,20 +256,10 @@ def get_system_metrics():
     )
     metrics["frappe.db.connections"] = db_connections
 
-    # Response time (average from last 100 requests) - handle gracefully if column doesn't exist
-    try:
-        avg_response_time = (
-            frappe.db.get_value(
-                "Activity Log", {"creation": [">=", add_days(now_datetime(), -1 / 24)]}, "AVG(response_time)"
-            )
-            or 0
-        )
-        metrics["frappe.response.time"] = round(avg_response_time, 2)
-    except Exception:
-        metrics["frappe.response.time"] = 0
-
-    # Volunteer expense status
-    pending_expenses = frappe.db.count("Volunteer Expense", {"status": "Submitted"})
+    # Expense Claims awaiting approval. "Awaiting" is the app's own definition
+    # (utils/expense_notifications.send_overdue_reminders): approval_status "Draft", not cancelled.
+    # frappe.response.time was dropped (#3915): Activity Log has no response_time column.
+    pending_expenses = frappe.db.count("Expense Claim", {"approval_status": "Draft", "docstatus": ["<", 2]})
     metrics["frappe.expenses.pending"] = pending_expenses
 
     return metrics
@@ -653,39 +643,6 @@ def get_mollie_bank_transaction_metrics():
     return metrics
 
 
-def get_performance_percentiles():
-    """Get performance percentile metrics (from advanced implementation)"""
-    metrics = {}
-
-    # Get response times from last hour
-    response_times = frappe.db.sql(
-        """
-        SELECT response_time 
-        FROM `tabActivity Log`
-        WHERE creation >= %s
-        AND response_time IS NOT NULL
-        ORDER BY response_time
-    """,
-        (add_days(now_datetime(), -1 / 24),),
-        as_list=True,
-    )
-
-    if response_times:
-        times = [r[0] for r in response_times]
-        count = len(times)
-
-        # Calculate percentiles
-        metrics["frappe.performance.response_time_p50"] = times[int(count * 0.5)]
-        metrics["frappe.performance.response_time_p95"] = times[int(count * 0.95)]
-        metrics["frappe.performance.response_time_p99"] = times[int(count * 0.99)]
-    else:
-        metrics["frappe.performance.response_time_p50"] = 0
-        metrics["frappe.performance.response_time_p95"] = 0
-        metrics["frappe.performance.response_time_p99"] = 0
-
-    return metrics
-
-
 def get_error_breakdown_metrics():
     """Get error breakdown by type (from advanced implementation)"""
     metrics = {}
@@ -695,11 +652,11 @@ def get_error_breakdown_metrics():
         """
         SELECT 
             CASE 
-                WHEN error LIKE '%PermissionError%' THEN 'permission'
-                WHEN error LIKE '%ValidationError%' THEN 'validation'
-                WHEN error LIKE '%DoesNotExist%' THEN 'not_found'
-                WHEN error LIKE '%DuplicateEntry%' THEN 'duplicate'
-                WHEN error LIKE '%Timeout%' THEN 'timeout'
+                WHEN error LIKE '%%PermissionError%%' THEN 'permission'
+                WHEN error LIKE '%%ValidationError%%' THEN 'validation'
+                WHEN error LIKE '%%DoesNotExist%%' THEN 'not_found'
+                WHEN error LIKE '%%DuplicateEntry%%' THEN 'duplicate'
+                WHEN error LIKE '%%Timeout%%' THEN 'timeout'
                 ELSE 'other'
             END as error_type,
             COUNT(*) as count
@@ -717,7 +674,7 @@ def get_error_breakdown_metrics():
     return metrics
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
 def health_check():
     """Enhanced health check endpoint with detailed status"""
     # Guest-reachable endpoint: this exposes DB/redis/scheduler/disk/financial
@@ -756,7 +713,7 @@ def health_check():
     }
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def zabbix_webhook_receiver():
     """
     Enhanced webhook receiver supporting both legacy and Zabbix 7.0 formats

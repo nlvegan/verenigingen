@@ -19,8 +19,11 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from mollie.api.objects.subscription import Subscription
+
 from verenigingen.templates.pages import mollie_bulk_payment_creation as bulk_page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
 from verenigingen.tests.support.mollie_sdk_pages import SdkPage
 from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
 from verenigingen.utils.constants import Roles
@@ -74,11 +77,15 @@ class _SdkWithCustomerList2778:
 
 
 def _sub_2778(charge_date):
-    return SimpleNamespace(
-        id="sub_existing_2778",
-        status="active",
-        startDate=charge_date,
-        amount={"value": "12.50", "currency": "EUR"},
+    # A REAL SDK Subscription (a dict): "startDate" is a key, not an attribute (#4010).
+    return Subscription(
+        {
+            "id": "sub_existing_2778",
+            "status": "active",
+            "startDate": charge_date,
+            "amount": {"value": "12.50", "currency": "EUR"},
+        },
+        None,
     )
 
 
@@ -224,6 +231,9 @@ class TestMandateSyncList2778(_ListRetry2778):
         member = SimpleNamespace(
             name="MEM-2778", full_name="M 2778", mollie_customer_id="cst_2778", mollie_mandate_id=None
         )
+        # MandateSyncUtility() builds a MollieClient BEFORE the patches below, and that refuses at
+        # test_mode=0 (no live key); pin it rather than rely on an earlier module leaving 1 (#4107).
+        pin_mollie_test_mode(self, 1)
         util = MandateSyncUtility()
         with patch.object(MollieClient, "_get_api_key", return_value="test_dummy"), patch.object(
             MollieClient, "_get_mollie_client", return_value=_SdkWithCustomerList2778(mandates=mands)

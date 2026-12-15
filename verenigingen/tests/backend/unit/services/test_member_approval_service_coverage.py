@@ -81,13 +81,18 @@ class TestCreateMemberIbanHistory(VereningingenTestCase):
         member.reload()
         normalized_iban = member.iban
 
+        # Legacy shape: no history row yet, so the create branch (not the relabel branch) runs.
+        frappe.db.delete("Member IBAN History", {"parent": member.name})
+        member.reload()
+        self.assertEqual(len(member.iban_history), 0)
+
         with self.assertNoErrorLog():
             result = create_member_iban_history(member)
 
         self.assertTrue(result.success)
         member.reload()
         active_rows = [r for r in member.iban_history if r.is_active]
-        self.assertTrue(active_rows)
+        self.assertEqual(len(active_rows), 1)
         row = active_rows[0]
         self.assertEqual(row.iban, normalized_iban)
         assert_written_today(self, row.from_date)

@@ -400,11 +400,14 @@ class MemberRoleService(StatelessService):
             role.desk_access = 0  # Portal users don't need desk access
             role.is_custom = 1  # This is a custom role for the app
 
+            # WHY system_operation (#3544): the role is created from a hardcoded name by the member
+            # provisioning pipeline, whose caller (a Treasurer) holds no Role create right, and the creation
+            # user may no longer hold System Manager to escalate to.
             role_result = secure_document_operation(
                 operation="insert",
                 doc=role,
                 justification="Create Verenigingen Member role for member portal access",
-                required_permissions=["Role:create"],
+                system_operation=True,
             )
 
             if not role_result.success:

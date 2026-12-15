@@ -125,8 +125,7 @@ Critical Operation Rules are stored in the database and provide runtime configur
     "enable_business_validation": True,
     "amount_threshold": 1000.0,
     "audit_level": "detailed",
-    "requires_justification": True,
-    "alert_on_execution": True
+    "requires_justification": True
 }
 ```
 
@@ -167,8 +166,6 @@ Critical Operation Rules are stored in the database and provide runtime configur
 
 - **audit_level**: Logging detail level (minimal, standard, detailed, critical)
 - **requires_justification**: Whether operation requires justification
-- **alert_on_execution**: Send alerts when operation executes
-- **notification_recipients**: Email addresses for alerts
 
 #### Monitoring
 
@@ -673,17 +670,7 @@ def financial_operation(data):
 
 ### Monitoring and Alerting
 
-#### 1. Configure Appropriate Alert Recipients
-
-```python
-# System administrators for critical operations
-notification_recipients = "admin@company.com,security@company.com"
-
-# Department managers for specific operations
-notification_recipients = "finance@company.com"  # For financial operations
-```
-
-#### 2. Set Meaningful Thresholds
+#### 1. Set Meaningful Thresholds
 
 ```python
 # Amount thresholds based on business context
@@ -692,7 +679,7 @@ amount_threshold = 5000.0  # For large transactions
 amount_threshold = 10000.0  # For exceptional transactions
 ```
 
-#### 3. Monitor Execution Time
+#### 2. Monitor Execution Time
 
 ```python
 # Set realistic execution time thresholds

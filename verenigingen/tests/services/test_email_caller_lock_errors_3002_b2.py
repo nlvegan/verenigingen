@@ -319,7 +319,7 @@ BATCH_2_SITES_3002 = (
     ("utils/member_performance_optimizer.py", "process_member_post_creation"),
     ("utils/security/audit_logging.py", "_send_security_notification"),
     ("verenigingen/doctype/contribution_amendment_request/contribution_amendment_request.py", "handle_mollie_sync_failure"),
-    ("verenigingen/doctype/critical_operation_rule/critical_operation_rule.py", "send_security_policy_change_digest"),
+    ("verenigingen/doctype/critical_operation_rule/critical_operation_rule.py", "_deliver_security_policy_digest"),
     ("verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py", "notify_governance_team"),
     ("verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py", "send_reversal_notification"),
     ("verenigingen_payments/mollie/events/amendment_events.py", "notify_administrators_of_sync_issue"),
