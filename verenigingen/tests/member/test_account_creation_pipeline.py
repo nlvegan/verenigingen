@@ -44,6 +44,20 @@ from verenigingen.tests.utils.force_delete import delete_role_and_grants
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, BusinessRuleError
 
 
+def _assert_job_dispatched_4261(test, enqueue, request_name, job_name):
+    """The enqueue contract of queue_processing()/schedule_retry(): one standard job on the long queue."""
+    from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
+        ACCOUNT_JOB,
+    )
+
+    enqueue.assert_called_once()
+    test.assertEqual(enqueue.call_args.args, (ACCOUNT_JOB,))
+    test.assertEqual(
+        enqueue.call_args.kwargs,
+        {"request_name": request_name, "queue": "long", "timeout": 600, "job_name": job_name},
+    )
+
+
 class TestAccountCreationManagerSecurity(EnhancedTestCase):
     """Security-focused tests for AccountCreationManager"""
 
@@ -860,8 +874,7 @@ class TestAccountCreationManagerErrorHandling(EnhancedTestCase):
         with patch("frappe.enqueue") as enqueue:
             result = request.retry_processing()
         self.assertTrue(result.get("success"))
-        enqueue.assert_called_once()
-        self.assertEqual(enqueue.call_args.kwargs["request_name"], request.name)
+        _assert_job_dispatched_4261(self, enqueue, request.name, f"account_creation_{request.name}")
 
         # Verify retry count increment
         request.reload()
@@ -1016,8 +1029,11 @@ class TestAccountCreationManagerBackgroundProcessing(EnhancedTestCase):
         )
         request.insert()
 
-        # Test real business logic - no mocking of frappe.enqueue
-        result = request.queue_processing()
+        # Business logic is real; only the queue transport is stubbed, so this bench's RQ worker
+        # does not pick the job up (CI has none; #4261).
+        with patch("frappe.enqueue") as enqueue:
+            result = request.queue_processing()
+        _assert_job_dispatched_4261(self, enqueue, request.name, f"account_creation_{request.name}")
 
         # Verify real business logic results
         self.assertIsNotNone(result)
@@ -1107,8 +1123,7 @@ class TestAccountCreationManagerBackgroundProcessing(EnhancedTestCase):
                 "frappe.enqueue"
             ) as enqueue:
                 manager.schedule_retry()
-            enqueue.assert_called_once()
-            self.assertEqual(enqueue.call_args.kwargs["request_name"], request.name)
+            _assert_job_dispatched_4261(self, enqueue, request.name, f"account_creation_retry_{request.name}")
 
             # Verify real business logic results
             request.reload()
