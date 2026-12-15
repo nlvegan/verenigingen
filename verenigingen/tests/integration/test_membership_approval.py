@@ -692,6 +692,10 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         # configured defaults so the age check passes.
                         ("Verenigingen Settings", "minimum_membership_age"): 16,
                         ("Verenigingen Settings", "minimum_volunteer_age"): 16,
+                        # #4032: the consent and warning bands are settings too; an unlisted key reads
+                        # None here and AgeValidator refuses with "not configured".
+                        ("Verenigingen Settings", "parental_consent_below_age"): 16,
+                        ("Verenigingen Settings", "warn_below_age"): 18,
                         ("Global Defaults", "default_company"): "Test Company",
                     }.get((doctype, field))
 
@@ -773,6 +777,10 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         # configured defaults so the age check passes.
                         ("Verenigingen Settings", "minimum_membership_age"): 16,
                         ("Verenigingen Settings", "minimum_volunteer_age"): 16,
+                        # #4032: the consent and warning bands are settings too; an unlisted key reads
+                        # None here and AgeValidator refuses with "not configured".
+                        ("Verenigingen Settings", "parental_consent_below_age"): 16,
+                        ("Verenigingen Settings", "warn_below_age"): 18,
                         ("Global Defaults", "default_company"): "Test Company",
                     }.get((doctype, field))
 
@@ -833,6 +841,10 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         # configured defaults so the age check passes.
                         ("Verenigingen Settings", "minimum_membership_age"): 16,
                         ("Verenigingen Settings", "minimum_volunteer_age"): 16,
+                        # #4032: the consent and warning bands are settings too; an unlisted key reads
+                        # None here and AgeValidator refuses with "not configured".
+                        ("Verenigingen Settings", "parental_consent_below_age"): 16,
+                        ("Verenigingen Settings", "warn_below_age"): 18,
                         ("Global Defaults", "default_company"): "Test Company",
                     }.get((doctype, field))
 
