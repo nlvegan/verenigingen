@@ -1606,7 +1606,6 @@
  "verenigingen.tests.test_fixture_isolation_invariants": 97,
  "verenigingen.tests.test_fixture_link_doctypes_3754": 1,
  "verenigingen.tests.test_framework_enhanced": 1,
- "verenigingen.tests.test_frappe_core_integration_boundaries": 1,
  "verenigingen.tests.test_get_doc_in_loops_2909": 16,
  "verenigingen.tests.test_harness_cleanup_tracked_docs_dangling_link": 3,
  "verenigingen.tests.test_harness_drain_registration_order": 1,
