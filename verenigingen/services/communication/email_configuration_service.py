@@ -26,6 +26,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 import frappe
+import redis
 from frappe.utils import get_datetime, now_datetime
 
 from verenigingen.utils.constants import Roles
@@ -53,11 +54,20 @@ class EmailConfigurationService:
         bypasses the API (raw SQL, ``db.set_value`` on a child row) must call
         ``frappe.clear_document_cache`` itself.
 
+        Returns a SHARED, read-only document for the request: do not mutate it (use ``db_set`` or
+        ``save`` on a fresh ``frappe.get_doc``).
+
+        A cache (Redis) failure falls back to an uncached read, so the master switch and Paused
+        mode are still honoured; only a failure of the read itself yields None.
+
         Returns:
             Verenigingen Email Configuration document or None if not found.
         """
         try:
-            return frappe.get_cached_doc("Verenigingen Email Configuration")
+            try:
+                return frappe.get_cached_doc("Verenigingen Email Configuration")
+            except redis.exceptions.RedisError:
+                return frappe.get_single("Verenigingen Email Configuration")
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:

@@ -7,7 +7,10 @@ SQL the config tables receive through the real service, and then drive every wri
 value older than the write.
 """
 
+from unittest.mock import patch
+
 import frappe
+import redis
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.services.communication.email_configuration_service import (
@@ -97,3 +100,26 @@ class TestEmailConfigRequestCache4258(FrappeTestCase):
             committed,
             "the rolled-back value stayed cached",
         )
+
+    def test_a_cache_failure_still_honours_the_master_switch(self):
+        """A Redis error other than ConnectionError (swallowed by RedisWrapper) must not read as "no config"."""
+        frappe.db.set_single_value(DOCTYPE, "master_email_enabled", 0)
+        frappe.clear_document_cache(DOCTYPE, DOCTYPE)
+        with patch("frappe.utils.redis_wrapper.RedisWrapper.get", side_effect=redis.exceptions.TimeoutError("boom")):
+            self.assertFalse(self.service.is_email_enabled(), "a cache failure re-enabled emails")
+
+    def test_raw_child_row_write_stays_stale_until_the_cache_is_cleared(self):
+        """Contract: db.set_value on a child row does not invalidate the parent's cached doc (#4258)."""
+        config = frappe.get_single(DOCTYPE)
+        if not config.notification_types:
+            config.append("notification_types", {"notification_key": "t4258", "label": "t4258", "category": "Admin"})
+            config.save()
+        row = frappe.get_single(DOCTYPE).notification_types[0]
+        key, was = row.notification_key, int(row.enabled or 0)
+        _warm_4258(self.service)
+        frappe.db.set_value("Email Notification Type", row.name, "enabled", 1 - was)
+        cached = self.service._get_config().get("notification_types", {"notification_key": key})[0]
+        self.assertEqual(int(cached.enabled or 0), was, "control: the raw write is not seen by the cache")
+        frappe.clear_document_cache(DOCTYPE, DOCTYPE)
+        fresh = self.service._get_config().get("notification_types", {"notification_key": key})[0]
+        self.assertEqual(int(fresh.enabled or 0), 1 - was)
