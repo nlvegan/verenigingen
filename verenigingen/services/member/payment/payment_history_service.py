@@ -49,6 +49,7 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.payment.payment_coverage_service import get_payment_coverage_service
 from verenigingen.utils import batch_fetch_with_chunking
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -215,6 +216,9 @@ class PaymentHistoryService(StatelessService):
                 message=f"Loaded {success_count} invoice entries",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a fail result lets callers carry on (#3984, #4303).
+            raise
         except Exception as e:
             self._end_operation("load_payment_history_batched", start_time, success=False)
             self.logger.error(f"Critical error loading payment history for {member_doc.name}: {str(e)}")
@@ -264,6 +268,9 @@ class PaymentHistoryService(StatelessService):
                 coverage_fields.append("custom_coverage_end_date")
             if frappe.db.has_column("Sales Invoice", "membership"):
                 coverage_fields.append("membership")
+        except NON_RESUMABLE_DB_ERRORS:
+            # Same reason as load_payment_history_batched (#4303).
+            raise
         except Exception as e:
             self.logger.warning(f"Error checking for coverage fields: {str(e)}")
 
@@ -365,6 +372,9 @@ class PaymentHistoryService(StatelessService):
                 "name",
             )
             return frappe.get_doc("SEPA Mandate", mandate_name) if mandate_name else None
+        except NON_RESUMABLE_DB_ERRORS:
+            # A swallowed lock error here returned None and rebuilt every row with empty mandate fields (#4303).
+            raise
         except Exception:
             return None
 

@@ -4,10 +4,9 @@ Siblings of #2969/#3606. Each of the four step handlers ended in ``except Except
 so a deadlock (server already rolled the whole transaction back) or lock wait timeout (unit of work
 half-applied) was logged and the orchestration carried on into the next step. Both must propagate.
 
-Injection points are the DB-touching call each step makes itself (a real deadlock needs a second
-connection). Not covered: the layers BELOW those calls (``_cleanup_history``,
-``DonationHistoryManager._with_doc``, ``PaymentHistoryService.load_payment_history_batched``) have
-their own ``except Exception`` and are filed separately.
+The lock error is injected at ``frappe.db.sql`` (below every Python layer, see ``_db_fault``), so it
+only reaches the caller if every handler between the database and the orchestrator re-raises. That
+includes ``PaymentHistoryService.load_payment_history_batched`` and ``_get_default_mandate`` (#4303).
 """
 
 import traceback
@@ -40,37 +39,57 @@ class TestHistoryStepsLockErrors3984(EnhancedTestCase):
         invoice.submit()
         self.track_doc("Sales Invoice", invoice.name)
 
-    # -- injection helpers (each raises at the call the step itself makes) ------------------
+    # -- injection: a real lock error at the DB layer ---------------------------------------
+    #
+    # frappe.db.sql is wrapped so that the first matching query issued while ``function`` is on
+    # the call stack raises. Nothing Python-level is replaced, so every ``except`` between the
+    # step and the database is on the path (a real deadlock needs a second connection).
+    # information_schema queries are frappe's column cache and are ignored.
 
-    @staticmethod
-    def _raiser(error):
-        def boom(*args, **kwargs):
-            raise error("injected in the step")
+    def _db_fault(self, error, function, table=None):
+        real_sql = frappe.db.sql
+        fired = []
 
-        return boom
+        def sql(query, *args, **kwargs):
+            text = str(query)
+            if (
+                not fired  # once: the handler's own Error Log write must not be faulted too
+                and "information_schema" not in text
+                and (table is None or f"`tab{table}`" in text)
+                and any(f.name == function for f in traceback.extract_stack())
+            ):
+                fired.append(text[:80])
+                raise error("injected at frappe.db.sql")
+            return real_sql(query, *args, **kwargs)
 
-    def _inject(self, step, error):
-        boom = self._raiser(error)
-        if step == "HIST_008":
+        self.addCleanup(lambda: self.assertTrue(fired, f"fault never reached: {function}/{table}"))
+        # Mock justified: fault injection that calls through to the real frappe.db.sql for every other query
+        return patch.object(frappe.db, "sql", sql)
+
+    CASES = {
+        "HIST_001": ("_step_sync_donation_history", None),
+        "HIST_004": ("load_payment_history_batched", "Sales Invoice"),
+        "HIST_004 payment refs": ("load_payment_history_batched", "Payment Entry Reference"),
+        "HIST_004 mandate": ("_get_default_mandate", "SEPA Mandate"),
+        "HIST_007": ("_step_save_history_changes", None),
+    }
+
+    def _inject(self, case, error):
+        if case == "HIST_008":
+            # The step issues no query of its own (Member has no volunteer_expenses rows to read),
+            # so the fault sits at the manager call it makes: boundary injection, shape only.
             self.member.employee = "EMP-3984"  # in memory only: makes the step reach the manager
+
+            def boom(*args, **kwargs):
+                raise error("injected in the step")
+
             return patch(
                 "verenigingen.utils.member_history_integrity.HistoryIntegrityManager."
                 "cleanup_volunteer_expense_history",
                 boom,
             )
-        if step == "HIST_001":
-            return patch(
-                "verenigingen.services.member.donor.donor_member_reconciliation.get_donor_for_member",
-                boom,
-            )
-        if step == "HIST_004":
-            return patch(
-                "verenigingen.services.member.payment.payment_history_service."
-                "PaymentHistoryService.load_payment_history_batched",
-                boom,
-            )
-        # HIST_007: Member.save runs validate; inject there, below the step's own save() call
-        return patch.object(type(self.member), "validate", boom)
+        function, table = self.CASES[case]
+        return self._db_fault(error, function, table)
 
     def _assert_propagates(self, error, call):
         try:
@@ -84,7 +103,7 @@ class TestHistoryStepsLockErrors3984(EnhancedTestCase):
     # -- the fix --------------------------------------------------------------------------
 
     def test_every_step_propagates_lock_errors(self):
-        for step in ("HIST_008", "HIST_001", "HIST_004", "HIST_007"):
+        for step in ("HIST_008", *self.CASES):
             for error in LOCK_ERRORS:
                 with self.subTest(step=step, error=error.__name__):
                     self.member.reload()
@@ -96,10 +115,16 @@ class TestHistoryStepsLockErrors3984(EnhancedTestCase):
     # -- controls: an ordinary error keeps the log-and-continue contract ------------------------
 
     def test_ordinary_error_in_each_step_still_returns_a_failed_result_with_its_code(self):
-        for step in ("HIST_008", "HIST_001", "HIST_004", "HIST_007"):
-            with self.subTest(step=step):
+        for case in ("HIST_008", "HIST_001", "HIST_004", "HIST_007"):
+            with self.subTest(step=case):
                 self.member.reload()
-                with self._inject(step, frappe.ValidationError):
+                with self._inject(case, frappe.ValidationError):
                     result = self.service.incremental_update_history_tables(self.member)
                 self.assertFalse(result.success)
-                self.assertEqual(result.error_code, step)
+                self.assertEqual(result.error_code, case)
+
+    def test_ordinary_error_fetching_the_default_mandate_keeps_its_none_contract(self):
+        self.member.reload()
+        with self._inject("HIST_004 mandate", frappe.ValidationError):
+            result = self.service.incremental_update_history_tables(self.member)
+        self.assertTrue(result.success, result.errors)
