@@ -247,8 +247,25 @@ class TestPageChapterJoin(EnhancedTestCase):
     def test_rendered_refusal_shows_the_error(self):
         self.member.db_set("status", "Active")
         self._post_render_cj_3285()
-        self.expectErrorLog("Chapter Join Request Error")
+        self.expectErrorLog("Chapter Join Request Error", "Error in chapter join request")
         html = self._post_render_cj_3285()
         self.assertIn("Unable to submit chapter join request", html)
         self.assertNotIn("submitted for approval", html)
         self.assertEqual(len(self._requests_3273()), 1)
+
+    def test_rendered_success_message_is_escaped(self):
+        """The success text is raw-HTML territory too (join_message |e): markup must come out escaped."""
+        self.member.db_set("status", "Active")
+        from verenigingen.api import chapter_join as api
+
+        real = api.join_chapter
+        api.join_chapter = lambda chapter, introduction=None: {
+            "success": True,
+            "data": {"message": "<script>alert(1)</script>"},
+        }  # Mock justified: injects a message text, to see the sink
+        try:
+            html = self._post_render_cj_3285()
+        finally:
+            api.join_chapter = real
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)

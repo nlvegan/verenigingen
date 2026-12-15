@@ -254,7 +254,7 @@ class TestPageJoinChapter(EnhancedTestCase):
         """#3285: a refused POST (a Pending request already exists) shows the API's generic
         refusal, not the bare form and not a welcome."""
         self._post_render_3285()
-        self.expectErrorLog("Chapter Join Request Error")
+        self.expectErrorLog("Chapter Join Request Error", "Error in chapter join request")
         html = self._post_render_3285()
         self.assertIn("Unable to submit chapter join request", html)
         self.assertNotIn("submitted for approval", html)
@@ -298,5 +298,21 @@ class TestPageJoinChapter(EnhancedTestCase):
             html = self._render_3285()
         finally:
             page.file_join_request = original
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+
+    def test_rendered_success_message_is_escaped(self):
+        """The success text (join_message |e) is raw-HTML territory: markup must come out escaped."""
+        from verenigingen.api import chapter_join as api
+
+        real = api.join_chapter
+        api.join_chapter = lambda chapter, introduction=None: {
+            "success": True,
+            "data": {"message": "<script>alert(1)</script>"},
+        }  # Mock justified: injects a message text, to see the sink
+        try:
+            html = self._post_render_3285()
+        finally:
+            api.join_chapter = real
         self.assertNotIn("<script>alert(1)</script>", html)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
