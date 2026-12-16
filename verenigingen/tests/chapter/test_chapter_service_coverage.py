@@ -727,22 +727,22 @@ class TestChapterValidationService(EnhancedTestCase):
         finally:
             frappe.set_user(original_user)
 
-    def test_auto_fix_required_fields_test_chapter(self):
-        """A "test"-named chapter gets no name-sniffed region (#4215): same as any chapter."""
+    def test_auto_fix_required_fields_leaves_missing_region_for_the_mandatory_check(self):
+        """No region placeholder (#4356): auto-fix leaves an empty region empty.
+
+        This replaces an assertion that pinned region == "Unspecified Region", which is no
+        Region row; the real save of such a chapter then failed on every later save (#4356).
+        Control: test_auto_fix_required_fields_no_change_when_present (a set region is kept).
+        """
         svc = self._get_service()
         chapter_doc = frappe.get_doc("Chapter", self.chapter.name)
-        original_region = chapter_doc.region
         chapter_doc.region = None
         chapter_doc.introduction = None
         chapter_doc.published = 0
         svc.auto_fix_required_fields(chapter_doc)
-        # The "test" in the name must not pick a Region; an existing chapter gets the
-        # generic fallback every other chapter gets.
-        # Pins current behaviour only: "Unspecified Region" is not a real Region row, so this is a
-        # dangling link (#4356). What #4215 guarantees is that the name no longer picks the test region.
-        self.assertEqual(chapter_doc.region, "Unspecified Region")
-        # Introduction should be auto-set for unpublished chapter
-        self.assertIsNotNone(chapter_doc.introduction)
+        self.assertFalse(chapter_doc.region)
+        # Introduction is still auto-set for an unpublished chapter (separate ruling, #4356).
+        self.assertEqual(chapter_doc.introduction, "Chapter introduction will be added soon.")
 
     def test_auto_fix_required_fields_no_change_when_present(self):
         """auto_fix_required_fields does not overwrite existing region."""
