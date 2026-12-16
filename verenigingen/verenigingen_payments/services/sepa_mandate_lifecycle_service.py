@@ -685,8 +685,9 @@ class SEPAMandateLifecycleService:
                         # Mandate activated
                         notification_manager.send_mandate_created_notification(mandate_doc)
                         event_result["notifications_sent"].append("mandate_activated")
-                    elif mandate_doc.status == "Cancelled" and old_status != "Cancelled":
-                        # Mandate cancelled
+                    elif mandate_doc.status == "Cancelled" and old_status not in (None, "Cancelled"):
+                        # Mandate cancelled. A mandate inserted as Cancelled (old_status None)
+                        # was never cancelled, so it mails nothing (#4259, ruling 2026-12-16).
                         reason = mandate_doc.cancellation_reason or "Cancelled by member request"
                         notification_manager.send_mandate_cancelled_notification(mandate_doc, reason)
                         event_result["notifications_sent"].append("mandate_cancelled")
