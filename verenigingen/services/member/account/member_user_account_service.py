@@ -385,7 +385,7 @@ class MemberUserAccountService(StatelessService):
                     f"<p>A member was linked to the account <b>{escape_html(user_name)}</b>, but adding the "
                     "member profile to it failed or was refused.</p>"
                     "<p>Action required: check the account's roles and add the Verenigingen Member profile "
-                    "by hand. The Error Log has the cause.</p>"
+                    "by hand. The Error Log may hold the cause; a permission refusal writes no entry.</p>"
                 ),
                 notification_key="system_alert",
                 document_type="User",
