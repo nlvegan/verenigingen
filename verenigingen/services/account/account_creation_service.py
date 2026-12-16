@@ -430,13 +430,9 @@ class AccountCreationService(StatelessService):
                     # Fall through to request creation
 
         # No existing user or linking failed - create account creation request
-        # Check if request already exists
-        existing_request = frappe.db.exists(
-            "Account Creation Request", {"source_record": member.name, "request_type": "Member"}
-        )
-
-        if existing_request:
-            return False, f"Account creation request already exists: {existing_request}", None
+        refusal = self._refuse_new_request(member.name, create_employee)
+        if refusal:
+            return False, refusal, None
 
         # Create the request
         try:
@@ -467,6 +463,48 @@ class AccountCreationService(StatelessService):
             error_msg = f"Failed to create account request for {member.name}: {str(e)}"
             self.logger.error(error_msg)
             return False, error_msg, None
+
+    def _refuse_new_request(self, member_name: str, create_employee: bool) -> Optional[str]:
+        """Why a new Member request must not be queued now, or None (#3737).
+
+        Same blocking rule as the API layer (#1614): an open request, or a Failed one that can
+        still be retried, blocks; a Completed, Cancelled or retry-spent one does not. A Completed
+        request used to block too, so a returning volunteer whose Employee had been retired
+        (#2972) was never re-queued.
+        """
+        from verenigingen.services.member.account.account_creation_api import _find_blocking_request
+
+        blocking = _find_blocking_request(member_name)
+        if blocking:
+            return f"Account creation request already exists: {blocking}"
+        stalled = self._completed_request_that_got_no_employee(member_name) if create_employee else None
+        if stalled:
+            return (
+                f"Account creation request {stalled.name} already tried to provide the Employee and "
+                f"did not ({stalled.failure_reason or 'no reason recorded'}). Fix or reactivate the "
+                "Employee record before queueing another request."
+            )
+        return None
+
+    @staticmethod
+    def _completed_request_that_got_no_employee(member_name: str):
+        """The member's latest Completed request if it asked for an Employee and linked none.
+
+        Phase 1 records a failed Employee step (e.g. reactivating a retired record that no longer
+        validates) and carries on, so such a request ends Completed with the Employee still
+        retired. Re-queueing on that alone would repeat the failure on every run: this is the
+        bound on the re-queue.
+        """
+        latest = frappe.get_all(
+            "Account Creation Request",
+            filters={"source_record": member_name, "request_type": "Member", "status": "Completed"},
+            fields=["name", "create_employee_record", "created_employee", "failure_reason"],
+            order_by="creation desc, name desc",
+            limit=1,
+        )
+        if latest and latest[0].create_employee_record and not latest[0].created_employee:
+            return latest[0]
+        return None
 
     def queue_bulk_requests(
         self,

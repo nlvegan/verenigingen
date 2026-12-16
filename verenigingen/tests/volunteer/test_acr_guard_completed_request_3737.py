@@ -1,0 +1,167 @@
+"""#3737: a Completed Account Creation Request must not stop a returning volunteer's re-queue.
+
+``AccountCreationService.create_account_request`` refused whenever ANY Member request existed,
+Completed included. Under the #2972 ruling a retired Employee counts as missing, so a returning
+volunteer whose account came from an earlier request was never re-queued. The guard now uses the
+same semantics as the API layer's ``_find_blocking_request`` (#1614): open requests and Failed
+requests with retries left block; Completed, Cancelled and retry-spent Failed do not.
+
+Second defect (same issue): reactivating the reused Employee can raise (here a future
+date_of_birth). Phase 1 records that and carries on, so the request ends Completed ("PARTIAL
+SUCCESS") with the Employee still retired; relaxing the guard alone would re-queue that member on
+every run. A request that already tried and got no Employee therefore still blocks, and says why.
+
+Driven through the real queueing entry and the real pipeline. Probe shortcuts, stated: the
+Employee is retired with ``db.set_value`` (as in #2972's test) and the Failed / Cancelled rows
+are written with ``db.set_value`` to reach a state, as the sibling #1614 tests do.
+"""
+
+import frappe
+from frappe.utils import add_days, today
+
+from verenigingen.services.account.account_creation_service import AccountCreationService
+from verenigingen.services.member.account.account_creation_manager import AccountCreationManager
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.volunteer.test_employee_reuse_active_only_2850 import _ReuseFixture2850
+
+ROLES = ["Verenigingen Volunteer"]
+
+
+class TestAcrGuardCompletedRequest3737(_ReuseFixture2850, EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        self.email = self._fixture_2850("acr3737")
+        self.employee = self._employee_2850(self.email, "Active")
+
+    def _insert_member_acr_3737(self):
+        request = frappe.get_doc(
+            {
+                "doctype": "Account Creation Request",
+                "request_type": "Member",
+                "source_record": self.member_2850.name,
+                "email": self.email,
+                "full_name": self.member_2850.full_name,
+                "role_profile": "Verenigingen Volunteer",
+                "create_employee_record": 1,
+                "requested_roles": [{"role": "Verenigingen Volunteer"}, {"role": "Employee"}],
+                "business_justification": "#3737",
+            }
+        ).insert()
+        self._track_test_document("Account Creation Request", request.name, priority=3)
+        return request
+
+    def _completed_prior_acr_3737(self):
+        request = self._insert_member_acr_3737()
+        AccountCreationManager(request.name).process_complete_pipeline()
+        request.reload()
+        self.assertEqual(request.status, "Completed", "premise: a real earlier request completed")
+        self.assertEqual(request.created_employee, self.employee, "premise: it linked the Employee")
+        return request
+
+    def _retire_employee_3737(self, **extra):
+        values = {"status": "Left", "relieving_date": "2024-06-30", **extra}
+        frappe.db.set_value("Employee", self.employee, values, update_modified=False)
+
+    def _queue_acr_3737(self):
+        member = frappe.get_doc("Member", self.member_2850.name)
+        ok, error, result = AccountCreationService().create_account_request(
+            member, ROLES, create_employee=True
+        )
+        if ok and (result or {}).get("request_name"):
+            self._track_test_document("Account Creation Request", result["request_name"], priority=3)
+        return ok, error, result
+
+    def _acrs_of_member_3737(self):
+        return frappe.get_all(
+            "Account Creation Request", filters={"source_record": self.member_2850.name}, pluck="name"
+        )
+
+    # -- the guard ---------------------------------------------------------------------------
+
+    def test_a_completed_request_does_not_block_a_returning_volunteer(self):
+        prior = self._completed_prior_acr_3737()
+        self._retire_employee_3737()
+
+        ok, error, result = self._queue_acr_3737()
+
+        self.assertTrue(ok, error)
+        self.assertEqual(result["action"], "created")
+        self.assertNotEqual(result["request_name"], prior.name)
+
+        AccountCreationManager(result["request_name"]).process_complete_pipeline()
+        self.assertEqual(frappe.db.get_value("Employee", self.employee, "status"), "Active")
+        self.assertEqual(
+            frappe.get_all("Employee", filters={"user_id": self.email}, pluck="name"), [self.employee]
+        )
+
+    def test_an_open_request_still_blocks(self):
+        self._completed_prior_acr_3737()
+        open_request = self._insert_member_acr_3737()  # status Requested
+        self._retire_employee_3737()
+
+        ok, error, result = self._queue_acr_3737()
+
+        self.assertFalse(ok)
+        self.assertIn(open_request.name, error)
+        self.assertIsNone(result)
+
+    def test_a_failed_request_with_retries_left_still_blocks(self):
+        self._completed_prior_acr_3737()
+        failed = self._insert_member_acr_3737()
+        frappe.db.set_value("Account Creation Request", failed.name, {"status": "Failed", "retry_count": 0})
+        self._retire_employee_3737()
+
+        ok, error, _result = self._queue_acr_3737()
+
+        self.assertFalse(ok)
+        self.assertIn(failed.name, error)
+
+    def test_a_failed_request_with_spent_retries_and_a_cancelled_one_do_not_block(self):
+        self._completed_prior_acr_3737()
+        spent = self._insert_member_acr_3737()
+        frappe.db.set_value("Account Creation Request", spent.name, {"status": "Failed", "retry_count": 3})
+        cancelled = self._insert_member_acr_3737()
+        frappe.db.set_value("Account Creation Request", cancelled.name, "status", "Cancelled")
+        self._retire_employee_3737()
+
+        ok, error, result = self._queue_acr_3737()
+
+        self.assertTrue(ok, error)
+        self.assertEqual(result["action"], "created")
+
+    # -- the second defect: a failed reactivation -------------------------------------------
+
+    def test_a_failed_reactivation_is_visible_and_is_not_re_queued_forever(self):
+        self._completed_prior_acr_3737()
+        # ERPNext refuses to save an Employee born in the future, so the reactivation raises
+        self._retire_employee_3737(date_of_birth=add_days(today(), 30))
+
+        ok, error, result = self._queue_acr_3737()
+        self.assertTrue(ok, error)
+        retry = result["request_name"]
+        AccountCreationManager(retry).process_complete_pipeline()
+
+        # visible: the request records what failed, the Employee stays retired
+        reason = frappe.db.get_value("Account Creation Request", retry, "failure_reason") or ""
+        self.assertIn("Employee creation failed", reason)
+        self.assertEqual(frappe.db.get_value("Employee", self.employee, "status"), "Left")
+        self.assertFalse(frappe.db.get_value("Account Creation Request", retry, "created_employee"))
+        before = set(self._acrs_of_member_3737())
+
+        for _attempt in range(3):
+            ok, error, result = self._queue_acr_3737()
+            self.assertFalse(ok, "bounded: no further request while the Employee is still retired")
+            self.assertIsNone(result)
+            self.assertIn(retry, error)
+            self.assertIn("Employee creation failed", error, "the refusal says why")
+        self.assertEqual(set(self._acrs_of_member_3737()), before, "no new request queued")
+
+    def test_a_completed_request_that_linked_its_employee_is_not_treated_as_stalled(self):
+        """Control for the bound: the 'no Employee' marker must not fire for a healthy request."""
+        prior = self._completed_prior_acr_3737()
+        self.assertTrue(prior.created_employee)
+        self._retire_employee_3737()  # no date_of_birth problem: reactivation works
+
+        ok, error, _result = self._queue_acr_3737()
+
+        self.assertTrue(ok, error)
