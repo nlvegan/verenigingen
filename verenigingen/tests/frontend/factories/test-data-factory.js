@@ -30,6 +30,8 @@
  * Provides methods for generating realistic test data for all major DocTypes
  * with proper business rule compliance and realistic Dutch association scenarios.
  */
+const { localYmd } = require('../../setup/local-date');
+
 class TestDataFactory {
 	constructor(seed = 12345) {
 		this.seed = seed;
@@ -454,8 +456,8 @@ class TestDataFactory {
 				'Senior Member',
 				'Honorary Member'
 			]),
-			start_date: startDate.toISOString().split('T')[0],
-			end_date: endDate.toISOString().split('T')[0],
+			start_date: localYmd(startDate),
+			end_date: localYmd(endDate),
 			status: this.randomChoice(['Active', 'Pending', 'Expired', 'Cancelled']),
 			annual_fee: this.generateMembershipFee(),
 			payment_schedule: this.randomChoice(['Annual', 'Semi-Annual', 'Quarterly', 'Monthly']),
@@ -472,7 +474,7 @@ class TestDataFactory {
 	 */
 	createDirectDebitBatchData(overrides = {}) {
 		const baseData = {
-			batch_name: `DD-Batch-${new Date().toISOString().split('T')[0]}-${this.randomInt(1, 999)}`,
+			batch_name: `DD-Batch-${localYmd(new Date())}-${this.randomInt(1, 999)}`,
 			collection_date: this.generateFutureDate(7),
 			description: 'Monthly membership fee collection',
 			status: this.randomChoice(['Draft', 'Generated', 'Submitted', 'Processed']),
@@ -497,7 +499,7 @@ class TestDataFactory {
 	generateRecentDate(daysBack) {
 		const date = new Date();
 		date.setDate(date.getDate() - this.randomInt(0, daysBack));
-		return date.toISOString().split('T')[0];
+		return localYmd(date);
 	}
 
 	/**
@@ -508,7 +510,7 @@ class TestDataFactory {
 	generateFutureDate(daysForward) {
 		const date = new Date();
 		date.setDate(date.getDate() + this.randomInt(1, daysForward));
-		return date.toISOString().split('T')[0];
+		return localYmd(date);
 	}
 
 	/**
@@ -521,7 +523,7 @@ class TestDataFactory {
 		date.setFullYear(date.getFullYear() - yearsBack);
 		date.setMonth(this.randomInt(0, 11));
 		date.setDate(this.randomInt(1, 28));
-		return date.toISOString().split('T')[0];
+		return localYmd(date);
 	}
 
 	/**
@@ -532,7 +534,7 @@ class TestDataFactory {
 		const yearsBack = this.randomInt(1, 20);
 		const date = new Date();
 		date.setFullYear(date.getFullYear() - yearsBack);
-		return date.toISOString().split('T')[0];
+		return localYmd(date);
 	}
 
 	/**

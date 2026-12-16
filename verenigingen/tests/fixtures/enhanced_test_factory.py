@@ -1849,6 +1849,31 @@ class EnhancedTestDataFactory:
         if frappe.db.exists("Chapter Role", role_name):
             return frappe.get_doc("Chapter Role", role_name)
 
+        role = self._insert_chapter_role(role_name, attributes)
+
+        self.track_document("Chapter Role", role.name, priority=-1)
+
+        return role
+
+    def ensure_throwaway_chapter_role(self, role_name: str, attributes: dict = None) -> frappe._dict:
+        """Get-or-create a Chapter Role that belongs to ONE test and must be torn down.
+
+        Deliberately NOT `@shared_fixture` (#1070). `ensure_chapter_role` suspends the
+        captured-insert drain for every call, which is right for a role several modules
+        share by literal name ("Chair", "Board Member") and wrong for one whose name is
+        unique per call (`f"... {frappe.generate_hash(...)}"`, `f"... {chapter.name}"`):
+        nothing else ever deletes that row, so a test whose body or tearDown commits
+        (measured: `test_chapter_management_service`'s tearDown does) leaves one Chapter
+        Role per run on the site for good. Here the insert is captured as usual and
+        drained at teardown. An already-existing role is returned untouched and is not
+        tracked, so a shared role is never taken from its owners.
+        """
+        if frappe.db.exists("Chapter Role", role_name):
+            return frappe.get_doc("Chapter Role", role_name)
+
+        return self._insert_chapter_role(role_name, attributes)
+
+    def _insert_chapter_role(self, role_name: str, attributes: dict = None) -> frappe._dict:
         role_data = {
             "doctype": "Chapter Role",
             "role_name": role_name,
@@ -1863,9 +1888,6 @@ class EnhancedTestDataFactory:
 
         role = frappe.get_doc(role_data)
         role.insert()
-
-        self.track_document("Chapter Role", role.name, priority=-1)
-
         return role
 
     def ensure_team_role(self, role_name: str, attributes: dict = None) -> frappe._dict:
@@ -2941,6 +2963,13 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # Not restored afterwards: tearDown is ending, and setUp re-asserts it (#328).
         frappe.set_user("Administrator")
 
+        # #4154: the tracked drain returns early when nothing is tracked, before it vacates
+        # seats, so a captured-only Volunteer (or Chapter) must be vacated here too.
+        vacate_board_seats_of_chapters(
+            sorted(name for doctype, name in ordered if doctype == "Chapter"),
+            sorted(name for doctype, name in ordered if doctype == "Volunteer"),
+        )
+
         delete_failures = 0
         refused_chapters = []
         for doctype, name in ordered:
@@ -3341,7 +3370,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         drained_chapters = {name for doctype, name, _prio in unique if doctype == "Chapter"}
         drained_chapters |= {name for doctype, name in captured_keys if doctype == "Chapter"}
-        vacate_board_seats_of_chapters(sorted(drained_chapters))
+        drained_volunteers = {name for doctype, name, _prio in unique if doctype == "Volunteer"}
+        drained_volunteers |= {name for doctype, name in captured_keys if doctype == "Volunteer"}
+        vacate_board_seats_of_chapters(sorted(drained_chapters), sorted(drained_volunteers))
 
         delete_failures = 0
         for doctype, name, _prio in unique:

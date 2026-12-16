@@ -30,6 +30,7 @@
  */
 
 const TestDataFactory = require('../factories/test-data-factory');
+const { localYmd } = require('../../setup/local-date');
 
 describe('Chapter DocType - Comprehensive Test Suite', () => {
 	let testFactory;
@@ -371,13 +372,13 @@ describe('Chapter DocType - Comprehensive Test Suite', () => {
 			const expiredTerm = {
 				volunteer: 'VOL-001',
 				role: 'Chairperson',
-				end_date: pastDate.toISOString().split('T')[0]
+				end_date: localYmd(pastDate)
 			};
 
 			const activeTerm = {
 				volunteer: 'VOL-002',
 				role: 'Secretary',
-				end_date: futureDate.toISOString().split('T')[0]
+				end_date: localYmd(futureDate)
 			};
 
 			// Act
@@ -576,7 +577,7 @@ describe('Chapter DocType - Comprehensive Test Suite', () => {
 			futureDate.setFullYear(futureDate.getFullYear() + 1);
 
 			const chapterWithFutureDate = testFactory.createChapterData({
-				establishment_date: futureDate.toISOString().split('T')[0]
+				establishment_date: localYmd(futureDate)
 			});
 
 			// Act

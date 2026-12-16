@@ -21,11 +21,7 @@ Run:
         --module verenigingen.tests.payment.test_mollie_unified_pe_non_resumable_4123
 """
 
-from contextlib import contextmanager
-from unittest.mock import patch
-
 import frappe
-from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.payment.test_mollie_reversal_single_booking import (
@@ -39,7 +35,11 @@ from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_verenigingen_settings,
 )
-from verenigingen.utils.transaction_errors import rollback_to_savepoint
+from verenigingen.tests.support.payment_entry_lock_faults import (
+    assert_nothing_posted,
+    inject_payment_entry_fault,
+    owner_rolls_back,
+)
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
     create_refund_payment_entry,
     create_unified_payment_entry,
@@ -76,27 +76,6 @@ class TestUnifiedPaymentEntryNonResumable(_RefundFixtureMixin, EnhancedTestCase)
 
     # -- helpers ---------------------------------------------------------------------------
 
-    def _inject(self, seam, error_class, message):
-        error = error_class(message)
-        if seam == "before_posting":
-            return patch.object(PaymentEntry, "submit", side_effect=error)
-        return patch.object(PaymentEntry, "on_submit", side_effect=error)
-
-    @contextmanager
-    def _owner_rolls_back(self):
-        """Model the transaction owner a propagated lock error reaches: it rolls the unit of work back.
-
-        A faked 1213/1205 cannot make the server do that, and the Receive path deliberately does
-        not roll back on one (insert_and_submit_atomically leaves it to the owner). Without this a
-        subtest's leftover draft would be adopted by the next subtest as "already exists".
-        """
-        savepoint = f"np4123_{frappe.generate_hash(length=8)}"
-        frappe.db.savepoint(savepoint)
-        try:
-            yield
-        finally:
-            rollback_to_savepoint(savepoint)
-
     def _book_receive(self):
         return create_unified_payment_entry(
             donation_doc=self.donation,
@@ -120,33 +99,17 @@ class TestUnifiedPaymentEntryNonResumable(_RefundFixtureMixin, EnhancedTestCase)
             fields=["name", "docstatus", "reference_no"],
         )
 
-    def _assert_nothing_posted(self, payment_type):
-        self.assertEqual(
-            [r for r in self._pe_rows_np4123(payment_type) if r.docstatus == 1],
-            [],
-            "a submitted Payment Entry survived the failed booking",
-        )
-        names = [r.name for r in self._pe_rows_np4123(payment_type)]
-        self.assertEqual(
-            frappe.db.count(
-                "GL Entry",
-                {"voucher_type": "Payment Entry", "voucher_no": ["in", names or [""]], "is_cancelled": 0},
-            ),
-            0,
-            "the failed booking left live GL entries",
-        )
-
     # -- the red: a lock error escapes, on both directions and both seams -------------------
 
     def test_receive_lock_error_propagates_and_posts_nothing(self):
         for label, error_class, message in LOCK_ERRORS:
             for seam in SEAMS:
                 with self.subTest(error=label, seam=seam):
-                    with self._owner_rolls_back():
-                        with self._inject(seam, error_class, message), self.assertRaises(error_class):
+                    with owner_rolls_back():
+                        with inject_payment_entry_fault(seam, error_class, message), self.assertRaises(error_class):
                             self._book_receive()
                         if seam == "before_posting":
-                            self._assert_nothing_posted("Receive")
+                            assert_nothing_posted(self, self._pe_rows_np4123("Receive"))
                         else:
                             # insert_and_submit_atomically does not roll back on a lock error (a 1213
                             # already did it server-side; after a 1205 the transaction is live), so the
@@ -154,15 +117,15 @@ class TestUnifiedPaymentEntryNonResumable(_RefundFixtureMixin, EnhancedTestCase)
                             # "propagates" as "cleaned up": the owner's rollback is what removes it.
                             rows = self._pe_rows_np4123("Receive")
                             self.assertEqual([r.docstatus for r in rows], [1])
-                    self._assert_nothing_posted("Receive")
+                    assert_nothing_posted(self, self._pe_rows_np4123("Receive"))
 
     def test_pay_lock_error_propagates_and_posts_nothing(self):
         for label, error_class, message in LOCK_ERRORS:
             for seam in SEAMS:
-                with self.subTest(error=label, seam=seam), self._owner_rolls_back():
-                    with self._inject(seam, error_class, message), self.assertRaises(error_class):
+                with self.subTest(error=label, seam=seam), owner_rolls_back():
+                    with inject_payment_entry_fault(seam, error_class, message), self.assertRaises(error_class):
                         self._book_refund()
-                    self._assert_nothing_posted("Pay")
+                    assert_nothing_posted(self, self._pe_rows_np4123("Pay"))
                     # The Pay path's discard still frees the unique key: nothing live claims it.
                     self.assertEqual([r for r in self._pe_rows_np4123("Pay") if r.docstatus != 2], [])
 
@@ -171,18 +134,18 @@ class TestUnifiedPaymentEntryNonResumable(_RefundFixtureMixin, EnhancedTestCase)
     def test_ordinary_submit_error_still_returns_none_and_is_logged(self):
         for seam in SEAMS:
             for direction, book in (("Receive", self._book_receive), ("Pay", self._book_refund)):
-                with self.subTest(seam=seam, direction=direction), self._owner_rolls_back():
+                with self.subTest(seam=seam, direction=direction), owner_rolls_back():
                     self.expectErrorLog("Unified Payment Entry Creation")
                     before = frappe.db.count(
                         "Error Log", {"method": "Unified Payment Entry Creation", "error": ["like", "%period closed%"]}
                     )
-                    with self._inject(seam, frappe.ValidationError, "period closed"):
+                    with inject_payment_entry_fault(seam, frappe.ValidationError, "period closed"):
                         self.assertIsNone(book())
                     after = frappe.db.count(
                         "Error Log", {"method": "Unified Payment Entry Creation", "error": ["like", "%period closed%"]}
                     )
                     self.assertEqual(after, before + 1, "the ordinary failure was not logged")
-                    self._assert_nothing_posted(direction)
+                    assert_nothing_posted(self, self._pe_rows_np4123(direction))
 
     def test_clean_booking_still_works_in_both_directions(self):
         receive = self._book_receive()
@@ -196,8 +159,8 @@ class TestUnifiedPaymentEntryNonResumable(_RefundFixtureMixin, EnhancedTestCase)
         self.assertEqual(frappe.db.get_value("Payment Entry", refund.name, "docstatus"), 1)
 
     def test_a_retry_after_a_lock_error_books_once(self):
-        with self._owner_rolls_back():
-            with self._inject("before_posting", frappe.QueryTimeoutError, "Lock wait timeout exceeded"):
+        with owner_rolls_back():
+            with inject_payment_entry_fault("before_posting", frappe.QueryTimeoutError, "Lock wait timeout exceeded"):
                 with self.assertRaises(frappe.QueryTimeoutError):
                     self._book_refund()
         refund = self._book_refund()

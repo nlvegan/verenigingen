@@ -57,6 +57,16 @@ class MijnRoodEventApplicationService(StatefulService):
         except Exception:
             frappe.log_error(title="MijnRood staff alert flush failed", message=frappe.get_traceback())
 
+    def _flush_post_rollback_alerts(self) -> None:
+        """Alert staff about an event a 1205/1213 abandoned (#2199). Runs after the rollback, so the alert
+        is a fresh write; it is committed here because the re-raise that follows ends in a rollback (the
+        request's, or the batch worker's) which would otherwise take it back. Never replaces the error."""
+        try:
+            get_related_records_orchestrator().flush_post_rollback_alerts()
+            frappe.db.commit()
+        except Exception:
+            frappe.log_error(title="MijnRood staff alert flush failed", message=frappe.get_traceback())
+
     def apply_event(self, event_name: str) -> dict:
         """Apply a single approved sync event.
 
@@ -117,6 +127,7 @@ class MijnRoodEventApplicationService(StatefulService):
                 title=f"MijnRood Event Application Failed: {event_name}", message=frappe.get_traceback()
             )
             self._record_event_failure(event, error_msg)
+            self._flush_post_rollback_alerts()
             raise
 
         except Exception as e:

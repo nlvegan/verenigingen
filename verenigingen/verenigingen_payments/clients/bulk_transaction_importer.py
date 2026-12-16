@@ -16,6 +16,7 @@ from verenigingen.utils.validation.iban_validator import validate_iban
 
 from ..core.compliance.audit_trail import AuditEventType, AuditSeverity, ImmutableAuditTrail as AuditTrail
 from ..core.mollie_base_client import MollieBaseClient
+from ..mollie.utils.amount_helpers import required_amount_float
 from ..utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 from ..utils.timezone_utils import ensure_timezone_aware, mollie_timestamp_to_local_date
 from .balances_client import BalancesClient
@@ -289,6 +290,9 @@ class BulkTransactionImporter(MollieBaseClient):
                         created_at = datetime.fromisoformat(
                             payment.get("createdAt", "").replace("Z", "+00:00")
                         )
+                        # A payment with no amount is refused here (#4224), reported below as a
+                        # data validation error, never imported as 0.00.
+                        amount = required_amount_float(payment, f"Payment {payment.get('id')}")
                         transaction_data = {
                             "custom_mollie_payment_id": payment.get("id"),
                             "date": mollie_timestamp_to_local_date(created_at),
@@ -296,16 +300,8 @@ class BulkTransactionImporter(MollieBaseClient):
                             "legacy_utc_date": ensure_timezone_aware(created_at)
                             .astimezone(timezone.utc)
                             .date(),
-                            "deposit": (
-                                float(payment.get("amount", {}).get("value", "0"))
-                                if float(payment.get("amount", {}).get("value", "0")) > 0
-                                else 0
-                            ),
-                            "withdrawal": (
-                                abs(float(payment.get("amount", {}).get("value", "0")))
-                                if float(payment.get("amount", {}).get("value", "0")) < 0
-                                else 0
-                            ),
+                            "deposit": amount if amount > 0 else 0,
+                            "withdrawal": abs(amount) if amount < 0 else 0,
                             "reference_number": payment.get("id"),
                         }
 
@@ -328,7 +324,7 @@ class BulkTransactionImporter(MollieBaseClient):
                             f"Data validation error for payment {payment.get('id', 'unknown')}: {str(e)}"
                         )
                         results["errors"].append(error_msg)
-                        frappe.log_error(error_msg, "Payment Data Validation")
+                        frappe.log_error(title="Payment Data Validation", message=error_msg)
                     except frappe.PermissionError as e:
                         error_msg = (
                             f"Permission error processing payment {payment.get('id', 'unknown')}: {str(e)}"
@@ -495,7 +491,7 @@ class BulkTransactionImporter(MollieBaseClient):
             bank_transaction_name = creator.create_from_dict(
                 transaction_data={
                     "date": mollie_timestamp_to_local_date(settlement_date),
-                    "amount": float(settlement.get("amount", {}).get("value", "0")),
+                    "amount": required_amount_float(settlement, f"Settlement {settlement.get('id')}"),
                     "currency": settlement.get("amount", {}).get("currency", "EUR"),
                     "description": f"Mollie Settlement {settlement.get('reference', settlement.get('id', ''))}",
                     "reference_number": settlement.get("id"),
@@ -521,7 +517,8 @@ class BulkTransactionImporter(MollieBaseClient):
 
         except Exception as e:
             frappe.log_error(
-                f"Error creating bank transaction from settlement: {str(e)}", "Bulk Settlement Import"
+                title="Bulk Settlement Import",
+                message=f"Error creating bank transaction from settlement: {str(e)}",
             )
             return None
 
@@ -552,7 +549,7 @@ class BulkTransactionImporter(MollieBaseClient):
                 return None
 
             # Determine amount and direction
-            amount = float(payment.get("amount", {}).get("value", "0"))
+            amount = required_amount_float(payment, f"Payment {payment.get('id')}")
 
             # Extract consumer details for iDEAL and other payment methods
             consumer_name = None
@@ -648,7 +645,10 @@ class BulkTransactionImporter(MollieBaseClient):
             return bank_transaction
 
         except Exception as e:
-            frappe.log_error(f"Error creating bank transaction from payment: {str(e)}", "Bulk Payment Import")
+            frappe.log_error(
+                title="Bulk Payment Import",
+                message=f"Error creating bank transaction from payment: {str(e)}",
+            )
             return None
 
     def _check_existing_payment_transaction(

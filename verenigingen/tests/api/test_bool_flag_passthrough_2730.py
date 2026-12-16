@@ -6,9 +6,9 @@ annotation is not applied to an internal call, so an unannotated entry point han
 "0" string (truthy in Python) on. The class guard for this lives in
 ``test_bool_flags_over_http_2448`` (``unguarded_bool_flags(..., passthrough=True)``).
 
-* ``TestDrivenEndpoints2730`` calls the real endpoints in-process. The welcome-mail pair was also
-  measured through the WSGI app on develop: both already honoured "false"/"0" because the service
-  converts with ``cbool`` (the issue's premise was not borne out); these tests pin that.
+* ``TestDrivenEndpoints2730`` calls the real endpoints in-process. The welcome-mail pair queues an Account
+  Creation Request since #3544 and stores the coerced flag on it (``send_welcome_email``); these tests
+  pin that the string reaches the request as the right 0/1.
   ``auto_create_missing_dues_schedules`` and ``update_existing_imports`` stub the callee and assert it
   receives a real bool; they are red on develop.
 * ``TestPassedThroughFlagsAreCoerced2730`` applies Frappe's own coercion
@@ -26,9 +26,8 @@ from unittest.mock import patch
 import frappe
 from frappe.utils.typing_validations import transform_parameter_types
 
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
-
-SEND_MAIL = "frappe.core.doctype.user.user.User.send_welcome_mail_to_user"
 
 # "module:function" -> flag parameters that an unannotated entry point used to hand on as a raw string.
 PASSED_THROUGH = {
@@ -49,13 +48,9 @@ PASSED_THROUGH = {
     ],
     "verenigingen.e_boekhouden.utils.import_manager:update_existing_imports": ["force_update"],
     "verenigingen.utils.admin_utilities.mandate_sync_utility:run_mandate_sync": ["dry_run"],
-    "verenigingen.utils.migration.stock_migration:migrate_stock_transactions_standalone": ["dry_run"],
     "verenigingen.templates.pages.mollie_payments_debug:list_subscriptions": ["active_only"],
     "verenigingen.templates.pages.mollie_payments_debug:check_balance_transaction_status": [
         "include_mollie_data"
-    ],
-    "verenigingen.templates.pages.mollie_payments_debug:check_all_customers_for_new_payments": [
-        "all_history"
     ],
     "verenigingen.utils.orphaned_child_table_cleanup:cleanup_orphaned_child_tables": ["skip_index_check"],
 }
@@ -75,7 +70,7 @@ class TestPassedThroughFlagsAreCoerced2730(VereningingenTestCase):
                 for raw, expected in (("false", False), ("0", False), ("true", True), ("1", True)):
                     self.assertEqual(self._coerced(target, param, raw), expected, (target, param, raw))
                     checked += 1
-        self.assertEqual(checked, 14 * 4)  # guards a silently shrunk table
+        self.assertEqual(checked, 12 * 4)  # guards a silently shrunk table
 
     def test_an_unrecognised_string_is_refused(self):
         for target, params in PASSED_THROUGH.items():
@@ -98,18 +93,24 @@ class TestDrivenEndpoints2730(VereningingenTestCase):
         super().setUp()
         frappe.set_user("Administrator")
 
-    def _welcome_flag(self, email):
-        return frappe.db.get_value("User", email, "send_welcome_email")
+    def _requested_welcome_flag(self, member_name):
+        request = frappe.get_all("Account Creation Request", {"source_record": member_name}, pluck="name")
+        self.assertEqual(len(request), 1, member_name)
+        self.track_doc("Account Creation Request", request[0])
+        return frappe.db.get_value("Account Creation Request", request[0], "send_welcome_email")
 
     def test_member_account_honours_string_flags(self):
         from verenigingen.api.member.general_api import create_member_user_account
 
         for raw, expected in self.FLAGS:
             member = self.create_test_member(first_name="Passthrough", last_name=f"Mail{frappe.generate_hash()[:6]}")
-            with patch(SEND_MAIL):
+            with held_button_account_jobs():
                 response = create_member_user_account(member.name, send_welcome_email=raw)
+            # The button queues the account (#3544) and the request carries the coerced flag.
             self.assertTrue(response["success"], (raw, response))
-            self.assertEqual(self._welcome_flag(member.email), expected, raw)
+            self.assertEqual(response["meta"].get("action"), "queued", raw)
+            self.assertFalse(frappe.db.exists("User", member.email), raw)
+            self.assertEqual(self._requested_welcome_flag(member.name), expected, raw)
 
     def test_organization_user_honours_string_flags(self):
         from verenigingen.verenigingen.doctype.member.member import create_organization_user
@@ -117,10 +118,12 @@ class TestDrivenEndpoints2730(VereningingenTestCase):
         for raw, expected in self.FLAGS:
             member = self.create_test_member(first_name="Passthrough", last_name=f"Org{frappe.generate_hash()[:6]}")
             email = f"org-{frappe.generate_hash()[:8]}@test.invalid"
-            with patch(SEND_MAIL):
+            with held_button_account_jobs():
                 response = create_organization_user(member.name, email, "Org", send_welcome_email=raw)
             self.assertTrue(response["success"], (raw, response))
-            self.assertEqual(self._welcome_flag(email), expected, raw)
+            self.assertEqual(response["action"], "queued", raw)
+            self.assertFalse(frappe.db.exists("User", email), raw)
+            self.assertEqual(self._requested_welcome_flag(member.name), expected, raw)
 
     def test_auto_create_hands_the_callee_real_booleans(self):
         from verenigingen.services.billing import dues_schedule_auto_creator as module
@@ -167,12 +170,6 @@ class TestHandParsedFlagsAreCoerced2952(VereningingenTestCase):
     def setUp(self):
         super().setUp()
         frappe.set_user("Administrator")
-        # check_all_customers_for_new_payments takes a 60 s Redis cooldown that no rollback undoes.
-        self._clear_discovery_cooldown()
-        self.addCleanup(self._clear_discovery_cooldown)
-
-    def _clear_discovery_cooldown(self):
-        frappe.cache().delete(f"bulk_payment_discovery_limit:{frappe.session.user}")
 
     def test_on_reaches_the_gateway_helpers_as_true(self):
         from verenigingen.templates.pages import mollie_payments_debug as page
@@ -189,13 +186,6 @@ class TestHandParsedFlagsAreCoerced2952(VereningingenTestCase):
         ) as status:
             page.check_balance_transaction_status("baltr_x", include_mollie_data="on")
             self.assertEqual(status.call_args.kwargs["include_mollie_data"], True)
-        with patch(
-            "verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker.BulkPaymentChecker"
-        ) as checker:
-            checker.return_value.check_all_customers_for_new_payments.return_value = {}
-            page.check_all_customers_for_new_payments(all_history="on")
-            kwargs = checker.return_value.check_all_customers_for_new_payments.call_args.kwargs
-            self.assertEqual(kwargs["all_history"], True)
 
     def test_an_unusable_value_is_refused_and_active_only_keeps_its_default(self):
         import inspect

@@ -28,6 +28,7 @@ from verenigingen.services.member.approval.application_helpers import (
     map_payment_method,
 )
 from verenigingen.utils.secure_operations import get_system_user_for_operation, secure_user_context
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 
 # Never taken from an application, whatever it carries: identity and status belong to the Member and to
 # staff. The last four are the fee: they are written only by the dues helpers, and only where the fee on
@@ -155,6 +156,7 @@ def _writable_values(application, member) -> dict:
     }
 
 
+@owned_by_status_flow("member_application_submission")
 def _update_member(application, data, member_name, address, application_id):
     member = frappe.get_doc("Member", member_name)
     _apply_application(member, application, data)

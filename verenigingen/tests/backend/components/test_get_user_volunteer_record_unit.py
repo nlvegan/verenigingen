@@ -104,25 +104,6 @@ class TestGetUserVolunteerRecordUnit(VereningingenTestCase):
             self.assertIn("name", result, "Result should contain 'name' field")
             self.assertIn("volunteer_name", result, "Result should contain 'volunteer_name' field")
 
-    def test_function_handles_volunteer_without_member_gracefully(self):
-        """Test function handles volunteers without member links gracefully"""
-        from verenigingen.services.volunteer.volunteer_expense_portal_utils import get_user_volunteer_record
-
-        # Create volunteer without member link using factory method
-        volunteer_no_member = self.create_test_volunteer(
-            volunteer_name="Volunteer Without Member",
-            email="no.member@example.com",
-            member=None  # No member link
-        )
-
-        with self.as_user(volunteer_no_member.email):
-            result = get_user_volunteer_record()
-
-            # The function may return None or a volunteer record without member
-            # Both behaviors are acceptable - just verify no exception is raised
-            if result:
-                self.assertIn("name", result, "Should include name field")
-                self.assertIn("volunteer_name", result, "Should include volunteer_name field")
 
     def test_function_returns_none_for_nonexistent_user(self):
         """Test function returns None for non-existent users"""

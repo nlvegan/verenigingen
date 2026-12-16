@@ -23,8 +23,9 @@ from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase
-from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 from verenigingen.tests.security.test_authorization_coverage import AuthorizationTestBase
+from verenigingen.tests.utils.query_counter import count_queries
+from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 
 API = "verenigingen.verenigingen_payments.api.sepa_batch_ui"
 INFO = f"{API}.get_invoice_mandate_info"
@@ -77,12 +78,12 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
             frappe.local.response = frappe._dict()  # Mock justified: request-context setup for in-process dispatch; the endpoint under test is real
             frappe.local.form_dict = frappe._dict(cmd=cmd, **args)  # Mock justified: request-context setup for in-process dispatch; the endpoint under test is real
             exc = value = None
-            with _QueryCounter_1090() as counter:
+            with count_queries() as counter:
                 try:
                     value = frappe.handler.execute_cmd(cmd)
                 except Exception as e:  # noqa: BLE001 - the exception IS the observation
                     exc = e
-            queries = counter.count
+            queries = len(counter.queries)
             channels = {
                 "exc_type": type(exc).__name__ if exc else None,
                 "http_status": getattr(exc, "http_status_code", None) if exc else None,
@@ -157,9 +158,11 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
                 bare = bare.__wrapped__
             with self.as_user(self.reader):
                 bare(**kwargs)  # warm-up
-                with _QueryCounter_1090() as counter:
+                with count_queries() as counter:
                     self.assertTrue(bare(**kwargs)["valid"])
-            self.assertLessEqual(counter.count, ceiling, fn.__name__)
+            # control: a counter that sees nothing would pass the ceiling vacuously
+            self.assertGreater(len(counter.queries), 0, fn.__name__)
+            self.assertLessEqual(len(counter.queries), ceiling, fn.__name__)
 
     def test_named_batch_goes_through_the_per_document_check(self):
         from unittest import mock
@@ -236,25 +239,22 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
                     self.assertEqual(unavailable[channel], unknown[channel], f"{user} {cmd}: {channel}")
                 self.assertNotIn(self.batched_invoice, str(unavailable))
                 self.assertNotIn(self.unknown_invoice, str(unknown))
+                # Equality alone is satisfied by two identical SUCCESSES or two identical errors of
+                # any kind (#4180). Pin that both ARE the gate's refusal, so a disabled gate fails here.
+                self._assert_refused_mi1090(unavailable)
+                self._assert_refused_mi1090(unknown)
+                self.assertEqual(unknown["http_status"], 403, f"{user} {cmd}")
 
+    def test_refusal_equality_has_a_control_that_the_gates_can_fail(self):
+        # Control for the test above (#4180): the SAME callers on an invoice that IS available
+        # (open, unbatched) get the outcome the refusals are being compared against. The reader
+        # succeeds with the member's IBAN; the outsider is refused at the batch-read gate. With
+        # all three gates removed the outsider would succeed too, and the unavailable/unknown
+        # refusals above would stop being refusals.
+        for cmd in (INFO, VALIDATE):
+            allowed = self._dispatch_mi1090(self.reader, cmd, invoice=self.invoice)
+            self.assertIsNone(allowed["exc_type"], allowed)
+            self.assertEqual(allowed["value"]["iban"], self.own_iban)
+            self.assertNotEqual(allowed["shape"], self._dispatch_mi1090(self.reader, cmd, invoice=self.unknown_invoice)["shape"])
+            self._assert_refused_mi1090(self._dispatch_mi1090(self.outsider, cmd, invoice=self.invoice))
 
-class _QueryCounter_1090:
-    """Counts frappe.db.sql round trips inside the block."""
-
-    def __enter__(self):
-        self.count = None
-        self._orig = frappe.db.sql
-        self.n = 0
-        counter = self
-
-        def counting(*a, **kw):
-            counter.n += 1
-            return counter._orig(*a, **kw)
-
-        frappe.db.sql = counting  # Mock justified: counts queries only, delegates to the real sql
-        return self
-
-    def __exit__(self, *exc):
-        frappe.db.sql = self._orig  # Mock justified: restores the query-count wrapper
-        self.count = self.n
-        return False

@@ -31,6 +31,7 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     refuse_staff_cancelled_forward_payment,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -1278,8 +1279,19 @@ class PaymentReconciliationManager:
                     # outstanding, paid_amount would satisfy the check precisely
                     # because of the excess, defeating the shortfall detection it
                     # exists to perform.
+                    #
+                    # #3727: only SUBMITTED entries count. A user without Payment Entry
+                    # submit permission gets DRAFTS back (allow_draft_on_permission_failure);
+                    # a draft is on no ledger, so summing it reported a fully reconciled
+                    # deposit with nothing booked. Drafts fall to the shortfall path below
+                    # (terminal "Reconciliation Failed", visible to staff, and out of the
+                    # pool so a retry cannot stack a second draft per row).
+                    draft_entries = [pe for pe in created_entries if pe.docstatus != 1]
                     allocated_total = sum(
-                        Decimal(str(ref.allocated_amount)) for pe in created_entries for ref in pe.references
+                        Decimal(str(ref.allocated_amount))
+                        for pe in created_entries
+                        if pe.docstatus == 1
+                        for ref in pe.references
                     )
                     deposit_total = Decimal(str(bank_trans.deposit or 0))
 
@@ -1308,8 +1320,16 @@ class PaymentReconciliationManager:
                     self._mark_transaction_unreconciled(
                         transaction,
                         f"Batch reconciliation incomplete: booked {allocated_total} of "
-                        f"deposit {deposit_total} from {len(created_entries)} collected "
-                        f"invoice(s); left Unreconciled for operator review",
+                        f"deposit {deposit_total} from {len(created_entries) - len(draft_entries)} "
+                        f"collected invoice(s)"
+                        + (
+                            f"; {len(draft_entries)} Payment Entr{'y' if len(draft_entries) == 1 else 'ies'} "
+                            f"left as DRAFT (submit permission missing): "
+                            f"{', '.join(pe.name for pe in draft_entries)}"
+                            if draft_entries
+                            else ""
+                        )
+                        + "; left Unreconciled for operator review",
                     )
                     return False
 
@@ -2851,11 +2871,54 @@ class PaymentReconciliationManager:
             "Payment Entry", {"custom_mollie_payment_id": mollie_payment_id, "docstatus": 1}
         )
 
-        if existing:
+        if existing or self._has_booked_donation_entry(mollie_payment_id):
             self._processed_mollie_payments.add(mollie_payment_id)
             return True
 
         return False
+
+    @staticmethod
+    def _has_booked_donation_entry(mollie_payment_id):
+        """A donation is booked as a Journal Entry (Dr clearing / Cr income) keyed by the
+        payment id in `cheque_no`, never as a Payment Entry, so the Payment Entry lookup above
+        cannot see it (#4008). Maintainer ruling 2026-12-07: a SUBMITTED entry whose `cheque_no`
+        EQUALS the payment id accounts for that payment, with no new field.
+
+        Equality is compared in Python: the column collation is case- and trailing-space
+        insensitive, so SQL equality alone is not exact. It is not a prefix/LIKE match either:
+        a reversal reference is `<id>_<type>_<id>` and must not read as the payment it reverses.
+
+        Scoped, like the Payment Entry stamp, to an entry that DEBITS the clearing account,
+        the leg the settlement's payout (Dr bank / Cr clearing) closes. A bank reconciliation
+        voucher (Dr bank / Cr income) carries the same id in `cheque_no`; counting it would
+        book the money twice. No configured clearing account means no match."""
+        from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
+            get_mollie_clearing_account_or_none,
+        )
+
+        clearing = get_mollie_clearing_account_or_none()
+        if not clearing:
+            return False
+        names = [
+            row.name
+            for row in frappe.get_all(
+                "Journal Entry",
+                filters={"cheque_no": mollie_payment_id, "docstatus": 1},
+                fields=["name", "cheque_no"],
+            )
+            if row.cheque_no == mollie_payment_id
+        ]
+        return bool(names) and bool(
+            frappe.db.exists(
+                "Journal Entry Account",
+                {
+                    "parenttype": "Journal Entry",
+                    "parent": ["in", names],
+                    "account": clearing,
+                    "debit_in_account_currency": [">", 0],
+                },
+            )
+        )
 
     def _mark_mollie_payment_processed(self, mollie_payment_id):
         """Mark Mollie payment as processed"""
@@ -3105,11 +3168,10 @@ def handle_payment_rejection(end_to_end_id, reason_code, reason_text, file_key=N
     """Handle rejected SEPA payment"""
 
     # Extract invoice number from end-to-end ID
-    invoice_match = re.search(r"E2E-(.+)", end_to_end_id)
-    if not invoice_match:
+    invoice_name = invoice_name_from_end_to_end_id(end_to_end_id)
+    if not invoice_name:
         return
 
-    invoice_name = invoice_match.group(1)
     result = None
 
     # Dunning (#3347); the file hash makes re-processing the same file count once.
@@ -3145,11 +3207,9 @@ def mark_payment_successful(end_to_end_id):
     """Mark payment as successful"""
 
     # Extract invoice number from end-to-end ID
-    invoice_match = re.search(r"E2E-(.+)", end_to_end_id)
-    if not invoice_match:
+    invoice_name = invoice_name_from_end_to_end_id(end_to_end_id)
+    if not invoice_name:
         return
-
-    invoice_name = invoice_match.group(1)
 
     # Update invoice status
     invoice = frappe.get_doc("Sales Invoice", invoice_name)

@@ -22,7 +22,7 @@ Architecture:
 ERROR HANDLING PATTERN: OperationResult Pattern
 ===============================================
 Public API methods return OperationResult[Dict[str, Any]] with type-safe error handling.
-Never throw exceptions - all errors returned as OperationResult.fail().
+Ordinary errors are returned as OperationResult.fail(); non-resumable DB errors (deadlock, lock-wait timeout) re-raise so the transaction owner can roll back (#2700, #2969).
 
 Public API Methods:
 - incremental_update_history_tables: Returns OperationResult[Dict] (history update summary)
@@ -54,6 +54,7 @@ import frappe
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.error_codes import log_operation_error
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -99,8 +100,9 @@ class MemberHistoryUpdateService(StatelessService):
                 - message (str): Human-readable summary
 
         Note:
-            - Never throws exceptions (returns failed OperationResult)
-            - All errors logged and returned as OperationResult.fail()
+            - Never throws exceptions (returns failed OperationResult), except
+              NON_RESUMABLE_DB_ERRORS (1213/1205), which every step re-raises (#3984)
+            - All other errors logged and returned as OperationResult.fail()
             - Each step has independent error handling for accurate error attribution
         """
         changes_made = False
@@ -158,6 +160,10 @@ class MemberHistoryUpdateService(StatelessService):
                 removed = cleanup_stats["removed"]
                 results["volunteer_expenses"]["cleaned"] = removed
                 return removed, False
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_008", f"member {member_doc.name}", e)
             results["volunteer_expenses"]["success"] = False
@@ -185,6 +191,10 @@ class MemberHistoryUpdateService(StatelessService):
                 changes = abs(len(getattr(member_doc, "donation_history", [])) - original_count)
                 results["donations"]["count"] = changes
                 return changes > 0
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_001", f"member {member_doc.name}", e)
             results["donations"]["success"] = False
@@ -230,6 +240,10 @@ class MemberHistoryUpdateService(StatelessService):
 
         try:
             result = get_payment_history_service().load_payment_history_batched(member_doc)
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_004", f"member {member_doc.name}", e)
             results["invoices"]["success"] = False
@@ -260,6 +274,10 @@ class MemberHistoryUpdateService(StatelessService):
             member_doc.flags.ignore_comment = True
             member_doc.save()
             return False
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_007", f"member {member_doc.name}", e)
             for key in results:
@@ -392,7 +410,8 @@ class MemberHistoryUpdateService(StatelessService):
                 dues_schedules_found, removed_entries, cleanup_details, method, reload_doc.
 
         Note:
-            Never throws exceptions — all errors returned as OperationResult.fail().
+            Never throws exceptions — all errors returned as OperationResult.fail(),
+            except NON_RESUMABLE_DB_ERRORS (1213/1205), which propagate (#2969).
         """
         try:
             from verenigingen.utils.member_history_integrity import cleanup_member_history
@@ -510,6 +529,10 @@ class MemberHistoryUpdateService(StatelessService):
                 ),
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a fail result
+            # would let refresh_financial_data carry on into its SEPA step (#2969, #3606).
+            raise
         except Exception as e:
             log_operation_error("HIST_006", f"member {member_name}", e)
             error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)

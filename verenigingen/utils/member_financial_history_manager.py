@@ -17,6 +17,7 @@ import frappe
 from frappe.model import child_table_fields, default_fields, optional_fields
 from frappe.utils import getdate, now
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Frappe's own list of the columns every row has outside the doctype's `fields`.
@@ -46,6 +47,7 @@ class MemberFinancialHistoryManager:
         max_entries: int = 30,
         date_field: Optional[str] = None,
         id_field: str = "invoice",
+        sort_newest_first: bool = False,
     ):
         """
         Initialize the financial history manager.
@@ -61,12 +63,16 @@ class MemberFinancialHistoryManager:
                 keeps the newest `max_entries` rows by this date (#3240); when
                 None the trim keeps the first `max_entries` rows of the list.
             id_field: Column that names the row (tie-break for equal dates).
+            sort_newest_first: With a date_field, also rewrite the table newest
+                first on every trim (payment_history, #3240). When False the trim
+                only drops the oldest rows and the survivors keep their order.
         """
         self.doc = doc
         self.history_field = history_field_name
         self.max_entries = max_entries
         self.date_field = date_field
         self.id_field = id_field
+        self.sort_newest_first = sort_newest_first
 
     def add_or_update_entry(
         self, entry_id: str, entry_builder: Callable, id_field_name: str = "invoice"
@@ -122,6 +128,8 @@ class MemberFinancialHistoryManager:
                 # Build entry data
                 try:
                     entry_data = entry_builder()
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise  # 1213/1205 from the builder's own reads (#4101)
                 except Exception as e:
                     reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                     frappe.log_error(
@@ -193,6 +201,11 @@ class MemberFinancialHistoryManager:
                         "Financial History Race Condition",
                     )
                     return False
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213 (at the row lock above, the builder or the write) has already rolled the
+                # whole transaction back; a False here let the caller mark the history written
+                # and commit over it (#4101). Same contract as #4095 / #3606.
+                raise
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 frappe.log_error(
@@ -247,6 +260,8 @@ class MemberFinancialHistoryManager:
 
             return True  # Entry wasn't found, consider it successful
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # #4101
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             frappe.log_error(
@@ -299,6 +314,8 @@ class MemberFinancialHistoryManager:
 
             return False  # Entry not found
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # #4101
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             frappe.log_error(
@@ -395,12 +412,14 @@ class MemberFinancialHistoryManager:
     def _trim_history(self):
         """Trim history to max entries, keeping newest entries.
 
-        With a date_field the persisted order is also made deterministic:
-        newest first by (date, id), whatever order rows were drained in (#3240).
+        With a date_field and sort_newest_first the persisted order is also made
+        deterministic: newest first by (date, id), whatever order rows were
+        drained in (#3240). Without sort_newest_first rows are left in place
+        until the cap is exceeded, and then only the oldest are dropped (#3437).
         """
         history_list = getattr(self.doc, self.history_field, [])
 
-        if self.date_field or len(history_list) > self.max_entries:
+        if (self.date_field and self.sort_newest_first) or len(history_list) > self.max_entries:
             kept = self._newest_entries(history_list)
 
             # Clear and rebuild. Appending an existing child keeps its old idx
@@ -428,7 +447,14 @@ class MemberFinancialHistoryManager:
                 str(getattr(entry, self.id_field, None) or ""),
             )
 
-        return sorted(history_list, key=rank, reverse=True)[: self.max_entries]
+        newest = sorted(history_list, key=rank, reverse=True)[: self.max_entries]
+        if self.sort_newest_first:
+            return newest
+        # Drop only the oldest rows; survivors keep the order their writer gave
+        # them. fee_change_history is appended oldest-first and read as
+        # history[-1] = latest, so re-sorting it broke those readers (#3437).
+        kept_ids = {id(entry) for entry in newest}
+        return [entry for entry in history_list if id(entry) in kept_ids]
 
     def _has_invalid_chapter_references(self) -> bool:
         """True when the owning doc has a chapter history row whose Chapter no longer exists.
@@ -488,6 +514,10 @@ class MemberFinancialHistoryManager:
                 self.doc.update_child_table(self.history_field)
                 return True
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # Never retried in place: 1213 discarded the savepoints, 1205 left the unit of
+                # work half-applied (#4101).
+                raise
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 # #2931: a chapter-reference failure is recognised by the exception TYPE
@@ -546,15 +576,36 @@ class MemberFinancialHistoryManager:
 def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for payment history manager."""
     return MemberFinancialHistoryManager(
-        member_doc, "payment_history", max_entries=30, date_field="posting_date"
+        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_newest_first=True
     )
 
 
 def get_expense_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for expense history manager."""
-    return MemberFinancialHistoryManager(member_doc, "volunteer_expenses", max_entries=30)
+    return MemberFinancialHistoryManager(
+        member_doc, "volunteer_expenses", max_entries=30, date_field="posting_date", id_field="expense_claim"
+    )
 
 
 def get_fee_change_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for fee change history manager."""
-    return MemberFinancialHistoryManager(member_doc, "fee_change_history", max_entries=50)
+    # change_date is a Datetime and getdate() truncates it, so it is also the
+    # tie-break id: two changes on one day rank by their full timestamp (#3437).
+    return MemberFinancialHistoryManager(
+        member_doc,
+        "fee_change_history",
+        max_entries=50,
+        date_field="change_date",
+        id_field="change_date",
+    )
+
+
+def get_donor_history_manager(donor_doc) -> MemberFinancialHistoryManager:
+    """Factory function for the Donor's donor_history (Mollie webhook path)."""
+    return MemberFinancialHistoryManager(
+        donor_doc,
+        "donor_history",
+        max_entries=30,
+        date_field="donation_date",
+        id_field="donation_reference",
+    )

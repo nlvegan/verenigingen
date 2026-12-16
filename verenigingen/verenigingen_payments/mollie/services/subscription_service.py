@@ -11,6 +11,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.error_handling import sanitize_error_for_audit
+from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
     AuditEventType,
     AuditSeverity,
@@ -164,7 +165,7 @@ class SubscriptionService:
         Returns:
             List of subscription information
         """
-        member = frappe.get_doc("Member", member_id)
+        member = get_member_values(member_id, ["mollie_customer_id", "mollie_subscription_id"])  # #1748
 
         if not member.mollie_customer_id:
             return []

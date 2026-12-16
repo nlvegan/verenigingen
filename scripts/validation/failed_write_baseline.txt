@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 129 sites across 107 functions -- LOOP_CONTINUES 4, RETURNS_TRUTHY 14, FALLS_THROUGH 111
+# Totals at generation: 124 sites across 102 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 12, FALLS_THROUGH 109
 
 scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
@@ -49,7 +49,6 @@ scripts/setup/migrate_role_profile_configuration.py::setup_example_team::1
 scripts/setup/setup_department_hierarchy.py::rollback_departments::1
 scripts/setup/setup_policy_expenses.py::setup_policy_covered_expenses::1
 scripts/validate_secure_account_creation.py::validate_account_creation_integration::1
-verenigingen/api/admin_membership_operations.py::migrate_active_application_status::1
 verenigingen/api/mollie_payment.py::update_mollie_bank_account::2
 verenigingen/api/payment_plan_management.py::initiate_installment_payment::1
 verenigingen/api/sepa_phantom_hash_admin.py::retry_phantom_attachment::1
@@ -94,7 +93,6 @@ verenigingen/services/mollie_debug_service.py::MollieDebugService.admin_revoke_m
 verenigingen/services/termination/termination_integration.py::end_board_positions_safe::1
 verenigingen/services/termination/termination_integration.py::restore_team_memberships_safe::1
 verenigingen/services/termination/termination_integration.py::suspend_team_memberships_safe::2
-verenigingen/services/volunteer/bulk_volunteer_creation_service.py::BulkVolunteerCreationService._create_volunteer_for_member::1
 verenigingen/setup/add_settings_fields.py::add_missing_email_settings_fields::1
 verenigingen/setup/role_profile_setup.py::setup_role_profiles::1
 verenigingen/setup/role_profile_setup.py::setup_role_profiles_cli::1
@@ -102,10 +100,8 @@ verenigingen/setup/workflow_setup.py::setup_workflows_corrected::1
 verenigingen/tasks/address_optimization.py::cleanup_orphaned_address_data::1
 verenigingen/utils/account_group_project_framework.py::setup_nvv_default_mappings::1
 verenigingen/utils/document_save_retry.py::save_with_rollback::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.get_or_create_migration_item_group::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::clean_duplicate_migration_warehouses::1
 verenigingen/utils/orphaned_child_table_cleanup.py::_batch_delete_orphans::1
-verenigingen/utils/settings_utils.py::get_payments_settings::1
 verenigingen/verenigingen/doctype/account_group_project_mapping/account_group_project_mapping.py::setup_default_mappings::1
 verenigingen/verenigingen/doctype/contribution_amendment_request/contribution_amendment_request.py::process_pending_amendments::1
 verenigingen/verenigingen/doctype/member/scheduler.py::refresh_all_member_financial_histories::1
@@ -124,5 +120,4 @@ verenigingen/verenigingen_payments/ponto/services/oauth2_service.py::PontoOAuth2
 verenigingen/verenigingen_payments/ponto/services/oauth2_service.py::PontoOAuth2Service.revoke_tokens::1
 verenigingen/verenigingen_payments/ponto/utils/token_manager.py::PontoTokenManager._fetch_new_token::1
 verenigingen/verenigingen_payments/services/settlement_bank_transaction_processor.py::SettlementBankTransactionProcessor._link_payment_entries::2
-verenigingen/verenigingen_payments/templates/pages/mollie_checkout.py::make_payment::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::_activate_direct_subscription_after_first_payment::1

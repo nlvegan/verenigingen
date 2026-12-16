@@ -7,7 +7,11 @@ import re
 
 import frappe
 
-from verenigingen.utils.bank_account_creation import create_bank_account, ensure_bank_record
+from verenigingen.utils.bank_account_creation import (
+    create_bank_account,
+    ensure_bank_record,
+    find_bank_account_by_iban,
+)
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
@@ -84,7 +88,7 @@ def create_bank_accounts_from_coa(migration_doc):
                     # Check if Bank Account already exists (by account number or IBAN)
                     existing_bank_account = None
                     if bank_info.get("iban"):
-                        existing_bank_account = frappe.db.exists("Bank Account", {"iban": bank_info["iban"]})
+                        existing_bank_account = find_bank_account_by_iban(bank_info["iban"])
 
                     if not existing_bank_account and bank_info.get("account_number"):
                         existing_bank_account = frappe.db.exists(

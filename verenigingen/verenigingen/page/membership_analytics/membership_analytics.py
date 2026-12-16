@@ -19,7 +19,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -277,10 +277,14 @@ def get_current_year_revenue(year):
         # 2. Get direct dues payments not linked to invoices
         # Get dues keywords and income account from Payments Settings
         payments_settings = get_payments_settings()
+        if not payments_settings:
+            # Keyword filter and income account both come from settings; a figure built
+            # without them would be silently wrong, so report the documented error shape (#4165).
+            return _get_error_response(payments_settings_unavailable_message())
         dues_keywords = [
             kw.strip().lower() for kw in (payments_settings.dues_keywords or "contributie").split(",")
         ]
-        dues_income_account = payments_settings.dues_income_account if payments_settings else None
+        dues_income_account = payments_settings.dues_income_account
 
         # Build direct payment query considering both keywords and GL account allocation
         # Case 1: Payment Entry with dues keywords in remarks
@@ -1424,6 +1428,7 @@ def _get_monthly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_date.strftime("%Y-%m"), check_date),
@@ -1500,6 +1505,7 @@ def _get_quarterly_cohorts(earliest_date):
                     FROM `tabMember` m
                     WHERE member_since >= %s
                     AND member_since < DATE_ADD(%s, INTERVAL 3 MONTH)
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date >= %s)
                     """,
                     (quarter_start, quarter_start, end_of_check_quarter),
@@ -1558,6 +1564,7 @@ def _get_yearly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE YEAR(member_since) = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_year, end_of_check_year),

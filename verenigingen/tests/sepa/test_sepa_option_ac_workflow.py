@@ -9,6 +9,9 @@ from frappe.utils import today, getdate, add_days, add_months
 from verenigingen.tests.utils.base import VereningingenTestCase
 import unittest
 
+from verenigingen.tests.payment import test_sepa_mandate_service as _sepa_service_tests
+from verenigingen.tests.support.sepa_test_company import ensure_sepa_payment_terms_template
+
 
 class TestSEPAOptionACWorkflow(VereningingenTestCase):
     """Test suite for Option A+C SEPA workflow"""
@@ -17,7 +20,17 @@ class TestSEPAOptionACWorkflow(VereningingenTestCase):
         """Set up test environment"""
         super().setUp()
         self.processor = None
-        
+
+    def _seed_collectible_sepa_invoice(self):
+        """A submitted, unpaid EUR invoice that the SEPA lookup must return (#4202).
+
+        These tests used to assert only `if invoices:`, which skipped on any site
+        without such a row. Reuses the fixture builder of the #1440 currency tests.
+        """
+        ensure_sepa_payment_terms_template()
+        builder = _sepa_service_tests.TestGetSepaInvoicesWithMandatesCurrencyFilter._make_collectible_invoice
+        return builder(self, currency="EUR")
+
     def test_01_processor_initialization(self):
         """Test Enhanced SEPA Processor can be initialized"""
         from verenigingen.verenigingen_payments.doctype.direct_debit_batch.sepa_processor import SEPAProcessor
@@ -94,24 +107,23 @@ class TestSEPAOptionACWorkflow(VereningingenTestCase):
         if not self.processor:
             self.test_01_processor_initialization()
             
+        seeded = self._seed_collectible_sepa_invoice()
+
         # Test unpaid invoice lookup
         invoices = self.processor.get_existing_unpaid_sepa_invoices(today())
-        
+
         self.assertIsInstance(invoices, list, "Unpaid invoice lookup should return list")
-        
-        # If we have invoices, validate structure
-        if invoices:
-            first_invoice = invoices[0]
-            required_fields = [
-                "name", "customer", "amount", "currency", "member", 
-                "member_name", "iban", "mandate_reference", "mandate_name"
-            ]
-            
-            for field in required_fields:
-                self.assertIn(field, first_invoice, f"Invoice should have {field} field")
-                
-        frappe.logger().info(f"Found {len(invoices)} existing unpaid SEPA invoices")
-        
+
+        # The seeded invoice must be found; a lookup that returns [] is a defect, not a skip.
+        by_name = {row["name"]: row for row in invoices}
+        self.assertIn(seeded.name, by_name, "Seeded collectible invoice must be returned by the lookup")
+        required_fields = [
+            "name", "customer", "amount", "currency", "member",
+            "member_name", "iban", "mandate_reference", "mandate_name"
+        ]
+        for field in required_fields:
+            self.assertIn(field, by_name[seeded.name], f"Invoice should have {field} field")
+
     def test_05_dutch_payroll_timing_logic(self):
         """Test Dutch payroll timing logic (19th/20th batch creation)"""
         current_date = getdate(today())
@@ -210,19 +222,20 @@ class TestSEPAOptionACWorkflow(VereningingenTestCase):
         coverage_result = self.processor.verify_invoice_coverage(collection_date)
         self.assertIsInstance(coverage_result, dict, "Coverage verification should work")
         
-        # Step 2: Get unpaid invoices
+        # Step 2: Get unpaid invoices (seeded, so the lookup cannot legitimately be empty)
+        seeded = self._seed_collectible_sepa_invoice()
         invoices = self.processor.get_existing_unpaid_sepa_invoices(collection_date)
         self.assertIsInstance(invoices, list, "Invoice lookup should work")
-        
+        self.assertIn(seeded.name, {row["name"] for row in invoices}, "Seeded invoice should be found")
+
         # Step 3: Test batch creation logic (without saving)
-        if invoices:
-            batch = self.processor.create_batch_from_invoices(invoices, collection_date)
-            self.assertIsNotNone(batch, "Batch should be created from invoices")
-            self.assertEqual(batch.currency, "EUR", "Batch should use EUR currency")
-            self.assertEqual(batch.sequence_type, "RCUR", "Batch should be RCUR sequence type")
-            self.assertTrue(hasattr(batch, '_automated_processing'), 
-                           "Batch should be marked for automated processing")
-            
+        batch = self.processor.create_batch_from_invoices(invoices, collection_date)
+        self.assertIsNotNone(batch, "Batch should be created from invoices")
+        self.assertEqual(batch.currency, "EUR", "Batch should use EUR currency")
+        self.assertEqual(batch.sequence_type, "RCUR", "Batch should be RCUR sequence type")
+        self.assertTrue(hasattr(batch, '_automated_processing'),
+                       "Batch should be marked for automated processing")
+
         frappe.logger().info("Complete batch creation workflow components tested successfully")
         
     def test_09_error_handling_and_validation(self):

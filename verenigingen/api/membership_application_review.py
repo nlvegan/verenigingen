@@ -24,6 +24,7 @@ from verenigingen.utils.safe_error_logging import safe_log_error
 from verenigingen.utils.secure_operations import authorised_follow_on_steps
 from verenigingen.utils.security.api_security_framework import high_security_api, standard_api
 from verenigingen.utils.security.audit_logging import log_security_event
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.api_validators import APIValidator
 
@@ -489,12 +490,15 @@ def _activate_volunteer_if_requested(member, activate_as_volunteer):
             frappe.logger().info(
                 f"Activated volunteer record for {member.name} during approval (full activation)"
             )
-        except Exception as e:
-            safe_log_error(
-                "Volunteer activation failed",
-                f"Failed to activate volunteer record for {member.name}: {str(e)}",
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213 rolled the whole transaction back: carrying on would approve against lost writes.
+            raise
+        except Exception:  # swallow-ok: the approval stands with a warning (ruling #3051, 2026-11-27)
+            frappe.log_error(
+                title="Volunteer activation failed",
+                message=f"Member {member.name}:\n{frappe.get_traceback()}",
             )
-            # Continue with approval - this is not critical
+            member.flags.volunteer_activation_failed = True
     elif has_volunteer_interest:
         # Interest-only: volunteer record exists but no full activation requested
         frappe.logger().info(
@@ -635,7 +639,14 @@ def _request_mandate_signature_safe(member):
         return False
 
 
-def _build_approval_response(member, invoice, billing_amount, user_creation_result, invoice_requested=False):
+def _build_approval_response(
+    member,
+    invoice,
+    billing_amount,
+    user_creation_result,
+    invoice_requested=False,
+    volunteer_activation_failed=False,
+):
     """Build approval response dict with 5-way user account status branching.
 
     invoice_requested: the caller asked for an invoice. With no invoice then, the response
@@ -702,11 +713,18 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
                     user_account_error_code
                 )
 
+    # Volunteer activation is a follow-on step: when it fails the approval stands, with this warning (#3051).
+    if volunteer_activation_failed:
+        message += _(
+            " Note: the volunteer could NOT be activated. See the Error Log, then activate the volunteer manually."
+        )
+
     response = {
         "success": True,
         "message": message,
         "invoice": invoice.name if invoice else None,
         "invoice_failed": invoice_failed,
+        "volunteer_activation_failed": volunteer_activation_failed,
         "amount": billing_amount,
         "user_account": user_creation_result,
         "user_account_status": user_account_status,
@@ -726,6 +744,7 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
     return response
 
 
+@owned_by_status_flow("member_application_approval")
 def _approve_membership_application_locked(
     member_name,
     membership_type,
@@ -871,7 +890,12 @@ def _approve_membership_application_locked(
     )
 
     return _build_approval_response(
-        member, invoice, billing_amount, user_creation_result, invoice_requested=create_invoice
+        member,
+        invoice,
+        billing_amount,
+        user_creation_result,
+        invoice_requested=create_invoice,
+        volunteer_activation_failed=bool(member.flags.get("volunteer_activation_failed")),
     )
 
 
@@ -1655,6 +1679,40 @@ def _member_awaiting_invoice(application_name):
     if not row.current_membership_plan:
         frappe.throw(_("This member has no membership to invoice"))
     return row.name
+
+
+@frappe.whitelist()
+@high_security_api()  # Mails the applicant and restarts the confirmation window (#4248)
+def resend_application_confirmation(application_name: str):
+    """Staff: send an Unconfirmed application's confirmation link again, with a fresh confirmation window.
+
+    Staff roles only (Roles.ADMIN_ROLES). An Unconfirmed application has no chapter yet, so no board member
+    can hold it; the role check comes first and answers the same for an unknown and a real name.
+    """
+    from verenigingen.services.member.application.application_record import resend_confirmation
+
+    _require_staff_for_unconfirmed()
+    return resend_confirmation(_sanitize_application_name(application_name, "confirmation resend"))
+
+
+@frappe.whitelist()
+@high_security_api()  # Moves an application to review without the applicant's email proof (#4248)
+def confirm_application_manually(application_name: str, reason: str):
+    """Staff: confirm an Unconfirmed application without the applicant proving the email. The reason is
+    required and stored with the acting user. Same checks as the applicant's own confirmation."""
+    from verenigingen.services.member.application.application_record import (
+        confirm_application_manually as confirm_manually,
+    )
+
+    _require_staff_for_unconfirmed()
+    return confirm_manually(_sanitize_application_name(application_name, "manual confirmation"), reason)
+
+
+def _require_staff_for_unconfirmed():
+    if not Roles.ADMIN_ROLES.intersection(frappe.get_roles()):
+        frappe.throw(
+            _("You don't have permission to act on unconfirmed applications"), frappe.PermissionError
+        )
 
 
 @frappe.whitelist()

@@ -21,6 +21,8 @@ _cleanup_history, _cleanup_payment_history_custom, _batch_validate_references,
 _is_within_grace_period, _create_audit_log and cleanup_member_history.
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, getdate, today
 
@@ -471,6 +473,198 @@ class TestMemberHistoryIntegrity(EnhancedTestCase):
         self.assertEqual(pay["errors"], 0)
         self.assertEqual(fee["removed"], 0)
         self.assertEqual(fee["errors"], 0)
+
+    # ------------------------------------------------------------------ #
+    # #3986: a failed reference lookup must never read as "every reference deleted"
+    # ------------------------------------------------------------------ #
+    def _fail_reference_lookup_3986(self, doctype, exc):
+        """Real ``frappe.db.get_all`` except for ``doctype``, where it raises ``exc``.
+
+        Fault injection: the DB error is injected at the ``get_all`` inside
+        ``_batch_validate_references`` (the real flow above it is untouched).
+        """
+        real_get_all = frappe.db.get_all
+
+        def _get_all(dt, *args, **kwargs):
+            if dt == doctype:
+                raise exc
+            return real_get_all(dt, *args, **kwargs)
+
+        # Mock justified: DB fault injection (a lock error cannot be provoked on demand).
+        return patch.object(frappe.db, "get_all", _get_all)
+
+    def test_failed_invoice_lookup_removes_no_payment_history_3986(self):
+        """A REAL invoice's old row survives when the lookup errors (was: removed as 'deleted')."""
+        member = self._make_member("FailClosedPay")
+        invoice = self._make_invoice(member)
+        self._append_payment_invoice_row(member, invoice, amount=50, posting_date=add_days(today(), -30))
+
+        with self._fail_reference_lookup_3986("Sales Invoice", frappe.ValidationError("boom")):
+            with self.assertRaises(frappe.ValidationError):
+                HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual([r.invoice for r in member.payment_history], [invoice])
+
+    def test_failed_payment_entry_lookup_removes_no_payment_history_3986(self):
+        """The second lookup (Payment Entry) fails closed too: the invoice row is not removed."""
+        member = self._make_member("FailClosedPE")
+        invoice = self._make_invoice(member)
+        self._append_payment_invoice_row(member, invoice, amount=50, posting_date=add_days(today(), -30))
+        # The Payment Entry lookup only runs when some row carries a payment_entry value.
+        member.append(
+            "payment_history",
+            {
+                "payment_entry": "ACC-PAY-3986-0001",
+                "posting_date": add_days(today(), -30),
+                "amount": 10,
+                "transaction_type": "Regular Invoice",
+            },
+        )
+
+        with self._fail_reference_lookup_3986("Payment Entry", frappe.ValidationError("boom")):
+            with self.assertRaises(frappe.ValidationError):
+                HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(len(member.payment_history), 2)
+
+    def test_failed_schedule_lookup_removes_no_fee_history_3986(self):
+        """A REAL schedule's old fee row survives when the lookup errors."""
+        member = self._make_member("FailClosedFee")
+        schedule = self._make_dues_schedule(member)
+        self._append_fee_row(member, schedule, new_rate=25.0, change_date=add_days(today(), -30))
+
+        with self._fail_reference_lookup_3986("Membership Dues Schedule", frappe.ValidationError("boom")):
+            with self.assertRaises(frappe.ValidationError):
+                HistoryIntegrityManager(member).cleanup_fee_history()
+
+        self.assertEqual([r.dues_schedule for r in member.fee_change_history], [schedule])
+
+    def test_failed_claim_lookup_removes_no_volunteer_expenses_3986(self):
+        """A submitted claim's row survives when the Expense Claim lookup errors."""
+        member = self._make_member("FailClosedExp")
+        claim = self._make_expense_claim(docstatus=1)
+        self._append_expense_row(member, claim.name)
+
+        with self._fail_reference_lookup_3986("Expense Claim", frappe.ValidationError("boom")):
+            with self.assertRaises(frappe.ValidationError):
+                HistoryIntegrityManager(member).cleanup_volunteer_expense_history()
+
+        self.assertEqual([r.expense_claim for r in member.volunteer_expenses], [claim.name])
+
+    def test_lock_errors_propagate_as_themselves_from_cleanup_3986(self):
+        """1213/1205 reach the caller as the same exception type (so #3636's re-raise sees them)."""
+        member = self._make_member("FailClosedLock")
+        invoice = self._make_invoice(member)
+        self._append_payment_invoice_row(member, invoice, amount=50, posting_date=add_days(today(), -30))
+
+        for exc_type in (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+            with self.subTest(exc=exc_type.__name__):
+                with self._fail_reference_lookup_3986("Sales Invoice", exc_type()):
+                    with self.assertRaises(exc_type):
+                        cleanup_member_history(member)
+                self.assertEqual([r.invoice for r in member.payment_history], [invoice])
+
+    # ------------------------------------------------------------------ #
+    # #4274: an unreadable row date must never read as "old, removable"
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _unreadable_date_4274():
+        """A date that survives ``getdate()`` but cannot be compared to the cutoff.
+
+        Fault injection: a Date field cannot hold garbage through a real save, so
+        the value is planted in memory on the child row. It is a ``date`` subclass
+        so the end-of-cleanup sort (which only calls ``getdate``) still works and
+        only the grace-period comparison fails.
+        """
+        import datetime
+
+        class _Unreadable(datetime.date):
+            def __ge__(self, other):
+                raise TypeError("unreadable date")
+
+            __le__ = __gt__ = __lt__ = __ge__
+
+        old = getdate(add_days(today(), -30))
+        return _Unreadable(old.year, old.month, old.day)
+
+    def test_grace_helper_raises_on_unreadable_date_4274(self):
+        """The helper must not answer False ("old") for a date it cannot read."""
+        manager = HistoryIntegrityManager(self._make_member("GraceRaise"))
+        entry = frappe._dict({"posting_date": self._unreadable_date_4274()})
+        with self.assertRaises(TypeError):
+            manager._is_within_grace_period(entry, "posting_date", grace_days=7)
+
+    def test_grace_helper_raises_on_garbage_date_string_4274(self):
+        """A string getdate() cannot parse (ValueError) must raise too, not read as "old"."""
+        manager = HistoryIntegrityManager(self._make_member("GraceGarbage"))
+        entry = frappe._dict({"posting_date": "not-a-date"})
+        with self.assertRaises(Exception):
+            manager._is_within_grace_period(entry, "posting_date", grace_days=7)
+
+    def test_unreadable_date_payment_row_with_missing_invoice_survives_4274(self):
+        """Row with a missing invoice and an unreadable date is kept and reported."""
+        member = self._make_member("UnreadPay")
+        row = self._append_payment_invoice_row(member, "SINV-MISSING-4274", amount=20)
+        row.posting_date = self._unreadable_date_4274()
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(stats["errors"], 1)
+        self.assertEqual([r.invoice for r in member.payment_history], ["SINV-MISSING-4274"])
+
+    def test_unreadable_date_payment_entry_row_survives_4274(self):
+        """Same for the payment_entry branch of the custom payment cleanup."""
+        member = self._make_member("UnreadPE")
+        member.append(
+            "payment_history",
+            {"payment_entry": "ACC-PAY-4274-0001", "amount": 10, "transaction_type": "Regular Invoice"},
+        )
+        member.payment_history[-1].posting_date = self._unreadable_date_4274()
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(stats["errors"], 1)
+        self.assertEqual(len(member.payment_history), 1)
+
+    def test_unreadable_date_fee_row_with_missing_schedule_survives_4274(self):
+        """The generic _cleanup_history path (fee history) fails closed too."""
+        member = self._make_member("UnreadFee")
+        row = self._append_fee_row(member, "MDS-MISSING-4274", new_rate=25.0)
+        row.change_date = self._unreadable_date_4274()
+
+        stats = HistoryIntegrityManager(member).cleanup_fee_history()
+
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(stats["errors"], 1)
+        self.assertEqual(len(member.fee_change_history), 1)
+
+    def test_readable_old_date_with_missing_invoice_is_still_removed_4274(self):
+        """Control: a readable old date with the same missing reference IS removed."""
+        member = self._make_member("ReadablePay")
+        self._append_payment_invoice_row(
+            member, "SINV-MISSING-4274-B", amount=20, posting_date=add_days(today(), -30)
+        )
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 1)
+        self.assertEqual(stats["errors"], 0)
+
+    def test_healthy_lookup_still_removes_deleted_invoice_row_3986(self):
+        """Control: with no fault the same-aged row for a genuinely missing invoice IS removed."""
+        member = self._make_member("FailClosedCtl")
+        invoice = self._make_invoice(member)
+        self._append_payment_invoice_row(member, invoice, amount=50, posting_date=add_days(today(), -30))
+        self._append_payment_invoice_row(
+            member, "SINV-DOES-NOT-EXIST-3986", amount=20, posting_date=add_days(today(), -30)
+        )
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 1)
+        self.assertEqual([r.invoice for r in member.payment_history], [invoice])
 
     # ------------------------------------------------------------------ #
     # cleanup_volunteer_expense_history -- submitted-claim membership criterion

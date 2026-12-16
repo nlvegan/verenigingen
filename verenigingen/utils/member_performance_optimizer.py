@@ -112,6 +112,12 @@ class MemberPerformanceOptimizer:
             # would reach full_name; run it explicitly (#3300).
             validate_member_name_fields(member)
             update_member_full_name(member)
+            # ignore_validate also skips validate_bank_details, so this whitelisted path stored any
+            # IBAN as supplied and ignored the SEPA Direct Debit IBAN/holder rules (#4227). Run the
+            # same hook the normal save runs (IBAN format/checksum, spacing, BIC derivation, first
+            # history row #4222, SEPA requirements) rather than drop the flag, which would bring
+            # back the other validations this path deliberately defers.
+            member.validate_bank_details()
             member.insert(ignore_permissions=False)
 
             # 3. Create related records in bulk (optimized)
@@ -159,10 +165,11 @@ class MemberPerformanceOptimizer:
                 """
                 SELECT 'iban_exists' as check_type, COUNT(*) as count
                 FROM `tabSEPA Mandate`
-                WHERE iban = %s AND status = 'Active'
+                WHERE REPLACE(UPPER(iban), ' ', '') = %s AND status = 'Active'
             """
             )
-            params.append(member_data["iban"])
+            # Mandates store the spaced form; spacing and case do not make a different IBAN (#4227).
+            params.append(member_data["iban"].replace(" ", "").upper())
 
         # Check for required field data validity
         if member_data.get("birth_date"):

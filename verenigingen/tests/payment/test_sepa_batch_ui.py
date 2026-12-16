@@ -572,7 +572,7 @@ class TestGetInvoiceMandateInfo(SepaBatchUITestBase):
         this is a naming/structural check, not a behavioural one: the function was
         self-consistent under either alias, which is exactly why the bug produced no
         observable symptom on its own (see the behavioural control below)."""
-        source = inspect.getsource(ui.get_invoice_mandate_info)
+        source = inspect.getsource(ui.resolve_invoice_mandate_info)
         self.assertNotIn("as membership", source)
         self.assertIn("as dues_schedule", source)
 
@@ -645,7 +645,8 @@ class TestPreviewSepaXml(SepaBatchUITestBase):
         batch = f.create_test_direct_debit_batch(invoice_count=2)
         result = ui.preview_sepa_xml(batch.name)
         self.assertEqual(result["header"]["number_of_transactions"], 2)
-        self.assertEqual(result["header"]["message_id"], f"BATCH-{batch.name}")
+        # Not generated yet: a placeholder, not a made-up BATCH-<name> (#4079).
+        self.assertEqual(result["header"]["message_id"], ui.MESSAGE_ID_PENDING_PLACEHOLDER)
         self.assertEqual(len(result["transactions"]), 2)
         # IBAN is masked in the preview.
         masked = result["transactions"][0]["debtor_iban"]

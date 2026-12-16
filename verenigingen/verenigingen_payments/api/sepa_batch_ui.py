@@ -25,6 +25,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     non_locking_batch_sql_condition,
     stranded_batch_exclusion,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
 
@@ -451,16 +452,25 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def get_invoice_mandate_info(invoice: str, batch_name: str | None = None):
+    """Get mandate information for an invoice (whitelisted wrapper).
+
+    Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090);
+    `batch_name` is the saved batch the form is editing, omitted for an unsaved one.
+    """
+    require_invoice_mandate_access(invoice, batch_name)
+    return resolve_invoice_mandate_info(invoice)
+
+
+def resolve_invoice_mandate_info(invoice: str):
     """Get mandate information for an invoice.
 
     The invoice/member half is one query; the mandate is resolved separately so an
     ambiguous pick can be REFUSED rather than ordered by recency (#584).
 
-    Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090);
-    `batch_name` is the saved batch the form is editing, omitted for an unsaved one.
+    Undecorated so `DirectDebitBatch.before_validate` can fill a row added without the
+    form JS (#1262) through the SAME resolution the picker uses. The access gate lives
+    in the whitelisted wrapper above; a save is gated by the document's own permissions.
     """
-
-    require_invoice_mandate_access(invoice, batch_name)
 
     # Single query to get invoice, membership dues schedule, member, and mandate data.
     #
@@ -693,7 +703,7 @@ def preview_sepa_xml(batch_name: str):
     # Generate preview data
     preview = {
         "header": {
-            "message_id": f"BATCH-{batch.name}",
+            "message_id": preview_message_id(batch),
             "creation_datetime": frappe.utils.now(),
             "number_of_transactions": len(batch.invoices),
             "control_sum": batch.total_amount,
@@ -701,7 +711,7 @@ def preview_sepa_xml(batch_name: str):
         "payment_info": {
             "collection_date": str(batch.batch_date),
             "batch_type": batch.batch_type,
-            "creditor_name": frappe.db.get_single_value("Verenigingen Settings", "company_name"),
+            "creditor_name": require_creditor_name(),
             "creditor_iban": frappe.db.get_single_value("Verenigingen Payments Settings", "company_iban"),
             "creditor_id": frappe.db.get_single_value("Verenigingen Payments Settings", "creditor_id"),
         },
@@ -712,7 +722,7 @@ def preview_sepa_xml(batch_name: str):
     for i, inv in enumerate(batch.invoices[:5]):
         preview["transactions"].append(
             {
-                "end_to_end_id": f"E2E-{inv.invoice}",
+                "end_to_end_id": build_end_to_end_id(inv.invoice),
                 "amount": inv.amount,
                 "debtor_name": inv.member_name,
                 "debtor_iban": inv.iban[:4] + "****" + inv.iban[-4:] if inv.iban else "Missing",
@@ -725,6 +735,48 @@ def preview_sepa_xml(batch_name: str):
         preview["more_transactions"] = len(batch.invoices) - 5
 
     return preview
+
+
+#: Shown in the preview until the generator has minted the MsgId (#4079).
+MESSAGE_ID_PENDING_PLACEHOLDER = "(assigned when the SEPA file is generated)"
+
+
+def preview_message_id(batch):
+    """The MsgId a preview shows: the one the generator stored, else a placeholder.
+
+    The generator mints ``BATCH-<batch>-<rand8>`` on first generation (``build_message_id``) and
+    stores it on ``sepa_message_id``. The random suffix means no id built before then can be the
+    real one, so an ungenerated batch gets a placeholder, never a made-up id. Shared by the
+    ``_secure`` twin.
+    """
+    return batch.get("sepa_message_id") or MESSAGE_ID_PENDING_PLACEHOLDER
+
+
+def require_creditor_name():
+    """The creditor name a preview shows: exactly what the generated SEPA file carries (#4150).
+
+    The export names the creditor from ``Company.company_name`` of Settings.company
+    (``sepa_config_service``) and sanitises it (``_sanitize_sepa_name``); the preview reads the
+    same source through the same two calls, so it never shows a name the bank will not receive.
+    Refuses when there is none. Shared by the ``_secure`` twin.
+    """
+    from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+    from verenigingen.verenigingen_payments.services.sepa_xml_adapter import _sanitize_sepa_name
+
+    name = ""
+    if frappe.db.get_single_value("Verenigingen Settings", "company"):
+        name = _sanitize_sepa_name(
+            sepa_config_service.get_sepa_settings()["organization_name"], "creditorName"
+        )
+    if not name:
+        frappe.throw(
+            _(
+                "No creditor name is configured. Set the company in Verenigingen Settings "
+                "before generating SEPA files."
+            ),
+            title=_("Creditor name missing"),
+        )
+    return name
 
 
 @frappe.whitelist()

@@ -15,6 +15,7 @@ for real.
 from unittest.mock import patch
 
 import frappe
+from mollie.api.error import NotFoundError
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
@@ -135,8 +136,14 @@ class _FakeSubscriptions:
 
     def create(self, data=None, idempotency_key="", **params):
         self._recorder.subscriptions_created.append(data)
-        # Mollie echoes the pinned mandate back on the subscription object.
-        return _FakeSubscription(status=self._sub_status, mandate_id=(data or {}).get("mandateId"))
+        # Mollie echoes the pinned mandate back on the subscription object. A freshly created
+        # subscription is never already cancelled: sub_status="canceled" describes the STORED one (#4011).
+        created_status = "active" if self._sub_status in ("canceled", "completed") else self._sub_status
+        return _FakeSubscription(status=created_status, mandate_id=(data or {}).get("mandateId"))
+
+    def list(self, **params):
+        # The owner path lists the customer's subscriptions before creating (#4011); this customer holds none.
+        return _FakePaginationList([])
 
     def get(self, subscription_id):
         return _FakeSubscription(subscription_id=subscription_id, status=self._sub_status)
@@ -197,7 +204,8 @@ class _FakeCustomers:
         # Only the designated "stale" id fails to resolve; freshly-created
         # customers (and every other id) resolve normally.
         if self._stale_customer_id and customer_id == self._stale_customer_id:
-            raise RuntimeError("simulated stale/unknown Mollie customer")
+            # A real 404, as Mollie answers an unknown customer (#4011: any other error is a refusal).
+            raise NotFoundError({"status": 404, "title": "Not Found", "detail": "customer could not be found"})
         return self._build(customer_id)
 
 
