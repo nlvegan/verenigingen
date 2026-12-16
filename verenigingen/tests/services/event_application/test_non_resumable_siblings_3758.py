@@ -20,6 +20,7 @@ from frappe.utils import now_datetime
 
 from verenigingen.mijnrood_sync.doctype.mijnrood_sync_event.mijnrood_sync_event import MijnRoodSyncEvent
 from verenigingen.mijnrood_sync.services.event_application.dispatcher import (
+    MijnRoodEventApplicationService as EventApplicationService,
     _batch_event_worker,
     batch_approve,
 )
@@ -30,6 +31,7 @@ from verenigingen.mijnrood_sync.services.event_application.volunteer_sync_servic
     get_volunteer_sync_service,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.services.event_application import test_member_step_alerts_2309 as part2309
 from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
 
 
@@ -105,17 +107,36 @@ class TestVolunteerSyncHandlersReraiseNonResumable3758(EnhancedTestCase):
                 with self.assertRaises(exc):
                     self._ensure_volunteer_with_3758(code)
 
-    def test_ensure_volunteer_does_not_alert_on_non_resumable(self):
+    def test_ensure_volunteer_queues_its_alert_for_after_the_rollback(self):
+        """A 1213/1205 re-raises AND tells staff (#2199 ruling, #3750 mechanism): the alert goes on the
+        post-rollback queue, which ``discard_pending_alerts()`` (apply_event's rollback) leaves alone. The
+        end-to-end survival is ``TestStepAlertSurvivesRollback3758`` below."""
         orch = get_related_records_orchestrator()
         for code, exc in LOCK_FAULTS_3758:
             with self.subTest(code=code):
+                orch.reset_acr_dedup()
                 member = self._member_3758()
-                with patch.object(orch, "alert_step_failed") as alert, db_fault_below(
-                    {"_ensure_volunteer"}, code
-                ):
+                with db_fault_below({"_ensure_volunteer"}, code) as fired:
                     with self.assertRaises(exc):
                         get_volunteer_sync_service()._ensure_volunteer(member.name, {"create_volunteer": True})
-                alert.assert_not_called()
+                self.assertTrue(fired)
+                self.assertEqual(orch._pending_alerts, [], "queued on the queue the rollback discards")
+                orch.discard_pending_alerts()
+                self.assertEqual(len(orch._post_rollback_alerts), 1)
+
+    def test_ensure_user_role_queues_its_alert_for_after_the_rollback(self):
+        orch = get_related_records_orchestrator()
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                orch.reset_acr_dedup()
+                member = self._member_3758(with_user=True)
+                with db_fault_below({"_ensure_user_role"}, code) as fired:
+                    with self.assertRaises(exc):
+                        get_volunteer_sync_service()._ensure_user_role(member.name, "Verenigingen Member")
+                self.assertTrue(fired)
+                self.assertEqual(orch._pending_alerts, [])
+                orch.discard_pending_alerts()
+                self.assertEqual(len(orch._post_rollback_alerts), 1)
 
     def test_ensure_volunteer_control_ordinary_error_still_degrades(self):
         self.expectErrorLog("Volunteer Creation Error")
@@ -176,6 +197,92 @@ class TestVolunteerSyncHandlersReraiseNonResumable3758(EnhancedTestCase):
         alert.assert_called_once()
         self.assertEqual(alert.call_args.args[0], "role")
         self.assertTrue(result is None or isinstance(result, str))
+
+
+class TestStepAlertSurvivesRollback3758(EnhancedTestCase):
+    """End to end: a real Changed admin_member event applied by the real dispatcher, a real 1213/1205 raised at
+    the MySQLdb cursor inside the step, the dispatcher's real rollback, and the staff alert read back from
+    Notification Log / Staff Alert Event after the final rollback the re-raise ends in. Only SMTP is stubbed,
+    and ``_record_event_failure`` (it commits the harness's fixtures). Scaffolding is 2309's, shared."""
+
+    def setUp(self):
+        super().setUp()
+        from verenigingen.setup.notification_registry_setup import ensure_notification_registry_rows
+        from verenigingen.tests.test_notification_registry_seed_1959 import _rows
+
+        self._baseline_rows = [dict(r.as_dict()) for r in _rows().values()]
+        self.addCleanup(self._restore_registry_rows)
+        ensure_notification_registry_rows()
+        self.addCleanup(self._purge)
+        self._purge()
+        self.member = self.create_test_member(
+            first_name="Step", last_name=f"Lock{frappe.generate_hash(length=6)}"
+        )
+        self.admin_user = self.create_test_user_with_roles(
+            email=f"stp3758.admin.{frappe.generate_hash(length=6)}@example.com",
+            roles=["Verenigingen Administrator"],
+        ).name
+
+    _purge = part2309.TestMemberStepAlerts2309._purge
+    _subject = part2309.TestMemberStepAlerts2309._subject
+    _role_config = part2309.TestMemberStepAlerts2309._role_config
+    _admin_role_event = part2309.TestMemberStepAlerts2309._admin_role_event
+    _restore_registry_rows = part2309.TestMemberStepAlerts2309._restore_registry_rows
+    _sent = part2309.TestMemberStepAlerts2309._sent
+    _recipients = part2309.TestMemberStepAlerts2309._recipients
+    _alert_events = part2309.TestMemberStepAlerts2309._alert_events
+    _apply = part2309.TestMemberStepAlerts2309._apply
+    _purge_event = part2309.TestMemberStepAlerts2309._purge_event
+
+    def _apply_under_lock_fault_3758(self, frame, code, exc, **config):
+        self.expectErrorLog("MijnRood Event Application Failed")
+        with patch.object(EventApplicationService, "_record_event_failure"), db_fault_below(
+            {frame}, code
+        ) as fired:
+            with self.assertRaises(exc):
+                self._admin_role_event(**config)
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+        frappe.db.rollback()  # the rollback that follows the re-raise in production
+
+    # One test per lock code: the dispatcher's rollback takes the harness's uncommitted fixtures (the member)
+    # with it, so a second code in the same test would have no member to apply to.
+    def _volunteer_alert_survives_3758(self, code, exc):
+        self._apply_under_lock_fault_3758("_ensure_volunteer", code, exc, create_volunteer=True)
+        self.assertGreater(self._sent(self._subject("volunteer creation")), 0, "the alert did not survive")
+        self.assertEqual(len(self._alert_events("mijnrood_sync_step_failed")), 1)
+        self.assertEqual(get_related_records_orchestrator()._post_rollback_alerts, [])
+
+    def _role_alert_survives_3758(self, code, exc):
+        self.create_test_volunteer(self.member.name)
+        frappe.db.set_value("Member", self.member.name, "user", self.admin_user, update_modified=False)
+        role = frappe.db.get_value(
+            "Role", {"disabled": 0, "name": ["not in", frappe.get_roles(self.admin_user)]}, "name"
+        )
+        self._apply_under_lock_fault_3758(
+            "_ensure_user_role", code, exc, create_volunteer=True, verenigingen_role=role
+        )
+        self.assertGreater(self._sent(self._subject("role assignment")), 0, "the alert did not survive")
+        self.assertEqual(len(self._alert_events("mijnrood_sync_step_failed")), 1)
+
+    def test_a_deadlock_in_volunteer_creation_re_raises_and_the_alert_survives_the_rollback(self):
+        self._volunteer_alert_survives_3758(*LOCK_FAULTS_3758[0])
+
+    def test_a_lock_timeout_in_volunteer_creation_re_raises_and_the_alert_survives_the_rollback(self):
+        self._volunteer_alert_survives_3758(*LOCK_FAULTS_3758[1])
+
+    def test_a_deadlock_in_role_assignment_re_raises_and_the_alert_survives_the_rollback(self):
+        self._role_alert_survives_3758(*LOCK_FAULTS_3758[0])
+
+    def test_a_lock_timeout_in_role_assignment_re_raises_and_the_alert_survives_the_rollback(self):
+        self._role_alert_survives_3758(*LOCK_FAULTS_3758[1])
+
+    def test_control_an_ordinary_error_in_volunteer_creation_still_applies_and_alerts_after_the_commit(self):
+        self.expectErrorLog("Volunteer Creation Error")
+        with db_fault_below({"_ensure_volunteer"}, ORDINARY_CODE_3758) as fired:
+            result = self._admin_role_event(create_volunteer=True)
+        self.assertTrue(fired)
+        self.assertTrue(result["success"], result)
+        self.assertGreater(self._sent(self._subject("volunteer creation")), 0)
 
 
 class TestDispatcherBatchHandlers3758(EnhancedTestCase):

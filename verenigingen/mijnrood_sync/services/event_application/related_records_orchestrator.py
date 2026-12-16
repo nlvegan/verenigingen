@@ -292,13 +292,17 @@ class MijnRoodRelatedRecordsOrchestrator:
         self, member_name: str, chapter_name: str, reason: str, event
     ) -> None:
         event_name = getattr(event, "name", "") or ""
-        self._post_rollback_alerts.append(
-            (
-                move_failed_alert_claim_key(member_name, chapter_name, reason),
-                lambda: self._send_chapter_move_failed_alert(member_name, chapter_name, reason, event_name),
-                "MijnRood chapter-move alert failed",
-            )
+        self.queue_post_rollback_alert(
+            move_failed_alert_claim_key(member_name, chapter_name, reason),
+            lambda: self._send_chapter_move_failed_alert(member_name, chapter_name, reason, event_name),
+            "MijnRood chapter-move alert failed",
         )
+
+    def queue_post_rollback_alert(self, claim: str, send: Callable[[], bool], failure_title: str) -> None:
+        """Queue a staff alert for an event a 1205/1213 is about to abandon (#3750, #3758). Unlike
+        ``queue_alert`` it survives ``discard_pending_alerts()``: the dispatcher sends it after its rollback
+        and commits it. Queue it only on the path that then re-raises."""
+        self._post_rollback_alerts.append((claim, send, failure_title))
 
     def flush_post_rollback_alerts(self) -> None:
         """Send the alerts of an event abandoned by a 1205/1213. Call only AFTER its rollback; each alert
@@ -391,9 +395,13 @@ class MijnRoodRelatedRecordsOrchestrator:
             "MijnRood dues-template alert failed",
         )
 
-    def alert_step_failed(self, step: str, member_name: str, reason: str) -> None:
-        """Queue the per-member step-failure alert (#2309 part 2), sent after the event's commit."""
-        self.queue_alert(
+    def alert_step_failed(
+        self, step: str, member_name: str, reason: str, after_rollback: bool = False
+    ) -> None:
+        """Queue the per-member step-failure alert (#2309 part 2), sent after the event's commit, or, with
+        ``after_rollback`` (the caller re-raises a 1205/1213, #3758), after the dispatcher's rollback."""
+        queue = self.queue_post_rollback_alert if after_rollback else self.queue_alert
+        queue(
             member_step_alerts.step_failed_claim(step, member_name, reason),
             lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason),
             "MijnRood step-failure alert failed",
