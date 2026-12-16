@@ -14,6 +14,8 @@ No explicit commit: the patch runner commits.
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 LOG_TITLE = "Legacy progressive dues templates"
 
 
@@ -26,11 +28,16 @@ def find_broken_progressive_templates():
         pluck="name",
     )
     for name in names:
-        template = frappe.get_doc("Membership Dues Schedule", name)
+        # A report-only patch must fail open: one odd template must not abort migrate.
         try:
-            template.validate_progressive_configuration()
+            frappe.get_doc("Membership Dues Schedule", name).validate_progressive_configuration()
         except frappe.ValidationError as e:
             broken.append((name, frappe.utils.strip_html_tags(str(e))))
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: a deadlock/lock timeout is retryable, not a broken template.
+            raise
+        except Exception as e:
+            broken.append((name, f"{type(e).__name__}: {e}"))
     return broken
 
 

@@ -7,13 +7,35 @@ the tests plant it with `db.set_value` (a PROBE SHORTCUT standing in for pre-#39
 the flows under test (Membership Type save, the report patch) are the real ones.
 """
 
+from contextlib import contextmanager
+from unittest.mock import patch
+
 import frappe
+import MySQLdb
+import MySQLdb.cursors
 
 from verenigingen.patches.v2_2.report_legacy_progressive_templates_4314 import (
     execute as report_execute,
     find_broken_progressive_templates,
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+
+@contextmanager
+def _driver_fault_on_template_4314(template_name, code):
+    """Raise MariaDB error ``code`` from the driver for any query on the template table that
+    names ``template_name``; every other query reaches the real execute."""
+    real = MySQLdb.cursors.BaseCursor.execute
+
+    def execute(self, query, args=None):
+        text = query.decode() if isinstance(query, bytes) else str(query)
+        if "tabMembership Dues Schedule" in text and template_name in f"{text} {args}":
+            raise MySQLdb.OperationalError(code, "Deadlock found" if code == 1213 else "Unknown column")
+        return real(self, query, args)
+
+    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+        yield
 
 
 class TestLegacyProgressiveTemplates4314(VereningingenTestCase):
@@ -68,19 +90,49 @@ class TestLegacyProgressiveTemplates4314(VereningingenTestCase):
         self.assertIn(broken, found)
         self.assertNotIn(healthy, found)
 
-    def test_report_patch_logs_the_names_and_repairs_nothing(self):
-        broken = self._membership_type_4314(income=2000, threshold=2500).dues_schedule_template
-        self.expectErrorLog("Legacy progressive dues templates")
-        marker = frappe.db.count("Error Log", {"method": "Legacy progressive dues templates"})
-        report_execute()
-        rows = frappe.get_all(
+    def _new_report_rows_4314(self, before):
+        return frappe.get_all(
             "Error Log",
             filters={"method": "Legacy progressive dues templates"},
             fields=["error"],
             order_by="creation desc",
-            limit=marker + 1,
+            limit=frappe.db.count("Error Log", {"method": "Legacy progressive dues templates"}) - before,
         )
-        self.assertTrue(any(broken in r.error for r in rows))
+
+    def test_report_patch_logs_the_names_and_repairs_nothing(self):
+        broken = self._membership_type_4314(income=2000, threshold=2500).dues_schedule_template
+        healthy = self._membership_type_4314().dues_schedule_template
+        self.expectErrorLog("Legacy progressive dues templates")
+        before = frappe.db.count("Error Log", {"method": "Legacy progressive dues templates"})
+        report_execute()
+        rows = self._new_report_rows_4314(before)
+        self.assertEqual(len(rows), 1)
+        self.assertIn(broken, rows[0].error)
+        self.assertNotIn(healthy, rows[0].error)
         self.assertEqual(
             frappe.db.get_value("Membership Dues Schedule", broken, "progressive_lower_threshold"), 2500
         )
+
+    def test_report_patch_fails_open_on_a_non_validation_error(self):
+        """The patch must finish (a raise would abort migrate on every site) and name the template.
+
+        Fault injected at the DB DRIVER (MySQLdb cursor execute), only for the read that loads
+        one template's row: a real non-deadlock OperationalError (1054), below all patch logic.
+        """
+        faulty = self._membership_type_4314().dues_schedule_template
+        broken = self._membership_type_4314(income=2000, threshold=2500).dues_schedule_template
+        self.expectErrorLog("Legacy progressive dues templates")
+        before = frappe.db.count("Error Log", {"method": "Legacy progressive dues templates"})
+        with _driver_fault_on_template_4314(faulty, 1054):
+            report_execute()
+        rows = self._new_report_rows_4314(before)
+        self.assertEqual(len(rows), 1)
+        self.assertIn(f"{faulty}: OperationalError", rows[0].error)
+        self.assertIn(broken, rows[0].error)
+
+    def test_report_patch_reraises_a_deadlock(self):
+        """#3002 control: a 1213 is retryable, so it must propagate, not be reported as a broken template."""
+        faulty = self._membership_type_4314().dues_schedule_template
+        with _driver_fault_on_template_4314(faulty, 1213):
+            with self.assertRaises(NON_RESUMABLE_DB_ERRORS):
+                report_execute()
