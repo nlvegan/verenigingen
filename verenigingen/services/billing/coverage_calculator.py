@@ -22,6 +22,7 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     choose_unambiguous,
     log_ambiguous_refusal,
@@ -218,6 +219,7 @@ class CoverageCalculator(StatelessService):
         try:
             return self.execute_operation(_calculate)
         except Exception as e:
+            reraise_if_job_timeout(e)  # #3615: execute_operation re-raises it; keep it out of the result
             self.handle_error(e, "calculate_next_coverage_period", raise_error=False)
             return OperationResult.fail(str(e))
 
