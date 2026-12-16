@@ -100,8 +100,9 @@ class MemberHistoryUpdateService(StatelessService):
                 - message (str): Human-readable summary
 
         Note:
-            - Never throws exceptions (returns failed OperationResult)
-            - All errors logged and returned as OperationResult.fail()
+            - Never throws exceptions (returns failed OperationResult), except
+              NON_RESUMABLE_DB_ERRORS (1213/1205), which every step re-raises (#3984)
+            - All other errors logged and returned as OperationResult.fail()
             - Each step has independent error handling for accurate error attribution
         """
         changes_made = False
@@ -159,6 +160,10 @@ class MemberHistoryUpdateService(StatelessService):
                 removed = cleanup_stats["removed"]
                 results["volunteer_expenses"]["cleaned"] = removed
                 return removed, False
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_008", f"member {member_doc.name}", e)
             results["volunteer_expenses"]["success"] = False
@@ -186,6 +191,10 @@ class MemberHistoryUpdateService(StatelessService):
                 changes = abs(len(getattr(member_doc, "donation_history", [])) - original_count)
                 results["donations"]["count"] = changes
                 return changes > 0
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_001", f"member {member_doc.name}", e)
             results["donations"]["success"] = False
@@ -231,6 +240,10 @@ class MemberHistoryUpdateService(StatelessService):
 
         try:
             result = get_payment_history_service().load_payment_history_batched(member_doc)
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_004", f"member {member_doc.name}", e)
             results["invoices"]["success"] = False
@@ -261,6 +274,10 @@ class MemberHistoryUpdateService(StatelessService):
             member_doc.flags.ignore_comment = True
             member_doc.save()
             return False
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: logging and
+            # carrying on into the next step would run it on that state (#3984, #2969).
+            raise
         except Exception as e:
             log_operation_error("HIST_007", f"member {member_doc.name}", e)
             for key in results:
