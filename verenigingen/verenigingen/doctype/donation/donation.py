@@ -329,8 +329,13 @@ class Donation(Document):
 
     def on_update(self):
         """Called when donation is updated"""
-        # Send payment confirmation if marked as paid for first time using EmailService
-        if self.paid and self.has_value_changed("paid"):
+        # Send payment confirmation if marked as paid for first time using EmailService.
+        # Frappe runs on_update on insert too, where has_value_changed reads True for a new
+        # doc; a donation inserted paid gets only the after_insert confirmation (#4259, ruling
+        # 2026-12-16). A recurring charge donation gets no after_insert mail, so its receipt
+        # on insert is kept.
+        inserted = self.get_doc_before_save() is None
+        if self.paid and self.has_value_changed("paid") and (not inserted or self.recurring_origin_donation):
             frappe.enqueue(
                 "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
                 donation_id=self.name,
