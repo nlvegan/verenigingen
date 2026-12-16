@@ -85,7 +85,10 @@ def handle_join_chapter_request(context, chapter, member, introduction=None):
             frappe.throw((result.get("error") or {}).get("message") or _("Unable to join chapter"))
 
         context.join_success = True
-        frappe.msgprint((result.get("data") or {}).get("message"), indicator="green")
+        # Shown by the page itself: the request awaits board approval, so the member is not
+        # welcomed as a member (#3285). The template escapes it.
+        context.join_message = (result.get("data") or {}).get("message")
+        frappe.msgprint(context.join_message, indicator="green")
 
     except Exception as e:
         frappe.log_error(f"Error in chapter join request: {str(e)}")
