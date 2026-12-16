@@ -114,15 +114,87 @@ class TestFetchMutationDetail(unittest.TestCase):
         # Detail uses the /v1/mutation/<id> path.
         self.assertTrue(captured["url"].endswith("/v1/mutation/3"))
 
-    def test_non_200_returns_none(self):
-        it = _iterator(lambda *a, **k: FakeResponse(500, None))
+    def test_404_returns_none(self):
+        # A detail id that no longer exists is the one "not found" answer (#3923).
+        it = _iterator(lambda *a, **k: FakeResponse(404, None))
         self.assertIsNone(it.fetch_mutation_detail(3))
 
-    def test_exception_returns_none(self):
+    def test_non_200_non_404_raises_instead_of_returning_none(self):
+        # Red before #3923: returned None, indistinguishable from "not found".
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
+        for status in (500, 503, 403, 400):
+            it = _iterator(lambda *a, _s=status, **k: FakeResponse(_s, None))
+            with self.assertRaises(IncompleteMutationFetchError) as ctx:
+                it.fetch_mutation_detail(3)
+            self.assertIn(str(status), str(ctx.exception))
+            self.assertIn("3", str(ctx.exception))
+
+    def test_exception_raises_and_chains_cause(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
         def boom(*a, **k):
             raise ValueError("bad")
 
-        self.assertIsNone(_iterator(boom).fetch_mutation_detail(3))
+        with self.assertRaises(IncompleteMutationFetchError) as ctx:
+            _iterator(boom).fetch_mutation_detail(3)
+        self.assertIsInstance(ctx.exception.__cause__, ValueError)
+
+
+class TestDetailFailureDuringTypeFetch3923(unittest.TestCase):
+    """Through fetch_mutations_by_type, stubbing only the HTTP transport.
+
+    The list endpoint returns ids 1..3; the detail endpoint answers per ``detail_status``.
+    """
+
+    def _it_for_3923(self, detail_status):
+        def transport(method, url, params=None, **kw):
+            if url.endswith("/v1/mutation"):
+                return FakeResponse(200, {"items": [{"id": 1}, {"id": 2}, {"id": 3}]})
+            mutation_id = int(url.rsplit("/", 1)[1])
+            status = detail_status.get(mutation_id, 200)
+            if status == 200:
+                return FakeResponse(200, {"id": mutation_id, "type": 5})
+            return FakeResponse(status, None)
+
+        return _iterator(transport)
+
+    def test_a_500_on_one_detail_raises_instead_of_returning_a_subset(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
+        it = self._it_for_3923({2: 500})
+        with self.assertRaises(IncompleteMutationFetchError) as ctx:
+            it.fetch_mutations_by_type(mutation_type=5, limit=500)
+        self.assertIn("500", str(ctx.exception))
+        self.assertIn("2", str(ctx.exception))
+
+    def test_a_404_on_one_detail_is_skipped_and_logged(self):
+        from unittest.mock import patch
+
+        it = self._it_for_3923({2: 404})
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator.frappe.log_error"
+        ) as log_error:
+            result = it.fetch_mutations_by_type(mutation_type=5, limit=500)
+
+        self.assertEqual([m["id"] for m in result], [1, 3])
+        log_error.assert_called_once()
+        kwargs = log_error.call_args.kwargs
+        self.assertIn("2", kwargs["message"])
+        self.assertIn("404", kwargs["message"])
+        self.assertTrue(kwargs["title"])
+
+    def test_all_details_200_returns_everything_and_logs_nothing(self):
+        from unittest.mock import patch
+
+        it = self._it_for_3923({})
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator.frappe.log_error"
+        ) as log_error:
+            result = it.fetch_mutations_by_type(mutation_type=5, limit=500)
+
+        self.assertEqual([m["id"] for m in result], [1, 2, 3])
+        log_error.assert_not_called()
 
 
 class TestFetchMutationsByType(unittest.TestCase):
