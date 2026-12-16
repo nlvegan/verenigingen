@@ -56,11 +56,13 @@ from ast import (
     Name,
     NodeVisitor,
     Starred,
-    parse,
     walk,
 )
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ast_parse_unscannable import parse_or_record  # noqa: E402  (#1094)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # The scan covers the WHOLE repo root (scripts/ included; #1094 -- an old SCAN_ROOT
@@ -137,22 +139,17 @@ def _base_name(node):
     return None
 
 
-def _parse(path: Path, unscannable: list | None = None):
-    try:
-        return parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (SyntaxError, UnicodeDecodeError, OSError) as exc:
-        # #2815: a file we cannot examine must fail the gate, not count as clean (this
-        # guard has no baseline, so a skipped file hides a finding forever).
-        if unscannable is not None:
-            unscannable.append(f"{path}: {type(exc).__name__}: {exc}")
-        return None
+def _describe_unscannable(path: Path, exc: Exception) -> str:
+    # #2815: a file we cannot examine must fail the gate, not count as clean (this
+    # guard has no baseline, so a skipped file hides a finding forever).
+    return f"{path}: {type(exc).__name__}: {exc}"
 
 
 def _extract_harness_info(
     harness_file: Path, class_name: str, unscannable: list | None = None
 ) -> HarnessInfo:
     info = HarnessInfo(class_name=class_name, file_path=harness_file)
-    tree = _parse(harness_file, unscannable)
+    tree = parse_or_record(harness_file, unscannable, _describe_unscannable)
     if tree is None:
         return info
 
@@ -213,7 +210,7 @@ def _collect_classes_and_imports(root: Path, repo_root: Path, unscannable: list 
     imports_by_file: dict = {}
 
     for path in _iter_python_files(root):
-        tree = _parse(path, unscannable)
+        tree = parse_or_record(path, unscannable, _describe_unscannable)
         if tree is None:
             continue
 
