@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import frappe
 from frappe import _
 from frappe.utils import get_datetime, now_datetime
+from frappe.utils.response import json_handler
 
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.service_user import restoring_session_user
@@ -40,6 +41,8 @@ class AuditEventType(Enum):
     SETTLEMENT_PROCESSED = "settlement_processed"
     BALANCE_CHECKED = "balance_checked"
     CHARGEBACK_RECEIVED = "chargeback_received"
+    MONITORING_CHECK = "monitoring_check"
+    AUTOMATED_ACTION = "automated_action"
 
     # Compliance events
     DATA_EXPORT = "data_export"
@@ -380,7 +383,10 @@ class ImmutableAuditTrail:
                         "context": entry["context"],
                         "sequence": entry["sequence"],
                         "previous_hash": entry["previous_hash"],
-                    }
+                    },
+                    # details may carry datetimes (#3660); without a handler the flush raised and kept the
+                    # buffer. Frappe's handler serialises dates/Decimals but still raises on an arbitrary object.
+                    default=json_handler,
                 )
                 # Legacy fields (kept in sync for backward compatibility)
                 audit_log.action = entry["event_type"]
