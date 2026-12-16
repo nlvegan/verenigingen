@@ -51,6 +51,7 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
 )
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
     pin_verenigingen_settings,
 )
 from verenigingen.tests.support.system_timezone import system_timezone
@@ -128,6 +129,10 @@ class TestMollieReversalBooksOnce(_RefundFixtureMixin, EnhancedTestCase):
         self.bank_account = self._ensure_bank_account(self.clearing_account)
 
         self.mollie_account = _ensure_mollie_named_bank_account()
+        # The creator reads Mollie Settings.mollie_bank_account BEFORE the account
+        # named "Mollie"; a value leaked onto the site (#4307) redirects the booking.
+        # Blank is the fresh-install value this fixture was built for (#4308).
+        pin_mollie_settings_bank_account(self, "")
 
         self.receivable = frappe.get_value(
             "Account", {"company": COMPANY, "account_type": "Receivable", "is_group": 0}, "name"
@@ -313,6 +318,10 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
         # class returns None and the tests fail as "fixture problem" -- which is
         # exactly how they failed in CI on 2026-08-19.
         self.mollie_account = _ensure_mollie_named_bank_account()
+        # The creator reads Mollie Settings.mollie_bank_account BEFORE the account
+        # named "Mollie"; a value leaked onto the site (#4307) redirects the booking.
+        # Blank is the fresh-install value this fixture was built for (#4308).
+        pin_mollie_settings_bank_account(self, "")
 
         self.receivable = frappe.get_value(
             "Account", {"company": COMPANY, "account_type": "Receivable", "is_group": 0}, "name"
