@@ -5,6 +5,8 @@ Ensures optimizations maintain performance benefits over time
 """
 
 import time
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import today, add_days
 from verenigingen.tests.utils.base import VereningingenTestCase
@@ -17,7 +19,6 @@ class TestSEPAPerformanceRegression(VereningingenTestCase):
         super().setUp()
         self.performance_thresholds = {
             "mandate_batch_lookup": 0.5,  # seconds
-            "config_retrieval": 0.1,  # seconds
             "invoice_lookup": 2.0,  # seconds
             "coverage_verification": 5.0,  # seconds
         }
@@ -71,11 +72,24 @@ class TestSEPAPerformanceRegression(VereningingenTestCase):
 
         manager = get_sepa_config_manager()
 
-        # Test complete configuration retrieval
-        result, exec_time = self.measure_execution_time("config_retrieval", manager.get_complete_config)
+        # Structural, not wall-clock (a DB read timed against 0.1s flaked at 0.208s): the
+        # complete config is assembled from ONE read of each Single, however many sections.
+        reads = []
+        real_get_single = frappe.get_single
+
+        def counting_get_single(doctype, *args, **kwargs):
+            reads.append(doctype)
+            return real_get_single(doctype, *args, **kwargs)
+
+        with patch.object(frappe, "get_single", counting_get_single):
+            result = manager.get_complete_config()
 
         self.assertIsInstance(result, dict)
         self.assertGreaterEqual(len(result), 6)  # Should have at least 6 sections
+        # Control: both settings Singles ARE read (a spy that saw nothing would pass the next line).
+        self.assertIn("Verenigingen Settings", reads)
+        self.assertIn("Verenigingen Payments Settings", reads)
+        self.assertEqual(sorted(reads), sorted(set(reads)), f"a Single was read more than once: {reads}")
 
         # Not served from a per-process cache (#4362): a second read rebuilds the same content
         # as a new object, so another worker's save can never be masked by it.
