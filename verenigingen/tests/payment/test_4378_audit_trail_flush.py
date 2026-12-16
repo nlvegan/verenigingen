@@ -1,0 +1,237 @@
+"""
+#4378 (defects 1 and 2): the audit trail flush.
+
+1. BalanceMonitor's private ImmutableAuditTrail was never flushed, so the monitoring_check and
+   automated_action events of a scheduled cycle never reached `Mollie Audit Log`.
+2. `_flush_buffer` cleared the buffer only when every insert succeeded, so one failing entry made every
+   later flush re-insert the already written prefix (duplicate chain rows, one Error Log row per retry).
+
+Real flows: the scheduler entry point `run_balance_monitoring` and the real `ImmutableAuditTrail`.
+Stated stubs: the Mollie clients (`BalancesClient`, `SettlementsClient`) and `get_mollie_config`, at the
+gateway boundary only; the balances are SimpleNamespace stand-ins. The transient-failure tests INJECT a
+fault: `Document.insert` raises for chosen entry hashes. Everything else is real.
+
+Run: scripts/testing/run_without_credentials.sh test_site_2 verenigingen.tests.payment.test_4378_audit_trail_flush
+"""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import frappe
+from frappe.model.document import Document
+from frappe.utils import now_datetime
+
+from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
+    AuditEventType,
+    AuditSeverity,
+    ImmutableAuditTrail,
+)
+from verenigingen.verenigingen_payments.monitoring import balance_monitor
+
+# Error Log titles written by the flush: the old code's swapped call put the message in `method`.
+_FLUSH_ERROR_LOG_METHODS_4378 = ("Audit Trail%", "Failed to flush audit buffer%")
+
+
+def _count_flush_error_logs_4378():
+    return frappe.db.sql(
+        "SELECT COUNT(*) FROM `tabError Log` WHERE method LIKE %s OR method LIKE %s",
+        _FLUSH_ERROR_LOG_METHODS_4378,
+    )[0][0]
+
+
+class TestAuditTrailFlush4378(VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        frappe.set_user("Administrator")
+        # these tests provoke the flush's own Error Log rows (MyISAM; the guard removes them afterwards)
+        self.expectErrorLog("Audit Trail", "Failed to flush audit buffer")
+        self._rows_before_4378 = self._audit_row_names_4378()
+        self._error_logs_before_4378 = _count_flush_error_logs_4378()
+        self._started_4378 = now_datetime()
+        self.addCleanup(self._remove_rows_4378)
+
+    def _audit_row_names_4378(self):
+        return set(frappe.get_all("Mollie Audit Log", pluck="name"))
+
+    def _remove_rows_4378(self):
+        new = self._audit_row_names_4378() - self._rows_before_4378
+        if new:
+            frappe.db.delete("Mollie Audit Log", {"name": ["in", list(new)]})
+
+    def _new_flush_error_logs_4378(self):
+        return _count_flush_error_logs_4378() - self._error_logs_before_4378
+
+    def _rows_for_4378(self, *hashes):
+        return frappe.get_all(
+            "Mollie Audit Log",
+            filters={"integrity_hash": ["in", list(hashes)]},
+            fields=["name", "integrity_hash", "event_type", "event_data"],
+        )
+
+    # ---- defect 1: the scheduler entry point persists the monitor's events
+
+    def _run_scheduled_cycle_4378(self, available):
+        balance = SimpleNamespace(
+            id="bal_4378",
+            currency="EUR",
+            available_amount=SimpleNamespace(decimal_value=str(available), currency="EUR"),
+            pending_amount=SimpleNamespace(decimal_value="0.00", currency="EUR"),
+        )
+        original_config = balance_monitor.BalanceMonitor._load_monitoring_config
+
+        def config_without_predictions(monitor):
+            config = original_config(monitor)
+            config["predictive_enabled"] = False
+            return config
+
+        with (
+            patch.object(balance_monitor, "get_mollie_config") as config,
+            patch.object(balance_monitor, "BalancesClient") as balances,
+            patch.object(balance_monitor, "SettlementsClient") as settlements,
+            patch.object(
+                balance_monitor.BalanceMonitor, "_load_monitoring_config", config_without_predictions
+            ),
+        ):
+            config.return_value.is_backend_api_enabled.return_value = True
+            balances.return_value.list_balances.return_value = [balance]
+            settlements.return_value.get_next_settlement.return_value = None
+            return balance_monitor.run_balance_monitoring()
+
+    def _new_monitor_rows_4378(self):
+        rows = frappe.get_all(
+            "Mollie Audit Log",
+            filters={"event_type": ["in", ["monitoring_check", "automated_action"]]},
+            fields=["name", "event_type", "integrity_hash", "event_data"],
+        )
+        return [r for r in rows if r.name not in self._rows_before_4378]
+
+    def test_a_scheduled_cycle_persists_its_audit_events(self):
+        result = self._run_scheduled_cycle_4378("50.00")  # below critical_balance_eur: payout hold
+
+        self.assertEqual(result["status"], "success", result.get("error"))
+        rows = self._new_monitor_rows_4378()
+        self.assertEqual(sorted(r.event_type for r in rows), ["automated_action", "monitoring_check"])
+
+    def test_a_scheduled_cycle_chain_verifies(self):
+        self._run_scheduled_cycle_4378("50.00")
+
+        valid, errors = ImmutableAuditTrail().verify_integrity(start_date=self._started_4378)
+
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
+
+    def test_a_cycle_with_nothing_to_report_still_persists_the_monitoring_check(self):
+        """Control: a healthy balance takes no action, so exactly one event (not two) is stored."""
+        self._run_scheduled_cycle_4378("5000.00")
+
+        self.assertEqual([r.event_type for r in self._new_monitor_rows_4378()], ["monitoring_check"])
+
+    # ---- defect 2: a flush never re-inserts what it already wrote
+
+    def _log_4378(self, trail, description, details=None):
+        return trail.log_event(
+            AuditEventType.PAYMENT_CREATED, AuditSeverity.INFO, description, details=details
+        )
+
+    def test_an_unserialisable_entry_is_stored_once_and_does_not_block_later_flushes(self):
+        trail = ImmutableAuditTrail()
+        good = self._log_4378(trail, "good 4378", {"amount": 5})
+        poison_secret = "POISON-SENTINEL-4378"
+
+        class Unserialisable:
+            def __repr__(self):
+                return f"<Unserialisable {poison_secret}>"
+
+        poison = self._log_4378(trail, "poison 4378", {"payload": Unserialisable()})
+        after = self._log_4378(trail, "after 4378", {"amount": 6})
+
+        for _ in range(3):
+            trail._flush_buffer()
+
+        rows = {r.integrity_hash: r for r in self._rows_for_4378(good, poison, after)}
+        self.assertEqual(len(self._rows_for_4378(good)), 1, "the entry written before the poison was re-inserted")
+        self.assertEqual(len(self._rows_for_4378(poison)), 1)
+        self.assertEqual(len(self._rows_for_4378(after)), 1)
+        self.assertEqual(trail.buffer, [])
+        self.assertLessEqual(self._new_flush_error_logs_4378(), 1)
+        self.assertIn("details_unserialisable", rows[poison].event_data)
+        self.assertNotIn(poison_secret, rows[poison].event_data)
+
+    def test_an_unserialisable_entry_leaves_no_raw_repr_in_error_log(self):
+        trail = ImmutableAuditTrail()
+        self._log_4378(trail, "poison 4378 b", {"payload": SimpleNamespaceRepr("SENTINEL-REPR-4378")})
+
+        trail._flush_buffer()
+
+        leaked = frappe.db.sql(
+            "SELECT COUNT(*) FROM `tabError Log` WHERE error LIKE %s OR method LIKE %s",
+            ("%SENTINEL-REPR-4378%",) * 2,
+        )[0][0]
+        self.assertEqual(leaked, 0)
+
+    def test_the_chain_stays_valid_across_an_unserialisable_entry(self):
+        trail = ImmutableAuditTrail()
+        self._log_4378(trail, "chain a 4378", {"amount": 1})
+        self._log_4378(trail, "chain poison 4378", {"payload": SimpleNamespaceRepr("x")})
+        self._log_4378(trail, "chain b 4378", {"amount": 2})
+
+        for _ in range(3):
+            trail._flush_buffer()
+
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
+
+    def _insert_failing_for_4378(self, failing_hashes):
+        original = Document.insert
+
+        def insert(doc, *args, **kwargs):
+            if doc.doctype == "Mollie Audit Log" and doc.integrity_hash in failing_hashes:
+                raise frappe.ValidationError("injected insert failure 4378")
+            return original(doc, *args, **kwargs)
+
+        return patch.object(Document, "insert", insert)
+
+    def test_a_transient_insert_failure_never_reinserts_the_written_prefix(self):
+        """FAULT INJECTED: Document.insert raises for the second entry, once."""
+        trail = ImmutableAuditTrail()
+        first = self._log_4378(trail, "transient first 4378")
+        second = self._log_4378(trail, "transient second 4378")
+        third = self._log_4378(trail, "transient third 4378")
+
+        with self._insert_failing_for_4378({second}):
+            trail._flush_buffer()
+            trail._flush_buffer()
+        trail._flush_buffer()  # the fault is gone
+
+        for entry_hash in (first, second, third):
+            self.assertEqual(len(self._rows_for_4378(entry_hash)), 1, entry_hash)
+        self.assertEqual(trail.buffer, [])
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+
+    def test_an_entry_that_always_fails_is_dropped_after_bounded_retries(self):
+        """FAULT INJECTED: Document.insert always raises for one entry; it must not block the next."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_4378(trail, "stuck 4378")
+        later = self._log_4378(trail, "later 4378")
+
+        with self._insert_failing_for_4378({stuck}):
+            for _ in range(ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS + 2):
+                trail._flush_buffer()
+
+        self.assertEqual(self._rows_for_4378(stuck), [])
+        self.assertEqual(len(self._rows_for_4378(later)), 1)
+        self.assertEqual(trail.buffer, [])
+        self.assertEqual(self._new_flush_error_logs_4378(), ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS)
+
+
+class SimpleNamespaceRepr:
+    """A plain object json cannot serialise, with a recognisable repr."""
+
+    def __init__(self, marker):
+        self.marker = marker
+
+    def __repr__(self):
+        return f"<SimpleNamespaceRepr {self.marker}>"

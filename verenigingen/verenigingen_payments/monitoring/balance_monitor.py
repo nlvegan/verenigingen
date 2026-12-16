@@ -685,7 +685,12 @@ def run_balance_monitoring():
         return {"status": "skipped", "reason": "Backend API not enabled"}
 
     monitor = BalanceMonitor()
-    return monitor.run_monitoring_cycle()
+    result = monitor.run_monitoring_cycle()
+    # The monitor owns a private audit trail that is discarded with it, and its buffer is otherwise only
+    # flushed at 100 entries (#4378). Flushing the private trail, not the singleton, keeps it linked to the
+    # chain head it read a moment ago; the singleton's head can be stale.
+    monitor.audit_trail._flush_buffer()
+    return result
 
 
 # API endpoints
