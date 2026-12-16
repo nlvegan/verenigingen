@@ -296,12 +296,30 @@ jobs:
           echo "ran $count module(s)"
           exit $fail
 
+      # Known-flaky retry (#3525). If EVERY new failure of this shard is listed in
+      # verenigingen/tests/known_flaky_tests.txt, re-run each once, alone, and write the ids
+      # that came back green to a file the gate below subtracts. Any unlisted failure means
+      # no retry and the gate fails as before. Each retry is a ::warning:: plus a summary
+      # line, never silent. An unreadable list fails this step (and so the job).
+      - name: Retry known-flaky failures
+        if: ${{ inputs.test-modules == '' }}
+        run: |
+          source ${GITHUB_WORKSPACE}/env/bin/activate
+          python3 "${GITHUB_WORKSPACE}/apps/${{ github.event.repository.name }}/scripts/testing/retry_known_flaky_failures.py" \
+            --results "${GITHUB_WORKSPACE}/test_output_${{ matrix.index }}.txt" \
+            --baseline "${GITHUB_WORKSPACE}/apps/${{ github.event.repository.name }}/verenigingen/tests/known_test_failures.txt" \
+            --flaky-list "${GITHUB_WORKSPACE}/apps/${{ github.event.repository.name }}/verenigingen/tests/known_flaky_tests.txt" \
+            --forgiven-out "${GITHUB_WORKSPACE}/flaky_forgiven_${{ matrix.index }}.txt" \
+            --app ${{ github.event.repository.name }} \
+            --site test_site
+
       - name: Gate on new test failures
         if: ${{ inputs.test-modules == '' }}
         run: |
           python3 "${GITHUB_WORKSPACE}/apps/${{ github.event.repository.name }}/scripts/testing/check_new_test_failures.py" \
             --results "${GITHUB_WORKSPACE}/test_output_${{ matrix.index }}.txt" \
-            --baseline "${GITHUB_WORKSPACE}/apps/${{ github.event.repository.name }}/verenigingen/tests/known_test_failures.txt"
+            --baseline "${GITHUB_WORKSPACE}/apps/${{ github.event.repository.name }}/verenigingen/tests/known_test_failures.txt" \
+            --forgiven "${GITHUB_WORKSPACE}/flaky_forgiven_${{ matrix.index }}.txt"
 
       - name: Gate on test leaks
         # Reads the SAME captured output. A test that leaves a record behind does not

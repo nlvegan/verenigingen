@@ -112,6 +112,8 @@ def _may_apply_profile_from_approval(request_name) -> bool:
 
 def _refuse_elevated_approval_request(request_name) -> OperationResult:
     """Fail the request visibly (status Failed, reason, Error Log row); the member approval stays done."""
+    if not frappe.db.exists("Account Creation Request", request_name):
+        return _request_no_longer_exists_result(request_name, "process_approved_account_creation")
     profile = frappe.db.get_value("Account Creation Request", request_name, "role_profile")
     reason = (
         f"Role Profile '{profile}' is above member level; an approval cannot create an account with it. "
@@ -144,6 +146,8 @@ def process_button_account_creation_request(request_name: str) -> OperationResul
     from verenigingen.utils.secure_operations import authorised_follow_on_steps
 
     if not _is_own_member_level_request(request_name):
+        if not frappe.db.exists("Account Creation Request", request_name):
+            return _request_no_longer_exists_result(request_name, "process_button_account_creation")
         reason = f"Not a member-level request filed by {frappe.session.user}; nothing processed."
         frappe.log_error(title="Button Account Creation Refused", message=f"{request_name}: {reason}")
         # Fail it visibly like the approval job does: left Queued, it would block the member's next request
@@ -160,6 +164,16 @@ def process_button_account_creation_request(request_name: str) -> OperationResul
     frappe.flags.button_account_request = True
     with authorised_follow_on_steps():
         return _run_account_creation_job(request_name)
+
+
+def _request_no_longer_exists_result(request_name, operation) -> OperationResult:
+    """The standard job's contract for a request deleted after it was queued (see `_run_account_creation_job`):
+    a benign race, so a clean fail result and no Error Log row. Nothing is left to mark failed."""
+    return OperationResult.fail(
+        _("Account creation request no longer exists."),
+        errors=[f"Account Creation Request {request_name} not found"],
+        context={"operation": operation, "params": {"request_name": request_name}},
+    )
 
 
 def _is_own_member_level_request(request_name) -> bool:
@@ -319,7 +333,7 @@ def _position_and_volunteer_profile_roles() -> set[str]:
     )
 
 
-def _find_blocking_request(source_record: str):
+def _find_blocking_request(source_record: str, for_update: bool = False):
     """Name of an Account Creation Request that should block a new one, or None.
 
     Open requests block. So does a Failed request that can still be retried
@@ -330,16 +344,21 @@ def _find_blocking_request(source_record: str):
     Not unreachable for every ACR: one linked to a Bulk Operation Tracker is still
     re-run by the hourly ``bulk_retry_processor`` with no retry_count cap. That is
     harmless here, since the pipeline links to an existing User rather than duplicating.
+
+    ``for_update`` makes the read a locking (current) read. A plain read at REPEATABLE READ answers from
+    the transaction's first snapshot and misses a request another session committed since (#4245).
     """
     from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
         AccountCreationRequest,
     )
 
-    candidates = frappe.get_all(
+    candidates = frappe.db.get_values(
         "Account Creation Request",
-        filters={"source_record": source_record, "status": ["not in", ["Completed", "Cancelled"]]},
-        fields=["name", "status", "retry_count"],
+        {"source_record": source_record, "status": ["not in", ["Completed", "Cancelled"]]},
+        ["name", "status", "retry_count"],
+        as_dict=True,
         order_by="creation asc",
+        for_update=for_update,
     )
     for candidate in candidates:
         spent = (
@@ -534,6 +553,30 @@ def _queue_member_account_request(
         )
 
 
+def insert_and_queue_volunteer_request(volunteer, priority="Normal", extra_roles=()):
+    """Insert and queue the Volunteer-type Account Creation Request for ``volunteer``.
+
+    The one place that builds it, shared by the automatic path and the staff Approve action (#4245).
+    Callers do their own permission and duplicate checks.
+    """
+    request = frappe.get_doc(
+        {
+            "doctype": "Account Creation Request",
+            "request_type": "Volunteer",
+            "source_record": volunteer.name,
+            "email": volunteer.email,
+            "full_name": volunteer.volunteer_name,
+            "priority": priority,
+            "role_profile": "Verenigingen Volunteer",
+            "business_justification": "Volunteer account creation for system access and expense reporting",
+        }
+    )
+    for role in ["Verenigingen Volunteer", "Employee", "Employee Self Service", *extra_roles]:
+        request.append("requested_roles", {"role": role})
+    request.insert()
+    return request, request.queue_processing()
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
 def queue_account_creation_for_volunteer(
@@ -614,30 +657,7 @@ def queue_account_creation_for_volunteer(
                 },
             )
 
-        # Create request with volunteer-specific roles
-        request = frappe.get_doc(
-            {
-                "doctype": "Account Creation Request",
-                "request_type": "Volunteer",
-                "source_record": volunteer_name,
-                "email": volunteer.email,
-                "full_name": volunteer.volunteer_name,
-                "priority": priority,
-                "role_profile": "Verenigingen Volunteer",
-                "business_justification": "Volunteer account creation for system access and expense reporting",
-            }
-        )
-
-        # Add volunteer-specific roles
-        volunteer_roles = ["Verenigingen Volunteer", "Employee", "Employee Self Service"]
-
-        for role in volunteer_roles:
-            request.append("requested_roles", {"role": role})
-
-        request.insert()
-
-        # Queue for processing
-        queue_result = request.queue_processing()
+        request, queue_result = insert_and_queue_volunteer_request(volunteer, priority)
 
         return OperationResult.ok(
             {

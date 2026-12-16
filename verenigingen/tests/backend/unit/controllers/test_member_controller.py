@@ -103,6 +103,8 @@ class TestMemberController(VereningingenUnitTestCase):
         # Customer at creation time. Verify the email on the source Contact.
         customer = frappe.get_doc("Customer", customer_name)
         self.assertEqual(customer.customer_name, member.full_name)
+        self.assertEqual(customer.customer_type, "Individual")
+        self.assertEqual(customer.member, member.name, "Customer must link back to its Member")
         self.assertTrue(customer.customer_primary_contact, "Customer should have a primary contact")
         contact = frappe.get_doc("Contact", customer.customer_primary_contact)
         self.assertIn(member.email, [e.email_id for e in contact.email_ids])

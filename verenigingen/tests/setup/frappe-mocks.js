@@ -3,6 +3,8 @@
  * Provides realistic mock implementations of Frappe framework objects and methods
  */
 
+const { localYmd, toLocalDate } = require('./local-date');
+
 /**
  * Creates a mock form object with common Frappe form methods
  * @param {Object} overrides - Properties to override in the mock form
@@ -264,9 +266,9 @@ function createFrappeMock() {
 			get_datetime: jest.fn(() => '2024-01-15 10:00:00'),
 			get_today: jest.fn(() => '2024-01-15'),
 			add_days: jest.fn((date, days) => {
-				const d = new Date(date);
+				const d = toLocalDate(date);
 				d.setDate(d.getDate() + days);
-				return d.toISOString().split('T')[0];
+				return localYmd(d);
 			}),
 			format_date: jest.fn((date) => date),
 			get_datetime_str: jest.fn(() => '2024-01-15 10:00:00'),
@@ -284,12 +286,12 @@ function createFrappeMock() {
 			now_datetime: jest.fn(() => '2024-01-15 10:00:00'),
 			get_today: jest.fn(() => '2024-01-15'),
 			add_days: jest.fn((date, days) => {
-				const d = new Date(date);
+				const d = toLocalDate(date);
 				d.setDate(d.getDate() + days);
-				return d.toISOString().split('T')[0];
+				return localYmd(d);
 			}),
 			add_to_date: jest.fn((date, obj) => {
-				const d = new Date(date);
+				const d = toLocalDate(date);
 				if (obj.days) {
 					d.setDate(d.getDate() + obj.days);
 				}
@@ -299,10 +301,10 @@ function createFrappeMock() {
 				if (obj.years) {
 					d.setFullYear(d.getFullYear() + obj.years);
 				}
-				return d.toISOString().split('T')[0];
+				return localYmd(d);
 			}),
-			str_to_obj: jest.fn((dateStr) => new Date(dateStr)),
-			obj_to_str: jest.fn((dateObj) => dateObj.toISOString().split('T')[0])
+			str_to_obj: jest.fn((dateStr) => toLocalDate(dateStr)),
+			obj_to_str: jest.fn((dateObj) => localYmd(dateObj))
 		},
 
 		// UI form events

@@ -446,18 +446,23 @@ class HistoryIntegrityManager:
 
         Returns:
             bool: True if entry is within grace period
+
+        Raises:
+            Exception: if the date cannot be parsed (callers fail closed)
         """
         entry_date = getattr(entry, date_field, None)
         if not entry_date:
             return False
 
-        try:
-            # add_days() returns a date STRING; wrap in getdate() so we compare
-            # date-to-date. Without this the comparison raised TypeError (caught
-            # below) and the grace period silently never applied.
-            return getdate(entry_date) >= getdate(add_days(today(), -grace_days))
-        except Exception:
-            return False
+        # add_days() returns a date STRING; wrap in getdate() so we compare
+        # date-to-date. Without this the comparison raised TypeError and the grace
+        # period silently never applied.
+        #
+        # No try/except (#4274): "False" means "old, removable", so swallowing a
+        # parse error here would delete a row whose age we could not read. Let it
+        # raise; the per-entry handlers in the callers record it as an error and
+        # remove nothing.
+        return getdate(entry_date) >= getdate(add_days(today(), -grace_days))
 
     def _create_audit_log(self, history_type: str, removed: List[Dict]):
         """

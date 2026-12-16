@@ -6,6 +6,8 @@
  * throughout the member lifecycle stages.
  */
 
+const { localYmd, toLocalDate } = require('../../setup/local-date');
+
 describe('Member Lifecycle - Client Side', () => {
 	let mockFrappe;
 
@@ -33,9 +35,9 @@ describe('Member Lifecycle - Client Side', () => {
 			datetime: {
 				nowdate: () => '2025-01-05',
 				add_days: (date, days) => {
-					const d = new Date(date);
+					const d = toLocalDate(date);
 					d.setDate(d.getDate() + days);
-					return d.toISOString().split('T')[0];
+					return localYmd(d);
 				}
 			}
 		};
@@ -366,15 +368,15 @@ describe('Member Lifecycle - Client Side', () => {
 					Annual: 12
 				};
 
-				const start = new Date(startDate);
+				const start = toLocalDate(startDate);
 				const months = durations[membershipType] || 12;
 				const end = new Date(start);
 				end.setMonth(end.getMonth() + months);
 				end.setDate(end.getDate() - 1); // End date is day before
 
 				return {
-					from_date: start.toISOString().split('T')[0],
-					to_date: end.toISOString().split('T')[0]
+					from_date: localYmd(start),
+					to_date: localYmd(end)
 				};
 			};
 

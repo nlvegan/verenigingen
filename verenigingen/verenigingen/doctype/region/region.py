@@ -205,6 +205,11 @@ def _parse_postal_code_patterns(postal_code_patterns):
 def _postal_code_pattern_matches(postal_code, pattern):
     """Check if a normalised postal code matches a single pattern."""
     try:
+        # Wildcard ranges (e.g., "1*-2*") must be tested before the bare
+        # wildcard branch, which would read them as the prefix "1-2" (#3933)
+        if _is_wildcard_range_pattern(pattern):
+            return _wildcard_range_matches(postal_code, pattern)
+
         # Handle wildcard patterns (e.g., "3*" matches 3000-3999)
         if "*" in pattern:
             prefix = pattern.replace("*", "")
@@ -223,6 +228,36 @@ def _postal_code_pattern_matches(postal_code, pattern):
 
     except (ValueError, IndexError):
         return False
+
+
+def _is_wildcard_range_pattern(pattern):
+    """True for "1*-2*": exactly one "-" and both bounds end in "*".
+
+    Mirrors ``PostalCodeValidator._is_wildcard_range_pattern`` (that one is an
+    instance method on a validator Region does not use; instantiating it here
+    would also invite routing Region through Chapter's exact-match matcher,
+    which is a product decision -- #3933).
+    """
+    if pattern.count("-") != 1:
+        return False
+    start, end = pattern.split("-")
+    return start.strip().endswith("*") and end.strip().endswith("*")
+
+
+def _wildcard_range_matches(postal_code, pattern):
+    """Compare the code's leading digits against both bounds ("10*-19*").
+
+    Mirrors ``PostalCodeValidator._matches_wildcard_range``.
+    """
+    start_wc, end_wc = pattern.split("-")
+    start_base = start_wc.strip()[:-1]
+    end_base = end_wc.strip()[:-1]
+    prefix = postal_code[: len(start_base)]
+    if len(prefix) < len(start_base):
+        return False
+    if start_base.isdigit() and end_base.isdigit() and prefix.isdigit():
+        return int(start_base) <= int(prefix) <= int(end_base)
+    return start_base <= prefix <= end_base
 
 
 def region_postal_code_matches(postal_code_patterns, postal_code):

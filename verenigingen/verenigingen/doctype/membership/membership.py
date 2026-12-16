@@ -147,7 +147,7 @@ class Membership(Document):
 
         # Check if member already has a dues schedule
         repo = DuesScheduleRepository()
-        existing_schedule_info = repo.get_active_schedule(self.member, fields=["name", "membership_type"])
+        existing_schedule_info = repo.get_live_schedule(self.member, fields=["name", "membership_type"])
         existing_schedule = existing_schedule_info.name if existing_schedule_info else None
 
         if existing_schedule:

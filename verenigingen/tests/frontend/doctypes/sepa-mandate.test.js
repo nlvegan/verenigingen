@@ -28,6 +28,7 @@
  */
 
 const TestDataFactory = require('../factories/test-data-factory');
+const { localYmd } = require('../../setup/local-date');
 
 describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 	let testFactory;
@@ -87,7 +88,7 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			futureDate.setDate(futureDate.getDate() + 1);
 
 			const mandateWithFutureDate = testFactory.createSEPAMandateData('Member-001', {
-				sign_date: futureDate.toISOString().split('T')[0]
+				sign_date: localYmd(futureDate)
 			});
 
 			// Act
@@ -301,8 +302,8 @@ describe('SEPA Mandate DocType - Comprehensive Test Suite', () => {
 			const pastDate = new Date(today.getTime() - 86400000 * 36 * 30); // 36 months ago
 
 			const expiredMandate = testFactory.createSEPAMandateData('Member-001', {
-				sign_date: pastDate.toISOString().split('T')[0],
-				last_used_date: pastDate.toISOString().split('T')[0]
+				sign_date: localYmd(pastDate),
+				last_used_date: localYmd(pastDate)
 			});
 
 			// Act

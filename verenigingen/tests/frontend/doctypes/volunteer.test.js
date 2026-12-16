@@ -28,6 +28,7 @@
  */
 
 const TestDataFactory = require('../factories/test-data-factory');
+const { localYmd } = require('../../setup/local-date');
 
 describe('Volunteer DocType - Comprehensive Test Suite', () => {
 	let testFactory;
@@ -631,7 +632,7 @@ describe('Volunteer DocType - Comprehensive Test Suite', () => {
 			success: true,
 			volunteer_id: `VOL-${Math.floor(Math.random() * 9000) + 1000}`,
 			status: 'Active',
-			volunteer_since: new Date().toISOString().split('T')[0]
+			volunteer_since: localYmd(new Date())
 		};
 	});
 
@@ -867,7 +868,7 @@ describe('Volunteer DocType - Comprehensive Test Suite', () => {
 		return {
 			success: true,
 			position: boardRole.position,
-			start_date: new Date().toISOString().split('T')[0],
+			start_date: localYmd(new Date()),
 			term_length: '1 year'
 		};
 	});

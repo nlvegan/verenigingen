@@ -12,11 +12,13 @@ other, which is how a reversal came to be booked twice.
 Only the identical parts live here. What each creator posts stays with it.
 """
 
+import re
 from typing import Optional
 
 import frappe
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.bank_transaction_status import RECONCILED, record_pool_outcome
 
 
@@ -193,6 +195,117 @@ def discard_unposted_journal_entry(journal_entry_name: str, subject: str, error_
             f"Redeliveries will report it as already processed. Cancel it by hand.",
         )
     return None
+
+
+_REVERSAL_KEY = re.compile(r"^(?P<payment>.+?)_(?P<type>refund|chargeback)_(?P<id>.+)$")
+
+
+def _bank_transaction_docstatuses_linked_to(journal_entry_name: str) -> list:
+    return frappe.db.sql_list(
+        """
+        SELECT bt.docstatus
+        FROM `tabBank Transaction Payments` btp
+        INNER JOIN `tabBank Transaction` bt ON bt.name = btp.parent
+        WHERE btp.payment_document = 'Journal Entry' AND btp.payment_entry = %s
+        """,
+        journal_entry_name,
+    )
+
+
+def _ledger_is_balanced(journal_entry_name: str) -> bool:
+    debit, credit, rows = frappe.db.sql(
+        """
+        SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0), COUNT(*)
+        FROM `tabGL Entry`
+        WHERE voucher_type = 'Journal Entry' AND voucher_no = %s AND is_cancelled = 0
+        """,
+        journal_entry_name,
+    )[0]
+    return bool(rows) and flt(debit, 2) == flt(credit, 2)
+
+
+def ensure_reversal_bank_transaction(journal_entry_name: str, reference_number: str) -> None:
+    """Give a reversal Journal Entry that discovery just POSTED the reconciled bank line (#2608).
+
+    The creators write the withdrawal first and the entry second, and withdraw (cancel)
+    the bank line when the entry's submit fails (#2626 frees its key). A stranded draft
+    finished later, in ``find_booked_reversal``, is reported "booked" so no creator runs
+    again: ledger and bank lines stayed out of step.
+
+    **Event-based: the caller invokes this only when its own call moved the draft to
+    docstatus 1.** It must never be called for an already-posted entry: a missing or
+    unlinked bank line there may be staff's decision, or a #2754 half-posted entry.
+    Before reconciling, the entry's ledger must be non-empty and balanced; otherwise no
+    bank line is built and staff get a ToDo. A failed rebuild is NOT retried: it raises
+    the same ToDo plus an Error Log row, so a person decides.
+
+    A deadlock/lock timeout propagates (the delivery must fail so Mollie redelivers,
+    #3002). The reconcile helper swallows its own errors, so success is read back from
+    the database. The counter-entry of a reversed chargeback (#638) books no bank line,
+    so it is skipped.
+    """
+    key = _REVERSAL_KEY.match(reference_number or "")
+    if not key or key["id"].endswith("_reversed"):
+        return
+    try:
+        if not _ledger_is_balanced(journal_entry_name):
+            raise ValueError("its ledger is empty or not balanced")
+        from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
+            UnifiedWebhookWrapperService,
+        )
+        from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
+            get_bank_transaction_creator,
+        )
+        from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import (
+            SYSTEM_ISSUED_FIELDNAME,
+        )
+
+        je = frappe.get_doc("Journal Entry", journal_entry_name)
+        amount = flt(je.total_debit, 2)
+        creator = get_bank_transaction_creator()
+        config = creator.get_mollie_bank_account_config()
+        if config.get("error"):
+            raise ValueError(f"Mollie configuration error: {config['error']}")
+        party_row = next((row for row in je.accounts if row.party_type and row.party), None)
+        party_type, party = (party_row.party_type, party_row.party) if party_row else (None, None)
+        bank_party_name = (
+            frappe.db.get_value("Customer", party, "customer_name") if party_type == "Customer" else None
+        )
+        reversal_type = key["type"]
+        bank_transaction_name = creator.create_from_dict(
+            transaction_data={
+                "date": je.posting_date,
+                "amount": -amount,
+                "currency": UnifiedWebhookWrapperService._resolve_bank_currency(config),
+                "reference_number": reference_number,
+                "description": f"Mollie {reversal_type.capitalize()}: {journal_entry_name} | {key['id']}",
+                "party_type": party_type,
+                "party": party,
+                "bank_party_name": bank_party_name,
+                SYSTEM_ISSUED_FIELDNAME: 1,
+            },
+            bank_account=config["bank_account"],
+            company=config["company"],
+            source_type=f"Mollie {reversal_type.capitalize()}",
+        )
+        if not bank_transaction_name:
+            raise ValueError("Bank Transaction creation failed")
+        reconcile_bank_transaction_with_journal_entry(bank_transaction_name, journal_entry_name, amount)
+        if 1 not in _bank_transaction_docstatuses_linked_to(journal_entry_name):
+            raise ValueError(f"Bank Transaction {bank_transaction_name} is not linked to the entry")
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        frappe.log_error(
+            title="Mollie Reversal Bank Transaction Rebuild Failed",
+            message=f"Journal Entry {journal_entry_name} ({reference_number}) was finished but its Bank "
+            f"Transaction could not be rebuilt: {e}",
+        )
+        from verenigingen.verenigingen_payments.mollie.utils.held_reversals import (
+            alert_reversal_bank_line_needs_staff,
+        )
+
+        alert_reversal_bank_line_needs_staff(reference_number, journal_entry_name, str(e))
 
 
 def reconcile_bank_transaction_with_journal_entry(

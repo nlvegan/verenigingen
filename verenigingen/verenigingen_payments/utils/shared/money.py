@@ -54,3 +54,20 @@ def safe_decimal(value, *, default="0") -> Decimal:
             return Decimal(default)
     except (InvalidOperation, ValueError):
         return Decimal(default)
+
+
+def strict_amount_value(amount):
+    """A Mollie ``Amount``'s value as a float, or None when absent, unparseable or not finite.
+
+    Reads the raw ``value``: ``Amount.decimal_value`` is 0 for both a missing and a garbled
+    value, which cannot be told apart from a genuine 0.00. Maintainer ruling 2026-12-11 (#4224):
+    a missing amount is refused, never booked as zero (#4212 balance transactions, #4273 settlements).
+    """
+    raw = getattr(amount, "value", None)
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = Decimal(raw)
+    except InvalidOperation:
+        return None
+    return float(parsed) if parsed.is_finite() else None
