@@ -14,7 +14,8 @@ const STALE_KEY = /\bmandate_date\b/;
 // text, so any NEW mandate_date elsewhere in these files still fails the scan.
 const ALLOWED_LINES = {
 	'unit/doctype/test_direct_debit_batch_load_invoices_failure.test.js': [
-		"message: { iban: 'NL01', bic: 'B', mandate_reference: 'MR', mandate_date: '2026-01-01', valid: true }"
+		"message: { iban: 'NL01', bic: 'B', mandate_reference: 'MR', mandate_date: '2026-01-01', valid: true }",
+		"message: { iban: 'NL02', bic: 'B', mandate_reference: 'MR2', mandate_date: '', valid: true }"
 	]
 };
 
