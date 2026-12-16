@@ -58,8 +58,11 @@ from ast import (
     ClassDef,
     Compare,
     Constant,
+    Dict,
     Eq,
     FunctionDef,
+    List,
+    ListComp,
     Name,
     Subscript,
     parse,
@@ -120,8 +123,54 @@ def _is_one(node) -> bool:
     return isinstance(node, Constant) and node.value == 1 and not isinstance(node.value, bool)
 
 
+def _is_all_ones_list(node) -> bool:
+    return isinstance(node, List) and bool(node.elts) and all(_is_one(e) for e in node.elts)
+
+
+def _is_docstatus_listcomp(node) -> bool:
+    """``[p.docstatus for p in pes]`` -- the docstatus of every row."""
+    return isinstance(node, ListComp) and _is_docstatus_expr(node.elt)
+
+
+def _is_positive_int(node) -> bool:
+    return (
+        isinstance(node, Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+        and node.value > 0
+    )
+
+
+def _dict_filters_docstatus_one(node) -> bool:
+    return isinstance(node, Dict) and any(
+        isinstance(k, Constant) and k.value == "docstatus" and _is_one(v)
+        for k, v in zip(node.keys, node.values)
+    )
+
+
+def _is_docstatus_filter_call(node) -> bool:
+    """``frappe.db.count("Payment Entry", {..., "docstatus": 1})`` (or ``filters=``). As for
+    ``get_value``, a constant first argument is the doctype and must be a ledger one."""
+    if not isinstance(node, Call):
+        return False
+    values = list(node.args) + [k.value for k in node.keywords]
+    return any(_dict_filters_docstatus_one(v) for v in values) and _getter_doctype_is_ledger(node)
+
+
+def _counts_docstatus_one_rows(node) -> bool:
+    return any(_is_docstatus_filter_call(n) for n in walk(node))
+
+
 def _pair_is_docstatus_one(left, right) -> bool:
-    return (_is_docstatus_expr(left) and _is_one(right)) or (_is_docstatus_expr(right) and _is_one(left))
+    return (
+        (_is_docstatus_expr(left) and _is_one(right))
+        or (_is_docstatus_expr(right) and _is_one(left))
+        or (_is_docstatus_listcomp(left) and _is_all_ones_list(right))
+        or (_is_docstatus_listcomp(right) and _is_all_ones_list(left))
+        # "N rows exist with docstatus 1" (N > 0); a count of 0 asserts NO submitted entry.
+        or (_counts_docstatus_one_rows(left) and _is_positive_int(right))
+        or (_counts_docstatus_one_rows(right) and _is_positive_int(left))
+    )
 
 
 def _compare_is_docstatus_one(node) -> bool:
