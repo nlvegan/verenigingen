@@ -845,6 +845,7 @@ class BankTransactionCreator:
         from frappe.exceptions import DuplicateEntryError
 
         from verenigingen.utils.secure_operations import secure_document_operation
+        from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
         # Deadlock retry configuration
         max_retries = 3
@@ -1065,12 +1066,13 @@ class BankTransactionCreator:
                         )
                         return None
 
-            except frappe.QueryDeadlockError:
+            except NON_RESUMABLE_DB_ERRORS:
                 # 1213: the server rolled back the WHOLE transaction, not just this insert. An
                 # in-place retry of the Bank Transaction alone would "succeed" and report a booking
                 # whose earlier writes (the caller's Member/Bank Account/Payment Entry) are gone, so
-                # this must reach whoever owns the transaction boundary (#2983, #2700). 1205 is not
-                # listed: it falls through to the generic handler below, as before.
+                # this must reach whoever owns the transaction boundary (#2983, #2700). A 1205
+                # (QueryTimeoutError) re-raises too (#4343, ruling #3308): it returned None here, and the
+                # caller then submitted its Payment Entry with no Bank Transaction.
                 raise
 
             except Exception as e:
