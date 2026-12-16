@@ -255,5 +255,40 @@ class RealTree(unittest.TestCase):
         self.assertIn("verenigingen.tests.integration.test_public_api_guest_access", mods)
 
 
+GUARD_2407 = "verenigingen.tests.patches.test_patch_fragments_2407"
+
+
+class PathGuards(unittest.TestCase):
+    """#3960: a changed non-.py file selects the bench test that is its only guard."""
+
+    def real(self, *paths):
+        return sel.select(REAL_ROOT, {p: "M" for p in paths}, timings={})
+
+    def test_patches_txt_alone_selects_the_frozen_patches_guard(self):
+        self.assertIn(GUARD_2407, self.real("verenigingen/patches.txt"))
+
+    def test_a_patch_fragment_alone_selects_the_guard(self):
+        self.assertIn(GUARD_2407, self.real("verenigingen/patches.d/post_model_sync/20261201T0000-x.txt"))
+
+    def test_an_unrelated_doc_change_does_not_select_the_guard(self):
+        self.assertNotIn(GUARD_2407, self.real("README.md"))
+
+    def test_deleting_a_guarded_file_still_selects_its_guard(self):
+        got = sel.select(REAL_ROOT, {"verenigingen/fixtures/role_profile.json": "D"}, timings={})
+        self.assertIn("verenigingen.tests.test_fixture_export", got)
+
+    def test_every_guard_entry_resolves_and_names_an_existing_path(self):
+        for rule, modules in sel.PATH_GUARDS:
+            self.assertTrue((REAL_ROOT / rule).exists(), f"{rule} does not exist")
+            changed = {rule + "x.txt" if rule.endswith("/") else rule: "M"}
+            got = sel.guard_modules(REAL_ROOT, changed, set())
+            self.assertEqual(got, list(dict.fromkeys(modules)), rule)
+
+    def test_a_dangling_guard_is_an_error_not_a_silent_drop(self):
+        with self.assertRaises(sel.SelectionError):
+            sel.guard_modules(REAL_ROOT, {"a.txt": "M"}, set(),
+                              guards=[("a.txt", ["verenigingen.tests.test_no_such_module_3960"])])
+
+
 if __name__ == "__main__":
     unittest.main()
