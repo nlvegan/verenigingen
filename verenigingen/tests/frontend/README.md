@@ -206,7 +206,6 @@ verenigingen/tests/frontend/
 │   ├── member.test.js          # Member DocType (3,241 lines coverage)
 │   ├── direct-debit-batch.test.js # SEPA batch processing
 │   ├── chapter.test.js         # Chapter management
-│   ├── sepa-mandate.test.js    # European banking compliance
 │   └── [other-doctypes].test.js
 ├── integration/                 # Cross-system workflows
 │   └── business-workflows.test.js # End-to-end business processes
