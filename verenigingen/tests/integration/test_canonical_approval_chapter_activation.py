@@ -25,6 +25,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 
 
 class TestCanonicalApprovalChapterActivation(EnhancedTestCase):
@@ -37,6 +38,7 @@ class TestCanonicalApprovalChapterActivation(EnhancedTestCase):
         self.test_chapter = frappe.get_doc({
             "doctype": "Chapter",
             "name": chapter_name,
+            "region": ensure_test_region(),
             "status": "Active",
         })
         self.test_chapter.insert(ignore_permissions=True)

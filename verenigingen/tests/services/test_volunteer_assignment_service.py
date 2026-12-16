@@ -15,6 +15,7 @@ from frappe.utils import add_days, today
 
 from verenigingen.services.volunteer.assignment_service import VolunteerAssignmentService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 
 
 class TestVolunteerAssignmentService(EnhancedTestCase):
@@ -84,6 +85,7 @@ class TestVolunteerAssignmentService(EnhancedTestCase):
                 "doctype": "Chapter",
                 "name": f"Test Chapter Assignment {frappe.generate_hash(length=6)}",
                 "chapter_head": self.test_member.name,
+                "region": ensure_test_region(),
                 "status": "Active",
             }
         )
