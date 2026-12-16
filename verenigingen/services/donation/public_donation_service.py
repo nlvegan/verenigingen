@@ -433,9 +433,14 @@ class PublicDonationService(StatelessService):
                         },
                     }
 
-            if payment_result.get("status") == "error":
-                # The payment method refused or failed (e.g. SEPA without consent, #2423):
-                # the donation row exists, but the overall submission did not succeed.
+            if (
+                payment_result.get("status") == "error"
+                and form_data.get("payment_method") == "SEPA Direct Debit"
+            ):
+                # SEPA refused or failed (e.g. no mandate consent, #2423): the donation row exists,
+                # but the overall submission did not succeed. Scoped to SEPA on purpose: other
+                # methods (e.g. Bank Transfer on a site with no company_iban) keep reporting
+                # success as before; that silent success is tracked separately.
                 return {
                     "success": False,
                     "donation_created": True,
