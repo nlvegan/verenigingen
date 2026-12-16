@@ -187,7 +187,11 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         original = Document.insert
 
         def insert(doc, *args, **kwargs):
-            if doc.doctype == "Mollie Audit Log" and doc.integrity_hash in failing_hashes:
+            if (
+                doc.doctype == "Mollie Audit Log"
+                and doc.integrity_hash in failing_hashes
+                and "tombstone" not in (doc.event_data or "")
+            ):
                 raise frappe.ValidationError("injected insert failure 4378")
             return original(doc, *args, **kwargs)
 
@@ -211,20 +215,81 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         valid, errors = trail.verify_integrity(start_date=self._started_4378)
         self.assertEqual(errors, [])
 
-    def test_an_entry_that_always_fails_is_dropped_after_bounded_retries(self):
-        """FAULT INJECTED: Document.insert always raises for one entry; it must not block the next."""
+    def test_an_entry_that_always_fails_becomes_a_tombstone_and_the_chain_verifies(self):
+        """FAULT INJECTED: Document.insert always raises for the second of four entries (not for its
+        tombstone). It must not block the rest, and it must not break the chain."""
         trail = ImmutableAuditTrail()
-        stuck = self._log_4378(trail, "stuck 4378")
-        later = self._log_4378(trail, "later 4378")
+        hashes = [self._log_4378(trail, f"stuck chain {i} 4378") for i in range(4)]
+        stuck = hashes[1]
 
         with self._insert_failing_for_4378({stuck}):
-            for _ in range(ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS + 2):
+            for _ in range(ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS + 1):
                 trail._flush_buffer()
 
-        self.assertEqual(self._rows_for_4378(stuck), [])
-        self.assertEqual(len(self._rows_for_4378(later)), 1)
+        for entry_hash in hashes:
+            self.assertEqual(len(self._rows_for_4378(entry_hash)), 1, entry_hash)
+        self.assertIn('"tombstone": true', self._rows_for_4378(stuck)[0].event_data)
         self.assertEqual(trail.buffer, [])
         self.assertEqual(self._new_flush_error_logs_4378(), ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS)
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
+
+    def test_an_entry_whose_tombstone_also_fails_stays_at_the_head_and_logs_once_per_flush(self):
+        """FAULT INJECTED: every insert of the entry raises, tombstone included."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_4378(trail, "unwritable 4378")
+        later = self._log_4378(trail, "behind unwritable 4378")
+
+        def always_fail(doc, *args, **kwargs):
+            if doc.doctype == "Mollie Audit Log" and doc.integrity_hash == stuck:
+                raise frappe.ValidationError("injected 4378")
+            return original(doc, *args, **kwargs)
+
+        original = Document.insert
+        with patch.object(Document, "insert", always_fail):
+            for _ in range(6):
+                trail._flush_buffer()
+            logged_during_faults = self._new_flush_error_logs_4378()
+
+        self.assertEqual([e["hash"] for e in trail.buffer], [stuck, later])
+        self.assertEqual(self._rows_for_4378(stuck), [])
+        # 3 failed attempts, then one row per later flush (tombstone failed): 3 + 1 + 3
+        self.assertLessEqual(logged_during_faults, 3 + 1 + 3)
+        trail._flush_buffer()  # the fault is gone: the tombstone is stored, the chain closes
+        self.assertEqual(trail.buffer, [])
+        self.assertEqual(len(self._rows_for_4378(stuck)), 1)
+
+    def test_a_deadlock_mid_flush_restores_the_written_prefix_and_propagates(self):
+        """FAULT INJECTED at Document.insert: the 3rd entry's insert rolls the transaction back, as a
+        1213 does (the first two rows are undone), then raises QueryDeadlockError."""
+        trail = ImmutableAuditTrail()
+        hashes = [self._log_4378(trail, f"deadlock {i} 4378") for i in range(4)]
+        original = Document.insert
+        fired = []
+
+        def insert(doc, *args, **kwargs):
+            if doc.doctype == "Mollie Audit Log" and doc.integrity_hash == hashes[2] and not fired:
+                fired.append(1)
+                frappe.db.rollback()
+                raise frappe.QueryDeadlockError("injected 1213 4378")
+            return original(doc, *args, **kwargs)
+
+        with patch.object(Document, "insert", insert):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                trail._flush_buffer()
+
+        self.assertEqual([e["hash"] for e in trail.buffer], hashes)
+        self.assertEqual(self._rows_for_4378(*hashes), [])
+        self.assertEqual(self._new_flush_error_logs_4378(), 0, "a lock error must not count as an attempt")
+        self.assertTrue(all("_flush_failures" not in e for e in trail.buffer))
+
+        trail._flush_buffer()  # clean retry
+        self.assertEqual(trail.buffer, [])
+        self.assertEqual(len(self._rows_for_4378(*hashes)), 4)
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
 
 
 class SimpleNamespaceRepr:

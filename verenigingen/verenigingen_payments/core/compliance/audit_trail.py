@@ -25,6 +25,7 @@ from frappe.utils.response import json_handler
 
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.service_user import restoring_session_user
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class AuditEventType(Enum):
@@ -358,9 +359,9 @@ class ImmutableAuditTrail:
         }
         return severity_mapping.get(severity, "warning")
 
-    # A flush that keeps failing for one entry (not a serialisation problem, which is handled by
-    # storing the entry without its details) is retried this many times, then the entry is dropped
-    # so it cannot block every later flush (#4378).
+    # An entry whose insert keeps failing (not a serialisation problem, which is handled by storing it
+    # without its details) is retried this many times, then stored as a tombstone so it cannot block
+    # every later flush. It is never dropped: a missing row breaks the next entry's previous_hash (#4378).
     MAX_FLUSH_ATTEMPTS = 3
 
     def _flush_buffer(self):
@@ -370,33 +371,47 @@ class ImmutableAuditTrail:
         never re-inserts the already-written prefix on the next flush (#4378).
         """
         with self.chain_lock:
+            written = []
             while self.buffer:
                 entry = self.buffer[0]
                 try:
                     self._insert_audit_row(entry)
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213 rolls back the whole transaction, including the rows this flush already
+                    # inserted: put them back in front, in order, and let the transaction owner restart (#3002)
+                    self.buffer[0:0] = written
+                    raise
                 except Exception as e:
-                    self._record_flush_failure(entry, e)
+                    if self._record_flush_failure(entry, e):
+                        continue
                     return
                 self.buffer.pop(0)
+                written.append(entry)
 
     def _record_flush_failure(self, entry, error):
-        """Log one Error Log row for a failed insert and drop an entry that keeps failing.
+        """Log one Error Log row for a failed insert. Returns True when the entry should be retried
+        at once, as a tombstone.
 
         Only the exception CLASS is logged: a TypeError from the JSON handler embeds the repr of the
         offending object, which can carry fields `_mask_sensitive_fields` never saw.
         """
-        entry["_flush_failures"] = entry.get("_flush_failures", 0) + 1
-        dropped = entry["_flush_failures"] >= self.MAX_FLUSH_ATTEMPTS
+        reason = type(error).__name__
+        tombstone_now = False
+        if entry.get("_tombstone"):
+            outcome = "even its tombstone could not be stored; it stays at the head of the buffer"
+        else:
+            entry["_flush_failures"] = entry.get("_flush_failures", 0) + 1
+            if entry["_flush_failures"] >= self.MAX_FLUSH_ATTEMPTS:
+                entry["_tombstone"] = reason
+                tombstone_now = True
+                outcome = f"attempt {entry['_flush_failures']}/{self.MAX_FLUSH_ATTEMPTS}; storing a tombstone"
+            else:
+                outcome = f"attempt {entry['_flush_failures']}/{self.MAX_FLUSH_ATTEMPTS}; will retry"
         frappe.log_error(
             title="Audit Trail flush failed",
-            message=(
-                f"Could not store audit entry {entry['hash']} ({entry['event_type']}): "
-                f"{type(error).__name__}, attempt {entry['_flush_failures']}/{self.MAX_FLUSH_ATTEMPTS}"
-                + ("; entry dropped" if dropped else "; will retry")
-            ),
+            message=f"Could not store audit entry {entry['hash']} ({entry['event_type']}): {reason}, {outcome}",
         )
-        if dropped:
-            self.buffer.remove(entry)
+        return tombstone_now
 
     def _serialise_event_data(self, entry):
         """JSON for the row's event_data. Details that cannot be serialised are replaced by a marker.
@@ -404,6 +419,18 @@ class ImmutableAuditTrail:
         The entry hash does not cover `details`, so storing the entry without them keeps the hash
         chain intact; dropping the entry would break the next entry's `previous_hash` link.
         """
+        if entry.get("_tombstone"):
+            # sequence and previous_hash keep the chain continuous; the payload is a bare marker
+            return json.dumps(
+                {
+                    "details": {"tombstone": True, "reason": entry["_tombstone"]},
+                    "entity_type": None,
+                    "entity_id": None,
+                    "context": {},
+                    "sequence": entry["sequence"],
+                    "previous_hash": entry["previous_hash"],
+                }
+            )
         payload = {
             "details": entry["details"],
             "entity_type": entry["entity_type"],
