@@ -16,7 +16,13 @@ function, nested defs included). A unit is a finding when ALL hold:
 1. it asserts ``docstatus == 1``: ``assertEqual/assertEquals/assertIs/
    assertTrue`` or ``assert`` over a comparison of 1 with ``<x>.docstatus``,
    ``<x>["docstatus"]``, or a ``get_value/get_cached_value/get`` call naming
-   the string "docstatus" (either operand order);
+   the string "docstatus" (either operand order). For ``get_value``/
+   ``get_cached_value`` a CONSTANT first argument is the doctype and must be
+   Journal Entry or Payment Entry (a Bank Transaction has no ledger); a
+   non-constant or missing doctype stays in scope; ``.get("docstatus")`` keys on
+   the field name (its first argument is the key, not a doctype). Attribute
+   forms such as ``bt.docstatus`` cannot know their doctype, so they stay
+   unit-scoped (rule 2) -- an asymmetry, not an oversight;
 2. the same unit contains the string constant "Journal Entry" or
    "Payment Entry" (that is how "on a JE/PE" is established; a JE reached only
    through a helper that never names the doctype in this unit is NOT seen);
@@ -93,10 +99,21 @@ def _is_docstatus_expr(node) -> bool:
     if isinstance(node, Call):
         func = node.func
         name = func.attr if isinstance(func, Attribute) else getattr(func, "id", None)
-        return name in VALUE_GETTERS and any(
-            isinstance(a, Constant) and a.value == "docstatus" for a in node.args
+        return (
+            name in VALUE_GETTERS
+            and any(isinstance(a, Constant) and a.value == "docstatus" for a in node.args)
+            and (name == "get" or _getter_doctype_is_ledger(node))
         )
     return False
+
+
+def _getter_doctype_is_ledger(call) -> bool:
+    """A ``get_value("<DocType>", ...)`` assertion is about that doctype: a Bank Transaction's
+    docstatus has no ledger. A non-constant or absent doctype stays in scope (unit rule)."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, Constant) and isinstance(first.value, str):
+        return first.value in LEDGER_DOCTYPES
+    return True
 
 
 def _is_one(node) -> bool:

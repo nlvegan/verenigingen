@@ -51,6 +51,21 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(len(_keys_dsgl('x = "Journal Entry"\nassert je.docstatus == 1')), 1)
         self.assertEqual(len(_keys_dsgl('x = "Payment Entry"\nself.assertTrue(pe.docstatus == 1)')), 1)
 
+    def test_dict_get_docstatus_on_a_journal_entry_is_flagged(self):
+        # For `.get` the first argument is the KEY, not a doctype; the doctype comes from the unit.
+        body = 'je = frappe.get_doc("Journal Entry", n)\nself.assertEqual(je.get("docstatus"), 1)'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_non_constant_doctype_getter_stays_in_scope(self):
+        # Kills "a non-constant doctype counts as not ledger".
+        body = 'x = "Journal Entry"\nself.assertEqual(frappe.db.get_value(dt_var, n, "docstatus"), 1)'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_other_constant_doctype_getter_is_not_flagged(self):
+        # Kills a denylist (`!= "Bank Transaction"`): any non-ledger constant doctype drops out.
+        body = 'x = "Payment Entry"\nself.assertEqual(frappe.db.get_value("Sales Invoice", n, "docstatus"), 1)'
+        self.assertEqual(_keys_dsgl(body), [])
+
     def test_one_key_per_unit_however_many_assertions(self):
         keys = _keys_dsgl('x = "Journal Entry"\nself.assertEqual(a.docstatus, 1)\nself.assertEqual(b.docstatus, 1)')
         self.assertEqual(len(keys), 1)
@@ -93,6 +108,29 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(_keys_dsgl('x = "Journal Entry"\nself.assertEqual(je.docstatus, 0)'), [])
         self.assertEqual(_keys_dsgl('x = "Sales Invoice"\nself.assertEqual(si.docstatus, 1)'), [])
         self.assertEqual(_keys_dsgl("self.assertEqual(doc.docstatus, 1)"), [])
+
+    def test_the_string_GLOBAL_is_not_a_gl_check(self):
+        # Kills the `"GL" in value` mutant: a real JE docstatus == 1 assertion whose unit
+        # mentions "GLOBAL" (not GL Entry) must still be flagged.
+        body = 'x = "Journal Entry"\nself.assertEqual(je.docstatus, 1)\nmode = "GLOBAL"'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_docstatus_of_a_bank_transaction_is_not_a_ledger_assertion(self):
+        # The unit names a Payment Entry (a draft control row) but its docstatus assertion
+        # targets a Bank Transaction, which has no ledger.
+        body = (
+            'pe = frappe.get_doc("Payment Entry", n)\n'
+            'self.assertEqual(frappe.db.get_value("Bank Transaction", bt, "docstatus"), 1)'
+        )
+        self.assertEqual(_keys_dsgl(body), [])
+
+    def test_bank_transaction_assertion_does_not_hide_a_payment_entry_one(self):
+        # Same unit, both assertions: the Payment Entry one is still a finding.
+        body = (
+            'self.assertEqual(frappe.db.get_value("Bank Transaction", bt, "docstatus"), 1)\n'
+            'self.assertEqual(frappe.db.get_value("Payment Entry", pe, "docstatus"), 1)'
+        )
+        self.assertEqual(len(_keys_dsgl(body)), 1)
 
     def test_non_test_files_are_ignored(self):
         src = _one_test_dsgl('x = "Journal Entry"\nself.assertEqual(je.docstatus, 1)')
