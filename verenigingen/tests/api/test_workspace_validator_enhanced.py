@@ -88,27 +88,19 @@ class TestWorkspaceValidatorEnhanced(VereningingenTestCase):
     # ------------------------------------------------------------------ #
     # Fixtures loading from disk
     # ------------------------------------------------------------------ #
-    def test_fixtures_file_is_read_from_disk(self):
-        """The validator reads the committed fixtures/workspace.json file."""
+    def test_workspaces_are_discovered_from_doc_files(self):
+        """The workspaces are standard doc-files (fixtures/workspace.json is gone, #3601)."""
         validator = EnhancedWorkspaceValidator()
-
-        # The path it targets is the real committed fixtures file.
-        self.assertTrue(validator.fixtures_path.endswith("fixtures/workspace.json"))
-        self.assertTrue(
-            os.path.exists(validator.fixtures_path),
-            f"Fixtures file not found at {validator.fixtures_path}",
-        )
+        self.assertFalse(os.path.exists(validator.fixtures_path))
 
         workspaces = validator._load_fixtures_workspaces()
 
-        # The three committed top-level workspaces must be present.
         for expected in ("Verenigingen", "Verenigingen Payments", "E-Boekhouden"):
             self.assertIn(expected, workspaces)
-
-        # And the info log records that it loaded from the main fixtures file.
+        self.assertEqual(validator.errors, [])
         self.assertTrue(
-            any("from main fixtures file" in msg for msg in validator.info),
-            f"Expected a 'main fixtures file' info message, got: {validator.info}",
+            any("Loaded module workspace: Verenigingen" == msg for msg in validator.info),
+            f"Expected a 'module workspace' info message, got: {validator.info}",
         )
 
     def test_database_workspaces_are_read(self):
