@@ -28,6 +28,7 @@
  */
 
 const TestDataFactory = require('../factories/test-data-factory');
+const { localYmd } = require('../../setup/local-date');
 
 describe('Direct Debit Batch DocType - Comprehensive Test Suite', () => {
 	let testFactory;
@@ -113,7 +114,7 @@ describe('Direct Debit Batch DocType - Comprehensive Test Suite', () => {
 			pastDate.setDate(pastDate.getDate() - 1);
 
 			const batchWithPastDate = testFactory.createDirectDebitBatchData({
-				collection_date: pastDate.toISOString().split('T')[0]
+				collection_date: localYmd(pastDate)
 			});
 			mockFrm.doc = batchWithPastDate;
 
@@ -131,7 +132,7 @@ describe('Direct Debit Batch DocType - Comprehensive Test Suite', () => {
 			tomorrow.setDate(tomorrow.getDate() + 1);
 
 			const batchWithShortNotice = testFactory.createDirectDebitBatchData({
-				collection_date: tomorrow.toISOString().split('T')[0],
+				collection_date: localYmd(tomorrow),
 				sequence_type: 'FRST' // First collection requires 5 days notice
 			});
 			mockFrm.doc = batchWithShortNotice;
@@ -709,7 +710,7 @@ describe('Direct Debit Batch DocType - Comprehensive Test Suite', () => {
 	});
 
 	const generateBatchReference = jest.fn((batch) => {
-		const date = new Date().toISOString().split('T')[0].replace(/-/g, '');
+		const date = localYmd(new Date()).replace(/-/g, '');
 		const random = Math.floor(Math.random() * 1000)
 			.toString()
 			.padStart(3, '0');

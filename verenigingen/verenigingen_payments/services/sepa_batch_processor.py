@@ -13,6 +13,7 @@ from datetime import datetime
 import frappe
 from frappe.utils import add_days, cstr, flt, getdate, today
 
+from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.verenigingen_payments.utils.batch_performance_optimizer import (
     get_batch_performance_optimizer,
@@ -435,7 +436,7 @@ class SEPABatchProcessor:
             return
 
         # Get member details
-        member = frappe.get_doc("Member", schedule.member)
+        member = get_member_values(schedule.member, ["full_name"])  # #1748
 
         # Determine correct sequence type using mandate history
         from verenigingen.verenigingen_payments.doctype.sepa_mandate_usage.sepa_mandate_usage import (

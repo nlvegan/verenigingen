@@ -25,6 +25,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     non_locking_batch_sql_condition,
     stranded_batch_exclusion,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
 
@@ -701,7 +702,7 @@ def preview_sepa_xml(batch_name: str):
         "payment_info": {
             "collection_date": str(batch.batch_date),
             "batch_type": batch.batch_type,
-            "creditor_name": frappe.db.get_single_value("Verenigingen Settings", "company_name"),
+            "creditor_name": require_creditor_name(),
             "creditor_iban": frappe.db.get_single_value("Verenigingen Payments Settings", "company_iban"),
             "creditor_id": frappe.db.get_single_value("Verenigingen Payments Settings", "creditor_id"),
         },
@@ -712,7 +713,7 @@ def preview_sepa_xml(batch_name: str):
     for i, inv in enumerate(batch.invoices[:5]):
         preview["transactions"].append(
             {
-                "end_to_end_id": f"E2E-{inv.invoice}",
+                "end_to_end_id": build_end_to_end_id(inv.invoice),
                 "amount": inv.amount,
                 "debtor_name": inv.member_name,
                 "debtor_iban": inv.iban[:4] + "****" + inv.iban[-4:] if inv.iban else "Missing",
@@ -740,6 +741,33 @@ def preview_message_id(batch):
     ``_secure`` twin.
     """
     return batch.get("sepa_message_id") or MESSAGE_ID_PENDING_PLACEHOLDER
+
+
+def require_creditor_name():
+    """The creditor name a preview shows: exactly what the generated SEPA file carries (#4150).
+
+    The export names the creditor from ``Company.company_name`` of Settings.company
+    (``sepa_config_service``) and sanitises it (``_sanitize_sepa_name``); the preview reads the
+    same source through the same two calls, so it never shows a name the bank will not receive.
+    Refuses when there is none. Shared by the ``_secure`` twin.
+    """
+    from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+    from verenigingen.verenigingen_payments.services.sepa_xml_adapter import _sanitize_sepa_name
+
+    name = ""
+    if frappe.db.get_single_value("Verenigingen Settings", "company"):
+        name = _sanitize_sepa_name(
+            sepa_config_service.get_sepa_settings()["organization_name"], "creditorName"
+        )
+    if not name:
+        frappe.throw(
+            _(
+                "No creditor name is configured. Set the company in Verenigingen Settings "
+                "before generating SEPA files."
+            ),
+            title=_("Creditor name missing"),
+        )
+    return name
 
 
 @frappe.whitelist()

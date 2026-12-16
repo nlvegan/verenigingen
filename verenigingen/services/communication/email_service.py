@@ -16,6 +16,7 @@ from frappe.translate import print_language
 from frappe.utils import get_datetime, get_formatted_email
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.email_utils import get_association_name
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
@@ -869,7 +870,7 @@ class EmailService(StatelessService):
 
             return {
                 # Organization info
-                "organization_name": getattr(settings, "company_name", ""),
+                "organization_name": get_association_name(settings),
                 "contact_email": getattr(settings, "contact_email", ""),
                 "website_url": getattr(settings, "website_url", ""),
                 # Absolute site URL for links; templates read {{ base_url }} (#2020)
@@ -896,7 +897,7 @@ class EmailService(StatelessService):
         try:
             settings = frappe.get_single("Verenigingen Settings")
             return {
-                "organization_name": getattr(settings, "company_name", ""),
+                "organization_name": get_association_name(settings),
                 "default_sender": getattr(settings, "default_email_sender", "noreply@verenigingen.org"),
                 "contact_email": getattr(settings, "contact_email", ""),
             }

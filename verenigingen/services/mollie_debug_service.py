@@ -153,7 +153,8 @@ class MollieDebugService(StatelessService):
                 )
 
             # Get mandates
-            mandates = customer_obj.mandates.list()
+            # every page, not just the first (#3921)
+            mandates = self.mollie_client.list_mandates(customer_id)
             for mandate in mandates:
                 result["mandates"].append(
                     {
@@ -734,7 +735,7 @@ class MollieDebugService(StatelessService):
 
             # Get counts of what will be deleted
             subscriptions = list(customer_obj.subscriptions.list())
-            mandates = list(customer_obj.mandates.list())
+            mandates = self.mollie_client.list_mandates(customer_id)
             subscription_count = len(subscriptions)
             mandate_count = len(mandates)
 

@@ -6,6 +6,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.member_utils import get_member_name_for_user
+from verenigingen.utils.page_js_messages import page_js_messages
 from verenigingen.utils.select_options import coerce_select_option
 from verenigingen.utils.settings_utils import (
     is_chapter_management_enabled,
@@ -19,6 +20,11 @@ def get_context(context):
     # Set page properties
     context.no_cache = 1
     context.show_sidebar = False
+
+    # __() is the identity on a website page unless frappe._messages is seeded (#4252, #4277)
+    context.js_messages = page_js_messages(
+        ["Check your email", "Check your email to confirm your application."]
+    )
 
     # Get Brand Settings for public-facing content
     brand_settings = frappe.get_single("Brand Settings")

@@ -1,0 +1,17 @@
+Starting test run with parameters: site=test_site_13, app=verenigingen, module=verenigingen.tests.sepa.test_sepa_week4_monitoring, verbose=False, tests=('test_memory_cleanup',), force=False, profile=False, failfast=False, case=TestSEPAMemoryOptimization, skip_before_tests=False, debug=False, selected_categories=[]
+View detailed logs (using --verbose): /home/frappeuser/frappe-bench/logs/frappe.testing.log
+
+Running 1 unspecified-category tests for verenigingen
+
+verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization
+  ▸ /home/frappeuser/frappe-bench/apps/frappe/frappe/database/database.py:980: V17FrappeDeprecationWarning: This codepath was marked (DATE: unknown) deprecated for removal (from v17 onwards); note:
+  ▸  Calling db.set_value on single doctype is deprecated. This behaviour will be removed in future. Use db.set_single_value instead.
+  ▸ 
+  ▸   deprecation_warning(
+    ✔  test_memory_cleanup
+
+
+----------------------------------------------------------------------
+Ran 1 test in 9.056s
+
+OK

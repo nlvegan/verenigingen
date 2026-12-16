@@ -26,6 +26,7 @@
 const { setupTestMocks, cleanupTestMocks, createMockForm, dutchTestData } = require('../../setup/frappe-mocks');
 const { loadFrappeController, testFormEvent } = require('../../setup/controller-loader');
 const { validateDutchPostalCode } = require('../../setup/dutch-validators');
+const { localYmd } = require('../../setup/local-date');
 
 // Initialize test environment
 setupTestMocks();
@@ -714,8 +715,8 @@ describe('Real Chapter Controller', () => {
 			const futureDate = new Date();
 			futureDate.setFullYear(currentDate.getFullYear() + 1);
 
-			frm.doc.board_members[0].from_date = currentDate.toISOString().split('T')[0];
-			frm.doc.board_members[0].to_date = futureDate.toISOString().split('T')[0];
+			frm.doc.board_members[0].from_date = localYmd(currentDate);
+			frm.doc.board_members[0].to_date = localYmd(futureDate);
 
 			expect(() => {
 				testFormEvent('Chapter', 'from_date', frm, {

@@ -613,8 +613,6 @@
  "verenigingen.tests.e_boekhouden.test_rest_party_dispatch": 7,
  "verenigingen.tests.e_boekhouden.test_settings": 7,
  "verenigingen.tests.e_boekhouden.test_stock_account_handler_coverage": 3,
- "verenigingen.tests.e_boekhouden.test_stock_migration_fractional_log_2674": 6,
- "verenigingen.tests.e_boekhouden.test_stock_migration_literals_2693": 1,
  "verenigingen.tests.e_boekhouden.test_tegenrekening_mapper": 2,
  "verenigingen.tests.e_boekhouden.test_tegenrekening_mapper_coverage": 2,
  "verenigingen.tests.e_boekhouden.test_transaction_type_classification": 1,
