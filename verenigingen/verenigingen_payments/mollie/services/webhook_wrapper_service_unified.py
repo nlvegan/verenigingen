@@ -264,6 +264,7 @@ class UnifiedWebhookWrapperService:
                     reversal_date=refund_date,
                     description=f"Refund {refund_id} of EUR {float(refund_amount):.2f}",
                     forward_doctype=forward_doctype,
+                    forward_name=booked[2] if booked else None,
                 )
 
                 if not booking:
@@ -1636,6 +1637,7 @@ class UnifiedWebhookWrapperService:
         reversal_date: Optional[str],
         description: str,
         forward_doctype: str,
+        forward_name: str,
     ) -> Optional[Tuple[str, str]]:
         """Book a donation reversal mirroring the artefact the forward payment created.
 
@@ -1670,6 +1672,7 @@ class UnifiedWebhookWrapperService:
                 amount=amount,
                 reversal_date=reversal_date,
                 description=description,
+                forward_payment_entry=forward_name,
             )
         return self._book_donation_reversal_as_journal_entry(
             donation_doc=donation_doc,
@@ -1690,6 +1693,7 @@ class UnifiedWebhookWrapperService:
         amount: float,
         reversal_date: Optional[str],
         description: str,
+        forward_payment_entry: str,
     ) -> Optional[Tuple[str, str]]:
         """Reverse a Payment-Entry-booked donation in kind: Dr Receivable / Cr Bank.
 
@@ -1710,6 +1714,7 @@ class UnifiedWebhookWrapperService:
             reference_suffix=f"_{reversal_type}_{reversal_id}",
             refund_date=reversal_date,
             description=description,
+            forward_payment_entry=forward_payment_entry,
         )
         return ("Payment Entry", pe.name) if pe else None
 
@@ -2389,6 +2394,7 @@ class UnifiedWebhookWrapperService:
                     reversal_date=reversal_date,
                     description=description,
                     forward_doctype=booked_doctype,
+                    forward_name=booked_name,
                 )
                 if booking:
                     reversal_ref_doctype, reversal_ref_name = booking
