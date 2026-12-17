@@ -460,12 +460,10 @@ class TestExpenseHistoryBatchProcessor(EnhancedTestCase):
         """_is_claim_in_member_history returns False for non-existent claim."""
         proc = self._get_processor()
         # Member Volunteer Expenses DocType may not exist, handle gracefully
-        try:
-            result = proc._is_claim_in_member_history("NONEXISTENT-EC-999")
-            self.assertFalse(result)
-        except Exception:
-            # DocType may not exist on test site
-            pass
+        # No try/except (#4202): the doctype exists on develop, and the `except Exception: pass`
+        # would also have swallowed a failing assertFalse.
+        result = proc._is_claim_in_member_history("NONEXISTENT-EC-999")
+        self.assertFalse(result)
 
     def test_get_member_from_employee_none(self):
         """_get_member_from_employee returns None for empty employee_id."""
@@ -1053,19 +1051,33 @@ class TestVolunteerActivationService(EnhancedTestCase):
             activate_volunteer_record,
         )
 
-        member = self.create_test_member(first_name="NoVol", last_name="Yet")
+        # create_volunteer_record (the fallback this exercises) returns None unless the member
+        # is interested in volunteering, which is why this test never created a volunteer (#4202).
+        member = self.create_test_member(first_name="NoVol", last_name="Yet", interested_in_volunteering=1)
         member.reload()
+        self.assertTrue(member.interested_in_volunteering)
 
-        try:
-            activate_volunteer_record(member)
-        except Exception:
-            # May fail due to permission or missing dependencies
-            pass
+        activate_volunteer_record(member)
 
-        # Check if a volunteer was created
-        vol = frappe.db.get_value("Volunteer", {"member": member.name}, "name")
-        if vol:
-            self.assertTrue(frappe.db.exists("Volunteer", vol))
+        # #4202: a volunteer must have been created (and activated). This used to sit behind
+        # `try/except Exception: pass` and `if vol:`.
+        vol = frappe.db.get_value("Volunteer", {"member": member.name}, ["name", "status"], as_dict=True)
+        self.assertIsNotNone(vol, "activate_volunteer_record should create a volunteer for the member")
+        self.assertEqual(vol.status, "Active")
+
+    def test_activate_volunteer_does_not_create_for_uninterested_member(self):
+        """Control for the test above: no interest in volunteering, no volunteer created."""
+        from verenigingen.services.volunteer.volunteer_activation_service import (
+            activate_volunteer_record,
+        )
+
+        member = self.create_test_member(first_name="NoInterest", last_name="Vol")
+        member.reload()
+        self.assertFalse(member.interested_in_volunteering)
+
+        activate_volunteer_record(member)
+
+        self.assertFalse(frappe.db.exists("Volunteer", {"member": member.name}))
 
     def test_activate_volunteer_permission_check(self):
         """activate_volunteer_record checks write permission on Volunteer."""

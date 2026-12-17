@@ -189,11 +189,12 @@ class TestMemberDebugService(EnhancedTestCase):
 
         # Should return OperationResult with test results
         self.assertIsNotNone(result)
-        if result.success:
-            self.assertIsInstance(result.data, dict)
-            self.assertIn("member", result.data)
-            self.assertIn("filtered_count", result.data)
-            self.assertIn("raw_count", result.data)
+        # Unconditional (#4202): `if result.success:` is always true on develop
+        self.assertTrue(result.success, getattr(result, "error_message", None))
+        self.assertIsInstance(result.data, dict)
+        self.assertIn("member", result.data)
+        self.assertIn("filtered_count", result.data)
+        self.assertIn("raw_count", result.data)
 
     def test_button_conditions_expected_buttons_structure(self):
         """Test that button conditions returns proper expected_buttons structure"""

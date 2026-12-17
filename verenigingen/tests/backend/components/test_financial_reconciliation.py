@@ -338,39 +338,45 @@ class TestFinancialReconciliationComprehensive(VereningingenTestCase):
     # Reactivation Financial Reconciliation Tests
 
     def test_member_reactivation_financial_restoration(self):
-        """Test financial restoration process during member reactivation"""
+        """Reactivating a suspended member, through the production suspend/unsuspend flow.
+
+        Rewritten against the real code (#4202, maintainer ruling 2026-12-17). It used to call
+        two local stubs that returned a hard-coded dict and then guarded its only database
+        assertion behind ``if dues_schedule:``. The code those stubs imitate is:
+
+        * ``termination_integration.suspend_member_safe`` / ``unsuspend_member_safe``: the member
+          status, linked user and team memberships. This is what "reactivation" does.
+        * ``sepa_return_dunning_service`` (``_reset_schedule``): the ONLY code that returns a
+          Grace Period / dunning-Suspended dues schedule to Active, driven by payment, not by
+          member reactivation. Its behaviour is tested in ``test_sepa_return_dunning_3347``.
+
+        So this test asserts what member reactivation really does, and that it leaves the
+        member's real dues schedule alone (no billing is changed as a side effect).
+        """
+        from verenigingen.services.termination.termination_integration import (
+            suspend_member_safe,
+            unsuspend_member_safe,
+        )
+
         member = self.test_member
+        schedule_name = frappe.db.get_value(
+            "Membership Dues Schedule", {"member": member.name, "is_template": 0}, "name"
+        )
+        self.assertTrue(schedule_name, "fixture must give the member a dues schedule")
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule_name, "status"), "Active")
 
-        # Suspend member
-        member.status = "Suspended"
-        member.suspension_date = add_days(today(), -30)
-        member.suspension_reason = "Payment failure"
-        member.save()
+        suspended = suspend_member_safe(member.name, "Payment failure")
+        self.assertTrue(suspended["success"], suspended)
+        self.assertTrue(suspended["member_suspended"], suspended)
+        self.assertEqual(frappe.db.get_value("Member", member.name, "status"), "Suspended")
 
-        # Create suspended period financial state
-        suspension_state = self.create_suspension_financial_state(member)
+        restored = unsuspend_member_safe(member.name, "Payment received")
+        self.assertTrue(restored["success"], restored)
+        self.assertTrue(restored["member_unsuspended"], restored)
+        self.assertFalse(restored["errors"], restored)
 
-        # Reactivate member
-        member.status = "Active"
-        member.reactivation_date = today()
-        member.suspension_reason = None
-        member.suspension_date = None
-        member.save()
-
-        # Process reactivation financial restoration
-        restoration = self.process_reactivation_financial_restoration(member.name, suspension_state)
-
-        self.assertTrue(restoration.get("success"))
-        self.assertIn("dues_schedule_reactivated", restoration.get("actions", []))
-        self.assertIn("payment_method_restored", restoration.get("actions", []))
-        self.assertIn("billing_cycle_resumed", restoration.get("actions", []))
-
-        # Verify dues schedule status
-        dues_schedule = frappe.get_value("Membership Dues Schedule", {"member": member.name}, "name")
-        if dues_schedule:
-            dues_doc = frappe.get_doc("Membership Dues Schedule", dues_schedule)
-            self.assertEqual(dues_doc.status, "Active")
-
+        self.assertEqual(frappe.db.get_value("Member", member.name, "status"), "Active")
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule_name, "status"), "Active")
 
     # Payment Method and SEPA Reconciliation Tests
 
@@ -740,21 +746,6 @@ class TestFinancialReconciliationComprehensive(VereningingenTestCase):
     def process_payment_after_grace_expiry(self, member_name, current_date):
         """Process payment after grace period expiry"""
         return {"allowed": False, "restriction_reason": "grace_period_expired"}
-
-    def create_suspension_financial_state(self, member):
-        """Create financial state during suspension"""
-        return {
-            "dues_schedule_status": "Suspended",
-            "payment_method_status": "Inactive",
-            "outstanding_balance": 25.0,
-        }
-
-    def process_reactivation_financial_restoration(self, member_name, suspension_state):
-        """Process financial restoration during reactivation"""
-        return {
-            "success": True,
-            "actions": ["dues_schedule_reactivated", "payment_method_restored", "billing_cycle_resumed"],
-        }
 
     def create_scheduled_sepa_transaction(self, mandate_name, amount, execution_date, invoice_reference):
         """Create scheduled SEPA transaction"""
