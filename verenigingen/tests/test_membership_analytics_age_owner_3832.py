@@ -98,3 +98,21 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
             self.assertEqual(calculate_member_age(member.birth_date), 19)
         self.assertIn(member.name, self._filter_names("Under 20"))
         self.assertNotIn(member.name, self._filter_names("20-25"))
+
+    def test_snapshot_band_edges_34_35_64_65(self):
+        """Each edge member's age is read from the owner (birthday today by the site clock); the
+        label it must land in is the band whose range holds that owner age."""
+        bands = {"25-34": (25, 34), "35-44": (35, 44), "55-64": (55, 64), "65+": (65, 999)}
+        before = self._snapshot_counts()
+        expected = {label: 0 for label in bands}
+        for target_age in (34, 35, 64, 65):
+            member = self._member_aged(target_age)
+            with self._site_clock_3832():
+                owner_age = calculate_member_age(member.birth_date)
+            self.assertEqual(owner_age, target_age)
+            label = next(k for k, (low, high) in bands.items() if low <= owner_age <= high)
+            expected[label] += 1
+        after = self._snapshot_counts()
+        got = {label: after.get(label, 0) - before.get(label, 0) for label in bands}
+        self.assertEqual(got, expected)
+        self.assertEqual(expected, {"25-34": 1, "35-44": 1, "55-64": 1, "65+": 1})
