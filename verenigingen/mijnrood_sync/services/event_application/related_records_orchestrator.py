@@ -45,7 +45,7 @@ ALERT_REALERT_SECONDS = 24 * 3600
 
 def move_failed_alert_claim_key(member_name: str, chapter_name: str, reason: str) -> str:
     """The Redis key that holds the once-a-day claim for one member's failed move to one chapter, for one reason."""
-    reason_hash = hashlib.sha1((reason or "").encode()).hexdigest()[:10]
+    reason_hash = hashlib.sha256((reason or "").encode()).hexdigest()[:10]
     return frappe.cache.make_key(f"{MOVE_FAILED_ALERT_KEY}:{member_name}:{chapter_name}:{reason_hash}")
 
 
