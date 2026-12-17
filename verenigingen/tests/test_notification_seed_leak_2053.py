@@ -7,6 +7,7 @@ in a nested unittest run and the notification state is read in this same process
 """
 
 import io
+import sys
 import unittest
 
 import frappe
@@ -19,6 +20,7 @@ from verenigingen.tests.utils.notification_state import (
 )
 
 DOCTYPE = "Verenigingen Email Configuration"
+CANARY_COOLDOWN = 7777  # a value no caller writes
 
 # (module, class, method or None): every class that used to call ``allow_reminder_sends`` or hand-roll
 # the restore. ``None`` runs the class's first two tests (its setUp seeds). ``send_renewal_reminders``
@@ -94,11 +96,34 @@ def _create_canary_state():
     """
     frappe.db.set_single_value(DOCTYPE, "master_email_enabled", 0)
     frappe.db.sql(
-        "update `tabEmail Notification Type` set enabled = 1, cooldown_minutes = 7777 where parent = %s",
-        DOCTYPE,
+        "update `tabEmail Notification Type` set enabled = 1, cooldown_minutes = %s where parent = %s",
+        (CANARY_COOLDOWN, DOCTYPE),
     )
     frappe.db.commit()
     frappe.clear_document_cache(DOCTYPE, DOCTYPE)
+
+
+def heal_leaked_canary():
+    """Put the site right if an earlier run of THIS module died holding its canary (#4405).
+
+    The canary is committed, so a SIGKILL (or a restore that timed out on a lock) leaves master 0 and
+    every cooldown 7777 for the next run to snapshot as "the original" and faithfully restore.
+    The signature is both together; sane values come from the registry seed. Returns True if it healed.
+    """
+    from verenigingen.notification_registry import DEFAULT_COOLDOWN_MINUTES, NOTIFICATION_KEYS
+
+    frappe.clear_document_cache(DOCTYPE, DOCTYPE)
+    rows = snapshot_notification_rows()
+    if frappe.db.get_single_value(DOCTYPE, "master_email_enabled") or not rows:
+        return False
+    if any(row["cooldown_minutes"] != CANARY_COOLDOWN for row in rows):
+        return False
+    for row in rows:
+        meta = NOTIFICATION_KEYS.get(row["notification_key"], {})
+        row["cooldown_minutes"] = meta.get("cooldown_minutes", DEFAULT_COOLDOWN_MINUTES)
+    _cleanup_site_state(1, rows)  # rows byte for byte but for the cooldown, master switch on, committed
+    print("test_notification_seed_leak_2053: healed a canary left by an earlier killed run", file=sys.stderr)
+    return True
 
 
 def _cleanup_site_state(master, rows):
@@ -109,6 +134,7 @@ def _cleanup_site_state(master, rows):
 
 class TestNotificationSeedLeak2053(FrappeTestCase):
     def test_no_caller_leaves_notification_state_behind(self):
+        heal_leaked_canary()  # before the snapshot: a leaked canary must not be recorded as the original
         master, rows = notification_state()
         self.addCleanup(_cleanup_site_state, master, rows)
         # A terminated run never reaches the cleanup above; the canary is committed (#4405).
