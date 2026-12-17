@@ -1628,6 +1628,9 @@ def retry_all_failed_requests(failure_type=None) -> OperationResult[Dict[str, An
                     {"name": req_data.name, "email": req_data.email, "full_name": req_data.full_name}
                 )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # Abort the loop (#3002, #4398): items already retried were committed one by one.
+                raise
             except Exception as e:
                 error_msg = str(e)
                 errors.append({"name": req_data.name, "email": req_data.email, "error": error_msg})
@@ -1648,6 +1651,8 @@ def retry_all_failed_requests(failure_type=None) -> OperationResult[Dict[str, An
             message=f"Successfully queued {len(retried)} requests for retry. {len(errors)} errors encountered.",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrying all failed requests: {str(e)}")
         frappe.log_error(
