@@ -161,7 +161,7 @@ class ImmutableAuditTrail:
                 "event_type": event_type.value,
                 "severity": severity.value,
                 "description": description,
-                "details": self._mask_sensitive_fields(details or {}),
+                "details": self._reserve_tombstone_key(self._mask_sensitive_fields(details or {})),
                 "user": user or frappe.session.user,
                 "entity_type": entity_type,
                 "entity_id": entity_id,
@@ -210,6 +210,15 @@ class ImmutableAuditTrail:
         canonical = self._canonical_json({k: payload.get(k) for k in self._PAYLOAD_KEYS})
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _reserve_tombstone_key(details):
+        """Only the flush path may create a tombstone (details["tombstone"] is how `verify_integrity`
+        recognises one). A caller's own top-level `tombstone` key is renamed `caller_tombstone`, so it
+        is stored and hashed like any other detail instead of being read as a malformed tombstone."""
+        if isinstance(details, dict) and "tombstone" in details:
+            details = {("caller_tombstone" if k == "tombstone" else k): v for k, v in details.items()}
+        return details
+
     def _normalise_payload(self, entry: Dict[str, Any]) -> None:
         """Replace each payload value by what a JSON round trip returns, so the hash computed now equals
         the one recomputed from the stored row. A value that cannot be serialised is replaced by a marker
@@ -220,7 +229,8 @@ class ImmutableAuditTrail:
         """
         for key in self._PAYLOAD_KEYS:
             try:
-                entry[key] = json.loads(json.dumps(entry.get(key), default=json_handler))
+                # allow_nan=False: MariaDB rejects NaN/inf, which would fail the insert three times
+                entry[key] = json.loads(json.dumps(entry.get(key), default=json_handler, allow_nan=False))
             except Exception as e:
                 entry[key] = {f"{key}_unserialisable": True}
                 frappe.log_error(
@@ -577,7 +587,14 @@ class ImmutableAuditTrail:
         self, start_date: Optional[datetime] = None, end_date: Optional[datetime] = None
     ) -> Tuple[bool, List[str]]:
         """
-        Verify audit trail integrity
+        Verify audit trail integrity. Returns (is_valid, errors); tombstones are NOT errors, list
+        them with `verify_integrity_with_tombstones`.
+
+        Limits, inherent to an unkeyed hash chain: a version-2 row converted into a bare tombstone
+        that keeps its ORIGINAL payload_digest verifies clean (its content is erased, with no other
+        trace than the tombstone), and so does downgrading the LAST version-2 row to version 1 with
+        its hash recomputed. Anyone able to write the table can also recompute the whole chain.
+        Version-1 rows never covered their payload.
 
         Args:
             start_date: Start of verification period
@@ -586,7 +603,16 @@ class ImmutableAuditTrail:
         Returns:
             Tuple of (is_valid, list_of_errors)
         """
+        valid, errors, _tombstones = self.verify_integrity_with_tombstones(start_date, end_date)
+        return valid, errors
+
+    def verify_integrity_with_tombstones(
+        self, start_date: Optional[datetime] = None, end_date: Optional[datetime] = None
+    ) -> Tuple[bool, List[str], List[Dict[str, Any]]]:
+        """`verify_integrity` plus the tombstone rows of the chain (name, sequence, reason), as an
+        audit signal: a real tombstone needs three failed flushes, so they are rare."""
         errors = []
+        tombstones = []
 
         # Get audit entries in order
         filters = {}
@@ -634,7 +660,7 @@ class ImmutableAuditTrail:
             chain.append(row)
 
         if not chain:
-            return True, []
+            return True, [], []
 
         # Order by the trail's own monotonic sequence, not DB creation —
         # interleaved non-chain rows must not distort the relative ordering.
@@ -659,8 +685,16 @@ class ImmutableAuditTrail:
                 errors.append(f"Integrity check failed for entry {entry['name']}: {entry['payload_problem']}")
             elif self._recompute_entry_hash(entry) != entry["integrity_hash"]:
                 errors.append(f"Integrity check failed for entry {entry['name']}")
+            if entry.get("payload_digest"):
+                tombstones.append(
+                    {
+                        "name": entry["name"],
+                        "sequence": entry["sequence"],
+                        "reason": entry["details"].get("reason"),
+                    }
+                )
 
-        return len(errors) == 0, errors
+        return len(errors) == 0, errors, tombstones
 
     def query_events(
         self,

@@ -331,3 +331,74 @@ class TestAuditTrailPayloadHash4411(VereningingenTestCase):
         )
 
         self.assertFalse(self._verify_4411(trail)[0])
+
+    # ---- nits round: Error Log behaviour, tombstone listing, reserved key, non-finite floats
+
+    def _unserialisable_error_logs_4411(self):
+        return frappe.db.sql(
+            "SELECT name, method, error FROM `tabError Log` WHERE method LIKE %s ORDER BY name",
+            ("Audit Trail details unserialisable%",),
+            as_dict=True,
+        )
+
+    def test_an_unserialisable_value_writes_one_error_log_row_naming_only_the_class(self):
+        before = {r.name for r in self._unserialisable_error_logs_4411()}
+
+        self._log_4411(ImmutableAuditTrail(), "log row 4411", {"payload": UnserialisablePayload4411()})
+
+        new = [r for r in self._unserialisable_error_logs_4411() if r.name not in before]
+        self.assertEqual(len(new), 1, new)
+        self.assertIn("TypeError", new[0].error)
+        self.assertNotIn("SENTINEL-4411", f"{new[0].method} {new[0].error}")
+
+    def test_a_clean_entry_writes_no_unserialisable_error_log_row(self):
+        before = len(self._unserialisable_error_logs_4411())
+
+        self._log_4411(ImmutableAuditTrail(), "clean 4411", {"amount": 1})
+
+        self.assertEqual(len(self._unserialisable_error_logs_4411()), before)
+
+    def test_tombstones_are_listed_without_being_errors(self):
+        trail = ImmutableAuditTrail()
+        hashes = self._write_chain_with_tombstone_4411(trail)
+        name = self._row_4411(hashes[1]).name
+
+        valid, errors, tombstones = trail.verify_integrity_with_tombstones(start_date=self._started_4411)
+
+        self.assertTrue(valid)
+        self.assertEqual(errors, [])
+        self.assertEqual([t["name"] for t in tombstones], [name])
+        self.assertEqual(self._verify_4411(trail), (True, []), "the two-value contract is unchanged")
+
+    def test_a_chain_without_tombstones_lists_none(self):
+        trail = ImmutableAuditTrail()
+        self._write_chain_4411(trail)
+
+        self.assertEqual(trail.verify_integrity_with_tombstones(start_date=self._started_4411), (True, [], []))
+
+    def test_a_caller_detail_named_tombstone_verifies_clean_and_is_not_listed(self):
+        trail = ImmutableAuditTrail()
+        hashes = [
+            self._log_4411(trail, "caller tomb 4411", {"tombstone": True, "note": "mine"}, entity_id="e"),
+            self._log_4411(trail, "after 4411", {"amount": 1}),
+        ]
+        trail._flush_buffer()
+
+        valid, errors, tombstones = trail.verify_integrity_with_tombstones(start_date=self._started_4411)
+
+        self.assertEqual((valid, errors, tombstones), (True, [], []))
+        stored = json.loads(self._row_4411(hashes[0]).event_data)["details"]
+        self.assertEqual(stored, {"caller_tombstone": True, "note": "mine"})
+
+    def test_a_non_finite_float_is_stored_on_the_first_flush_and_verifies(self):
+        trail = ImmutableAuditTrail()
+        nan_hash = self._log_4411(trail, "nan 4411", {"ratio": float("nan"), "big": float("inf")})
+        self._log_4411(trail, "after nan 4411", {"amount": 1})
+
+        trail._flush_buffer()
+
+        self.assertEqual(trail.buffer, [])
+        self.assertEqual(
+            json.loads(self._row_4411(nan_hash).event_data)["details"], {"details_unserialisable": True}
+        )
+        self.assertEqual(trail.verify_integrity_with_tombstones(start_date=self._started_4411), (True, [], []))
