@@ -22,6 +22,7 @@ from frappe.utils import add_days, flt, today
 
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
 from verenigingen.verenigingen_payments.utils import bank_transaction_status as bts
 
@@ -42,7 +43,7 @@ def _field_refused_after_submit_4369(fieldname):
         field.allow_on_submit = original
 
 
-class TestSepaWritersOnSubmittedBankTransaction4369(ReconBase):
+class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase):
     def _submitted_bt_and_batch(self, prefix, amounts):
         self.expectErrorLog("Fiscal Year")
         items = [
@@ -186,7 +187,7 @@ class TestSepaWritersOnSubmittedBankTransaction4369(ReconBase):
         self.assertEqual(self._payment_entries_for_4369(items), [], "a partial credit books nothing")
 
 
-class TestPoolTakesSubmittedBankTransactions4003(BTRBase):
+class TestPoolTakesSubmittedBankTransactions4003(NoWorkerDispatch, BTRBase):
     def _comments_on_bt_4369(self, bt, containing):
         return [
             c

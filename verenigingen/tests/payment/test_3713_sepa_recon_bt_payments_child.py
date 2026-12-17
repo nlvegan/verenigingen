@@ -16,12 +16,13 @@ import frappe
 from frappe.utils import flt, today
 
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.tests.support.non_resumable_errors import deadlock
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
 
 
-class TestSepaWritersPopulateBankTransactionPayments3713(ReconBase):
+class TestSepaWritersPopulateBankTransactionPayments3713(NoWorkerDispatch, ReconBase):
     def _batch_and_bt(self, prefix, amounts, deposit=None, batch_total=None):
         self.expectErrorLog("Fiscal Year")
         items = [
