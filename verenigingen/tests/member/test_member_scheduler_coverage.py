@@ -91,6 +91,16 @@ class TestMemberSchedulerCoverage(VereningingenTestCase):
         self.assertNotIn("skipped", result)
         self.assertIn("run_reason", result)
 
+    def test_empty_last_run_is_labelled_first_run_4468(self):
+        # frappe.db.get_single_value returns a truthy datetime(1, 1, 1) for an EMPTY
+        # Datetime Single, so the "First run" branch never fired and the run was
+        # labelled "Forced run (last run ~17M hours ago)" instead (#4468). Control:
+        # test_refresh_all_forced_run_when_over_24h (a real old value stays "Forced").
+        frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", None)
+        result = scheduler.refresh_all_member_financial_histories()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["run_reason"], "First run")
+
     def test_status_and_stats_structured(self):
         status = scheduler.get_member_history_refresh_status()
         self.assertNotIn("error", status)
