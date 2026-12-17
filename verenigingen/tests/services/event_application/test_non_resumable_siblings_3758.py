@@ -246,11 +246,22 @@ class TestStepAlertSurvivesRollback3758(EnhancedTestCase):
 
     # One test per lock code: the dispatcher's rollback takes the harness's uncommitted fixtures (the member)
     # with it, so a second code in the same test would have no member to apply to.
+    def _assert_abandoned_body_3758(self, subject):
+        """The alert text read back from the DB: an event a lock error abandoned was NOT applied and is to be
+        re-applied, so the 'applied without that step / do it by hand' wording would be false."""
+        body = frappe.db.get_value("Notification Log", {"subject": subject}, "email_content")
+        self.assertIn("NOT applied", body)
+        self.assertIn(self.last_event_name, body)
+        self.assertIn("re-apply the event", body)
+        self.assertNotIn("applied without that step", body)
+        self.assertNotIn("by hand", body.replace("do not do the step by hand", ""))
+
     def _volunteer_alert_survives_3758(self, code, exc):
         self._apply_under_lock_fault_3758("_ensure_volunteer", code, exc, create_volunteer=True)
         self.assertGreater(self._sent(self._subject("volunteer creation")), 0, "the alert did not survive")
         self.assertEqual(len(self._alert_events("mijnrood_sync_step_failed")), 1)
         self.assertEqual(get_related_records_orchestrator()._post_rollback_alerts, [])
+        self._assert_abandoned_body_3758(self._subject("volunteer creation"))
 
     def _role_alert_survives_3758(self, code, exc):
         self.create_test_volunteer(self.member.name)
@@ -263,6 +274,7 @@ class TestStepAlertSurvivesRollback3758(EnhancedTestCase):
         )
         self.assertGreater(self._sent(self._subject("role assignment")), 0, "the alert did not survive")
         self.assertEqual(len(self._alert_events("mijnrood_sync_step_failed")), 1)
+        self._assert_abandoned_body_3758(self._subject("role assignment"))
 
     def test_a_deadlock_in_volunteer_creation_re_raises_and_the_alert_survives_the_rollback(self):
         self._volunteer_alert_survives_3758(*LOCK_FAULTS_3758[0])
@@ -283,6 +295,11 @@ class TestStepAlertSurvivesRollback3758(EnhancedTestCase):
         self.assertTrue(fired)
         self.assertTrue(result["success"], result)
         self.assertGreater(self._sent(self._subject("volunteer creation")), 0)
+        body = frappe.db.get_value(
+            "Notification Log", {"subject": self._subject("volunteer creation")}, "email_content"
+        )
+        self.assertIn("applied without that step", body, "an applied event keeps the original wording")
+        self.assertNotIn("NOT applied", body)
 
 
 class TestDispatcherBatchHandlers3758(EnhancedTestCase):
@@ -314,6 +331,40 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
                 self.assertTrue(fired)
                 # the batch stopped at the first event: the second was never touched
                 self.assertEqual(frappe.db.get_value("MijnRood Sync Event", second.name, "status"), "Pending")
+
+    def test_batch_approve_is_all_or_nothing_on_a_lock_error(self):
+        """PINS CURRENT BEHAVIOUR under the uniform re-raise rule (#3002); awaits a maintainer view (the batch
+        worker, by contrast, continues). Event 1 is approved, event 2 hits a 1213/1205, the error propagates and
+        the request's rollback takes event 1's approval back too. A savepoint stands in for that rollback (the
+        harness holds its fixtures in one uncommitted transaction)."""
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                first, second = self._event_3758(), self._event_3758()
+                real_approve = MijnRoodSyncEvent.approve
+
+                def _approve(doc, _second=second.name, _code=code):
+                    if doc.name != _second:
+                        return real_approve(doc)
+                    with db_fault_below({"approve"}, _code) as fired:
+                        try:
+                            return real_approve(doc)
+                        finally:
+                            faults.extend(fired)
+
+                faults = []
+                frappe.db.savepoint("batch_3758")
+                with patch.object(MijnRoodSyncEvent, "approve", _approve):
+                    with self.assertRaises(exc):
+                        batch_approve([first.name, second.name])
+                self.assertTrue(faults, "the fault never fired")
+                self.assertEqual(
+                    frappe.db.get_value("MijnRood Sync Event", first.name, "status"),
+                    "Approved",
+                    "control: event 1 was approved before the fault",
+                )
+                frappe.db.rollback(save_point="batch_3758")
+                for ev in (first, second):
+                    self.assertEqual(frappe.db.get_value("MijnRood Sync Event", ev.name, "status"), "Pending")
 
     def test_batch_approve_control_ordinary_error_is_collected_and_batch_continues(self):
         bad, good = self._event_3758(), self._event_3758()

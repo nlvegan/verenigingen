@@ -396,14 +396,16 @@ class MijnRoodRelatedRecordsOrchestrator:
         )
 
     def alert_step_failed(
-        self, step: str, member_name: str, reason: str, after_rollback: bool = False
+        self, step: str, member_name: str, reason: str, after_rollback: bool = False, event=None
     ) -> None:
         """Queue the per-member step-failure alert (#2309 part 2), sent after the event's commit, or, with
         ``after_rollback`` (the caller re-raises a 1205/1213, #3758), after the dispatcher's rollback."""
         queue = self.queue_post_rollback_alert if after_rollback else self.queue_alert
+        # the alert text differs: an abandoned event was not applied and is to be re-applied
+        abandoned = (getattr(event, "name", "") or "") if after_rollback else None
         queue(
             member_step_alerts.step_failed_claim(step, member_name, reason),
-            lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason),
+            lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason, abandoned),
             "MijnRood step-failure alert failed",
         )
 

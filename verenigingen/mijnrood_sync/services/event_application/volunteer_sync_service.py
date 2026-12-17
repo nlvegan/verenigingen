@@ -172,7 +172,7 @@ class MijnRoodVolunteerSyncService:
             # _ensure_chapter_board_membership. Propagate to apply_event, which rolls back and records.
             # Staff are still told (#2199 ruling), but after that rollback: queued now it would be discarded.
             get_related_records_orchestrator().alert_step_failed(
-                "volunteer", member_name, str(e)[:200], after_rollback=True
+                "volunteer", member_name, str(e)[:200], after_rollback=True, event=event
             )
             raise
         except Exception as e:
@@ -222,7 +222,7 @@ class MijnRoodVolunteerSyncService:
             # _ensure_chapter_board_membership. Propagate to apply_event, which rolls back and records.
             # Staff are still told (#2199 ruling), but after that rollback: queued now it would be discarded.
             get_related_records_orchestrator().alert_step_failed(
-                "role", member_name, str(e)[:200], after_rollback=True
+                "role", member_name, str(e)[:200], after_rollback=True, event=event
             )
             raise
         except Exception as e:
