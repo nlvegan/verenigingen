@@ -253,11 +253,48 @@ class TestAcrGuardCompletedRequest3737(_ReuseFixture2850, EnhancedTestCase):
         touch = lambda: frappe.db.set_value("Employee", self.employee, "employee_name", "Touched3737")
         self._stall_via_real_pipeline_3737(edit_before_run=touch)
 
-    def test_the_refusal_names_the_employee_and_the_system_manager_override(self):
+    def test_the_refusal_names_the_employee_and_the_override(self):
         stalled = self._stall_via_real_pipeline_3737()
         ok, error, _result = self._queue_acr_3737()
         self.assertFalse(ok)
         self.assertIn(f"Employee {self.employee}", error)
         self.assertIn("Employee creation failed", error)
         self.assertIn("queue_account_creation_for_member", error)
+        self.assertIn("who may create Users", error)
+        self.assertNotIn("System Manager", error, "the override's gate is User-create, not a role")
         self.assertIn(stalled, error)
+
+    def test_a_stall_with_no_employee_says_so_and_names_only_the_override(self):
+        """The Employee step itself failed (Company not configured), so none exists to edit: the
+        refusal must not tell staff to edit one. Probe shortcuts, stated: the member's Employee is
+        detached with db.set_value, and Verenigingen Settings.company is blanked (restored in a
+        finally) so the real pipeline raises "Company not configured"."""
+        frappe.db.set_value("Employee", self.employee, "user_id", None, update_modified=False)
+        original_company = frappe.db.get_value("Verenigingen Settings", None, "company")
+        frappe.db.set_value("Verenigingen Settings", None, "company", "", update_modified=False)
+        try:
+            ok, error, result = self._queue_acr_3737()
+            self.assertTrue(ok, error)
+            stalled = result["request_name"]
+            AccountCreationManager(stalled).process_complete_pipeline()
+        finally:
+            frappe.db.set_value(
+                "Verenigingen Settings", None, "company", original_company, update_modified=False
+            )
+        row = frappe.db.get_value(
+            "Account Creation Request", stalled, ["status", "created_employee", "failure_reason"], as_dict=True
+        )
+        self.assertEqual((row.status, row.created_employee), ("Completed", None), "premise: stalled")
+        self.assertIn("Company not configured", row.failure_reason or "", "premise: no Employee exists")
+        self.assertFalse(frappe.db.exists("Employee", {"user_id": self.email}), "premise: none created")
+
+        ok, error, result = self._queue_acr_3737()
+
+        self.assertFalse(ok)
+        self.assertIsNone(result)
+        self.assertIn(stalled, error)
+        self.assertIn("Company not configured", error, "the refusal quotes the failure reason")
+        self.assertIn("No Employee exists", error)
+        self.assertIn("queue_account_creation_for_member", error)
+        self.assertNotIn("Edit the Employee", error)
+        self.assertNotIn("none exists yet", error)

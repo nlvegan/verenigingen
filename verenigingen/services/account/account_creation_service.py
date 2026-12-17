@@ -482,12 +482,22 @@ class AccountCreationService(StatelessService):
             return f"Account creation request already exists: {blocking}"
         stalled = self._completed_request_that_got_no_employee(member_name) if create_employee else None
         if stalled:
-            employee = stalled.employee or "(none exists yet)"
-            return (
+            tried = (
                 f"Account creation request {stalled.name} already tried to provide the Employee and "
-                f"did not ({stalled.failure_reason or 'no reason recorded'}). Edit the Employee "
-                f"{employee} to fix that (any save of it lets one new request through), or have a "
-                "System Manager queue it with queue_account_creation_for_member, which overrides this."
+                f"did not ({stalled.failure_reason or 'no reason recorded'}). "
+            )
+            override = (
+                "queue_account_creation_for_member, which a user who may create Users can call, "
+                "overrides this."
+            )
+            if not stalled.employee:
+                return (
+                    f"{tried}No Employee exists for this member, so there is nothing to edit: once the "
+                    f"cause is fixed, only {override}"
+                )
+            return (
+                f"{tried}Edit the Employee {stalled.employee} to fix that (any save of it lets one new "
+                f"request through), or use {override}"
             )
         return None
 
