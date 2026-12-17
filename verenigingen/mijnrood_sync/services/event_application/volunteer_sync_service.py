@@ -167,6 +167,14 @@ class MijnRoodVolunteerSyncService:
                 msg += _("; account creation queued for team membership")
             return msg
 
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # #3758 (#3002): a 1213/1205 is not a per-step failure; see the clause in
+            # _ensure_chapter_board_membership. Propagate to apply_event, which rolls back and records.
+            # Staff are still told (#2199 ruling), but after that rollback: queued now it would be discarded.
+            get_related_records_orchestrator().alert_step_failed(
+                "volunteer", member_name, str(e)[:200], after_rollback=True, event=event
+            )
+            raise
         except Exception as e:
             self.logger.error("Volunteer creation failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -209,6 +217,14 @@ class MijnRoodVolunteerSyncService:
             ensure_role_survives_profile_resync(user, role)
             self.logger.info("Assigned role '%s' to user %s (member %s)", role, user, member_name)
             return _("Role '{0}' assigned to {1}").format(role, user)
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # #3758 (#3002): a 1213/1205 is not a per-step failure; see the clause in
+            # _ensure_chapter_board_membership. Propagate to apply_event, which rolls back and records.
+            # Staff are still told (#2199 ruling), but after that rollback: queued now it would be discarded.
+            get_related_records_orchestrator().alert_step_failed(
+                "role", member_name, str(e)[:200], after_rollback=True, event=event
+            )
+            raise
         except Exception as e:
             self.logger.error("Role assignment failed for %s (role %s): %s", user, role, e)
             get_related_records_orchestrator().alert_step_failed("role", member_name, str(e)[:200])

@@ -427,6 +427,10 @@ def batch_approve(event_names: str | list) -> dict:
             if event.status == "Pending":
                 event.approve()
                 approved += 1
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3758 (#3002): keep going after a 1213 and the commit below writes into a discarded
+            # transaction; abandon the batch so the failure is seen.
+            raise
         except Exception as e:
             errors.append(f"{name}: {str(e)[:100]}")
 
