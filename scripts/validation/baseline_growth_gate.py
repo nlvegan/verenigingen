@@ -160,12 +160,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     args.validator_args = [a for a in args.validator_args if a != "--"]
 
-    repo = Path(args.repo).resolve()
     try:
-        base = base_counts(repo, args)
-    except RuntimeError as exc:
-        print(f"::error::baseline growth gate failed closed: {exc}")
+        return _check(args)
+    except Exception as exc:  # noqa: BLE001 - fail closed: exit 1 must only ever mean genuine growth
+        # Not BaseException: Ctrl-C / SystemExit must still propagate.
+        print(f"::error::baseline growth gate failed closed: {type(exc).__name__}: {exc}")
         return EXIT_FAILED_CLOSED
+
+
+def _check(args) -> int:
+    repo = Path(args.repo).resolve()
+    base = base_counts(repo, args)
     if base is None:
         print("No baseline on the base branch yet - nothing to compare.")
         return 0
