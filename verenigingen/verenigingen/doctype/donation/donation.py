@@ -336,12 +336,17 @@ class Donation(Document):
         # on insert is kept.
         inserted = self.get_doc_before_save() is None
         if self.paid and self.has_value_changed("paid") and (not inserted or self.recurring_origin_donation):
-            frappe.enqueue(
-                "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
-                donation_id=self.name,
-                queue="short",
-                timeout=300,
-            )
+            queue_payment_receipt(self.name)
+
+
+def queue_payment_receipt(donation_id):
+    """Queue the "payment received" receipt; shared by on_update and manual confirmation (#4403)."""
+    frappe.enqueue(
+        "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
+        donation_id=donation_id,
+        queue="short",
+        timeout=300,
+    )
 
 
 @frappe.whitelist()
