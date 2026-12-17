@@ -17,6 +17,7 @@ from verenigingen.tests.support.verenigingen_settings import _write
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 NOTE_TITLE_4381 = "ZZ 4381 untracked row"
+AMBIENT_COMPANY_4381 = "ZZ 4381 ambient company"
 
 
 def _run_probe_class_4381(case_class):
@@ -49,7 +50,7 @@ class TestClassCleanupDoesNotCommitUntrackedRows(unittest.TestCase):
         frappe.db.rollback()
         return frappe.db.count("Note", {"title": NOTE_TITLE_4381})
 
-    def _probe_4381(self, restore_in_body=False):
+    def _probe_4381(self):
         settings_before = self._settings_4381()
 
         class _Probe4381(VereningingenTestCase):
@@ -67,17 +68,18 @@ class TestClassCleanupDoesNotCommitUntrackedRows(unittest.TestCase):
     def test_the_settings_are_still_restored_and_durable(self):
         """The guarantee the commit exists for (#308/#312): the restore survives the rollback.
 
-        The ambient company is made to DIFFER from what the class pins, otherwise restoring
-        and not restoring look the same.
+        The ambient company must differ from what the class pins, or restoring and not
+        restoring look the same (the first draft picked "the first other company", which IS
+        the pinned one on some sites). The ambient value is a name no Company has: the Single's
+        Link is not validated on write, so no third company is needed and the test cannot skip.
         """
-        pinned_by_class = self._probe_4381()[0]
-        others = frappe.get_all(
-            "Company", filters={"name": ["!=", pinned_by_class]}, pluck="name", order_by="name asc"
-        )
-        if not others:
-            self.skipTest("needs a second company to act as the ambient value")
-        ambient = (others[0], self._settings_4381()[1])
+        from verenigingen.tests.support.verenigingen_settings import _harness_company
+
+        pinned_by_class = _harness_company()
+        ambient = (AMBIENT_COMPANY_4381, self._settings_4381()[1])
+        self.assertNotEqual(ambient[0], pinned_by_class)
         _write(*ambient)
+        self.assertEqual(self._settings_4381(), ambient)
         self._probe_4381()
         frappe.db.rollback()
         self.assertEqual(self._settings_4381(), ambient)
