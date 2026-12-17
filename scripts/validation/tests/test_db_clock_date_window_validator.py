@@ -260,8 +260,10 @@ class BaselineIsSelfConsistentTest(unittest.TestCase):
         # pending_review_applications, so pending_membership_applications.py::get_data left the baseline.
         # 79 / 44, was 89 / 44 (#672): the Member Age Groups report and the address matchers now read the
         # age from member_age_service, so ten hand-written date windows left the baseline.
-        self.assertEqual(sum(self.counts.values()), 79)
-        self.assertEqual(len(self.counts), 44)
+        # 66 / 42, was 79 / 44 (#3832): the membership analytics snapshot (calculate_segmentation_data, 6)
+        # and page age filter (get_age_group_condition, 7) now age members via member_age_service.
+        self.assertEqual(sum(self.counts.values()), 66)
+        self.assertEqual(len(self.counts), 42)
 
     def test_the_validators_own_file_is_never_a_finding(self):
         """The self-exclusion this file's docstrings need (they quote the bad
