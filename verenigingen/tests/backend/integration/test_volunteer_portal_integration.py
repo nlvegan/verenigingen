@@ -5,6 +5,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import flt, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.force_delete import vacate_board_rows_naming_3480
 
 
 @contextlib.contextmanager
@@ -48,6 +49,8 @@ class TestVolunteerPortalIntegration(EnhancedTestCase):
         for email in ["integration.volunteer@test.com", "integration.board@test.com"]:
             for vol in frappe.get_all("Volunteer", filters={"email": email}):
                 try:
+                    # A seated Volunteer's delete is refused, force included (#3250)
+                    vacate_board_rows_naming_3480("Volunteer", vol.name)
                     frappe.delete_doc("Volunteer", vol.name, force=True)
                 except Exception:
                     pass

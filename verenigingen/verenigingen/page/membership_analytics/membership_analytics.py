@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import frappe
 from frappe.utils import add_months, flt, fmt_money, getdate, now_datetime, today
 
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.constants import (
     SQLFilters,
     build_billing_frequency_multiplier_sql,
@@ -825,9 +826,14 @@ def build_filter_conditions(filters):
         params.append(filters["membership_type"])
 
     if filters.get("age_group"):
-        age_condition = get_age_group_condition(filters["age_group"])
-        if age_condition:
-            conditions.append(age_condition)
+        age_group_names = get_age_group_member_names(filters["age_group"])
+        if age_group_names is not None:
+            conditions.append(
+                "m.name IN ({})".format(", ".join(["%s"] * len(age_group_names)))
+                if age_group_names
+                else "1 = 0"
+            )
+            params.extend(age_group_names)
 
     if filters.get("region"):
         conditions.append(
@@ -838,18 +844,32 @@ def build_filter_conditions(filters):
     return (filter_conditions, params)
 
 
-def get_age_group_condition(age_group):
-    """Get SQL condition for age group"""
-    conditions = {
-        "Under 20": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) < 20",
-        "20-25": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 20 AND 25",
-        "25-34": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 25 AND 34",
-        "35-44": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 35 AND 44",
-        "45-54": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 45 AND 54",
-        "55-64": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 55 AND 64",
-        "65+": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) >= 65",
-    }
-    return conditions.get(age_group)
+# Inclusive (min, max) age per filter band; None is open-ended. The AGE is the owner's.
+AGE_FILTER_BANDS = {
+    "Under 20": (None, 19),
+    "20-25": (20, 25),
+    "25-34": (25, 34),
+    "35-44": (35, 44),
+    "45-54": (45, 54),
+    "55-64": (55, 64),
+    "65+": (65, None),
+}
+
+
+def get_age_group_member_names(age_group):
+    """Names of members in an age filter band, aged by the age owner on the site clock (#3832).
+
+    Returns None for an unknown band (no filter), else a list (possibly empty).
+    """
+    if age_group not in AGE_FILTER_BANDS:
+        return None
+    lowest, highest = AGE_FILTER_BANDS[age_group]
+    names = []
+    for row in frappe.get_all("Member", filters={"birth_date": ["is", "set"]}, fields=["name", "birth_date"]):
+        age = calculate_member_age(row.birth_date)
+        if age is not None and (lowest is None or age >= lowest) and (highest is None or age <= highest):
+            names.append(row.name)
+    return names
 
 
 def get_region_condition(region):
@@ -1428,6 +1448,7 @@ def _get_monthly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_date.strftime("%Y-%m"), check_date),
@@ -1504,6 +1525,7 @@ def _get_quarterly_cohorts(earliest_date):
                     FROM `tabMember` m
                     WHERE member_since >= %s
                     AND member_since < DATE_ADD(%s, INTERVAL 3 MONTH)
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date >= %s)
                     """,
                     (quarter_start, quarter_start, end_of_check_quarter),
@@ -1562,6 +1584,7 @@ def _get_yearly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE YEAR(member_since) = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_year, end_of_check_year),

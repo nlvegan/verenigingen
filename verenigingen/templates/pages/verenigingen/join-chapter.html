@@ -14,10 +14,14 @@
 		<p>You are already a member of {{ chapter.name|e }}!</p>
 		{{ chapter_button() }}
 	{% else %}
-		{% if request and request.method=='POST' %}
-			<p>Welcome to chapter {{ chapter.name|e }}!</p>
+		{% if join_success %}
+			<p><strong>{{ _("Request submitted") }}</strong></p>
+			<p>{{ join_message|e }}</p>
 			{{ chapter_button() }}
 		{% else %}
+			{% if join_error %}
+				<div class="alert alert-danger"><strong>{{ _("Error:") }}</strong> {{ join_error|e }}</div>
+			{% endif %}
 			<div style="padding: 20px 0;">
 				<div class="row">
 					<div class="col-lg-8 col-md-8">

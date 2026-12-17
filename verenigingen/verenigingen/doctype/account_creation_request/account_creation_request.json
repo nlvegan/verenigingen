@@ -55,7 +55,8 @@
       "fieldtype": "Dynamic Link",
       "label": "Source Record",
       "options": "request_type",
-      "reqd": 1
+      "reqd": 1,
+      "search_index": 1
     },
     {
       "fieldname": "email",

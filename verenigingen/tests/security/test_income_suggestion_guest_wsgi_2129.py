@@ -48,7 +48,7 @@ SCRIPT = textwrap.dedent(
                 frappe.delete_doc("Membership Dues Schedule", sch, force=True, ignore_permissions=True)
             frappe.delete_doc("Membership Type", mt, force=True, ignore_permissions=True)
 
-    def make(tag, mode="Income-Based", active=1, min_pct=0.8, max_pct=2.5, reference=3500, lower=2200):
+    def make(tag, mode="Income-Based", active=1, min_pct=0.8, max_pct=2.5, reference=3500, lower=2200, broken=False):
         mt = frappe.new_doc("Membership Type")
         mt.membership_type_name = PREFIX + tag
         mt.is_active = 1
@@ -66,6 +66,10 @@ SCRIPT = textwrap.dedent(
         tpl.suggested_amount = 30
         tpl._skip_template_validation = True
         tpl.save(ignore_permissions=True)
+        if broken:
+            # #3715: save now refuses lower > reference on a template, so write the broken band raw
+            # (probe shortcut: the endpoint must still answer a persisted bad template with a refusal).
+            frappe.db.set_value("Membership Dues Schedule", tpl.name, {{"progressive_reference_income": 1000, "progressive_lower_threshold": 2000}})
         if not active:
             frappe.db.set_value("Membership Type", mt.name, "is_active", 0)
         return tpl.name
@@ -78,7 +82,7 @@ SCRIPT = textwrap.dedent(
         public = make("public")
         inactive = make("inactive", active=0)
         fixed = make("fixed", mode="Fixed")
-        broken = make("broken", reference=1000, lower=2000)
+        broken = make("broken", broken=True)
         frappe.db.commit()
         out["public"] = public
 

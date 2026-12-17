@@ -90,6 +90,10 @@ def validate_phone_number(phone, country="Netherlands"):
 
 def validate_birth_date(birth_date):
     """Validate birth date"""
+    # imported here, not at module level: the except clause below needs the name even when the
+    # failure happens before the age check
+    from verenigingen.utils.validation_utilities import AgeSettingsNotConfigured, AgeValidator
+
     try:
         if not birth_date:
             return {"valid": False, "message": _("Birth date is required")}
@@ -125,10 +129,8 @@ def validate_birth_date(birth_date):
         #
         # allow_parental_consent=True because this IS the application context, which
         # is exactly what validate_member_age_requirements() passes for applications
-        # (member_age_service.py:112). It rescues 16-17 year olds only; a 10-year-old
-        # is a hard reject on both paths, so the two now agree.
-        from verenigingen.utils.validation_utilities import AgeValidator
-
+        # (member_age_service.py:112). Below the configured minimum is a hard reject on
+        # both paths (the consent band only adds a warning above it, #4032), so the two agree.
         age_result = AgeValidator.validate_age(
             birth_date,
             context="membership",
@@ -143,6 +145,9 @@ def validate_birth_date(birth_date):
             result["warning"] = age_result.warning
         return result
 
+    except AgeSettingsNotConfigured as e:
+        # A settings problem the applicant cannot fix; do not call it a birth-date format error.
+        return {"valid": False, "message": str(e)}
     except Exception:
         return {"valid": False, "message": _("Invalid birth date format")}
 

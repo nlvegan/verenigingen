@@ -499,6 +499,47 @@ class DirectDebitBatch(Document):
         self.entry_count = totals["entry_count"]
         self.total_amount = totals["total_amount"]
 
+    def before_validate(self):
+        """Fill each draft row's bank/mandate fields from its invoice (#1262).
+
+        The form's `invoice` handler does this on pick; a row added through the API or
+        an import has no such handler and would otherwise reach validation with blank
+        mandate fields. A row is (re)filled when its mandate fields are incomplete OR
+        its invoice differs from the saved one -- the latter so a row re-pointed at
+        another invoice cannot keep the PREVIOUS invoice's IBAN / mandate. A refused or
+        missing mandate clears the mandate fields instead of leaving stale ones, so
+        `validate_sequence_types` reports the row rather than debiting the old account.
+        Rows the loader already filled and nobody re-pointed are left alone.
+        """
+        if self.docstatus != 0:
+            return
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import resolve_invoice_mandate_info
+
+        before_save = self.get_doc_before_save()
+        saved_invoices = {r.name: r.invoice for r in (before_save.invoices if before_save else [])}
+        for row in self.invoices or []:
+            if not row.invoice or not self._row_needs_mandate_fill(row, saved_invoices):
+                continue
+            # Same resolution as the picker, but this path is gated by Direct Debit Batch
+            # write + DocPerm read on SEPA Mandate/Member, not by the endpoint's
+            # @high_security_api(FINANCIAL) Role Profile check.
+            info = resolve_invoice_mandate_info(row.invoice)
+            if info and info.get("valid"):
+                row.iban = info["iban"]
+                row.bic = info["bic"]
+                row.mandate_reference = info["mandate_reference"]
+                row.mandate_sign_date = info["mandate_date"] or None
+            else:
+                row.iban = row.bic = row.mandate_reference = None
+                row.mandate_sign_date = None
+
+    @staticmethod
+    def _row_needs_mandate_fill(row, saved_invoices):
+        if not (row.iban and row.mandate_reference):
+            return True
+        saved_invoice = saved_invoices.get(row.name)
+        return saved_invoice is not None and saved_invoice != row.invoice
+
     def before_update_after_submit(self):
         """#3074: a Rolled Back batch stays Rolled Back. `status` is allow_on_submit, so a plain
         save (e.g. frappe.client.set_value) would otherwise reopen it for processing."""

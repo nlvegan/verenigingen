@@ -16,7 +16,13 @@ function, nested defs included). A unit is a finding when ALL hold:
 1. it asserts ``docstatus == 1``: ``assertEqual/assertEquals/assertIs/
    assertTrue`` or ``assert`` over a comparison of 1 with ``<x>.docstatus``,
    ``<x>["docstatus"]``, or a ``get_value/get_cached_value/get`` call naming
-   the string "docstatus" (either operand order);
+   the string "docstatus" (either operand order). For ``get_value``/
+   ``get_cached_value`` a CONSTANT first argument is the doctype and must be
+   Journal Entry or Payment Entry (a Bank Transaction has no ledger); a
+   non-constant or missing doctype stays in scope; ``.get("docstatus")`` keys on
+   the field name (its first argument is the key, not a doctype). Attribute
+   forms such as ``bt.docstatus`` cannot know their doctype, so they stay
+   unit-scoped (rule 2) -- an asymmetry, not an oversight;
 2. the same unit contains the string constant "Journal Entry" or
    "Payment Entry" (that is how "on a JE/PE" is established; a JE reached only
    through a helper that never names the doctype in this unit is NOT seen);
@@ -52,8 +58,11 @@ from ast import (
     ClassDef,
     Compare,
     Constant,
+    Dict,
     Eq,
     FunctionDef,
+    List,
+    ListComp,
     Name,
     Subscript,
     parse,
@@ -93,18 +102,75 @@ def _is_docstatus_expr(node) -> bool:
     if isinstance(node, Call):
         func = node.func
         name = func.attr if isinstance(func, Attribute) else getattr(func, "id", None)
-        return name in VALUE_GETTERS and any(
-            isinstance(a, Constant) and a.value == "docstatus" for a in node.args
+        return (
+            name in VALUE_GETTERS
+            and any(isinstance(a, Constant) and a.value == "docstatus" for a in node.args)
+            and (name == "get" or _getter_doctype_is_ledger(node))
         )
     return False
+
+
+def _getter_doctype_is_ledger(call) -> bool:
+    """A ``get_value("<DocType>", ...)`` assertion is about that doctype: a Bank Transaction's
+    docstatus has no ledger. A non-constant or absent doctype stays in scope (unit rule)."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, Constant) and isinstance(first.value, str):
+        return first.value in LEDGER_DOCTYPES
+    return True
 
 
 def _is_one(node) -> bool:
     return isinstance(node, Constant) and node.value == 1 and not isinstance(node.value, bool)
 
 
+def _is_all_ones_list(node) -> bool:
+    return isinstance(node, List) and bool(node.elts) and all(_is_one(e) for e in node.elts)
+
+
+def _is_docstatus_listcomp(node) -> bool:
+    """``[p.docstatus for p in pes]`` -- the docstatus of every row."""
+    return isinstance(node, ListComp) and _is_docstatus_expr(node.elt)
+
+
+def _is_positive_int(node) -> bool:
+    return (
+        isinstance(node, Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+        and node.value > 0
+    )
+
+
+def _dict_filters_docstatus_one(node) -> bool:
+    return isinstance(node, Dict) and any(
+        isinstance(k, Constant) and k.value == "docstatus" and _is_one(v)
+        for k, v in zip(node.keys, node.values)
+    )
+
+
+def _is_docstatus_filter_call(node) -> bool:
+    """``frappe.db.count("Payment Entry", {..., "docstatus": 1})`` (or ``filters=``). As for
+    ``get_value``, a constant first argument is the doctype and must be a ledger one."""
+    if not isinstance(node, Call):
+        return False
+    values = list(node.args) + [k.value for k in node.keywords]
+    return any(_dict_filters_docstatus_one(v) for v in values) and _getter_doctype_is_ledger(node)
+
+
+def _counts_docstatus_one_rows(node) -> bool:
+    return any(_is_docstatus_filter_call(n) for n in walk(node))
+
+
 def _pair_is_docstatus_one(left, right) -> bool:
-    return (_is_docstatus_expr(left) and _is_one(right)) or (_is_docstatus_expr(right) and _is_one(left))
+    return (
+        (_is_docstatus_expr(left) and _is_one(right))
+        or (_is_docstatus_expr(right) and _is_one(left))
+        or (_is_docstatus_listcomp(left) and _is_all_ones_list(right))
+        or (_is_docstatus_listcomp(right) and _is_all_ones_list(left))
+        # "N rows exist with docstatus 1" (N > 0); a count of 0 asserts NO submitted entry.
+        or (_counts_docstatus_one_rows(left) and _is_positive_int(right))
+        or (_counts_docstatus_one_rows(right) and _is_positive_int(left))
+    )
 
 
 def _compare_is_docstatus_one(node) -> bool:

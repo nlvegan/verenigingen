@@ -60,7 +60,6 @@
 ./scripts/setup/comprehensive_role_profile_validation.py
 ./scripts/setup/create_chapter_dashboard.py
 ./scripts/setup_monitoring.py
-./scripts/test_auto_submit.py
 ./scripts/validation/check_sepa_indexes.py
 ./scripts/validation/comparison_test.py
 ./scripts/validation/js_calls_analyzer.py
@@ -380,7 +379,6 @@
 ./verenigingen/utils/migration/migration_performance.py
 ./verenigingen/utils/migration/migration_pre_validation.py
 ./verenigingen/utils/migration/migration_transaction_safety.py
-./verenigingen/utils/migration/stock_migration.py
 ./verenigingen/utils/migration/test_enhanced_migration_api.py
 ./verenigingen/utils/mollie_integration.py
 ./verenigingen/utils/mollie_payment_checker.py
@@ -409,7 +407,6 @@
 ./verenigingen/utils/security/security_monitoring.py
 ./verenigingen/utils/services/sepa_service.py
 ./verenigingen/utils/session_cleanup_enhanced.py
-./verenigingen/utils/session_cleanup.py
 ./verenigingen/utils/team_role_profile_manager.py
 ./verenigingen/utils/test_board_assignments.py
 ./verenigingen/utils/test_payment_simulation.py

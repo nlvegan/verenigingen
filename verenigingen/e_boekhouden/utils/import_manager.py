@@ -170,9 +170,11 @@ class EBoekhoudenImportManager:
 
         for mutation_type in mutation_types:
             try:
-                mutations = iterator.fetch_mutations_by_type(
-                    mutation_type=mutation_type, date_from=from_date, date_to=to_date
-                )
+                # The iterator takes no date arguments (the REST list endpoint is paged by type),
+                # so the range is applied after the fetch, as start_full_rest_import does (#3924).
+                mutations = iterator.fetch_mutations_by_type(mutation_type=mutation_type)
+                if mutation_type != 0:  # opening balances carry the opening position, never filtered
+                    mutations = self._mutations_in_date_range(mutations, from_date, to_date)
 
                 results["log"].append(f"Found {len(mutations)} mutations of type {mutation_type}")
 
@@ -193,6 +195,20 @@ class EBoekhoudenImportManager:
                 results["errors"].append(f"Error fetching mutations type {mutation_type}: {str(e)}")
 
         return results
+
+    @staticmethod
+    def _mutations_in_date_range(mutations, from_date, to_date):
+        if not (from_date or to_date):
+            return mutations
+        lower = getdate(from_date) if from_date else None
+        upper = getdate(to_date) if to_date else None
+        return [
+            m
+            for m in mutations
+            if m.get("date")
+            and (lower is None or getdate(m["date"]) >= lower)
+            and (upper is None or getdate(m["date"]) <= upper)
+        ]
 
     def _get_existing_imports(self, from_date=None, to_date=None):
         """Get list of existing imported documents"""

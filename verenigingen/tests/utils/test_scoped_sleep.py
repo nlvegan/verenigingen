@@ -10,7 +10,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from verenigingen.tests.utils.scoped_sleep import patch_module_sleep, patch_thread_sleep
+from verenigingen.tests.utils.scoped_sleep import (
+    patch_module_sleep,
+    patch_thread_sleep,
+    stray_thread_sleeping,
+    thread_sleep_mock,
+)
 
 
 class _Module:
@@ -72,3 +77,19 @@ class TestScopedSleep(unittest.TestCase):
             stray_ran = _stray_thread_sleeps_once(0.01)  # other thread: real sleep
         self.assertTrue(stray_ran)
         self.assertEqual(recorded, [3])
+
+    def test_thread_sleep_mock_counts_only_the_calling_thread_under_a_stray_sleeper(self):
+        with stray_thread_sleeping(), thread_sleep_mock() as slept:
+            time.sleep(0.5)  # this thread: recorded, not slept
+            time.sleep(0.25)
+        self.assertEqual([c.args for c in slept.call_args_list], [(0.5,), (0.25,)])
+
+    def test_control_global_patch_is_flooded_by_the_stray_sleeper(self):
+        """The stray sleeper really sleeps through the global patch (so the helper is not vacuous)."""
+        with stray_thread_sleeping(), patch("time.sleep") as slept:
+            time.sleep(0.5)
+            for _ in range(200):
+                if slept.call_count > 1:
+                    break
+                threading.Event().wait(0.005)
+        self.assertGreater(slept.call_count, 1)

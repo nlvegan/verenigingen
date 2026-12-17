@@ -19,6 +19,20 @@ import frappe
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.scoped_sleep import stray_thread_sleeping, thread_sleep_mock
+
+_STRAY_SLEEPER = None
+
+
+def setUpModule():
+    """A real thread sleeping all module long: the sleep counts below must ignore it (#4387)."""
+    global _STRAY_SLEEPER
+    _STRAY_SLEEPER = stray_thread_sleeping()
+    _STRAY_SLEEPER.__enter__()
+
+
+def tearDownModule():
+    _STRAY_SLEEPER.__exit__(None, None, None)
 
 
 def _ssh_settings():
@@ -40,9 +54,9 @@ class TestMijnRoodConnectLoops(EnhancedTestCase):
         for client in self._clients():
             with self.subTest(client=type(client).__name__):
                 timeout = JobTimeoutException("t")
-                with patch("paramiko.Transport", side_effect=timeout) as transport, patch(
-                    "time.sleep"
-                ) as sleep:
+                with patch(
+                    "paramiko.Transport", side_effect=timeout
+                ) as transport, thread_sleep_mock() as sleep:
                     with self.assertRaises(JobTimeoutException) as ctx:
                         client.connect()
                 self.assertIs(ctx.exception, timeout)
@@ -52,9 +66,9 @@ class TestMijnRoodConnectLoops(EnhancedTestCase):
     def test_control_transient_error_is_retried_the_configured_times(self):
         for client in self._clients():
             with self.subTest(client=type(client).__name__):
-                with patch("paramiko.Transport", side_effect=OSError("reset")) as transport, patch(
-                    "time.sleep"
-                ) as sleep:
+                with patch(
+                    "paramiko.Transport", side_effect=OSError("reset")
+                ) as transport, thread_sleep_mock() as sleep:
                     with self.assertRaises(ConnectionError):
                         client.connect(max_retries=3)
                 self.assertEqual(transport.call_count, 3)
@@ -81,7 +95,7 @@ class TestSepaLockAcquireLoop(EnhancedTestCase):
     def test_job_timeout_in_the_cleanup_helper_propagates(self):
         with patch(f"{MANAGER}.now", side_effect=JobTimeoutException("t")) as clock, patch(
             "frappe.db.rollback"
-        ), patch("time.sleep") as sleep:
+        ), thread_sleep_mock() as sleep:
             with self.assertRaises(JobTimeoutException):
                 self._acquire(self._lock())
         self.assertEqual(clock.call_count, 1)
@@ -92,7 +106,7 @@ class TestSepaLockAcquireLoop(EnhancedTestCase):
         lock = self._lock()
         with patch.object(lock, "_cleanup_expired_locks"), patch(
             f"{MANAGER}.get_datetime", side_effect=JobTimeoutException("t")
-        ) as clock, patch("frappe.db.rollback"), patch("time.sleep") as sleep:
+        ) as clock, patch("frappe.db.rollback"), thread_sleep_mock() as sleep:
             with self.assertRaises(JobTimeoutException):
                 self._acquire(lock)
         self.assertEqual(clock.call_count, 1)
@@ -113,7 +127,7 @@ class TestSepaLockAcquireLoop(EnhancedTestCase):
         lock = self._lock()
         with patch.object(lock, "_cleanup_expired_locks"), patch(
             f"{MANAGER}.get_datetime", side_effect=RuntimeError("hiccup")
-        ) as clock, patch("frappe.db.rollback"), patch("time.sleep") as sleep:
+        ) as clock, patch("frappe.db.rollback"), thread_sleep_mock() as sleep:
             with self.assertRaises(SEPAError):
                 self._acquire(lock)
         self.assertEqual(clock.call_count, 3)
@@ -139,7 +153,7 @@ class TestSepaRetryFailedOperation(EnhancedTestCase):
                 raise first
             return "ok"
 
-        with patch("time.sleep") as sleep:
+        with thread_sleep_mock() as sleep:
             try:
                 result, error = self._manager().retry_failed_operation(op), None
             except Exception as e:
@@ -232,7 +246,7 @@ class TestDonorContactRetry(EnhancedTestCase):
         timeout = JobTimeoutException("t")
         with patch(
             "verenigingen.utils.secure_operations.secure_document_operation", side_effect=timeout
-        ) as op, patch("time.sleep") as sleep:
+        ) as op, thread_sleep_mock() as sleep:
             with self.assertRaises(JobTimeoutException):
                 self._donor().create_new_customer_contact("NO-SUCH-CUSTOMER")
         self.assertEqual(op.call_count, 1)
@@ -242,7 +256,7 @@ class TestDonorContactRetry(EnhancedTestCase):
         results = [RuntimeError("transient"), SimpleNamespace(success=True, errors=[])]
         with patch(
             "verenigingen.utils.secure_operations.secure_document_operation", side_effect=results
-        ) as op, patch("time.sleep") as sleep:
+        ) as op, thread_sleep_mock() as sleep:
             contact = self._donor().create_new_customer_contact("NO-SUCH-CUSTOMER")
         self.assertIsNotNone(contact)
         self.assertEqual(op.call_count, 2)
@@ -272,7 +286,7 @@ class TestAddressRefreshTask(EnhancedTestCase):
         from verenigingen.verenigingen.doctype.member.member import Member
 
         with patch.object(Member, "update_other_members_at_address_display", side_effect=error) as work:
-            with patch("time.sleep"):
+            with thread_sleep_mock():
                 try:
                     result, raised = refresh_member_address_displays(), None
                 except Exception as e:

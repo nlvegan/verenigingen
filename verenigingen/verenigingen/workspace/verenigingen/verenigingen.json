@@ -1048,6 +1048,7 @@
  "modified": "2025-11-13 22:46:28.488461",
  "modified_by": "Administrator",
  "module": "Verenigingen",
+ "module_onboarding": "Verenigingen",
  "name": "Verenigingen",
  "number_cards": [],
  "owner": "Administrator",

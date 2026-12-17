@@ -195,19 +195,124 @@ class TestFailedChapterMoveAlert2199(EnhancedTestCase):
         self.assertEqual(self._staff_alert_events(), [])
         self.assertEqual(self._sent(self.member.name), 0)
 
-    def test_a_lock_timeout_during_the_move_alerts_too(self):
-        # Mock justified: infrastructure fault injection; a real 1205 needs a second committed connection.
-        self.expectErrorLog("MijnRood Chapter Assignment Failed")
+    def test_an_unexpected_error_during_the_move_alerts_too(self):
+        # Mock justified: fault injection; an ordinary (resumable) failure inside the move.
+        self.expectErrorLog("Failed to remove member")
         with patch(
             "verenigingen.verenigingen.doctype.chapter.chapter.Chapter.remove_member",
-            side_effect=frappe.QueryTimeoutError("lock-2199"),
+            side_effect=RuntimeError("boom-2199"),
         ):
             result = self._apply_division_change()
 
-        self.assertIn("Chapter assignment error", result["message"], result)
+        self.assertIn("Chapter assignment failed", result["message"], result)
+        self.assertIn("boom-2199", result["message"], result)
         self.assertEqual(self._chapter_rows_2199(), {self.source.name: 1})
         self.assertEqual(len(self._staff_alert_events()), 1)
         self.assertGreater(self._sent(self.member.name), 0)
+
+    def test_a_lock_timeout_during_the_move_re_raises_and_alerts_once_after_the_rollback(self):
+        """#3750 + #2199 (maintainer ruling): a 1205/1213 during the move is re-raised (#3002) AND staff
+        are told, once, by an alert sent AFTER apply_event's rollback so the rollback cannot take it back.
+
+        apply_event rolls back, records the error on the event (still Approved, error_message set; patched
+        here only because the real record commits the harness's fixtures), then sends the alert and
+        re-raises. Nothing retries MijnRood events on its own; an operator re-applies the event, and the
+        alert is what tells staff the move did not happen. It goes through the same 24h claim (per
+        member, chapter and reason) as the other chapter-move alerts, so a re-apply does not repeat it.
+        """
+        # Mock justified: infrastructure fault injection; a real 1205 needs a second committed connection.
+        self.expectErrorLog("MijnRood Event Application Failed")
+        with patch(
+            "verenigingen.verenigingen.doctype.chapter.chapter.Chapter.remove_member",
+            side_effect=frappe.QueryTimeoutError("lock-2199"),
+        ), patch.object(EventApplicationService, "_record_event_failure") as record_failure:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._apply_division_change()
+
+        record_failure.assert_called_once()
+        self.assertIn("lock-2199", record_failure.call_args.args[1])
+        (alert,) = self._staff_alert_events()
+        self.assertEqual(alert.outcome, "Delivered", alert)
+        self.assertEqual(alert.requires_action, 1)
+        first = self._sent(self.member.name)  # one Notification Log row per administrator
+        self.assertGreater(first, 0, "the alert reached nobody")
+        recipients = frappe.get_all(
+            "Notification Log",
+            filters={"subject": f"MijnRood chapter move failed for {self.member.name}"},
+            pluck="for_user",
+        )
+        self.assertEqual(len(recipients), len(set(recipients)), "an administrator was alerted twice")
+        self.assertIn("lock-2199", self._notification_text())
+
+    def test_the_post_rollback_alert_is_committed_so_the_reraise_rollback_cannot_take_it_back(self):
+        """#3750 review finding: the dispatcher commits the alert it sends after the rollback, because the
+        re-raise ends in a rollback (the request's, or the batch worker's). Emulate that final rollback
+        and read the rows back. Removing the commit from ``_flush_post_rollback_alerts`` reddens this."""
+        self.expectErrorLog("MijnRood Event Application Failed")
+        with patch(
+            "verenigingen.verenigingen.doctype.chapter.chapter.Chapter.remove_member",
+            side_effect=frappe.QueryTimeoutError("lock-2199-commit"),
+        ), patch.object(EventApplicationService, "_record_event_failure"):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._apply_division_change()
+
+        frappe.db.rollback()  # the rollback that follows the re-raise in production
+
+        self.assertEqual(len(self._staff_alert_events()), 1, "the Staff Alert Event did not survive")
+        self.assertGreater(self._sent(self.member.name), 0, "the Notification Log rows did not survive")
+
+    def test_an_alert_left_by_a_previous_event_is_dropped_not_sent_by_the_next_event(self):
+        """#3750 review finding: ``reset_acr_dedup()`` clears ``_post_rollback_alerts`` at the start of every
+        event. Without that, an alert that was queued but never flushed (the first event died before the
+        dispatcher's flush) would be sent during an unrelated later event's flush."""
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        orch = get_related_records_orchestrator()
+        sent = []
+        orch._post_rollback_alerts.append(("claim-2199-leak", lambda: sent.append(1) or True, "x-2199-leak"))
+        self.addCleanup(orch._post_rollback_alerts.clear)
+
+        # A normal second event whose chapter step fails the lock-timeout way, so the dispatcher flushes.
+        self.expectErrorLog("MijnRood Event Application Failed")
+        with patch(
+            "verenigingen.verenigingen.doctype.chapter.chapter.Chapter.remove_member",
+            side_effect=frappe.QueryTimeoutError("lock-2199-leak"),
+        ), patch.object(EventApplicationService, "_record_event_failure"):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._apply_division_change()
+
+        self.assertEqual(sent, [], "the first event's alert was sent during the second event")
+        self.assertEqual(orch._post_rollback_alerts, [])
+
+    def test_apply_event_discards_alerts_queued_before_a_non_resumable_error(self):
+        """Pins the discard the lock-timeout test above relies on: an alert queued during an event that
+        then raises 1205/1213 is thrown away with the event, not flushed after a commit that never ran."""
+        from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+            get_related_records_orchestrator,
+        )
+
+        self.expectErrorLog("MijnRood Event Application Failed")
+        orch = get_related_records_orchestrator()
+        sent = []
+
+        def _queue_then_raise(*args, **kwargs):
+            orch.queue_alert("claim-2199-discard", lambda: sent.append(1) or True, "x-2199")
+            raise frappe.QueryTimeoutError("lock-2199-discard")
+
+        # Mock justified: fault injection after an alert was queued.
+        with patch(
+            "verenigingen.mijnrood_sync.services.event_application.member_sync_service."
+            "MijnRoodMemberSyncService.apply_changed_member",
+            side_effect=_queue_then_raise,
+        ), patch.object(EventApplicationService, "_record_event_failure"):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                self._apply_division_change()
+
+        self.assertEqual(orch._pending_alerts, [], "the queued alert survived the abandoned event")
+        orch.flush_pending_alerts()
+        self.assertEqual(sent, [], "the alert of an abandoned event was sent")
 
     # ---- the alert must survive the event's own rollbacks (review F1) --------------------------------
     def _member_update_fails(self):

@@ -71,6 +71,7 @@ from verenigingen.verenigingen_payments.utils import bank_transaction_reconcilia
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
     PaymentReconciliationManager,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 
 class BTRBase(EnhancedTestCase):
@@ -566,10 +567,6 @@ class TestRealGeneratorMsgIdMatches4004(BTRBase):
 
         it = self._make_member_with_invoice(first_name="RealGen", grand_total=30.0)
         batch = self._make_batch([it], row_status="Pending", sepa_file_generated=False)
-        config = sepa_xml_service.config_service
-        original_cache = config._settings_cache
-        config._settings_cache = None
-        self.addCleanup(setattr, config, "_settings_cache", original_cache)
         valid = {
             "company_iban": "NL91ABNA0417164300",
             "company_bic": "ABNANL2A",
@@ -1851,7 +1848,7 @@ class TestSepaReturnHandlers(BTRBase):
     def test_mark_payment_successful_adds_comment(self):
         it = self._make_member_with_invoice(first_name="MarkSuccess", grand_total=25.0)
         frappe.db.set_value("Sales Invoice", it["invoice"].name, "status", "Unpaid", update_modified=False)
-        btr.mark_payment_successful(f"E2E-{it['invoice'].name}")
+        btr.mark_payment_successful(build_end_to_end_id(it["invoice"].name))
         comments = frappe.get_all(
             "Comment",
             filters={"reference_doctype": "Sales Invoice", "reference_name": it["invoice"].name},
@@ -1860,7 +1857,7 @@ class TestSepaReturnHandlers(BTRBase):
         self.assertTrue(any("SEPA payment accepted" in (c.get("content") or "") for c in comments))
 
     def test_mark_payment_successful_bad_e2e_noop(self):
-        # No "E2E-" prefix -> regex doesn't match -> returns without error.
+        # No "INV-" prefix -> not an id this app wrote -> returns without error.
         self.assertIsNone(btr.mark_payment_successful("GARBAGE-ID"))
 
     def test_handle_payment_rejection_bad_e2e_noop(self):

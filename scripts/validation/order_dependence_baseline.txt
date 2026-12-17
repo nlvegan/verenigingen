@@ -300,7 +300,7 @@ COMMIT verenigingen_payments/tests/test_sepa_xml_compliance.py::2  # order-depen
 COMMIT_EXEMPT e_boekhouden/doctype/e_boekhouden_migration/test_e_boekhouden_migration.py::1  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/doctype/mijnrood_sync_settings/test_mijnrood_sync_settings.py::2  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/doctype/mijnrood_sync_settings/test_mijnrood_sync_settings_remote.py::1  # order-dep-exempt
-COMMIT_EXEMPT mijnrood_sync/services/event_application/test_dispatcher.py::1  # order-dep-exempt
+COMMIT_EXEMPT mijnrood_sync/services/event_application/test_dispatcher.py::3  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/services/event_application/test_sync_services.py::2  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/test_field_mapping_and_utils.py::2  # order-dep-exempt
 COMMIT_EXEMPT mijnrood_sync/test_tasks.py::1  # order-dep-exempt
@@ -385,6 +385,7 @@ COMMIT_EXEMPT tests/patches/test_clear_stale_membership_payment_history_links.py
 COMMIT_EXEMPT tests/patches/test_remove_cor_alert_on_execution_1652.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_donation_subscription_activation.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_mollie_bank_account_field_restored_4307.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_gap_donation_financial_chain.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_integration_invariants.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mt940_import_coverage.py::1  # order-dep-exempt
@@ -428,6 +429,7 @@ COMMIT_EXEMPT tests/sepa/test_sepa_week4_r5_parity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/_fixtures.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_mapping_service.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_member_sync_service.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/services/event_application/test_non_resumable_siblings_3758.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_related_records_orchestrator.py::9  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_termination_sync_service.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_volunteer_sync_service.py::27  # order-dep-exempt
@@ -457,6 +459,7 @@ COMMIT_EXEMPT tests/test_notification_seed_leak_2053.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_sender_keys_registered_1999.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_public_document_creator_setup.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_settings_named_service_users_locked_3544.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/test_system_alert_dedup_3774.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_throwaway_chapter_role_leak_1070.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/unit/test_compare_digest_non_ascii_1164.py::3  # order-dep-exempt

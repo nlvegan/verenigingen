@@ -36,6 +36,7 @@ from verenigingen.utils.security.authorization_engine import (
     get_authorization_engine,
 )
 from verenigingen.utils.security.authorization_policy import get_authorization_policy
+from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.environment_validator import (
     EnvironmentValidator,
     get_environment_validator,
@@ -647,6 +648,16 @@ class APISecurityFramework:
                     current_count=result.current_count,
                     max_calls=result.max_calls,
                 )
+                _feed_security_monitor(
+                    "RATE_LIMIT_VIOLATIONS",
+                    operation_key,
+                    {
+                        "current_count": result.current_count,
+                        "max_calls": result.max_calls,
+                        "period_seconds": result.period_seconds,
+                    },
+                    audit=False,  # audit_emitter.log_rate_limit_exceeded above is the row
+                )
                 raise VPermissionError(
                     _("Rate limit exceeded: {0}/{1} requests per {2} seconds for {3}").format(
                         result.current_count,
@@ -927,6 +938,63 @@ def _log_lookup_failure_once(module_name: str, func_name: str) -> None:
     )
 
 
+MONITOR_FEED_FAILURE_LOG_WINDOW_SECONDS = 60
+
+
+def _feed_security_monitor(
+    metric_name: str, operation_key: str, details: Dict[str, Any], audit: bool = True
+) -> None:
+    """Hand a refused request to the SecurityMonitor (#3825) so its detectors see real traffic.
+
+    Called on the refusal paths only, right before the refusal is raised, so it must never
+    change that refusal: it raises nothing, and it adds no commit (the monitor's audit write
+    rides the caller's transaction). A failure is written to the Error Log, once per window.
+
+    Swallowing here is safe for a deadlock too: the caller raises its own refusal right after,
+    so the request is rolled back anyway and there is no savepoint left to protect.
+    """
+    try:
+        # Lazy: security_monitoring imports this module at load time.
+        from verenigingen.utils.security.security_monitoring import MonitoringMetric, get_security_monitor
+
+        get_security_monitor().record_security_event(
+            MonitoringMetric[metric_name],
+            user=frappe.session.user,
+            endpoint=operation_key,
+            details={"operation": operation_key, **details},
+            ip_address=get_client_ip_or_none(),
+            audit=audit,
+        )
+    except Exception:
+        _log_monitor_feed_failure_once(metric_name, operation_key)
+
+
+def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None:
+    """Error Log row for a failed monitor feed, at most once per window per exception type.
+
+    A monitor that is down fails on every refused request, and a flood of refusals is exactly
+    when this runs; one row per request would let an attacker fill the (MyISAM) Error Log.
+    Never raises: a cache or log failure must not replace the refusal being raised.
+    """
+    exc_type = type(sys.exc_info()[1]).__name__
+    key = f"security_monitor_feed_failure_logged:{exc_type}"
+    try:
+        if frappe.cache().get_value(key):
+            return
+        frappe.cache().set_value(key, 1, expires_in_sec=MONITOR_FEED_FAILURE_LOG_WINDOW_SECONDS)
+    except Exception:
+        pass  # Dedup only: the Error Log row below is the record that matters.
+    try:
+        frappe.log_error(
+            title="Security monitor feed failed",
+            message=f"metric={metric_name} operation={operation_key}\n\n{frappe.get_traceback()}",
+        )
+    except Exception:
+        frappe.logger("verenigingen.api_security").error(
+            f"Security monitor feed failed ({metric_name}, {operation_key}) and could not be logged"
+        )
+
+
 @lru_cache(maxsize=1)
 def _fixture_critical_operation_names() -> frozenset:
     """Operation names the shipped fixtures define at security_level "critical".
@@ -1162,7 +1230,15 @@ def api_security_framework(
                             framework._validate_self_service_request_content(user_member, **kwargs)
 
                 # Input validation
-                validated_kwargs = framework.validate_input_data(profile, operation_type, **kwargs)
+                try:
+                    validated_kwargs = framework.validate_input_data(profile, operation_type, **kwargs)
+                except (VValidationError, frappe.ValidationError) as validation_error:
+                    # Only this call: a ValidationError from the endpoint's own logic is not
+                    # a refused-at-the-door request.
+                    _feed_security_monitor(
+                        "VALIDATION_ERRORS", operation_key, {"reason": type(validation_error).__name__}
+                    )
+                    raise
 
                 # Critical operation integration (new)
                 critical_op_info = framework.check_critical_operation_integration(func, **validated_kwargs)
