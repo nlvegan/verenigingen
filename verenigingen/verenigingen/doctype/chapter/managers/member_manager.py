@@ -1099,6 +1099,8 @@ class MemberManager(BaseManager):
 
         return matching_members
 
+    # Private helper methods
+
     def _remove_stale_member_links(self):
         """
         Remove chapter member entries that reference deleted members.
