@@ -1099,68 +1099,6 @@ class MemberManager(BaseManager):
 
         return matching_members
 
-    def export_members(self, format: str = "csv", include_disabled: bool = False) -> str:
-        """
-        Export chapter members data
-
-        Args:
-            format: Export format ('csv' or 'json')
-            include_disabled: Whether to include disabled members
-
-        Returns:
-            Exported data as string
-        """
-        self.validate_chapter_doc()
-
-        members = self.get_members(include_disabled, with_details=True)
-
-        if format.lower() == "json":
-            return json.dumps(members, indent=2, default=str)
-
-        elif format.lower() == "csv":
-            if not members:
-                return "No members to export"
-
-            # CSV headers
-            headers = [
-                "Member ID",
-                "Name",
-                "Email",
-                "Status",
-                "Introduction",
-                "Website",
-                "Enabled",
-                "Leave Reason",
-            ]
-
-            lines = [",".join(f'"{h}"' for h in headers)]
-
-            for member in members:
-                row = [
-                    member.get("member_id", ""),
-                    self._get_member_name(member.get("member", "")),
-                    member.get("email", ""),
-                    member.get("status", ""),
-                    member.get("introduction", ""),
-                    member.get("website_url", ""),
-                    str(member.get("enabled", True)),
-                    member.get("leave_reason", ""),
-                ]
-                # Fix unterminated string literal by properly escaping quotes
-                escaped_values = []
-                for val in row:
-                    str_val = str(val)
-                    escaped_val = str_val.replace('"', '""')
-                    escaped_values.append(f'"{escaped_val}"')
-                lines.append(",".join(escaped_values))
-
-            return "\n".join(lines)
-
-        else:
-            frappe.throw(_("Unsupported export format: {0}").format(format))
-
-    # Private helper methods
-
     def _remove_stale_member_links(self):
         """
         Remove chapter member entries that reference deleted members.

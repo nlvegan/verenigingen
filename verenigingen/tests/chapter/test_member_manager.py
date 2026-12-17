@@ -16,8 +16,6 @@ effects (status, history, comments). The join-request tests are the exception: t
 own an outgoing Email Account and the key row, and assert on the queued mail itself.
 """
 
-import json
-
 import frappe
 from frappe.utils import today
 
@@ -918,34 +916,6 @@ class TestMemberManager(VereningingenTestCase):
         results = self.manager.search_members("")
         ids = {m["member_id"] for m in results}
         self.assertIn(self.member.name, ids)
-
-    # ------------------------------------------------------------------ export_members
-
-    def test_export_members_json(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        out = self.manager.export_members(format="json")
-        data = json.loads(out)
-        self.assertTrue(any(m["member_id"] == self.member.name for m in data))
-
-    def test_export_members_csv_has_header_and_row(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        out = self.manager.export_members(format="csv")
-        lines = out.splitlines()
-        self.assertIn("Member ID", lines[0])
-        self.assertGreaterEqual(len(lines), 2)
-        self.assertIn(self.member.name, out)
-
-    def test_export_members_csv_empty(self):
-        out = self.manager.export_members(format="csv")
-        self.assertEqual(out, "No members to export")
-
-    def test_export_members_unsupported_format_throws(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        with self.assertRaises(frappe.ValidationError):
-            self.manager.export_members(format="xml")
 
     # ------------------------------------------------------------------ get_member_statistics
 
