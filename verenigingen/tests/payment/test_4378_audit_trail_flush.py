@@ -14,10 +14,14 @@ fault: `Document.insert` raises for chosen entry hashes. Everything else is real
 Run: scripts/testing/run_without_credentials.sh test_site_2 verenigingen.tests.payment.test_4378_audit_trail_flush
 """
 
+import re
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
+import MySQLdb
+import MySQLdb.cursors
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
@@ -38,6 +42,30 @@ def _count_flush_error_logs_4378():
         "SELECT COUNT(*) FROM `tabError Log` WHERE method LIKE %s OR method LIKE %s",
         _FLUSH_ERROR_LOG_METHODS_4378,
     )[0][0]
+
+
+_AUDIT_INSERT_4378 = re.compile(r"^\s*insert\s+into\s+`tabMollie Audit Log`", re.I)
+
+
+@contextmanager
+def _driver_error_on_nth_audit_insert_4378(nth, code):
+    """DRIVER-LEVEL FAULT: raise MariaDB error ``code`` from MySQLdb's Cursor.execute on the ``nth``
+    INSERT into `tabMollie Audit Log`, once, and do NOT roll anything back: a 1205 undoes only the
+    failing statement, so the rows inserted earlier in the same transaction stay live. Injected below
+    frappe.db.sql, which maps 1205/1213 to QueryTimeoutError/QueryDeadlockError itself."""
+    seen = []
+    real = MySQLdb.cursors.BaseCursor.execute
+
+    def execute(self, query, args=None):
+        text = query.decode() if isinstance(query, bytes) else str(query)
+        if _AUDIT_INSERT_4378.match(text):
+            seen.append(text)
+            if len(seen) == nth:
+                raise MySQLdb.OperationalError(code, "Lock wait timeout exceeded")
+        return real(self, query, args)
+
+    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+        yield seen
 
 
 class TestAuditTrailFlush4378(VereningingenTestCase):
@@ -287,6 +315,31 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         trail._flush_buffer()  # clean retry
         self.assertEqual(trail.buffer, [])
         self.assertEqual(len(self._rows_for_4378(*hashes)), 4)
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
+
+    def test_a_lock_wait_timeout_mid_flush_does_not_duplicate_rows_the_caller_keeps(self):
+        """DRIVER-LEVEL FAULT (no server-side rollback): a 1205 on the 3rd of 4 inserts leaves the first
+        two rows live in the open transaction. The caller swallows the error and carries on, as
+        data_retention_policy does around `get_audit_trail()._flush_buffer()` (its commit follows; it
+        is not needed to show the duplicates, which are in the same transaction), then the next flush
+        runs. The restored entries must not be inserted a second time."""
+        trail = ImmutableAuditTrail()
+        hashes = [self._log_4378(trail, f"timeout {i} 4378") for i in range(4)]
+
+        with _driver_error_on_nth_audit_insert_4378(3, 1205) as inserts:
+            try:
+                trail._flush_buffer()
+            except Exception:  # noqa: BLE001 - the caller under test swallows it
+                pass
+        self.assertEqual(len(inserts), 3, "the fault did not fire on the 3rd insert")
+        trail._flush_buffer()
+
+        rows = self._rows_for_4378(*hashes)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(sorted(r.integrity_hash for r in rows), sorted(hashes))
+        self.assertEqual(trail.buffer, [])
         valid, errors = trail.verify_integrity(start_date=self._started_4378)
         self.assertEqual(errors, [])
         self.assertTrue(valid)

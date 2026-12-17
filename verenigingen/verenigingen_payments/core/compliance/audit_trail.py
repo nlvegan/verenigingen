@@ -417,7 +417,8 @@ class ImmutableAuditTrail:
         """JSON for the row's event_data. Details that cannot be serialised are replaced by a marker.
 
         The entry hash does not cover `details`, so storing the entry without them keeps the hash
-        chain intact; dropping the entry would break the next entry's `previous_hash` link.
+        chain intact. An entry whose insert keeps failing is stored as a tombstone for the same reason
+        (see `_record_flush_failure`): a missing row would break the next entry's `previous_hash` link.
         """
         if entry.get("_tombstone"):
             # sequence and previous_hash keep the chain continuous; the payload is a bare marker
@@ -457,7 +458,15 @@ class ImmutableAuditTrail:
             return json.dumps(payload, default=json_handler)
 
     def _insert_audit_row(self, entry):
-        """Insert one buffered entry as a Mollie Audit Log row."""
+        """Insert one buffered entry as a Mollie Audit Log row, unless it is already stored.
+
+        Idempotent on the entry's `integrity_hash`: after a 1205 only the failing statement is rolled
+        back, so the rows this flush inserted earlier are still live although `_flush_buffer` restored
+        them to the buffer, and a caller that swallows the error and commits would otherwise get them
+        inserted twice. After a 1213 they are gone and are inserted again.
+        """
+        if self._audit_row_exists(entry):
+            return
         # Populate the CANONICAL fields (event_type / severity / description / event_data) that current
         # queries read; the legacy action/status/details fields are kept in sync for backward
         # compatibility.
@@ -479,6 +488,19 @@ class ImmutableAuditTrail:
         with restoring_session_user():
             frappe.set_user("Administrator")
             audit_log.insert()
+
+    def _audit_row_exists(self, entry):
+        """True when this entry's row is already stored.
+
+        `integrity_hash` is not indexed; `creation` is, and a row is always created after the entry
+        was logged, so bounding by it keeps the lookup to the rows written since then.
+        """
+        return bool(
+            frappe.db.exists(
+                "Mollie Audit Log",
+                {"integrity_hash": entry["hash"], "creation": [">=", get_datetime(entry["timestamp"])]},
+            )
+        )
 
     def verify_integrity(
         self, start_date: Optional[datetime] = None, end_date: Optional[datetime] = None
