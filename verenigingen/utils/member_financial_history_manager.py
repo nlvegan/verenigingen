@@ -35,7 +35,7 @@ class MemberFinancialHistoryManager:
     Handles both payment history and volunteer expense history with:
     - Atomic updates only (no dangerous full-rebuilds)
     - Consistent concurrency protection
-    - Oldest-first append order (#3973); payment_history alone is rewritten newest first (#3240)
+    - Oldest-first append order (#3973); payment_history is re-sorted by date on every trim (#3240)
     - Configurable entry limits
     - Standardized error handling
     """
@@ -47,7 +47,7 @@ class MemberFinancialHistoryManager:
         max_entries: int = 30,
         date_field: Optional[str] = None,
         id_field: str = "invoice",
-        sort_newest_first: bool = False,
+        sort_by_date: bool = False,
     ):
         """
         Initialize the financial history manager.
@@ -61,18 +61,18 @@ class MemberFinancialHistoryManager:
             max_entries: Maximum entries to maintain (default 30)
             date_field: Date column of the child row. When set, an over-cap trim
                 keeps the newest `max_entries` rows by this date (#3240); when
-                None the trim keeps the first `max_entries` rows of the list.
+                None the trim keeps the last `max_entries` rows of the list.
             id_field: Column that names the row (tie-break for equal dates).
-            sort_newest_first: With a date_field, also rewrite the table newest
-                first on every trim (payment_history, #3240). When False the trim
-                only drops the oldest rows and the survivors keep their order.
+            sort_by_date: With a date_field, also rewrite the table oldest first
+                (by date, then id) on every trim (payment_history, #3240/#3973). When
+                False the trim only drops the oldest rows and survivors keep their order.
         """
         self.doc = doc
         self.history_field = history_field_name
         self.max_entries = max_entries
         self.date_field = date_field
         self.id_field = id_field
-        self.sort_newest_first = sort_newest_first
+        self.sort_by_date = sort_by_date
 
     def add_or_update_entry(
         self, entry_id: str, entry_builder: Callable, id_field_name: str = "invoice"
@@ -407,14 +407,14 @@ class MemberFinancialHistoryManager:
     def _trim_history(self):
         """Trim history to max entries, keeping newest entries.
 
-        With a date_field and sort_newest_first the persisted order is also made
-        deterministic: newest first by (date, id), whatever order rows were
-        drained in (#3240). Without sort_newest_first rows are left in place
+        With a date_field and sort_by_date the persisted order is also made
+        deterministic: oldest first by (date, id), whatever order rows were
+        drained in (#3240, #3973). Without sort_by_date rows are left in place
         until the cap is exceeded, and then only the oldest are dropped (#3437).
         """
         history_list = getattr(self.doc, self.history_field, [])
 
-        if (self.date_field and self.sort_newest_first) or len(history_list) > self.max_entries:
+        if (self.date_field and self.sort_by_date) or len(history_list) > self.max_entries:
             kept = self._newest_entries(history_list)
 
             # Clear and rebuild. Appending an existing child keeps its old idx
@@ -443,8 +443,8 @@ class MemberFinancialHistoryManager:
             )
 
         newest = sorted(history_list, key=rank, reverse=True)[: self.max_entries]
-        if self.sort_newest_first:
-            return newest
+        if self.sort_by_date:
+            return list(reversed(newest))  # the newest N, oldest first (#3973)
         # Drop only the oldest rows; survivors keep the order their writer gave
         # them. fee_change_history is appended oldest-first and read as
         # history[-1] = latest, so re-sorting it broke those readers (#3437).
@@ -571,7 +571,7 @@ class MemberFinancialHistoryManager:
 def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for payment history manager."""
     return MemberFinancialHistoryManager(
-        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_newest_first=True
+        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_by_date=True
     )
 
 

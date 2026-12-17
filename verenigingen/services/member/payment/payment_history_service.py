@@ -191,7 +191,9 @@ class PaymentHistoryService(StatelessService):
             success_count = 0
             error_count = 0
 
-            for invoice in invoices:
+            # _fetch_invoices returns newest first (so the cap keeps the newest N);
+            # history tables are stored oldest first (#3973).
+            for invoice in reversed(invoices):
                 try:
                     entry = self._build_entry_from_invoice(
                         member_doc, invoice, payment_cache, default_mandate
