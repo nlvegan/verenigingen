@@ -589,7 +589,6 @@ verenigingen/verenigingen_payments/mollie/api/unified_payment_api.py::create_sub
 verenigingen/verenigingen_payments/mollie/api/unified_payment_api.py::get_client_info::1
 verenigingen/verenigingen_payments/mollie/api/unified_payment_api.py::get_payment_status::1
 verenigingen/verenigingen_payments/mollie/api/unified_payment_api.py::initiate_refund::2
-verenigingen/verenigingen_payments/mollie/api/unified_payment_api.py::test_webhook_processing::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.cancel_subscription::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_customer::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.create_mandate::1
@@ -645,7 +644,6 @@ verenigingen/verenigingen_payments/utils/payment_processing_recovery.py::repair_
 verenigingen/verenigingen_payments/utils/payment_retry.py::execute_payment_retry::1
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.create_payment::2
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.create_refund::4
-verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.process_webhook::1
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::process_mollie_payment::1
 verenigingen/verenigingen_payments/utils/sepa_config_manager.py::SEPAConfigManager.update_setting::1
 verenigingen/verenigingen_payments/utils/sepa_input_validation.py::validate_sepa_batch_params::1

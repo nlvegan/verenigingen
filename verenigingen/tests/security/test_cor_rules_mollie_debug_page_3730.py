@@ -201,34 +201,24 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
             self.assertEqual(self._resolved(name).security_level, level)
             self.assertEqual(self._resolved(name).rate_limit_calls, 7 if name == tuned else calls)
 
-    def test_a_page_rule_gates_the_page_endpoint_and_not_a_same_named_endpoint_elsewhere(self):
+    def test_a_page_rule_gates_the_page_endpoint(self):
         """The page's webhook endpoint was once named `test_webhook_processing`, the bare name of
         unified_payment_api's endpoint too, so its critical rule bound both (the census,
-        test_critical_rules_match_a_function_2306, caught it). The rule is now named for a function that
-        exists once. Module-qualified naming was rejected: the rate limiter resolves only the dotted path
-        or the bare name, so such a row is never found there.
+        test_critical_rules_match_a_function_2306, caught it). The unified endpoint was deleted in #4354,
+        so the name is held by no one; the page endpoint keeps its own rule, named for a function that
+        exists once.
         """
         from verenigingen.utils.security.api_security_framework import APISecurityFramework
-        from verenigingen.verenigingen_payments.mollie.api import unified_payment_api
 
         # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
         with patch("frappe.db.commit"):
             execute()
         framework = APISecurityFramework()
-        unified = unified_payment_api.test_webhook_processing
         page_fn = getattr(page, WEBHOOK_ENDPOINT_3730)
-        for fn in (page_fn, unified):
-            frappe.cache.delete_value(f"critical_op_check:{fn.__module__}.{fn.__name__}")
+        frappe.cache.delete_value(f"critical_op_check:{page_fn.__module__}.{page_fn.__name__}")
         page_info = framework.check_critical_operation_integration(page_fn)
         self.assertEqual(page_info.get("operation_name"), WEBHOOK_ENDPOINT_3730)
         self.assertEqual(page_info["config"]["security_level"], "critical")
-        unified_info = framework.check_critical_operation_integration(unified)
-        self.assertFalse(unified_info["is_critical"], f"unified endpoint bound a rule: {unified_info}")
-        self.assertEqual(
-            self._resolved(f"{unified.__module__}.{unified.__name__}").security_level,
-            frappe.db.get_value("Critical Operation Rule", FALLBACK_3730, "security_level"),
-            "the unified endpoint's rate limit must stay on the fallback",
-        )
 
     def test_zz_the_shared_rows_survive_this_module(self):
         for name in RULES_3730:
