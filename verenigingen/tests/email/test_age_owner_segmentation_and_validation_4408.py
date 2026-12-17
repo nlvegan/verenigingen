@@ -113,3 +113,47 @@ class TestAgeOwnerSegmentationAndValidation4408(EnhancedTestCase):
     def test_control_guard_accepts_an_ordinary_past_birth_date(self):
         with self._clock_4408(0):
             self.assertTrue(self._validate_birth_4408(add_years(self.site_date, -30))["valid"])
+
+    def test_guard_refuses_a_future_datetime_string(self):
+        with self._clock_4408(0):
+            result = self._validate_birth_4408("2999-01-01 00:00:00")
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["error"], "Birth date cannot be in the future")
+
+    def test_guard_refuses_an_unparseable_birth_date_instead_of_passing_it(self):
+        with self._clock_4408(0):
+            result = self._validate_birth_4408("not-a-date")
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["error"], "Birth date is not a valid date")
+
+    def test_control_guard_accepts_a_past_datetime_string(self):
+        with self._clock_4408(0):
+            past = f"{add_years(self.site_date, -30)} 00:00:00"
+            self.assertTrue(self._validate_birth_4408(past)["valid"])
+
+    def test_control_guard_accepts_a_missing_birth_date(self):
+        for empty in (None, ""):
+            with self.subTest(empty=empty):
+                self.assertTrue(member_optimizer._validate_member_data_bulk({"birth_date": empty})["valid"])
+
+    # --- get_segment_suggestions: the young_members COUNT must agree with the recipient list ---
+
+    def test_suggestion_young_count_agrees_with_the_recipient_list_at_the_35th_birthday(self):
+        """Real flow: get_segment_suggestions for a chapter holding exactly two members.
+
+        Site clock one day ahead of the DB clock: one member turns 35 today (not young by the owner),
+        one is still 34. The suggestion must say 1 young member, as the recipient list does.
+        """
+        chapter = self.create_test_chapter(chapter_name=f"Sug Chapter 4408 {frappe.generate_hash(length=6)}")
+        with self._clock_4408(1):
+            turned_35 = self._aged_member_4408("g35", 35)
+            still_34 = self._aged_member_4408("g34", 35, delta_days=1)
+            for member in (turned_35, still_34):
+                chapter.append("members", {"member": member.name, "enabled": 1})
+            chapter.save()
+            listed = self.manager.get_segment_recipients("young_members", chapter_name=chapter.name)
+            suggestions = self.manager.get_segment_suggestions(chapter.name)
+        self.assertEqual({r["email"] for r in listed["recipients"]}, {still_34.email})
+        young = [x for x in suggestions["suggestions"] if x["segment_id"] == "young_members"]
+        self.assertEqual(len(young), 1, suggestions)
+        self.assertTrue(young[0]["reason"].startswith("1 young members"), young[0]["reason"])

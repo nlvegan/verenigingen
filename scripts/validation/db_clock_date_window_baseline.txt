@@ -23,7 +23,7 @@ verenigingen/api/donor_auto_creation_management.py::get_auto_creation_dashboard:
 verenigingen/api/fix_stuck_dues_schedule.py::find_all_stuck_schedules::8
 verenigingen/e_boekhouden/utils/eboekhouden_rest_full_migration.py::analyze_import_failures::1
 verenigingen/email/advanced_segmentation.py::AdvancedSegmentationManager._get_built_in_segment_recipients::3
-verenigingen/email/advanced_segmentation.py::AdvancedSegmentationManager.get_segment_suggestions::4
+verenigingen/email/advanced_segmentation.py::AdvancedSegmentationManager.get_segment_suggestions::2
 verenigingen/tasks/address_optimization.py::refresh_member_address_displays::1
 verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._fingerprint_lookup::1
 verenigingen/utils/address_matching/optimized_matcher.py::OptimizedAddressMatcher._join_lookup::1

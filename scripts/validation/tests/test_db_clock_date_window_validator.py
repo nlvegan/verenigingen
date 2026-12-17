@@ -265,7 +265,8 @@ class BaselineIsSelfConsistentTest(unittest.TestCase):
         # 62 / 41, was 66 / 42 (#4408): the email segmentation age_range branch (_get_built_in_segment_recipients,
         # 6 -> 3) and the optimizer's future-birth-date guard (_validate_member_data_bulk, 1) now age members
         # via member_age_service.
-        self.assertEqual(sum(self.counts.values()), 62)
+        # 60 / 41, was 62 / 41 (#4408): get_segment_suggestions (4 -> 2) counts young members via the owner.
+        self.assertEqual(sum(self.counts.values()), 60)
         self.assertEqual(len(self.counts), 41)
 
     def test_the_validators_own_file_is_never_a_finding(self):

@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import cint, get_datetime, getdate, now_datetime
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.security.api_security_framework import (
@@ -184,10 +184,14 @@ class MemberPerformanceOptimizer:
 
         # A birth date after the site's today is in the future: the owner's age is negative exactly
         # then. The SQL this replaces, TIMESTAMPDIFF(YEAR, ..., CURDATE()), read the DB clock and only
-        # went negative a full year ahead (#4408).
+        # went negative a full year ahead (#4408). This path skips Member.validate, so this guard is
+        # the only birth-date check: a value that cannot be read as a date is refused, not waved through.
         if member_data.get("birth_date"):
-            age = calculate_member_age(member_data["birth_date"])
-            if age is not None and age < 0:
+            try:
+                birth_date = getdate(member_data["birth_date"])
+            except Exception:
+                return {"valid": False, "error": "Birth date is not a valid date"}
+            if calculate_member_age(birth_date) < 0:
                 return {"valid": False, "error": "Birth date cannot be in the future"}
 
         return {"valid": True}
