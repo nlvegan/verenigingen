@@ -22,7 +22,14 @@ class TestSourceFolderBackfill(VereningingenTestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.factory.cleanup()
+        # Roll back first, then make the factory's deletes durable (#4381): the class-end
+        # commit that used to do it now runs behind a rollback.
+        frappe.db.rollback()
+        # The per-test deletes of Organization Documents were rolled back with it and a linked
+        # document blocks the chapter delete: delete them again before the commit.
+        for name in frappe.get_all("Organization Document", {"chapter": cls.chapter.name}, pluck="name"):
+            frappe.delete_doc("Organization Document", name, ignore_permissions=True, force=True)
+        cls.factory.cleanup(commit=True)
         super().tearDownClass()
 
     def _make_doc(self, file_hash, source_folder_id=None):

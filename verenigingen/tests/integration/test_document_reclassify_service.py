@@ -65,6 +65,18 @@ class TestReclassifyDocuments(VereningingenTestCase):
 
     @classmethod
     def tearDownClass(cls):
+        # Drop what is uncommitted first, then restore and commit in one go (#4381): the
+        # restore and the factory deletes used to be made durable by a class cleanup's
+        # commit that now runs behind a rollback, which left the test mapping as live
+        # MijnRood configuration.
+        frappe.db.rollback()
+        # The per-test `addCleanup` deletes of Organization Documents sat in that rolled-back
+        # transaction, so the rows are back, and a linked document blocks the chapter delete
+        # below. Delete them again, inside the transaction `cleanup(commit=True)` commits.
+        for name in frappe.get_all(
+            "Organization Document", {"chapter": ["in", [cls.chapter_a.name, cls.chapter_b.name]]}, pluck="name"
+        ):
+            frappe.delete_doc("Organization Document", name, ignore_permissions=True, force=True)
         # Restore the original mapping so we don't pollute the dev site
         settings = frappe.get_single("MijnRood Sync Settings")
         settings.set("document_folder_mapping", [])
@@ -75,7 +87,7 @@ class TestReclassifyDocuments(VereningingenTestCase):
         settings.flags.ignore_mandatory = True  # unseeded site: no before_tests seed (#2361)
         settings.save()
 
-        cls.factory.cleanup()
+        cls.factory.cleanup(commit=True)
         super().tearDownClass()
 
     def setUp(self):

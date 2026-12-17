@@ -73,3 +73,68 @@ class TestPerformanceScenarioTeardownIsDurable(unittest.TestCase):
         self._run_perf_class_4381()
         frappe.db.rollback()
         self.assertEqual(frappe.db.count("Note", {"title": NOTE_TITLE_4381}), 0)
+
+
+from verenigingen.tests.integration import (  # noqa: E402
+    test_document_reclassify_service,
+    test_source_folder_backfill,
+)
+
+TABLES_RECLASSIFY_4381 = (
+    "MijnRood Document Folder Mapping",
+    "Region",
+    "Organization Document",
+    "Chapter",
+)
+TABLES_BACKFILL_4381 = ("Organization Document", "Region")
+
+
+def _count_durable_rows_4381(doctypes):
+    # Drop this connection's uncommitted state first: what is left is what a fresh one sees.
+    frappe.db.rollback()
+    return {dt: frappe.db.count(dt) for dt in doctypes}
+
+
+def _drive_real_class_4381(case_class):
+    suite = unittest.TestLoader().loadTestsFromTestCase(case_class)
+    result = unittest.TestResult()
+    suite.run(result)
+    return result
+
+
+class TestClassScenarioTeardownsLeaveNothingBehind(unittest.TestCase):
+    """Same harm as above for two more classes that relied on the old class-end commit."""
+
+    def setUp(self):
+        self.addCleanup(TestPerformanceScenarioTeardownIsDurable._cleanup_probe_notes_4381)
+
+    def _assert_class_leaves_no_rows_4381(self, case_class, doctypes, allowed_extra=None):
+        before = _count_durable_rows_4381(doctypes)
+
+        class _Probe4381(case_class):
+            def test_zz_untracked_note_4381(inner):
+                # Never tracked and never committed by the class: durable only if the
+                # teardown commits without rolling back first (the plausible wrong fix).
+                frappe.get_doc({"doctype": "Note", "title": NOTE_TITLE_4381, "public": 0}).insert()
+
+        result = _drive_real_class_4381(_Probe4381)
+        self.assertEqual((result.errors, result.failures), ([], []))
+        self.assertGreater(result.testsRun, 0)
+        expected = {dt: n + (allowed_extra or {}).get(dt, 0) for dt, n in before.items()}
+        self.assertEqual(_count_durable_rows_4381(doctypes), expected)
+        self.assertEqual(frappe.db.count("Note", {"title": NOTE_TITLE_4381}), 0)
+
+    def test_reclassify_service_class_leaves_no_rows_or_settings_behind(self):
+        self._assert_class_leaves_no_rows_4381(
+            test_document_reclassify_service.TestReclassifyDocuments,
+            TABLES_RECLASSIFY_4381,
+            # One Chapter outlives the class on develop too (measured by the independent review
+            # and again here): it is not one of the 5 the factory tracks, so it is not a
+            # #4381 delta. Branch before this fix: +3.
+            allowed_extra={"Chapter": 1},
+        )
+
+    def test_source_folder_backfill_class_leaves_no_rows_behind(self):
+        self._assert_class_leaves_no_rows_4381(
+            test_source_folder_backfill.TestSourceFolderBackfill, TABLES_BACKFILL_4381
+        )
