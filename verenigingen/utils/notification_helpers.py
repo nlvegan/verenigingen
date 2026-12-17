@@ -484,8 +484,21 @@ def create_system_notification(
             notifications_created += 1
 
         except Exception as e:
+            # Best-effort BY RULING (#4329, maintainer 2026-12-17): an alert write must never block the
+            # business write that raised it, so a lock error (1213 deadlock / 1205 lock wait timeout)
+            # is swallowed HERE, deliberately, and recorded in the Error Log. This is the ONLY
+            # exception to the #3002 rule that NON_RESUMABLE_DB_ERRORS re-raise; do not add a re-raise.
+            # A 1213 has already rolled back the caller's whole transaction (1205 only this statement).
             error_msg = f"Failed to create notification for {recipient}: {str(e)}"
-            frappe.log_error(error_msg, "Notification Creation Error")
+            is_lock_error = isinstance(e, NON_RESUMABLE_DB_ERRORS)
+            frappe.log_error(
+                title=(
+                    "Notification Creation Error (lock error, alert dropped, best-effort)"
+                    if is_lock_error
+                    else "Notification Creation Error"
+                ),
+                message=f"{error_msg}\n\n{frappe.get_traceback()}",
+            )
             if len(errors) < MAX_ERRORS_TO_COLLECT:
                 errors.append(error_msg)
 

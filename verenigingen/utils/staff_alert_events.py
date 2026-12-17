@@ -19,6 +19,8 @@ import re
 import frappe
 from frappe.utils import now_datetime
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 DOCTYPE = "Staff Alert Event"
 CONFIG_DOCTYPE = "Verenigingen Email Configuration"
 ALWAYS_UNCOUNTED = ("administrator",)
@@ -201,6 +203,14 @@ def _uncounted_users():
 
 
 def _log_recorder_failure(stage):
+    # Best-effort BY RULING (#4329, maintainer 2026-12-17): recording an alert must never block the
+    # business write, so 1213/1205 are swallowed by every caller above, deliberately. This is the ONLY
+    # exception to the #3002 re-raise rule. The log is the record that the alert was dropped. A 1213
+    # has already rolled back the caller's whole transaction (1205 only the failed statement).
+    import sys
+
+    lock_error = isinstance(sys.exc_info()[1], NON_RESUMABLE_DB_ERRORS)
+    suffix = ", lock error, alert dropped, best-effort" if lock_error else ""
     frappe.log_error(
-        title=f"Staff Alert Event could not be recorded ({stage})", message=frappe.get_traceback()
+        title=f"Staff Alert Event could not be recorded ({stage}{suffix})", message=frappe.get_traceback()
     )
