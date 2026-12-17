@@ -9,6 +9,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, today
 
+from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.utils.invoice_price_list import get_selling_price_list_for_company
@@ -225,18 +226,9 @@ def _first_coverage_period(member, membership_type, period_start):
     )
 
 
-# Membership Type.billing_period has its own vocabulary ("Biannual", "Lifetime")
-# while the billing pipeline's coverage functions use billing-frequency names
-# ("Semi-Annual", ...). The same Biannual -> Semi-Annual translation is applied by
-# ContributionAmendmentApprovalService._get_billing_frequency.
-_BILLING_PERIOD_TO_FREQUENCY = {
-    "Daily": "Daily",
-    "Monthly": "Monthly",
-    "Quarterly": "Quarterly",
-    "Biannual": "Semi-Annual",
-    "Annual": "Annual",
-    "Custom": "Custom",
-}
+# One canonical Membership Type.billing_period -> billing frequency map lives in
+# billing_period_calculator (#4022); the name is kept for this module's tests.
+_BILLING_PERIOD_TO_FREQUENCY = BILLING_PERIOD_TO_FREQUENCY
 
 
 def coverage_end_for_billing_period(billing_period, period_start, billing_period_in_months=None):
