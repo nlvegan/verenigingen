@@ -37,6 +37,7 @@ from verenigingen.tests.services.event_application._db_fault_3758 import db_faul
 
 # (driver code, exception class frappe raises for it)
 LOCK_FAULTS_3758 = ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError))
+DIRTY_4432 = '{"dirty": 4432}'
 ORDINARY_CODE_3758 = 1264  # "Out of range value": frappe re-raises it as a plain OperationalError
 
 
@@ -312,7 +313,6 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
         ev.detected_at = now_datetime()
         ev.new_data = json.dumps({"id": ev.mijnrood_row_id})
         ev.insert()
-        frappe.db.commit()  # batch_approve now commits per event and rolls back on a lock error (#4432)
         self.addCleanup(self._cleanup_event_3758, ev.name)
         return ev
 
@@ -329,6 +329,9 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
         def _approve(doc):
             if doc.name != second_name:
                 return real_approve(doc)
+            # event 2's own work before the lock error: an UNCOMMITTED write that only the skip's rollback
+            # removes (the injected fault raises before MariaDB runs, so nothing else discards it)
+            frappe.db.set_value("MijnRood Sync Event", doc.name, "new_data", DIRTY_4432, update_modified=False)
             with db_fault_below({"approve"}, code) as fired:
                 try:
                     return real_approve(doc)
@@ -362,6 +365,11 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
                 status = lambda ev: frappe.db.get_value("MijnRood Sync Event", ev.name, "status")  # noqa: E731
                 self.assertEqual(status(first), "Approved", "event 1 lost to the lock error")
                 self.assertEqual(status(second), "Pending")
+                self.assertNotEqual(
+                    frappe.db.get_value("MijnRood Sync Event", second.name, "new_data"),
+                    DIRTY_4432,
+                    "event 2's pre-fault write was not rolled back",
+                )
                 self.assertEqual(status(third), "Approved", "the batch did not continue")
                 self.assertTrue(frappe.db.get_value("MijnRood Sync Event", second.name, "error_message"))
                 self.assertTrue(frappe.db.exists("Error Log", {"method": ["like", f"%{second.name}%"]}))
@@ -378,18 +386,28 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
         bad, good = self._create_event_3758(), self._create_event_3758()
         real_approve = MijnRoodSyncEvent.approve
         faults = []
+        started = now_datetime()
 
         def _approve(doc):
             if doc.name != bad.name:
                 return real_approve(doc)
             with db_fault_below({"_approve"}, ORDINARY_CODE_3758) as fired:
-                faults.extend(fired)
-                return real_approve(doc)
+                try:
+                    return real_approve(doc)
+                finally:
+                    faults.extend(fired)
 
         with patch.object(MijnRoodSyncEvent, "approve", _approve):
             result = batch_approve([bad.name, good.name])
+        self.assertTrue(faults, "the fault never fired")
         self.assertEqual(result["approved"], 1)
+        self.assertEqual(result["skipped"], [], "an ordinary error is not a lock skip (#4432)")
         self.assertEqual(len(result["errors"]), 1)
+        self.assertTrue(result["errors"][0].startswith(f"{bad.name}: "), result["errors"])
+        self.assertNotIn("skipped", result["errors"][0])
+        self.assertFalse(
+            frappe.db.exists("Error Log", {"method": ["like", "%Approval Skipped (lock error)%"], "creation": [">=", started]})
+        )
         self.assertEqual(frappe.db.get_value("MijnRood Sync Event", good.name, "status"), "Approved")
 
     # --- _batch_event_worker: characterisation of the documented "continue" ------------------

@@ -429,7 +429,7 @@ COMMIT_EXEMPT tests/sepa/test_sepa_week4_r5_parity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/_fixtures.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_mapping_service.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_member_sync_service.py::2  # order-dep-exempt
-COMMIT_EXEMPT tests/services/event_application/test_non_resumable_siblings_3758.py::4  # order-dep-exempt
+COMMIT_EXEMPT tests/services/event_application/test_non_resumable_siblings_3758.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_related_records_orchestrator.py::9  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_termination_sync_service.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/services/event_application/test_volunteer_sync_service.py::27  # order-dep-exempt

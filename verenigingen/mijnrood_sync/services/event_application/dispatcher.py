@@ -177,6 +177,12 @@ class MijnRoodEventApplicationService(StatefulService):
             frappe.db.commit()
         except Exception as record_error:
             self.logger.error("Could not record failure on event %s: %s", event.name, record_error)
+            # logger.error reaches no readable sink; under a persisting row lock this save times out, so
+            # the Error Log row is the record that must exist (#4432)
+            frappe.log_error(
+                title=f"MijnRood could not record failure on event {event.name}",
+                message=frappe.get_traceback(),
+            )
 
     # ─── Table dispatch ───────────────────────────────────────────────
 
