@@ -483,18 +483,22 @@ def create_system_notification(
             notification.insert(ignore_permissions=True)
             notifications_created += 1
 
+        except frappe.QueryDeadlockError:
+            # 1213 RE-RAISES (#3002; maintainer ruling on #4329, revised): MariaDB has already rolled
+            # back the caller's WHOLE transaction, so swallowing it here lets the caller commit its
+            # later writes without its earlier ones (reproduced with a real two-connection deadlock).
+            raise
         except Exception as e:
-            # Best-effort BY RULING (#4329, maintainer 2026-12-17): an alert write must never block the
-            # business write that raised it, so a lock error (1213 deadlock / 1205 lock wait timeout)
-            # is swallowed HERE, deliberately, and recorded in the Error Log. This is the ONLY
-            # exception to the #3002 rule that NON_RESUMABLE_DB_ERRORS re-raise; do not add a re-raise.
-            # A 1213 has already rolled back the caller's whole transaction (1205 only this statement).
+            # Best-effort BY RULING (#4329, maintainer, revised 2026-12-17): an alert write must not
+            # block the business write that raised it, so a 1205 lock wait timeout (only this statement
+            # is undone; the caller's transaction is intact) is swallowed HERE, deliberately, and
+            # recorded in the Error Log. This 1205 swallow is the ONLY exception to #3002. Ordinary
+            # errors keep their old handling.
             error_msg = f"Failed to create notification for {recipient}: {str(e)}"
-            is_lock_error = isinstance(e, NON_RESUMABLE_DB_ERRORS)
             frappe.log_error(
                 title=(
                     "Notification Creation Error (lock error, alert dropped, best-effort)"
-                    if is_lock_error
+                    if isinstance(e, frappe.QueryTimeoutError)
                     else "Notification Creation Error"
                 ),
                 message=f"{error_msg}\n\n{frappe.get_traceback()}",
