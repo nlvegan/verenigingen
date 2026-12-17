@@ -17,6 +17,11 @@ later class, and the uncommitted restore cannot undo it. The helper does not com
 that; it notices the commit at cleanup and fails the test, so the leak is loud instead of silent.
 """
 
+import os
+import signal
+import threading
+from contextlib import contextmanager
+
 import frappe
 
 DOCTYPE = "Verenigingen Email Configuration"
@@ -101,3 +106,36 @@ def _restore_notification_rows(snapshot, master, committed=()):
             "notification rows and master switch are now permanent for later tests; remove the "
             "commit from the test (or the code it calls) rather than from this check"
         )
+
+
+@contextmanager
+def restore_on_termination(restore):
+    """Run ``restore`` if the process is told to stop (SIGTERM, SIGINT) while the block is open (#4405).
+
+    For a test that COMMITS a canary state: ``addCleanup`` never runs when a ``timeout`` or a tool
+    deadline terminates the run, so the committed canary (master switch 0, every cooldown 7777)
+    stays on the site and every later run there sees mails silently skipped. Measured on
+    test_site_23: SIGTERM during ``test_notification_seed_leak_2053`` left the master switch at 0
+    and 112 of 114 cooldowns at 7777. SIGKILL cannot be caught; nothing here helps against it.
+
+    After restoring, the signal is re-delivered with its default action, so the run still dies the
+    way the sender asked (unittest would swallow a ``SystemExit`` and carry on). Off the main
+    thread signals cannot be hooked, so the block runs unguarded there.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _restore_then_die(signum, frame):
+        try:
+            restore()
+        finally:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    previous = {sig: signal.signal(sig, _restore_then_die) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)

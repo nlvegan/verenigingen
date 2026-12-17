@@ -12,7 +12,11 @@ import unittest
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.tests.utils.notification_state import restore_notification_rows, snapshot_notification_rows
+from verenigingen.tests.utils.notification_state import (
+    restore_notification_rows,
+    restore_on_termination,
+    snapshot_notification_rows,
+)
 
 DOCTYPE = "Verenigingen Email Configuration"
 
@@ -107,18 +111,20 @@ class TestNotificationSeedLeak2053(FrappeTestCase):
     def test_no_caller_leaves_notification_state_behind(self):
         master, rows = notification_state()
         self.addCleanup(_cleanup_site_state, master, rows)
-        for module, class_name, method in CALLERS:
-            with self.subTest(caller=class_name):
-                _create_canary_state()  # per caller: an earlier leak must not blind the later ones
-                before = notification_state()
-                ran, problems, expected = run_two_tests(module, class_name, method)
-                self.assertEqual(ran, expected, f"control: {class_name} must really run")
-                self.assertEqual(problems, [], f"control: {class_name} must pass on its own")
-                after = notification_state()
-                self.assertEqual(after[0], before[0], f"{class_name} left the master switch changed")
-                self.assertEqual(
-                    _row_summary(after[1]),
-                    _row_summary(before[1]),
-                    f"{class_name} changed registry rows or cooldowns",
-                )
-                self.assertEqual(after, before, f"{class_name} replaced rows (names or stamps differ)")
+        # A terminated run never reaches the cleanup above; the canary is committed (#4405).
+        with restore_on_termination(lambda: _cleanup_site_state(master, rows)):
+            for module, class_name, method in CALLERS:
+                with self.subTest(caller=class_name):
+                    _create_canary_state()  # per caller: an earlier leak must not blind the later ones
+                    before = notification_state()
+                    ran, problems, expected = run_two_tests(module, class_name, method)
+                    self.assertEqual(ran, expected, f"control: {class_name} must really run")
+                    self.assertEqual(problems, [], f"control: {class_name} must pass on its own")
+                    after = notification_state()
+                    self.assertEqual(after[0], before[0], f"{class_name} left the master switch changed")
+                    self.assertEqual(
+                        _row_summary(after[1]),
+                        _row_summary(before[1]),
+                        f"{class_name} changed registry rows or cooldowns",
+                    )
+                    self.assertEqual(after, before, f"{class_name} replaced rows (names or stamps differ)")
