@@ -194,9 +194,10 @@ class TestMemberHistoryIntegrity(EnhancedTestCase):
         member = self._make_member("PaySort")
         inv1 = self._make_invoice(member)
         inv2 = self._make_invoice(member)
-        # Append older first, newer second
-        self._append_payment_invoice_row(member, inv1, amount=10, posting_date=add_days(today(), -10))
+        # Seed NEWEST first, so the cleanup must reorder (an oldest-first seed would make the
+        # sort a no-op and the test vacuous).
         self._append_payment_invoice_row(member, inv2, amount=20, posting_date=today())
+        self._append_payment_invoice_row(member, inv1, amount=10, posting_date=add_days(today(), -10))
         # plus a broken row that forces removal/sort path
         member.append("payment_history", {"transaction_type": "Regular Invoice", "amount": 1})
 

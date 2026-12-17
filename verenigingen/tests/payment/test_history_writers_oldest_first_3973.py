@@ -2,9 +2,10 @@
 
 One test per writer that used to leave a table newest first, each through the real flow and
 read back from the DB by idx: the Donation hook (add_donation_entry), the donor rebuild
-(sync_donation_history), the member payment_history rebuild (PaymentHistoryService), and
-the integrity cleanup. The manager trim for payment_history is covered by the order
-assertions in test_history_trim_keeps_newest_3240.
+(sync_donation_history) and the member payment_history rebuild (PaymentHistoryService).
+The manager trim for payment_history is covered by the order assertions in
+test_history_trim_keeps_newest_3240, and the integrity cleanup by
+test_member_history_integrity (payment and fee sorts).
 """
 
 import frappe
