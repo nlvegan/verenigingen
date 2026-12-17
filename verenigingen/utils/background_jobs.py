@@ -22,6 +22,7 @@ import frappe
 from frappe.utils import add_days, get_datetime, now
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class BackgroundJobManager:
@@ -545,6 +546,10 @@ def refresh_member_financial_history_optimized(member_doc, payment_entry: str = 
 
         return cache_result
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A "failed" result lets callers fall back or carry on against a rolled-back/half-applied
+        # transaction (#4303).
+        raise
     except Exception as e:
         execution_time = time.time() - start_time
         frappe.log_error(f"Optimized payment history refresh failed for {member_doc.name}: {e}")
@@ -574,6 +579,8 @@ def execute_member_payment_history_update_sync(member_name: str, payment_entry: 
         member = frappe.get_doc("Member", member_name)
         refresh_member_financial_history_optimized(member, payment_entry)
         return f"sync_fallback_{member_name}_{int(time.time())}"
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(f"Synchronous payment history update failed for {member_name}: {e}")
         return None
