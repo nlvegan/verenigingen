@@ -61,3 +61,34 @@ def patch_thread_sleep(recorder):
 
     with patch("time.sleep", sleep):
         yield
+
+
+@contextmanager
+def thread_sleep_mock():
+    """``patch_thread_sleep`` with a ``Mock`` recorder, yielded for ``call_count`` asserts (#4387)."""
+    recorder = Mock()
+    with patch_thread_sleep(recorder):
+        yield recorder
+
+
+@contextmanager
+def stray_thread_sleeping():
+    """Run a REAL second thread that calls ``time.sleep`` in a loop for the block (#4387).
+
+    It looks ``time.sleep`` up on every iteration, so a process-global patch swallows (and
+    records) its calls, which is what made the retry control tests fail "Called 20 times" in
+    CI merge groups. A patch scoped to one thread leaves it sleeping for real.
+    """
+    stop = threading.Event()
+
+    def stray():
+        while not stop.is_set():
+            time.sleep(0.001)
+
+    thread = threading.Thread(target=stray, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(10)
