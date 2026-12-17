@@ -395,7 +395,9 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
             result = export_payment_history_csv()
         self.assertTrue(result["success"], msg=result)
         self.assertTrue(result["data"]["filename"].endswith(".csv"))
-        self.assertEqual(frappe.local.response.type, "csv")
+        # "download" (frappe's as_raw), NOT "csv": as_csv reads response["doctype"] /
+        # ["result"], which this endpoint never sets, so it raised KeyError (#3748).
+        self.assertEqual(frappe.local.response.type, "download")
         # The CSV always carries the header row even with no payment history.
         self.assertIn("Date", frappe.local.response.filecontent)
 
@@ -431,7 +433,7 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
 
         self.assertTrue(result["success"], msg=result)
         self.assertTrue(result["data"]["filename"].endswith(".csv"))
-        self.assertEqual(frappe.local.response.type, "csv")
+        self.assertEqual(frappe.local.response.type, "download")
         self.assertIn("Payment History", frappe.local.response.filecontent)
         self.assertIn("SEPA Mandate History", frappe.local.response.filecontent)
         self.assertIn(invoice.name, frappe.local.response.filecontent)
@@ -443,6 +445,79 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
             result = export_all_financial_data()
         self.assertFalse(result["success"], msg=result)
         self.assertEqual(result["error"]["message"], "No member found for current user")
+
+    # ------------------------------------------------------------------
+    # CSV exports are a real file download (#3748): the page navigates to the
+    # method URL, so what matters is the response frappe BUILDS from
+    # frappe.local.response, not only the dict the function returns.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _built_http_response():
+        from frappe.utils.response import build_response
+
+        return build_response("json")
+
+    def _assert_csv_attachment(self, response, filename):
+        self.assertEqual(response.mimetype, "text/csv")
+        disposition = response.headers.get("Content-Disposition")
+        self.assertTrue(disposition.startswith("attachment"), msg=disposition)
+        self.assertIn(filename, disposition)
+        return response.get_data(as_text=True)
+
+    def test_export_payment_history_csv_builds_a_csv_attachment(self):
+        customer = self._ensure_customer()
+        invoice = self.create_test_sales_invoice(customer=customer)
+        invoice.submit()
+        user_email = self._admin_user_linked_to_member()
+        with self.set_user(user_email):
+            export_payment_history_csv()
+            body = self._assert_csv_attachment(self._built_http_response(), "payment_history_all.csv")
+        self.assertIn(invoice.name, body)
+
+    def test_export_all_financial_data_builds_a_csv_attachment(self):
+        customer = self._ensure_customer()
+        invoice = self.create_test_sales_invoice(customer=customer)
+        invoice.submit()
+        mandate = self.create_test_sepa_mandate(member=self.member.name, status="Active")
+        user_email = self._admin_user_linked_to_member()
+        with self.set_user(user_email):
+            export_all_financial_data()
+            body = self._assert_csv_attachment(self._built_http_response(), "financial_data_export.csv")
+        self.assertIn(invoice.name, body)
+        self.assertIn(mandate.mandate_id, body)
+
+    def test_export_exports_only_the_callers_own_member_even_if_another_is_named(self):
+        own_customer = self._ensure_customer()
+        own_invoice = self.create_test_sales_invoice(customer=own_customer)
+        own_invoice.submit()
+        other = self.create_test_member(first_name="PayDashOther", last_name="Member", status="Active")
+        other_doc = frappe.get_doc("Member", other.name)
+        other_doc.create_customer()
+        other_doc.reload()
+        other_invoice = self.create_test_sales_invoice(customer=other_doc.customer)
+        other_invoice.submit()
+        user_email = self._admin_user_linked_to_member()
+        for endpoint in (export_payment_history_csv, export_all_financial_data):
+            with self.subTest(endpoint=endpoint.__name__), self.set_user(user_email):
+                frappe.local.response = frappe._dict()
+                # frappe.call drops kwargs the function does not declare, as the HTTP
+                # dispatcher does, so a forged ``member`` reaches nothing.
+                frappe.call(endpoint, member=other.name)
+                body = self._built_http_response().get_data(as_text=True)
+                self.assertIn(own_invoice.name, body)
+                self.assertNotIn(other_invoice.name, body)
+
+    def test_export_refusal_is_not_served_as_a_file(self):
+        # Control: a caller with no member must get the JSON failure envelope, not a
+        # download of nothing. Without the ``type`` reset the wrong fix (set the
+        # download headers first) would turn every refusal into an empty attachment.
+        with self.set_user("Administrator"):
+            self._clear_member_user_cache()
+            frappe.local.response = frappe._dict()
+            result = export_payment_history_csv()
+            self.assertFalse(result["success"], msg=result)
+            self.assertNotEqual(frappe.local.response.get("type"), "download")
+            self.assertEqual(self._built_http_response().mimetype, "application/json")
 
     # ------------------------------------------------------------------
     # save_notification_settings (#430 -- also never defined; the dashboard's

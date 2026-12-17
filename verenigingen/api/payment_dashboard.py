@@ -859,7 +859,10 @@ def export_payment_history_csv(year=None) -> OperationResult[Dict[str, Any]]:
 
         frappe.local.response.filename = f"payment_history_{year or 'all'}.csv"
         frappe.local.response.filecontent = csv_content
-        frappe.local.response.type = "csv"
+        # "download" (as_raw), not "csv": frappe's as_csv reads response["doctype"] and
+        # ["result"], which this endpoint never sets, so it crashed (#3748). The page
+        # navigates to the method URL, so the browser saves the file.
+        frappe.local.response.type = "download"
 
         # For file downloads, we still return OperationResult but the actual file is sent via response
         return OperationResult.ok(
@@ -931,7 +934,10 @@ def export_all_financial_data() -> OperationResult[Dict[str, Any]]:
 
         frappe.local.response.filename = "financial_data_export.csv"
         frappe.local.response.filecontent = csv_content
-        frappe.local.response.type = "csv"
+        # "download" (as_raw), not "csv": frappe's as_csv reads response["doctype"] and
+        # ["result"], which this endpoint never sets, so it crashed (#3748). The page
+        # navigates to the method URL, so the browser saves the file.
+        frappe.local.response.type = "download"
 
         return OperationResult.ok(
             {"filename": "financial_data_export.csv"},
