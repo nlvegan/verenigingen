@@ -100,6 +100,7 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
         env = EnvironBuilder(path="/api/method/run_doc_method", data=form, method=http).get_environ()
         original, in_test = frappe.session.user, frappe.flags.in_test
         original_request = getattr(frappe.local, "request", None)
+        saved_local = {k: getattr(frappe.local, k, None) for k in ("form_dict", "response", "message_log")}
         frappe.set_user(user)
         # Mock justified: Infrastructure - in_test=False makes execute_cmd run the real dispatch checks
         frappe.flags.in_test = False
@@ -129,11 +130,14 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
             frappe.flags.in_test = in_test
             # Mock justified: Infrastructure - a GET dispatch must not leak its method into later calls
             frappe.local.request = original_request
+            for key, value in saved_local.items():
+                # Mock justified: Infrastructure - put back the request-local state replaced for dispatch
+                setattr(frappe.local, key, value)
             frappe.set_user(original)
 
-    def _approve_3286(self, user, name, decision="approved", http="POST"):
+    def _approve_3286(self, user, name, decision="approved", http="POST", notes="n"):
         return self._dispatch_3286(
-            user, name, "approve_request", {"decision": decision, "notes": "n"}, http=http
+            user, name, "approve_request", {"decision": decision, "notes": notes}, http=http
         )
 
     def _status_3286(self, name):
@@ -362,3 +366,22 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
             SecurityLevel.CRITICAL,
             msg=f"operation_type={fn._operation_type} maps to the CRITICAL tier",
         )
+
+    def test_a_long_but_legal_approval_note_is_still_accepted(self):
+        """Behaviour change of the MEMBER_DATA label (cap 5000, was 50000 under ADMIN): a 4900-char note
+        approves. Passes on both labels, so it has no red; it pins that the cap did not undercut real use."""
+        name = self._pending_request_3286()
+        result = self._approve_3286(self.staff, name, notes="x" * 4900)
+        self.assertEqual(result["outcome"], ("ok", ""), msg=result)
+        self.assertEqual(self._status_3286(name).status, "Approved")
+
+    def test_an_approval_note_over_the_member_data_cap_is_refused_and_not_applied(self):
+        """InputValidator.MAX_LENGTHS keys on operation_type: MEMBER_DATA caps text at 5000, ADMIN at 50000.
+        Red on the ADMIN label (a 5001-char note was accepted and the request approved)."""
+        name = self._pending_request_3286()
+        result = self._approve_3286(self.staff, name, notes="x" * 5001)
+        self.assertNotEqual(result["outcome"][0], "ok", msg=result)
+        self.assertIn("Text too long (max 5000 characters)", result["outcome"][1] + " ".join(result["messages"]))
+        state = self._status_3286(name)
+        self.assertEqual(state.status, "Pending")
+        self.assertFalse(state.approved_by)

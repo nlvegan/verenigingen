@@ -183,7 +183,9 @@ class MembershipTerminationRequest(Document):
     # members and staff, and the HIGH profiles are exactly those. Who may approve THIS request is
     # decided in TerminationApprovalService.validate_approver_permissions (role + chapter scope).
     # MEMBER_DATA, not ADMIN (maintainer ruling 2026-12-17): high_security_api always gates at HIGH, so
-    # an ADMIN label claimed a CRITICAL gate it does not apply (#2774 Admin-label Tier Guard).
+    # an ADMIN label claimed a CRITICAL gate it does not apply (#2774 Admin-label Tier Guard). The label
+    # is not inert: it picks InputValidator.MAX_LENGTHS, so text arguments (notes) are capped at 5000
+    # characters here (ADMIN allowed 50000).
     @high_security_api(operation_type=OperationType.MEMBER_DATA)
     def approve_request(self, decision, notes=""):
         """Approve or reject the termination request"""
