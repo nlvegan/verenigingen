@@ -35,7 +35,10 @@ from frappe import _
 from frappe.model.document import Document
 
 from verenigingen.services.infrastructure.base_service import StatelessService
-from verenigingen.utils.employee_user_link import find_reusable_employee_of_user
+from verenigingen.utils.employee_user_link import (
+    find_employee_of_user_for_account_request,
+    find_reusable_employee_of_user,
+)
 
 
 class AccountCreationService(StatelessService):
@@ -479,32 +482,46 @@ class AccountCreationService(StatelessService):
             return f"Account creation request already exists: {blocking}"
         stalled = self._completed_request_that_got_no_employee(member_name) if create_employee else None
         if stalled:
+            employee = stalled.employee or "(none exists yet)"
             return (
                 f"Account creation request {stalled.name} already tried to provide the Employee and "
-                f"did not ({stalled.failure_reason or 'no reason recorded'}). Fix or reactivate the "
-                "Employee record before queueing another request."
+                f"did not ({stalled.failure_reason or 'no reason recorded'}). Edit the Employee "
+                f"{employee} to fix that (any save of it lets one new request through), or have a "
+                "System Manager queue it with queue_account_creation_for_member, which overrides this."
             )
         return None
 
     @staticmethod
     def _completed_request_that_got_no_employee(member_name: str):
-        """The member's latest Completed request if it asked for an Employee and linked none.
+        """The member's latest Completed request if it asked for an Employee, linked none, and the
+        Employee has not been touched since.
 
         Phase 1 records a failed Employee step (e.g. reactivating a retired record that no longer
         validates) and carries on, so such a request ends Completed with the Employee still
         retired. Re-queueing on that alone would repeat the failure on every run: this is the
-        bound on the re-queue.
+        bound on the re-queue. Any later edit of the Employee (a data fix, a reactivation, a new
+        retirement) supersedes the stall and lets exactly one more request through; if that one
+        fails too it becomes the new latest stalled request (#3737).
         """
         latest = frappe.get_all(
             "Account Creation Request",
             filters={"source_record": member_name, "request_type": "Member", "status": "Completed"},
-            fields=["name", "create_employee_record", "created_employee", "failure_reason"],
+            fields=["name", "create_employee_record", "created_employee", "failure_reason", "modified"],
             order_by="creation desc, name desc",
             limit=1,
         )
-        if latest and latest[0].create_employee_record and not latest[0].created_employee:
-            return latest[0]
-        return None
+        if not (latest and latest[0].create_employee_record and not latest[0].created_employee):
+            return None
+        request = latest[0]
+        request.employee = find_employee_of_user_for_account_request(
+            frappe.db.get_value("Member", member_name, "user")
+        )
+        if (
+            request.employee
+            and frappe.db.get_value("Employee", request.employee, "modified") > request.modified
+        ):
+            return None
+        return request
 
     def queue_bulk_requests(
         self,

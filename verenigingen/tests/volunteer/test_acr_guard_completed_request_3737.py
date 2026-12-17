@@ -165,3 +165,99 @@ class TestAcrGuardCompletedRequest3737(_ReuseFixture2850, EnhancedTestCase):
         ok, error, _result = self._queue_acr_3737()
 
         self.assertTrue(ok, error)
+
+    # -- the bound must not be a dead end (round 2) --------------------------------------------
+
+    def _stall_via_real_pipeline_3737(self, edit_before_run=None):
+        """Retire the Employee with an unsaveable date_of_birth, queue a request, run the real
+        pipeline: the reactivation raises, the request ends Completed without an Employee."""
+        self._completed_prior_acr_3737()
+        self._retire_employee_3737(date_of_birth=add_days(today(), 30))
+        ok, error, result = self._queue_acr_3737()
+        self.assertTrue(ok, error)
+        if edit_before_run:
+            edit_before_run()
+        AccountCreationManager(result["request_name"]).process_complete_pipeline()
+        stalled = frappe.db.get_value(
+            "Account Creation Request", result["request_name"], ["status", "created_employee"], as_dict=True
+        )
+        self.assertEqual((stalled.status, stalled.created_employee), ("Completed", None), "premise: stalled")
+        ok, _error, _result = self._queue_acr_3737()
+        self.assertFalse(ok, "premise: the stall refuses while the Employee is untouched")
+        return result["request_name"]
+
+    def _edit_employee_3737(self, **values):
+        """A staff edit through the controller (a real save), not a db.set_value."""
+        employee = frappe.get_doc("Employee", self.employee)
+        employee.update(values)
+        employee.save()
+        return employee.modified
+
+    def _assert_employee_edit_is_after_request_3737(self, request_name):
+        self.assertGreater(
+            frappe.db.get_value("Employee", self.employee, "modified"),
+            frappe.db.get_value("Account Creation Request", request_name, "modified"),
+            "premise: the edit is later than the stalled request (datetime(6), not whole seconds)",
+        )
+
+    def test_a_hand_fixed_but_still_retired_employee_lets_one_request_through(self):
+        stalled = self._stall_via_real_pipeline_3737()
+        before = set(self._acrs_of_member_3737())
+        self._edit_employee_3737(date_of_birth="1990-01-01")  # fixed, still Left
+        self._assert_employee_edit_is_after_request_3737(stalled)
+        self.assertEqual(frappe.db.get_value("Employee", self.employee, "status"), "Left")
+
+        ok, error, result = self._queue_acr_3737()
+
+        self.assertTrue(ok, error)
+        self.assertEqual(result["action"], "created")
+        AccountCreationManager(result["request_name"]).process_complete_pipeline()
+        self.assertEqual(frappe.db.get_value("Employee", self.employee, "status"), "Active")
+        self.assertEqual(len(set(self._acrs_of_member_3737()) - before), 1)
+
+    def test_a_fixed_reactivated_then_re_retired_employee_is_not_judged_by_the_old_error(self):
+        stalled = self._stall_via_real_pipeline_3737()
+        self._edit_employee_3737(date_of_birth="1990-01-01", status="Active", relieving_date=None)
+        self._edit_employee_3737(status="Left", relieving_date="2025-06-30")  # returns, leaves again
+        self._assert_employee_edit_is_after_request_3737(stalled)
+
+        ok, error, result = self._queue_acr_3737()
+
+        self.assertTrue(ok, error)
+        self.assertEqual(result["action"], "created")
+
+    def test_a_second_failure_after_the_one_new_request_binds_again(self):
+        stalled = self._stall_via_real_pipeline_3737()
+        # a staff edit that does NOT fix the data (the save raises on the future date, so touch
+        # `modified` the way an unrelated write would: probe shortcut, db.set_value)
+        frappe.db.set_value("Employee", self.employee, "employee_name", "Touched3737")
+        ok, error, result = self._queue_acr_3737()
+        self.assertTrue(ok, error)
+        AccountCreationManager(result["request_name"]).process_complete_pipeline()
+        self.assertFalse(
+            frappe.db.get_value("Account Creation Request", result["request_name"], "created_employee")
+        )
+        before = set(self._acrs_of_member_3737())
+
+        for _attempt in range(3):
+            ok, error, _result = self._queue_acr_3737()
+            self.assertFalse(ok, "no endless loop: the new request is the latest stalled one")
+            self.assertIn(result["request_name"], error)
+            self.assertNotIn(stalled, error)
+        self.assertEqual(set(self._acrs_of_member_3737()), before)
+
+    def test_an_edit_made_before_the_failed_attempt_does_not_supersede_it(self):
+        """The Employee is touched after the request is queued but BEFORE its pipeline fails.
+        That edit fixed nothing, so the failure stands (a comparison with the request's
+        `creation` instead of its `modified` would wrongly let a request through)."""
+        touch = lambda: frappe.db.set_value("Employee", self.employee, "employee_name", "Touched3737")
+        self._stall_via_real_pipeline_3737(edit_before_run=touch)
+
+    def test_the_refusal_names_the_employee_and_the_system_manager_override(self):
+        stalled = self._stall_via_real_pipeline_3737()
+        ok, error, _result = self._queue_acr_3737()
+        self.assertFalse(ok)
+        self.assertIn(f"Employee {self.employee}", error)
+        self.assertIn("Employee creation failed", error)
+        self.assertIn("queue_account_creation_for_member", error)
+        self.assertIn(stalled, error)
