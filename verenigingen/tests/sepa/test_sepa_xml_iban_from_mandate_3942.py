@@ -97,6 +97,30 @@ class TestSepaXmlIbanFromActiveMandate3942(_SEPASeqBase):
             (self.new_iban.replace(" ", ""), NEW_BIC, row.mandate_reference),
         )
 
+    def test_another_active_mandate_of_the_member_never_supplies_the_iban(self):
+        """Wrong fix: 'oldest Active mandate of the member'. The app refuses a second
+        Active mandate for the SAME purpose (error: "already has an active SEPA mandate
+        for memberships"), so the closest legal state is a second Active mandate for
+        donations only, with its own IBAN and BIC, older than the row's mandate."""
+        batch = self._batch_with_edited_mandate()
+        row = batch.invoices[0]
+        other = self._sepa.create_test_sepa_mandate(
+            member=row.member,
+            iban=self._sepa.generate_test_iban(bank_bic=CANCELLED_BIC),
+            bic=CANCELLED_BIC,
+            used_for_memberships=0,
+            used_for_donations=1,
+        )
+        self._track("SEPA Mandate", other.name)
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", other.name, "status"), "Active")
+        # Probe shortcut: only the creation timestamp, so "oldest Active" is the other one.
+        frappe.db.set_value("SEPA Mandate", other.name, "creation", "2000-01-01 00:00:00")
+        (tx,) = self._xml_3942(batch)
+        self.assertEqual(
+            (tx["iban"], tx["bic"], tx["mndt"]),
+            (self.new_iban.replace(" ", ""), NEW_BIC, row.mandate_reference),
+        )
+
     def test_no_active_mandate_is_still_refused_under_strict_mode(self):
         """Existing refusal, unchanged: a row whose mandate is not Active is a missing
         mandate sign date, which strict mode turns into a batch failure naming it. The
