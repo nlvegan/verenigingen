@@ -346,7 +346,7 @@ class TestFinancialReconciliationComprehensive(VereningingenTestCase):
 
         * ``termination_integration.suspend_member_safe`` / ``unsuspend_member_safe``: the member
           status, linked user and team memberships. This is what "reactivation" does.
-        * ``sepa_return_dunning_service`` (``_reset_schedule``): the ONLY code that returns a
+        * ``sepa_return_dunning_service`` (``_reset_schedule``): the only AUTOMATIC path that returns a
           Grace Period / dunning-Suspended dues schedule to Active, driven by payment, not by
           member reactivation. Its behaviour is tested in ``test_sepa_return_dunning_3347``.
 
