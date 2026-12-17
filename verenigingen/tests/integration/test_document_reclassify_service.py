@@ -70,13 +70,6 @@ class TestReclassifyDocuments(VereningingenTestCase):
         # commit that now runs behind a rollback, which left the test mapping as live
         # MijnRood configuration.
         frappe.db.rollback()
-        # The per-test `addCleanup` deletes of Organization Documents sat in that rolled-back
-        # transaction, so the rows are back, and a linked document blocks the chapter delete
-        # below. Delete them again, inside the transaction `cleanup(commit=True)` commits.
-        for name in frappe.get_all(
-            "Organization Document", {"chapter": ["in", [cls.chapter_a.name, cls.chapter_b.name]]}, pluck="name"
-        ):
-            frappe.delete_doc("Organization Document", name, ignore_permissions=True, force=True)
         # Restore the original mapping so we don't pollute the dev site
         settings = frappe.get_single("MijnRood Sync Settings")
         settings.set("document_folder_mapping", [])
@@ -124,6 +117,10 @@ class TestReclassifyDocuments(VereningingenTestCase):
         doc = frappe.get_doc(defaults)
         doc.flags.ignore_permissions = True
         doc.insert()
+        # Tracked on the class factory (registered after the chapters, so `cleanup(commit=True)`
+        # deletes it first): the per-test `addCleanup` delete below is rolled back with the
+        # class, which would bring the row back and block the chapter delete (#4381).
+        type(self).factory.track_doc("Organization Document", doc.name)
         self.addCleanup(lambda n=doc.name: frappe.delete_doc(
             "Organization Document", n, ignore_permissions=True, force=True))
         return doc

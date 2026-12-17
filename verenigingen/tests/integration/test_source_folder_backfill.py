@@ -25,10 +25,6 @@ class TestSourceFolderBackfill(VereningingenTestCase):
         # Roll back first, then make the factory's deletes durable (#4381): the class-end
         # commit that used to do it now runs behind a rollback.
         frappe.db.rollback()
-        # The per-test deletes of Organization Documents were rolled back with it and a linked
-        # document blocks the chapter delete: delete them again before the commit.
-        for name in frappe.get_all("Organization Document", {"chapter": cls.chapter.name}, pluck="name"):
-            frappe.delete_doc("Organization Document", name, ignore_permissions=True, force=True)
         cls.factory.cleanup(commit=True)
         super().tearDownClass()
 
@@ -47,6 +43,10 @@ class TestSourceFolderBackfill(VereningingenTestCase):
         )
         doc.flags.ignore_permissions = True
         doc.insert()
+        # Tracked on the class factory (registered after the chapters, so `cleanup(commit=True)`
+        # deletes it first): the per-test `addCleanup` delete below is rolled back with the
+        # class, which would bring the row back and block the chapter delete (#4381).
+        type(self).factory.track_doc("Organization Document", doc.name)
         self.addCleanup(lambda n=doc.name: frappe.delete_doc(
             "Organization Document", n, ignore_permissions=True, force=True))
         return doc
