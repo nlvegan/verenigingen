@@ -44,10 +44,13 @@ def pool_or_filters():
     Verenigingen Settings ``reconcile_pool_submitted_from`` (a date, inclusive; empty = no
     limit) keeps the historical backlog out of the daily run. Drafts are never cut off.
     Returns None when no cut-off is set.
+
+    Read with ``get_cached_value``: ``get_single_value`` casts an EMPTY Date to the truthy
+    ``date(1, 1, 1)``, so the "no cut-off" guard below would never fire.
     """
     import frappe
 
-    cutoff = frappe.db.get_single_value("Verenigingen Settings", "reconcile_pool_submitted_from")
+    cutoff = frappe.get_cached_value("Verenigingen Settings", None, "reconcile_pool_submitted_from")
     if not cutoff:
         return None
     return [["docstatus", "=", 0], ["date", ">=", cutoff]]

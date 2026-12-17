@@ -340,3 +340,18 @@ class TestPoolTakesSubmittedBankTransactions4003(BTRBase):
         self.assertTrue(self._in_pool(bt))
         self._run_pool_all_dates()
         self.assertEqual(len(self._comments_on_bt_4369(bt, "Auto-reconciled")), 1)
+
+    def test_no_cutoff_means_no_or_filter_at_all(self):
+        # An empty Date read through get_single_value comes back as date(1, 1, 1), which is truthy,
+        # so "no limit" used to work only by accident via (docstatus=0 OR date >= '0001-01-01').
+        self.addCleanup(self._set_cutoff, None)
+        self._set_cutoff(None)
+        self.assertIsNone(bts.pool_or_filters())
+
+    def test_control_a_cutoff_yields_the_or_filter(self):
+        self.addCleanup(self._set_cutoff, None)
+        cutoff = add_days(today(), -5)
+        self._set_cutoff(cutoff)
+        or_filters = bts.pool_or_filters()
+        self.assertEqual([f[:2] for f in or_filters], [["docstatus", "="], ["date", ">="]])
+        self.assertEqual(str(or_filters[1][2]), str(cutoff))
