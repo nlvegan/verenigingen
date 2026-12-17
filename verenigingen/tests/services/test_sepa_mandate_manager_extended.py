@@ -21,6 +21,7 @@ from verenigingen.services.payment.sepa_mandate_manager import (
     get_sepa_mandate_manager,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.validation.iban_validator import normalize_iban
 
 
 class TestSEPAMandateManagerExtended(EnhancedTestCase):
@@ -175,15 +176,41 @@ class TestSEPAMandateManagerExtended(EnhancedTestCase):
     def test_should_auto_fix_iban_change(self):
         from verenigingen.utils.validation.iban_validator import generate_test_iban
 
-        a = self.manager._normalize_iban(self.valid_iban)
-        b = self.manager._normalize_iban(generate_test_iban("RABO", "0123456789"))
+        a = normalize_iban(self.valid_iban)
+        b = normalize_iban(generate_test_iban("RABO", "0123456789"))
         self.assertTrue(self.manager._should_auto_fix_iban_change(a, b))
         # Empty inputs -> no auto-fix
         self.assertFalse(self.manager._should_auto_fix_iban_change("", b))
 
-    def test_normalize_iban(self):
-        self.assertEqual(self.manager._normalize_iban("nl91-abna-0417-1643-00"), "NL91ABNA0417164300")
-        self.assertEqual(self.manager._normalize_iban(""), "")
+    def _discrepancy_results_3941(self, member_iban):
+        member_data = frappe._dict(
+            name=self.member.name, full_name=self.member.full_name, iban=member_iban, bank_account_name=None
+        )
+        results = {
+            k: [] for k in ("missing_mandates", "iban_mismatches", "name_mismatches", "auto_fixed", "errors")
+        }
+        self.manager._check_member_mandate_discrepancies(member_data, results)
+        return results
+
+    def test_check_discrepancies_hyphen_is_not_formatting_3941(self):
+        """#3941 (maintainer ruling): ONE rule, whitespace + uppercase and nothing else.
+        This copy also stripped hyphens, so "NL91-ABNA-..." read as the mandate's account.
+        A hyphen is not IBAN formatting, so it is now a different (invalid) IBAN and is
+        reported/auto-fixed like any other mismatch."""
+        mandate = self._active_mandate(self.valid_iban)
+        hyphenated = "NL91-ABNA-0417-1643-00"
+        results = self._discrepancy_results_3941(hyphenated)
+        self.assertEqual(len(results["iban_mismatches"]) + len(results["auto_fixed"]), 1, results)
+        self.assertTrue(mandate.name)
+
+    def test_check_discrepancies_whitespace_variants_are_the_same_account_3941(self):
+        """Control: tab / NBSP / newline / lower case are formatting, not another account
+        (neither copy-era rule disagreed on these for this caller; the shared helper must keep it)."""
+        mandate = self._active_mandate(self.valid_iban)
+        results = self._discrepancy_results_3941("nl91\tabna\u00a00417\n164300")
+        self.assertEqual(results["iban_mismatches"], [])
+        self.assertEqual(results["auto_fixed"], [])
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
 
     def test_check_company_sepa_settings_reports_missing(self):
         """

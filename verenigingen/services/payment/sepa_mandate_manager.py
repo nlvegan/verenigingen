@@ -54,6 +54,7 @@ from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     rollback_to_savepoint,
 )
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
 )
@@ -101,32 +102,6 @@ class SEPAMandateManager(StatelessService):
         """Initialize the SEPA Mandate Manager"""
         super().__init__(service_name="SEPAMandateManager")
         self.validation_service = get_payment_validation_service()
-
-    def _normalize_iban(self, iban: str) -> str:
-        """
-        Normalize IBAN for comparison.
-
-        Removes all whitespace, hyphens, and converts to uppercase.
-        This is used for comparing IBANs where formatting may differ.
-
-        Args:
-            iban: IBAN to normalize
-
-        Returns:
-            Normalized IBAN string (no spaces, uppercase)
-
-        Examples:
-            >>> SEPAMandateManager()._normalize_iban("NL91 ABNA 0417 1643 00")
-            'NL91ABNA0417164300'
-            >>> SEPAMandateManager()._normalize_iban("nl91-abna-0417-1643-00")
-            'NL91ABNA0417164300'
-        """
-        import re
-
-        if not iban:
-            return ""
-        # Remove all whitespace and hyphens, convert to uppercase
-        return re.sub(r"[\s\-]", "", iban).upper()
 
     # ========== Mandate Retrieval Methods ==========
 
@@ -900,8 +875,8 @@ class SEPAMandateManager(StatelessService):
 
         # Check for discrepancies with existing mandates
         for mandate in active_mandates:
-            mandate_iban = self._normalize_iban(mandate.iban)
-            current_iban = self._normalize_iban(member_iban)
+            mandate_iban = normalize_iban(mandate.iban)
+            current_iban = normalize_iban(member_iban)
 
             # Check IBAN mismatch
             if mandate_iban != current_iban:
