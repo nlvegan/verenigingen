@@ -13,10 +13,12 @@ on:
   # blocks the PR.
   merge_group:
     types: [checks_requested]
-  push:
-    branches: [develop]
-  pull_request:
-    branches: [main, develop]
+  # No push / pull_request triggers (2026-12-17, maintainer): every commit pushed from the bench
+  # already passed these exact hooks locally, and in 563 runs (12-10..12-17) the CI job never
+  # failed once. Running it per push/PR on the two shared hybrid runners queued it for up to
+  # ~9 h and starved the ratchet jobs behind it, which stalled auto-approval and the merge queue.
+  # The merge_group run is kept: it is the one place two individually clean PRs can combine
+  # into something these gates refuse, which the local hook cannot see.
 
 concurrency:
   # merge_group: queue runs have their own gh-readonly-queue/... ref, so the per-ref group never
