@@ -287,6 +287,9 @@ class PostalCodeValidator(BaseValidator):
     # (U+00A0) counts (#3934), an embedded newline does not; "6533  DW" exists in real address data.
     _NL_FULL_POSTAL_CODE = re.compile(r"^([1-9][0-9]{3})[^\S\r\n]*([A-Z]{2})$")
 
+    # A numeric NL postcode part: exactly 4 digits, no leading zero (COUNTRY_PATTERNS["NL"]).
+    _NL_NUMERIC_PART = re.compile(r"^[1-9][0-9]{3}$")
+
     def _postal_code_candidates(self, postal_code: str) -> List[str]:
         """Forms of ``postal_code`` to test against each pattern.
 
@@ -323,11 +326,14 @@ class PostalCodeValidator(BaseValidator):
             start = start.strip()
             end = end.strip()
 
-            # For numeric postal codes
-            if postal_code.isdigit() and start.isdigit() and end.isdigit():
+            # A numeric range matches only a numeric NL postcode part; anything else
+            # (malformed, non-NL) never matches it, with no string fallback (#4280)
+            if start.isdigit() and end.isdigit():
+                if not self._NL_NUMERIC_PART.match(postal_code):
+                    return False
                 return int(start) <= int(postal_code) <= int(end)
 
-            # For alphanumeric, use string comparison (less precise)
+            # Non-numeric bounds: string comparison (less precise)
             return start <= postal_code <= end
         except (ValueError, AttributeError):
             return False
@@ -350,8 +356,10 @@ class PostalCodeValidator(BaseValidator):
             if len(prefix) < base_len:
                 return False
 
-            # For numeric bases, compare numerically
-            if start_base.isdigit() and end_base.isdigit() and prefix.isdigit():
+            # Numeric bases match only a numeric NL postcode part, never by string (#4280)
+            if start_base.isdigit() and end_base.isdigit():
+                if not self._NL_NUMERIC_PART.match(postal_code):
+                    return False
                 return int(start_base) <= int(prefix) <= int(end_base)
 
             # For alphanumeric, use string comparison
