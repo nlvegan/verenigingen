@@ -513,6 +513,79 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
             rev_dr, rev_cr = reversal_gl[account]
             self.assertEqual(flt(fwd_dr + rev_dr - fwd_cr - rev_cr, 2), 0.0, f"{account} does not net to zero")
 
+    def test_the_refund_sweep_credits_the_bank_account_the_forward_payment_debited_4353(self):
+        """Sweep route (``_process_pending_refunds``), bank setting moved after the forward booking.
+
+        Drives the real sweep with a real pending-refund entry; no HTTP is involved at this layer.
+        """
+        moved_to = self.clearing_account
+        forward = create_unified_payment_entry(
+            donation_doc=self.donation,
+            mollie_payment_id=self.payment_id,
+            amount=100.0,
+            payment_type="Receive",
+        )
+        self.assertIsNotNone(forward, "forward Payment Entry not booked - fixture problem, not the defect")
+        pin_mollie_settings_bank_account(self, moved_to)
+        refund_id = f"re_sweep_{frappe.generate_hash(length=8)}"
+
+        results = UnifiedWebhookWrapperService()._process_pending_refunds(
+            self.donation,
+            self.payment_id,
+            [{"refund_id": refund_id, "amount": 100.0, "refund_date": today()}],
+        )
+
+        self.assertEqual([r.get("status") for r in results], ["success"], f"sweep did not book: {results}")
+        reversal_gl = self._gl_by_account(results[0]["payment_entry"])
+        forward_gl = self._gl_by_account(forward.name)
+        self.assertEqual(reversal_gl.get(self.mollie_account), (0.0, 100.0), f"GL: {reversal_gl}")
+        self.assertNotIn(moved_to, reversal_gl, f"sweep touched the newly configured account: {reversal_gl}")
+        self.assertEqual(reversal_gl.get(self.receivable), (100.0, 0.0), f"GL: {reversal_gl}")
+        for account, (fwd_dr, fwd_cr) in forward_gl.items():
+            rev_dr, rev_cr = reversal_gl[account]
+            self.assertEqual(flt(fwd_dr + rev_dr - fwd_cr - rev_cr, 2), 0.0, f"{account} does not net to zero")
+
+    def test_an_unreadable_forward_payment_entry_refuses_and_logs_4353(self):
+        """A missing forward entry, or one without ``paid_to``, books nothing and says why.
+
+        The blanked ``paid_to`` is written with ``db.set_value`` (a probe shortcut: the field is
+        mandatory, so no real flow produces it). Settings would still resolve an account here, so
+        a silent fall-back to settings would book; the refusal must win.
+        """
+        forward = create_unified_payment_entry(
+            donation_doc=self.donation,
+            mollie_payment_id=self.payment_id,
+            amount=100.0,
+            payment_type="Receive",
+        )
+        self.assertIsNotNone(forward, "forward Payment Entry not booked - fixture problem")
+        title = "Mollie Reversal Forward Payment Entry Unreadable"
+        self.expectErrorLog(title)
+        token = frappe.generate_hash(length=10)
+        for label, forward_name in (("missing", f"ACC-PAY-NOPE-{token}"), ("blank", forward.name)):
+            if label == "blank":
+                frappe.db.set_value("Payment Entry", forward.name, "paid_to", "", update_modified=False)
+            suffix = f"_refund_re_{label}_{token}"
+            before = frappe.db.count("Error Log", {"method": title})
+            pe = create_unified_payment_entry(
+                donation_doc=self.donation,
+                mollie_payment_id=self.payment_id,
+                amount=100.0,
+                payment_type="Pay",
+                reference_suffix=suffix,
+                forward_payment_entry=forward_name,
+            )
+            self.assertIsNone(pe, f"{label}: must refuse, not fall back to settings")
+            self.assertEqual(
+                frappe.db.count("Error Log", {"method": title}), before + 1, f"{label}: one Error Log row"
+            )
+            row = frappe.get_all(
+                "Error Log", filters={"method": title}, fields=["error"], order_by="creation desc", limit=1
+            )[0]
+            self.assertIn(forward_name, row["error"])
+            self.assertIn(self.payment_id + suffix, row["error"])
+            self.assertFalse(frappe.db.exists("Payment Entry", {"reference_no": self.payment_id + suffix}))
+
     def test_reversal_restores_the_receivable_the_forward_payment_credited_4353(self):
         """Same class, the receivable leg: ``donation_receivable_account`` moved after the forward booking."""
         moved_receivable = self._ensure_moved_receivable_4353()

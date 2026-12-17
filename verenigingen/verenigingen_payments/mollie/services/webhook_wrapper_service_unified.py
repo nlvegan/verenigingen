@@ -1637,7 +1637,7 @@ class UnifiedWebhookWrapperService:
         reversal_date: Optional[str],
         description: str,
         forward_doctype: str,
-        forward_name: str,
+        forward_name: Optional[str],
     ) -> Optional[Tuple[str, str]]:
         """Book a donation reversal mirroring the artefact the forward payment created.
 

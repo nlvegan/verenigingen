@@ -112,6 +112,16 @@ def create_unified_payment_entry(
             company, donation_account, bank_account = _accounts_of_forward_payment_entry(
                 forward_payment_entry
             )
+            if not (company and donation_account and bank_account):
+                # Refuse rather than fall back to settings (#4353). The webhook then reports an error
+                # (Mollie redelivers); the sweep records an error result for the refund.
+                frappe.log_error(
+                    title="Mollie Reversal Forward Payment Entry Unreadable",
+                    message=f"Reversal {reference_no} of payment {mollie_payment_id} not booked: forward "
+                    f"Payment Entry {forward_payment_entry} is missing or has no company, paid_from or "
+                    f"paid_to.",
+                )
+                return None
         else:
             company, donation_account, bank_account = _accounts_from_current_settings()
 
