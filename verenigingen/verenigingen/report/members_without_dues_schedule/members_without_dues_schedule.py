@@ -526,27 +526,36 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 "message": f"{member_id}: {skip_reason}",
             }
 
-        # Create dues schedule using the correct dues information
+        # An existing membership (active or draft) keeps its own type, frequency and
+        # rate; only a membership created just now is of the default type (#4451).
+        used_membership = existing_membership or draft_membership
+        schedule_type_info = (
+            _membership_type_dues_info(used_membership[0].membership_type)
+            if used_membership
+            else default_membership_type_info
+        )
         schedule = frappe.new_doc("Membership Dues Schedule")
-        schedule.schedule_name = f"Auto-{member_id}-{default_membership_type_info['billing_frequency'] if default_membership_type_info else 'Monthly'}"
+        schedule.schedule_name = (
+            f"Auto-{member_id}-{schedule_type_info['billing_frequency'] if schedule_type_info else 'Monthly'}"
+        )
         schedule.member = member_id
         schedule.membership = membership_name
         schedule.membership_type = (
-            default_membership_type_info["name"] if default_membership_type_info else "Maandlid"
+            schedule_type_info["name"] if schedule_type_info else "Maandlid"
         )  # Required field
         schedule.status = "Active"  # Required field
 
         # The membership type's period is translated to the schedule's frequency
-        # vocabulary in _get_default_membership_type_with_dues_info
+        # vocabulary in _dues_info_from_type_row
         schedule.billing_frequency = (
-            default_membership_type_info["billing_frequency"] if default_membership_type_info else "Monthly"
+            schedule_type_info["billing_frequency"] if schedule_type_info else "Monthly"
         )  # Required field
         schedule.currency = "EUR"  # Required field
 
         # Use the correct dues rate from the template (already in the right period)
-        if default_membership_type_info:
+        if schedule_type_info:
             # The dues_rate from the template is already in the correct billing period
-            schedule.dues_rate = default_membership_type_info["dues_rate"]
+            schedule.dues_rate = schedule_type_info["dues_rate"]
         else:
             # Fallback if no default membership type found
             schedule.dues_rate = 15.0  # €15 monthly as fallback
@@ -647,30 +656,7 @@ def _get_default_membership_type_with_dues_info():
         if not membership_type:
             return None
 
-        # Get the dues rate from the template
-        template_name = membership_type.get("dues_schedule_template")
-        if template_name:
-            template = frappe.get_doc("Membership Dues Schedule", template_name)
-            # Use suggested_amount first, then dues_rate, then minimum_amount as fallback
-            dues_rate = (
-                template.suggested_amount
-                or template.dues_rate
-                or membership_type.minimum_amount
-                or 15.0  # Final fallback
-            )
-        else:
-            # No template - use minimum_amount
-            dues_rate = membership_type.minimum_amount or 15.0
-
-        billing_period = membership_type.billing_period or "Monthly"
-        return {
-            "name": membership_type.name,
-            "billing_period": billing_period,
-            # Lifetime has no frequency; callers skip it before using this.
-            "billing_frequency": BILLING_PERIOD_TO_FREQUENCY.get(billing_period),
-            "dues_rate": float(dues_rate),
-            "minimum_amount": float(membership_type.minimum_amount or 0),
-        }
+        return _dues_info_from_type_row(membership_type)
 
     except Exception as e:
         frappe.log_error(f"Error getting default membership type info: {str(e)}", "Membership Type Error")
@@ -681,3 +667,41 @@ def _get_default_membership_type_with_dues_info():
             "dues_rate": 15.0,
             "minimum_amount": 5.0,
         }
+
+
+def _membership_type_dues_info(membership_type_name):
+    """Dues information (frequency, rate) of one named Membership Type."""
+    membership_type = frappe.db.get_value(
+        "Membership Type",
+        membership_type_name,
+        ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+        as_dict=True,
+    )
+    return _dues_info_from_type_row(membership_type) if membership_type else None
+
+
+def _dues_info_from_type_row(membership_type):
+    # Get the dues rate from the template
+    template_name = membership_type.get("dues_schedule_template")
+    if template_name:
+        template = frappe.get_doc("Membership Dues Schedule", template_name)
+        # Use suggested_amount first, then dues_rate, then minimum_amount as fallback
+        dues_rate = (
+            template.suggested_amount
+            or template.dues_rate
+            or membership_type.minimum_amount
+            or 15.0  # Final fallback
+        )
+    else:
+        # No template - use minimum_amount
+        dues_rate = membership_type.minimum_amount or 15.0
+
+    billing_period = membership_type.billing_period or "Monthly"
+    return {
+        "name": membership_type.name,
+        "billing_period": billing_period,
+        # Lifetime has no frequency; callers skip it before using this.
+        "billing_frequency": BILLING_PERIOD_TO_FREQUENCY.get(billing_period),
+        "dues_rate": float(dues_rate),
+        "minimum_amount": float(membership_type.minimum_amount or 0),
+    }

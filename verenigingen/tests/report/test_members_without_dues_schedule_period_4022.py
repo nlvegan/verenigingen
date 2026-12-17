@@ -154,6 +154,104 @@ class TestCreateScheduleBillingPeriod4022(VereningingenTestCase):
         self.assertIn(lifetime_type.name, entry["message"])
         self.assertIsNone(self._active_schedule_of(member))
 
+    # ------------------------------------------- #4451: schedule from the member's own type
+
+    def _set_template_rate_4451(self, membership_type, rate):
+        """Give the type's own template a rate, so two types cannot share one by accident."""
+        template = frappe.db.get_value("Membership Type", membership_type.name, "dues_schedule_template")
+        frappe.db.set_value(
+            "Membership Dues Schedule", template, {"suggested_amount": rate, "dues_rate": rate}
+        )
+        return rate
+
+    def _schedule_of_4451(self, member):
+        return frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member.name, "status": "Active", "is_template": 0},
+            ["name", "schedule_name", "billing_frequency", "membership_type", "dues_rate", "membership"],
+            as_dict=True,
+        )
+
+    def _assert_schedule_is_of_type_4451(self, member, membership, own_type, expected_rate, built_by_action=True):
+        """``built_by_action=False``: the membership's own on_submit hook built the schedule
+        (draft and brand-new memberships). Its name and frequency are the hook's business
+        and not under test here; only that the type and membership are the right ones.
+        """
+        schedule = self._schedule_of_4451(member)
+        self.assertIsNotNone(schedule, "the member's Active membership must end up with a schedule")
+        self.assertEqual(schedule.membership_type, own_type.name)
+        self.assertEqual(schedule.membership, membership.name)
+        if not built_by_action:
+            return
+        self.assertEqual(schedule.billing_frequency, BILLING_PERIOD_TO_FREQUENCY[own_type.billing_period])
+        self.assertEqual(float(schedule.dues_rate), float(expected_rate))
+        self.assertIn(schedule.billing_frequency, schedule.schedule_name)
+        self.assertNotIn("None", schedule.schedule_name)
+
+    def test_active_monthly_membership_under_a_lifetime_default_gets_a_monthly_schedule(self):
+        self.create_test_membership_type(is_active=1, billing_period="Lifetime", default_for_new_members=1)
+        monthly_type = self.create_test_membership_type(is_active=1, billing_period="Monthly")
+        monthly_rate = self._set_template_rate_4451(monthly_type, 7.5)
+        member = self._bare_active_member()
+        membership = self._membership_without_schedule(member, monthly_type)
+
+        entry = self._run_action(member)
+
+        self.assertTrue(entry["success"], entry)
+        self.assertFalse(entry.get("skipped"), entry)
+        self._assert_schedule_is_of_type_4451(member, membership, monthly_type, monthly_rate)
+
+    def test_active_annual_membership_under_a_monthly_default_gets_an_annual_schedule(self):
+        default_type = self.create_test_membership_type(
+            is_active=1, billing_period="Monthly", default_for_new_members=1
+        )
+        self._set_template_rate_4451(default_type, 11.0)
+        annual_type = self.create_test_membership_type(is_active=1, billing_period="Annual")
+        annual_rate = self._set_template_rate_4451(annual_type, 42.0)
+        member = self._bare_active_member()
+        membership = self._membership_without_schedule(member, annual_type)
+
+        entry = self._run_action(member)
+
+        self.assertTrue(entry["success"], entry)
+        self._assert_schedule_is_of_type_4451(member, membership, annual_type, annual_rate)
+
+    def test_draft_annual_membership_under_a_monthly_default_gets_an_annual_schedule(self):
+        # The draft path is the other "existing membership" the action uses.
+        default_type = self.create_test_membership_type(
+            is_active=1, billing_period="Monthly", default_for_new_members=1
+        )
+        self._set_template_rate_4451(default_type, 11.0)
+        annual_type = self.create_test_membership_type(is_active=1, billing_period="Annual")
+        annual_rate = self._set_template_rate_4451(annual_type, 42.0)
+        member = self._bare_active_member()
+        draft = self.create_test_membership(member=member.name, membership_type=annual_type.name)
+
+        self._run_action(member)
+
+        # Submitting the draft fires the membership's own on_submit hook, which builds
+        # the schedule from the membership's type; the action's later "already exists"
+        # entry is not what this test is about, the schedule is.
+        self._assert_schedule_is_of_type_4451(
+            member, draft, annual_type, annual_rate, built_by_action=False
+        )
+
+    def test_member_without_any_membership_still_gets_the_default_types_schedule(self):
+        # Control: a NEW membership is created of the default type, so the default decides.
+        default_type = self.create_test_membership_type(
+            is_active=1, billing_period="Quarterly", default_for_new_members=1
+        )
+        default_rate = self._set_template_rate_4451(default_type, 19.0)
+        member = self._bare_active_member()
+
+        self._run_action(member)
+
+        membership = frappe.get_doc("Membership", {"member": member.name, "docstatus": 1})
+        self.assertEqual(membership.membership_type, default_type.name)
+        self._assert_schedule_is_of_type_4451(
+            member, membership, default_type, default_rate, built_by_action=False
+        )
+
     # ---------------------------------------------------------------- Biannual
 
     def test_biannual_default_type_gets_a_semi_annual_schedule(self):
