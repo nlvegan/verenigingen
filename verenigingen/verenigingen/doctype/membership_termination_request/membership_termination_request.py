@@ -182,7 +182,9 @@ class MembershipTerminationRequest(Document):
     # HIGH tier, not CRITICAL (#3286): the approvers are chapter board members, national board
     # members and staff, and the HIGH profiles are exactly those. Who may approve THIS request is
     # decided in TerminationApprovalService.validate_approver_permissions (role + chapter scope).
-    @high_security_api(operation_type=OperationType.ADMIN)
+    # MEMBER_DATA, not ADMIN (maintainer ruling 2026-12-17): high_security_api always gates at HIGH, so
+    # an ADMIN label claimed a CRITICAL gate it does not apply (#2774 Admin-label Tier Guard).
+    @high_security_api(operation_type=OperationType.MEMBER_DATA)
     def approve_request(self, decision, notes=""):
         """Approve or reject the termination request"""
         from verenigingen.services.approval import TerminationApprovalService
