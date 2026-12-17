@@ -54,7 +54,7 @@ from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     rollback_to_savepoint,
 )
-from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
 )
@@ -888,8 +888,17 @@ class SEPAMandateManager(StatelessService):
                     "current_iban": member_iban,
                 }
 
+                # Auto-fix cancels the mandate, so only do it for a real IBAN change. An invalid
+                # member IBAN (legacy data that bypassed validation) is reported for manual review.
+                if not validate_iban(member_iban)["valid"]:
+                    frappe.log_error(
+                        title="SEPA discrepancy: invalid member IBAN, mandate not auto-fixed",
+                        message=f"Member {member_name} has an invalid IBAN {member_iban!r}; "
+                        f"mandate {mandate.mandate_id} left untouched.",
+                    )
+                    results["iban_mismatches"].append(discrepancy)
                 # Auto-fix: Deactivate old mandate if IBAN changed significantly
-                if self._should_auto_fix_iban_change(mandate_iban, current_iban):
+                elif self._should_auto_fix_iban_change(mandate_iban, current_iban):
                     try:
                         self._deactivate_mandate_for_iban_change(mandate.name, mandate.iban, member_iban)
                         results["auto_fixed"].append(

@@ -195,13 +195,38 @@ class TestSEPAMandateManagerExtended(EnhancedTestCase):
     def test_check_discrepancies_hyphen_is_not_formatting_3941(self):
         """#3941 (maintainer ruling): ONE rule, whitespace + uppercase and nothing else.
         This copy also stripped hyphens, so "NL91-ABNA-..." read as the mandate's account.
-        A hyphen is not IBAN formatting, so it is now a different (invalid) IBAN and is
-        reported/auto-fixed like any other mismatch."""
+        A hyphen is not IBAN formatting, so it is now a different IBAN; it is also invalid,
+        so the mandate is NOT auto-cancelled: it is reported for manual review."""
         mandate = self._active_mandate(self.valid_iban)
-        hyphenated = "NL91-ABNA-0417-1643-00"
-        results = self._discrepancy_results_3941(hyphenated)
-        self.assertEqual(len(results["iban_mismatches"]) + len(results["auto_fixed"]), 1, results)
-        self.assertTrue(mandate.name)
+        results = self._discrepancy_results_3941("NL91-ABNA-0417-1643-00")
+        self.assertEqual([m["mandate_id"] for m in results["iban_mismatches"]], [mandate.mandate_id])
+        self.assertEqual(results["auto_fixed"], [])
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
+
+    def test_check_discrepancies_invalid_member_iban_is_not_auto_fixed_3941(self):
+        """The auto-fix CANCELS the mandate. A member IBAN that fails validate_iban (legacy
+        data that bypassed validation) must be reported, never cancel a mandate.
+        PROBE SHORTCUT: the invalid IBAN is written with db.set_value because every write
+        path rejects it; the row is then read back as the scheduler would."""
+        mandate = self._active_mandate(self.valid_iban)
+        frappe.db.set_value("Member", self.member.name, "iban", "NL00 XXXX 1234", update_modified=False)
+        row = frappe.db.get_value("Member", self.member.name, ["name", "full_name", "iban"], as_dict=True)
+        self.assertEqual(row.iban, "NL00 XXXX 1234")
+        results = self._discrepancy_results_3941(row.iban)
+        self.assertEqual([m["mandate_id"] for m in results["iban_mismatches"]], [mandate.mandate_id])
+        self.assertEqual(results["auto_fixed"], [])
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
+
+    def test_check_discrepancies_different_valid_iban_still_auto_fixes_3941(self):
+        """Control: a really different VALID member IBAN still takes the auto-fix path and
+        the old mandate is no longer Active (the guard must not disable the auto-fix)."""
+        from verenigingen.utils.validation.iban_validator import generate_test_iban
+
+        mandate = self._active_mandate(self.valid_iban)
+        other = generate_test_iban("RABO", "0123456789")
+        results = self._discrepancy_results_3941(other)
+        self.assertEqual([m["mandate_id"] for m in results["auto_fixed"]], [mandate.mandate_id])
+        self.assertNotEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
 
     def test_check_discrepancies_whitespace_variants_are_the_same_account_3941(self):
         """Control: tab / NBSP / newline / lower case are formatting, not another account

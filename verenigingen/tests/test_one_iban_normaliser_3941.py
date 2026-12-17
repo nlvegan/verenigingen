@@ -39,9 +39,11 @@ class TestNormalizeIbanRule(unittest.TestCase):
 
 
 class TestNoIbanNormaliserCopies(unittest.TestCase):
-    def _definitions(self):
-        for path in APP_ROOT.rglob("*.py"):
-            if "/tests/" in path.as_posix() or "node_modules" in path.parts:
+    """Census BY NAME: a copy defined under any other name is invisible to it."""
+
+    def _definitions(self, root=APP_ROOT):
+        for path in root.rglob("*.py"):
+            if "tests" in path.relative_to(root).parts or "node_modules" in path.parts:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -57,6 +59,11 @@ class TestNoIbanNormaliserCopies(unittest.TestCase):
         self.assertEqual(defs, ["utils/validation/iban_validator.py"])
 
     def test_census_sees_a_copy_when_one_exists(self):
-        """Control for the two tests above: the walker finds a definition by name."""
-        names = {n for _, n in self._definitions()}
-        self.assertIn("normalize_iban", names)
+        """Control: plant a copy in a temp tree and the same walker must find it."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "planted.py").write_text('def _normalise_iban(iban):\n    return iban\n')
+            found = [n for _, n in self._definitions(root) if n in COPY_NAMES]
+        self.assertEqual(found, ["_normalise_iban"])

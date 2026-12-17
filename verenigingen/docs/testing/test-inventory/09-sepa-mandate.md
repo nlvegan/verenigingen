@@ -44,9 +44,10 @@ smoke/placeholder/tautological.
   `test_create_mandate_duplicate_iban_blocked`, integration
   `test_duplicate_mandate_prevention_real_logic`, plus IBAN-change deactivation
   (`test_deactivate_mandates_*`) and the auto-fix vs manual-review discrepancy split
-  in `manager_extended`. IBAN normalization/similarity helpers
-  (`_normalize_iban`, `_strings_too_similar`, `_should_auto_fix_iban_change`) are
-  unit-tested including empty-input edges.
+  in `manager_extended`. IBAN similarity helpers
+  (`_strings_too_similar`, `_should_auto_fix_iban_change`) are
+  unit-tested including empty-input edges. IBAN normalisation is the shared
+  `iban_validator.normalize_iban` (#3941), tested in `test_one_iban_normaliser_3941`.
 
 - **Edge-heavy suite (114 EDGE ≈ 43%), reflecting naming/counter + date-boundary focus.**
   The identity and naming/regression files are dominated by counter mechanics
