@@ -101,12 +101,15 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
         original, in_test = frappe.session.user, frappe.flags.in_test
         original_request = getattr(frappe.local, "request", None)
         frappe.set_user(user)
+        # Mock justified: Infrastructure - in_test=False makes execute_cmd run the real dispatch checks
         frappe.flags.in_test = False
         # Mock justified: Infrastructure - the request context the web server sets before execute_cmd
         frappe.local.request = Request(env)
         # Mock justified: Infrastructure - request-local form the web server sets before execute_cmd
         frappe.local.form_dict = frappe._dict(form)
+        # Mock justified: Infrastructure - request-local response the web server sets before execute_cmd
         frappe.local.response = frappe._dict(docs=[])
+        # Mock justified: Infrastructure - fresh request-local message log, read back for the refusal text
         frappe.local.message_log = []
         errors_before = frappe.db.count("Error Log")
         try:
@@ -336,3 +339,26 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
             msg=frappe.get_roles(email),
         )
         self._assert_allowed_3286(email, "treasurer")
+
+    def test_approve_request_is_high_tier_and_not_labelled_as_an_admin_operation(self):
+        """Maintainer ruling 2026-12-17 (#3317): the endpoint stays HIGH (chapter board, national board
+        and staff must reach it) and its operation_type must not claim an operation that maps to the
+        CRITICAL tier. `high_security_api` hardcodes HIGH, so an ADMIN (or FINANCIAL) label is a lie
+        the Admin-label Tier Guard (#2774) refuses; the label only picks the rate-limit class.
+        Reads the decorator's own metadata from the real controller method; callers' access is pinned
+        by the dispatch tests above (own-chapter board, national board, staff are allowed there)."""
+        from verenigingen.utils.security.api_security_framework import APISecurityFramework
+        from verenigingen.utils.security.types import SecurityLevel
+        from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+            MembershipTerminationRequest,
+        )
+
+        fn = MembershipTerminationRequest.approve_request
+        while not hasattr(fn, "_operation_type") and hasattr(fn, "__wrapped__"):
+            fn = fn.__wrapped__
+        self.assertEqual(fn._security_level, SecurityLevel.HIGH)
+        self.assertNotEqual(
+            APISecurityFramework.OPERATION_SECURITY_MAPPING[fn._operation_type],
+            SecurityLevel.CRITICAL,
+            msg=f"operation_type={fn._operation_type} maps to the CRITICAL tier",
+        )
