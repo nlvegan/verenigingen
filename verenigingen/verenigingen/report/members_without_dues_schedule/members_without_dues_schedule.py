@@ -424,24 +424,24 @@ def fix_member_schedule_issues(member_list: str | list):
         return {"success": False, "error": str(e)}
 
 
-def _lifetime_skip_reason(member_id, existing_membership, default_membership_type_info):
+def _lifetime_skip_reason(used_membership, default_membership_type_info):
     """Why this member gets no dues schedule, or None when a schedule is due.
 
     A Lifetime membership is paid once, so it has no dues schedule (maintainer
-    ruling on #4022, 2026-12-17). That holds for the type the schedule would be
-    created under AND for the type of a membership the member already holds.
+    ruling on #4022, 2026-12-17). The type that decides is the one of the
+    membership this action actually uses: the member's active one, else the draft
+    it submits, else (a new membership) the default type.
     """
-    if default_membership_type_info and default_membership_type_info.get("billing_period") == "Lifetime":
-        lifetime_type = default_membership_type_info["name"]
-    elif existing_membership and (
-        frappe.db.get_value("Membership Type", existing_membership[0].membership_type, "billing_period")
-        == "Lifetime"
-    ):
-        lifetime_type = existing_membership[0].membership_type
+    if used_membership:
+        type_name = used_membership[0].membership_type
+    elif default_membership_type_info:
+        type_name = default_membership_type_info["name"]
     else:
         return None
+    if frappe.db.get_value("Membership Type", type_name, "billing_period") != "Lifetime":
+        return None
     return (
-        f"No dues schedule created: membership type '{lifetime_type}' is Lifetime "
+        f"No dues schedule created: membership type '{type_name}' is Lifetime "
         "and a Lifetime membership is not billed"
     )
 
@@ -458,20 +458,25 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             fields=["name", "membership_type"],
             limit=1,
         )
-        skip_reason = _lifetime_skip_reason(member_id, existing_membership, default_membership_type_info)
 
         membership_name = None
-        if existing_membership:
-            membership_name = existing_membership[0].name
-        else:
+        any_membership = []
+        if not existing_membership:
             # Check for any existing membership that could be activated
             any_membership = frappe.get_all(
                 "Membership",
                 filters={"member": member_id, "docstatus": ["!=", 2]},
-                fields=["name", "status", "docstatus"],
+                fields=["name", "status", "docstatus", "membership_type"],
                 limit=1,
             )
+        draft_membership = [m for m in any_membership if m.docstatus == 0]
+        skip_reason = _lifetime_skip_reason(
+            existing_membership or draft_membership, default_membership_type_info
+        )
 
+        if existing_membership:
+            membership_name = existing_membership[0].name
+        else:
             if any_membership and any_membership[0].docstatus == 0:
                 # Update and submit existing draft membership
                 try:

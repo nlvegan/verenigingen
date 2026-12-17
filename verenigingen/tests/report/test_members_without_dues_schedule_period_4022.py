@@ -124,6 +124,36 @@ class TestCreateScheduleBillingPeriod4022(VereningingenTestCase):
         self.assertTrue(entry.get("skipped"), entry)
         self.assertIn(member.name, entry["message"] + entry["member"])
 
+    def test_draft_monthly_membership_under_a_lifetime_default_still_gets_a_schedule(self):
+        # The membership the action submits is the member's own Monthly draft; the
+        # Lifetime default is a type the member does not hold.
+        self.create_test_membership_type(is_active=1, billing_period="Lifetime", default_for_new_members=1)
+        monthly_type = self.create_test_membership_type(is_active=1, billing_period="Monthly")
+        member = self._bare_active_member()
+        draft = self.create_test_membership(member=member.name, membership_type=monthly_type.name)
+        self.assertEqual(frappe.db.get_value("Membership", draft.name, "docstatus"), 0)
+
+        entry = self._run_action(member)
+
+        self.assertFalse(entry.get("skipped"), entry)
+        self.assertEqual(frappe.db.get_value("Membership", draft.name, "docstatus"), 1)
+        self.assertIsNotNone(
+            self._active_schedule_of(member), "an Active membership must not end up without a schedule"
+        )
+
+    def test_draft_lifetime_membership_under_a_non_lifetime_default_gets_no_schedule(self):
+        lifetime_type = self.create_test_membership_type(is_active=1, billing_period="Lifetime")
+        self.create_test_membership_type(is_active=1, billing_period="Monthly", default_for_new_members=1)
+        member = self._bare_active_member()
+        draft = self.create_test_membership(member=member.name, membership_type=lifetime_type.name)
+        self.assertEqual(frappe.db.get_value("Membership", draft.name, "docstatus"), 0)
+
+        entry = self._run_action(member)
+
+        self.assertTrue(entry.get("skipped"), entry)
+        self.assertIn(lifetime_type.name, entry["message"])
+        self.assertIsNone(self._active_schedule_of(member))
+
     # ---------------------------------------------------------------- Biannual
 
     def test_biannual_default_type_gets_a_semi_annual_schedule(self):
