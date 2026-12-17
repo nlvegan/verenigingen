@@ -38,6 +38,21 @@ def pool_filters():
     }
 
 
+def pool_or_filters():
+    """The cut-off for SUBMITTED rows, as ``or_filters`` for ``pool_filters()`` (#4003).
+
+    Verenigingen Settings ``reconcile_pool_submitted_from`` (a date, inclusive; empty = no
+    limit) keeps the historical backlog out of the daily run. Drafts are never cut off.
+    Returns None when no cut-off is set.
+    """
+    import frappe
+
+    cutoff = frappe.db.get_single_value("Verenigingen Settings", "reconcile_pool_submitted_from")
+    if not cutoff:
+        return None
+    return [["docstatus", "=", 0], ["date", ">=", cutoff]]
+
+
 RECONCILED_STATE = "reconciled"
 UNRECONCILED_STATE = "unreconciled"
 PENDING_STATE = "pending"

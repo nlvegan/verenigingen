@@ -304,6 +304,7 @@ class PaymentReconciliationManager:
         transactions = frappe.get_all(
             "Bank Transaction",
             filters=filters,
+            or_filters=bank_transaction_status.pool_or_filters(),
             fields=[
                 "name",
                 "date",

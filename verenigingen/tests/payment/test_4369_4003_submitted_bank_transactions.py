@@ -18,7 +18,7 @@ import json
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import flt, today
+from frappe.utils import add_days, flt, today
 
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
@@ -199,7 +199,31 @@ class TestPoolTakesSubmittedBankTransactions4003(BTRBase):
         ]
 
     def _in_pool(self, bt):
-        return bt.name in frappe.get_all("Bank Transaction", filters=bts.pool_filters(), pluck="name")
+        return bt.name in frappe.get_all(
+            "Bank Transaction",
+            filters=bts.pool_filters(),
+            or_filters=bts.pool_or_filters(),
+            pluck="name",
+        )
+
+    def _set_cutoff(self, value):
+        frappe.db.set_value(
+            "Verenigingen Settings", None, "reconcile_pool_submitted_from", value, update_modified=False
+        )
+        frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
+
+    def _dated_bt(self, first_name, submit, days_ago):
+        it = self._make_member_with_invoice(first_name=first_name, grand_total=30.0)
+        bt = self._make_bank_transaction(
+            deposit=30.0,
+            description=f"INVOICE {it['invoice'].name}",
+            date=add_days(today(), -days_ago),
+            submit=submit,
+        )
+        return it, bt
+
+    def _run_pool_all_dates(self):
+        return self.mgr.reconcile_bank_transactions(bank_account=self._eur_bank_account)
 
     def _open_invoice_bt(self, first_name, submit, deposit=None):
         it = self._make_member_with_invoice(first_name=first_name, grand_total=30.0)
@@ -280,3 +304,39 @@ class TestPoolTakesSubmittedBankTransactions4003(BTRBase):
 
         self._run_pool()
         self.assertEqual(len(self._comments_on_bt_4369(bt, "Reconciliation failed")), 1, "not retried")
+
+    # ---- configurable cut-off for SUBMITTED rows (maintainer ruling 2026-12-17) ----------------
+
+    def test_cutoff_keeps_an_older_submitted_row_out_and_takes_one_on_the_boundary(self):
+        self.addCleanup(self._set_cutoff, None)
+        old_it, old_bt = self._dated_bt("C4003Old", True, 10)
+        edge_it, edge_bt = self._dated_bt("C4003Edge", True, 5)
+        new_it, new_bt = self._dated_bt("C4003New", True, 1)
+        self._set_cutoff(add_days(today(), -5))
+
+        self._run_pool_all_dates()
+
+        self.assertEqual(self._comments_on_bt_4369(old_bt, "Auto-reconciled"), [])
+        self.assertEqual(frappe.db.get_value("Bank Transaction", old_bt.name, bts.FIELD) or "", "")
+        old_it["invoice"].reload()
+        self.assertEqual(flt(old_it["invoice"].outstanding_amount), 30.0, "the old row is untouched")
+        for it, bt in ((edge_it, edge_bt), (new_it, new_bt)):
+            self.assertEqual(len(self._comments_on_bt_4369(bt, "Auto-reconciled")), 1, bt.date)
+            it["invoice"].reload()
+            self.assertEqual(flt(it["invoice"].outstanding_amount), 0.0)
+
+    def test_cutoff_does_not_apply_to_a_draft(self):
+        self.addCleanup(self._set_cutoff, None)
+        it, bt = self._dated_bt("C4003Draft", False, 10)
+        self._set_cutoff(add_days(today(), -5))
+        self.assertTrue(self._in_pool(bt))
+        self._run_pool_all_dates()
+        self.assertEqual(len(self._comments_on_bt_4369(bt, "Auto-reconciled")), 1)
+
+    def test_control_without_a_cutoff_an_old_submitted_row_is_taken(self):
+        self.addCleanup(self._set_cutoff, None)
+        it, bt = self._dated_bt("C4003None", True, 400)
+        self._set_cutoff(None)
+        self.assertTrue(self._in_pool(bt))
+        self._run_pool_all_dates()
+        self.assertEqual(len(self._comments_on_bt_4369(bt, "Auto-reconciled")), 1)
