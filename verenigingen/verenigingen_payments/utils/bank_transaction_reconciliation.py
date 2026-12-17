@@ -283,8 +283,9 @@ class PaymentReconciliationManager:
     def reconcile_bank_transactions(self, bank_account=None, from_date=None, to_date=None):
         """Reconcile imported bank transactions with SEPA batches"""
 
-        # Drafts with nothing allocated and no terminal outcome from an earlier run. Keyed on
-        # the app-owned marker, not on status, which ERPNext owns (#2082).
+        # Drafts and submitted rows (what the importers produce, #4003) with nothing allocated
+        # and no terminal outcome from an earlier run. Keyed on the app-owned marker, not on
+        # status, which ERPNext owns (#2082).
         filters = bank_transaction_status.pool_filters()
 
         if bank_account:

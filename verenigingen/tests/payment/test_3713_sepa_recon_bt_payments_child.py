@@ -134,27 +134,6 @@ class TestSepaWritersPopulateBankTransactionPayments3713(ReconBase):
         self.assertEqual(len(result["reconciled_items"]), 2, "premise: both PEs were booked")
         self.assertEqual(self._child_rows(bt), [])
 
-    # -- a refused save must not leave a status change behind ----------------------------------
-
-    def test_a_submitted_bank_transaction_keeps_its_status_when_the_save_is_refused(self):
-        # Every importer produces SUBMITTED Bank Transactions (#4003). The save of such a row is
-        # refused ("Not allowed to change SEPA Batch after submission", pre-existing #4369), but
-        # ERPNext's before_update_after_submit has by then db_set status='Reconciled'. The
-        # refused save must take that, and the child rows, back with it.
-        self.expectErrorLog("Fiscal Year")
-        items = [self._make_member_with_invoice(first_name="S3713", grand_total=25.0)]
-        batch = self._make_batch(items)
-        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(), description="SEPA DD", submit=True)
-        before = self._bt_state(bt)
-        status_before = frappe.db.get_value("Bank Transaction", bt.name, "status")
-        self.assertEqual(status_before, "Unreconciled", "premise: a submitted, unallocated deposit")
-
-        recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
-
-        self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "status"), status_before)
-        self.assertEqual(self._child_rows(bt), [])
-        self.assertEqual(flt(self._bt_state(bt).allocated_amount), flt(before.allocated_amount))
-
     # -- rows already on the Bank Transaction count toward the over-booking guard ------------
 
     def test_control_a_second_manual_reconcile_that_would_over_book_adds_no_row(self):

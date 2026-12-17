@@ -11,6 +11,11 @@ pool's outcome lives in the app-owned ``custom_processing_status`` instead, whic
 not touch, and the pool takes in only drafts that carry no TERMINAL outcome there. The other
 labels on that field ("SEPA Identified", "Partial - Manual Review Required", ...) mark work
 still in progress, and such drafts stay in the pool, as they always did.
+
+Maintainer ruling (2026-12-17, #4003): every importer SUBMITS its Bank Transactions, so the pool
+takes SUBMITTED unreconciled rows as well as drafts. A submitted row's terminal outcome is
+recorded in the same marker (``custom_processing_status`` is allow_on_submit, #4369), or a
+failed row would be re-attempted by every daily run.
 """
 
 FIELD = "custom_processing_status"
@@ -25,9 +30,9 @@ RECONCILED_OUTCOMES = tuple(o for o in TERMINAL_OUTCOMES if o != FAILED)
 
 
 def pool_filters():
-    """Filters selecting the drafts the pool should still work on."""
+    """Filters selecting the drafts and submitted rows the pool should still work on."""
     return {
-        "docstatus": 0,
+        "docstatus": ["in", [0, 1]],
         "allocated_amount": ["in", [0, None]],
         FIELD: ["not in", list(TERMINAL_OUTCOMES)],
     }
@@ -58,13 +63,14 @@ def row_outcome(docstatus, status, marker):
 
 
 def record_pool_outcome(bank_transaction, outcome):
-    """Record ``outcome`` on a DRAFT ``bank_transaction``; no-op once submitted.
+    """Record ``outcome`` on a draft or submitted ``bank_transaction``; no-op once cancelled.
 
-    A submitted row is outside the pool and its state is ERPNext's (``status`` derived from
-    the allocation), so nothing is recorded there. A direct write: the caller may already
-    have saved, and the marker must not depend on a further save succeeding.
+    A submitted row's ``status`` stays ERPNext's (derived from the allocation); only the
+    pool's own marker is written, so a terminal outcome keeps the row out of the pool (#4003).
+    A direct write: the caller may already have saved, and the marker must not depend on a
+    further save succeeding.
     """
-    if bank_transaction.docstatus != 0:
+    if bank_transaction.docstatus not in (0, 1):
         return
     bank_transaction.db_set(FIELD, outcome, update_modified=False)
 
