@@ -84,6 +84,26 @@ class TestInvoiceDraftTerminal4341(BTRBase):
             self.assertIn(self.finance_4341, first_mails[0].kwargs["recipients"])
             self.assertEqual(first_mails[0].kwargs["notification_key"], ALERT_KEY_4341)
             self.assertIn(bt.name, first_mails[0].kwargs["subject"] + first_mails[0].kwargs["message"])
+            self.assertIn("reconcile this Bank Transaction to it manually", first_mails[0].kwargs["message"])
+            self.assertIn("Do NOT re-queue", first_mails[0].kwargs["message"])
+            self.assertNotIn("could NOT be marked", first_mails[0].kwargs["message"])
+            comments = frappe.get_all(
+                "Comment",
+                filters={"reference_doctype": "Bank Transaction", "reference_name": bt.name},
+                pluck="content",
+            )
+            self.assertTrue(any("Do NOT re-queue" in c for c in comments), comments)
+
+    def test_alert_does_not_claim_terminal_when_the_marker_was_not_written(self):
+        bt, match, user = self._fixture_4341()
+        # Mock justified: stands in for _mark_transaction_unreconciled's swallowed failure (it logs
+        # and returns), which cannot be provoked by a real fixture.
+        with self._grant_pe_without_submit_3727(), patch.object(
+            self.mgr, "_mark_transaction_unreconciled"
+        ):
+            _, mails = self._run_4341(user, bt, match)
+        self.assertEqual(len(mails), 1)
+        self.assertIn("could NOT be marked", mails[0].kwargs["message"])
 
     def test_the_pool_does_not_take_the_row_again_so_nothing_stacks(self):
         """The daily job: the second run's pool no longer contains the row, so no second draft."""

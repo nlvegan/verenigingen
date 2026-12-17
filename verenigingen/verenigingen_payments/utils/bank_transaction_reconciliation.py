@@ -1894,21 +1894,35 @@ class PaymentReconciliationManager:
         """Terminal "Reconciliation Failed" plus a staff alert for an invoice match left as DRAFT (#4341).
 
         Maintainer ruling 2026-12-17: the reconciling user cannot submit Payment Entries, so a
-        retry would only stack another draft per daily run. The row leaves the pool and staff
-        re-queue it by hand once the draft is submitted (the batch branch does the same, #3727).
+        retry would only stack another draft per daily run. The row leaves the pool. Staff must
+        NOT re-queue it: once the draft is submitted the invoice is paid, so a re-run would refuse
+        (deposit exceeds outstanding) and never link the entry. They reconcile by hand instead.
         """
         reason = (
             f"Payment Entry {payment_entry.name} left as DRAFT (the reconciling user cannot submit "
-            "Payment Entries); submit it, then re-queue this transaction by hand"
+            "Payment Entries); submit the draft Payment Entry, then reconcile this Bank Transaction to "
+            "it manually in the bank reconciliation tool. Do NOT re-queue it: the invoice is already "
+            "paid by then"
         )
         self._mark_transaction_unreconciled(transaction, reason)
+        # _mark_transaction_unreconciled swallows its own non-DB failures; only claim "terminal" if it stuck.
+        marked = (
+            frappe.db.get_value("Bank Transaction", bank_trans.name, bank_transaction_status.FIELD)
+            == bank_transaction_status.FAILED
+        )
+        details = (
+            reason
+            if marked
+            else f"{reason}. WARNING: the row could NOT be marked Reconciliation Failed (see Error Log), "
+            "so the next run will retry it and may stack another draft"
+        )
         from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
 
         PaymentAlertService().send_reconciliation_alert(
             source="Bank Transaction reconciliation",
             transaction_id=bank_trans.name,
             issue_type="Payment Entry left as draft",
-            details=reason,
+            details=details,
         )
 
     def _mark_transaction_unreconciled(self, transaction, reason):
