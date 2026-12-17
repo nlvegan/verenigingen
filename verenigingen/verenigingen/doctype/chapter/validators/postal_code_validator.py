@@ -288,7 +288,7 @@ class PostalCodeValidator(BaseValidator):
     _NL_FULL_POSTAL_CODE = re.compile(r"^([1-9][0-9]{3})[^\S\r\n]*([A-Z]{2})$")
 
     # A numeric NL postcode part: exactly 4 digits, no leading zero (COUNTRY_PATTERNS["NL"]).
-    _NL_NUMERIC_PART = re.compile(r"^[1-9][0-9]{3}$")
+    _NL_NUMERIC_PART = re.compile(r"[1-9][0-9]{3}")
 
     def _postal_code_candidates(self, postal_code: str) -> List[str]:
         """Forms of ``postal_code`` to test against each pattern.
@@ -329,11 +329,12 @@ class PostalCodeValidator(BaseValidator):
             # A numeric range matches only a numeric NL postcode part; anything else
             # (malformed, non-NL) never matches it, with no string fallback (#4280)
             if start.isdigit() and end.isdigit():
-                if not self._NL_NUMERIC_PART.match(postal_code):
+                if not self._NL_NUMERIC_PART.fullmatch(postal_code):
                     return False
                 return int(start) <= int(postal_code) <= int(end)
 
-            # Non-numeric bounds: string comparison (less precise)
+            # Non-numeric (or mixed, e.g. 1000-AZ99) bounds: string comparison (less precise).
+            # Mixed bounds are unreachable via save: validate_single_pattern rejects them.
             return start <= postal_code <= end
         except (ValueError, AttributeError):
             return False
@@ -358,7 +359,7 @@ class PostalCodeValidator(BaseValidator):
 
             # Numeric bases match only a numeric NL postcode part, never by string (#4280)
             if start_base.isdigit() and end_base.isdigit():
-                if not self._NL_NUMERIC_PART.match(postal_code):
+                if not self._NL_NUMERIC_PART.fullmatch(postal_code):
                     return False
                 return int(start_base) <= int(prefix) <= int(end_base)
 

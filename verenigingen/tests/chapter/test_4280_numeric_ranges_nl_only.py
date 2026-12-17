@@ -97,3 +97,14 @@ class Test4280NumericRangesNlOnly(VereningingenTestCase):
     def test_control_non_numeric_bounds_keep_string_comparison(self):
         self.assertTrue(self._hit("AB12", "AA00-AZ99"))
         self.assertFalse(self._hit("BB12", "AA00-AZ99"))
+
+    def test_leading_zero_and_three_digit_codes_never_match_a_numeric_range(self):
+        for code in ("0123", "123"):
+            for pattern in ("0-9999", "100-1299"):
+                with self.subTest(code=code, pattern=pattern):
+                    self.assertFalse(self._hit(code, pattern))
+
+    def test_trailing_newline_is_not_a_numeric_part(self):
+        self.assertFalse(self.v._matches_range("1234\n", "1000-1299"))
+        self.assertFalse(self.v._matches_wildcard_range("1234\n", "10*-19*"))
+        self.assertTrue(self.v._matches_range("1234", "1000-1299"))
