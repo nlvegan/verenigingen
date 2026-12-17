@@ -219,6 +219,20 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
         page_info = framework.check_critical_operation_integration(page_fn)
         self.assertEqual(page_info.get("operation_name"), WEBHOOK_ENDPOINT_3730)
         self.assertEqual(page_info["config"]["security_level"], "critical")
+        # Control: a real whitelisted endpoint that no rule names must NOT bind one, so an
+        # always-critical lookup cannot pass the assertions above.
+        from verenigingen.verenigingen_payments.mollie.api import unified_payment_api
+
+        other = unified_payment_api.get_client_info
+        self.assertFalse(frappe.db.exists("Critical Operation Rule", other.__name__))
+        frappe.cache.delete_value(f"critical_op_check:{other.__module__}.{other.__name__}")
+        other_info = framework.check_critical_operation_integration(other)
+        self.assertFalse(other_info["is_critical"], f"unruled endpoint bound a rule: {other_info}")
+        self.assertEqual(
+            self._resolved(f"{other.__module__}.{other.__name__}").security_level,
+            frappe.db.get_value("Critical Operation Rule", FALLBACK_3730, "security_level"),
+            "an unruled endpoint's rate limit must stay on the fallback",
+        )
 
     def test_zz_the_shared_rows_survive_this_module(self):
         for name in RULES_3730:
