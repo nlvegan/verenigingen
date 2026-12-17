@@ -35,7 +35,7 @@ class MemberFinancialHistoryManager:
     Handles both payment history and volunteer expense history with:
     - Atomic updates only (no dangerous full-rebuilds)
     - Consistent concurrency protection
-    - Proper sorting (newest first)
+    - Oldest-first append order (#3973); payment_history alone is rewritten newest first (#3240)
     - Configurable entry limits
     - Standardized error handling
     """
@@ -167,16 +167,11 @@ class MemberFinancialHistoryManager:
                         )
                         return True
                 else:
-                    # Add new entry at the beginning (newest first)
+                    # History tables are oldest first and entries are appended (#3973,
+                    # maintainer ruling 2026-12-17); readers take the last row as the latest.
                     self.doc.append(self.history_field, entry_data)
 
-                    # Move new entry to the front for proper chronological order
-                    history_list = getattr(self.doc, self.history_field)
-                    if len(history_list) > 1:
-                        new_entry = history_list.pop()  # Remove from end
-                        history_list.insert(0, new_entry)  # Insert at beginning
-
-                # Trim to max entries (remove oldest from the end)
+                # Trim to max entries (drops the oldest rows)
                 self._trim_history()
 
                 # Save with concurrency protection
@@ -432,14 +427,14 @@ class MemberFinancialHistoryManager:
     def _newest_entries(self, history_list):
         """The `max_entries` rows to keep.
 
-        Without a date_field the list order is trusted (newest first). Rows are
-        inserted at index 0 and updated in place, so that order follows drain
-        order, not row date, and the "first N" it yields is not the newest N (#3240).
+        Without a date_field the list order is trusted (oldest first, rows are appended,
+        #3973), so the newest N are the LAST N. Drain order is not row date, which is why
+        the factories all pass a date_field (#3240).
         With one, rows are ranked by date (missing = oldest) and then by the id
         column, so a date tie never depends on which row was drained first.
         """
         if not self.date_field:
-            return list(history_list[: self.max_entries])
+            return list(history_list[-self.max_entries :])
 
         def rank(entry):
             return (
