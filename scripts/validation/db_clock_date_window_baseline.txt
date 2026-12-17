@@ -47,9 +47,7 @@ verenigingen/verenigingen/doctype/analytics_alert_rule/analytics_alert_rule.py::
 verenigingen/verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py::get_expulsion_statistics::1
 verenigingen/verenigingen/doctype/member/scheduler.py::get_member_history_refresh_status::1
 verenigingen/verenigingen/doctype/member_contact_request/contact_request_automation.py::get_contact_request_analytics::1
-verenigingen/verenigingen/doctype/membership_analytics_snapshot/membership_analytics_snapshot.py::calculate_segmentation_data::6
 verenigingen/verenigingen/doctype/membership_termination_request/membership_termination_request.py::get_termination_statistics::1
-verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::get_age_group_condition::7
 verenigingen/verenigingen/page/membership_analytics/predictive_analytics.py::analyze_churn_risk::3
 verenigingen/verenigingen/page/membership_analytics/predictive_analytics.py::calculate_historical_growth_rate::1
 verenigingen/verenigingen/page/membership_analytics/predictive_analytics.py::detect_seasonal_patterns::1

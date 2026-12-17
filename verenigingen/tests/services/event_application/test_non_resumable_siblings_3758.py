@@ -1,0 +1,414 @@
+"""#3758: broad handlers in volunteer_sync_service / dispatcher.batch_approve swallowed 1213/1205.
+
+Sibling of #3750 (related_records_orchestrator). Same ruling (#3002): NON_RESUMABLE_DB_ERRORS propagate
+to the frame that owns the transaction instead of becoming a failure string / error entry, after which the
+caller keeps writing into a transaction MariaDB has discarded (1213) or half-applied (1205).
+
+Fault injection (README rule 17): the error is raised at the MySQLdb cursor (``db_fault_below``), BELOW
+frappe.db.sql, so every swallowing layer on the real path sits above it. A first version injected at the
+collaborator each handler wraps; that proved ``_ensure_volunteer``'s clause unreachable, because
+``create_volunteer_from_member`` swallows the lock error one layer lower and returns a dict. Every site has
+an ordinary-error control (code 1264) injected at the same statement, so a handler that simply stopped
+catching, or one that re-raised everything, is also caught.
+"""
+
+import json
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import now_datetime
+
+from verenigingen.mijnrood_sync.doctype.mijnrood_sync_event.mijnrood_sync_event import MijnRoodSyncEvent
+from verenigingen.mijnrood_sync.services.event_application.dispatcher import (
+    MijnRoodEventApplicationService as EventApplicationService,
+    _batch_event_worker,
+    batch_approve,
+)
+from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+    get_related_records_orchestrator,
+)
+from verenigingen.mijnrood_sync.services.event_application.volunteer_sync_service import (
+    get_volunteer_sync_service,
+)
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.services.event_application import test_member_step_alerts_2309 as part2309
+from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
+
+
+# (driver code, exception class frappe raises for it)
+LOCK_FAULTS_3758 = ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError))
+ORDINARY_CODE_3758 = 1264  # "Out of range value": frappe re-raises it as a plain OperationalError
+
+
+class TestVolunteerSyncHandlersReraiseNonResumable3758(EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        get_related_records_orchestrator().reset_acr_dedup()
+
+    def _member_3758(self, with_user=False):
+        member = self.factory.create_member(
+            first_name="Sib",
+            last_name="Nonres",
+            email=f"sib-nonres-{frappe.generate_hash(length=8)}@example.org",
+        )
+        self.addCleanup(self._cleanup_member_3758, member.name)
+        if with_user:
+            user = frappe.get_doc(
+                {
+                    "doctype": "User",
+                    "email": member.email,
+                    "first_name": "Sib",
+                    "send_welcome_email": 0,
+                    "enabled": 1,
+                }
+            ).insert()
+            self.addCleanup(self._cleanup_user_3758, user.name)
+            frappe.db.set_value("Member", member.name, "user", user.name, update_modified=False)
+        return member
+
+    def _cleanup_user_3758(self, name):
+        frappe.db.set_value("Member", {"user": name}, "user", None, update_modified=False)
+        frappe.delete_doc("User", name, ignore_permissions=True, force=True)
+        frappe.db.commit()
+
+    def _cleanup_member_3758(self, member_name):
+        for cust in frappe.get_all("Customer", filters={"member": member_name}, pluck="name"):
+            frappe.db.set_value("Customer", cust, "member", None, update_modified=False)
+            frappe.delete_doc("Customer", cust, ignore_permissions=True, force=True)
+        if frappe.db.exists("Member", member_name):
+            frappe.delete_doc("Member", member_name, ignore_permissions=True, force=True)
+        frappe.db.commit()
+
+    # --- _ensure_volunteer -------------------------------------------------------------------
+
+    def _ensure_volunteer_with_3758(self, code):
+        member = self._member_3758()
+        self.assertFalse(
+            frappe.db.exists("Volunteer", {"member": member.name}),
+            "fixture already has a volunteer, so the creation branch would be skipped",
+        )
+        orch = get_related_records_orchestrator()
+        with patch.object(orch, "alert_step_failed") as alert, db_fault_below(
+            {"_ensure_volunteer"}, code
+        ) as fired:
+            try:
+                result = get_volunteer_sync_service()._ensure_volunteer(
+                    member.name, {"create_volunteer": True}
+                )
+            except Exception:
+                self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+                raise
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+        return result, alert
+
+    def test_ensure_volunteer_reraises(self):
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                with self.assertRaises(exc):
+                    self._ensure_volunteer_with_3758(code)
+
+    def test_ensure_volunteer_queues_its_alert_for_after_the_rollback(self):
+        """A 1213/1205 re-raises AND tells staff (#2199 ruling, #3750 mechanism): the alert goes on the
+        post-rollback queue, which ``discard_pending_alerts()`` (apply_event's rollback) leaves alone. The
+        end-to-end survival is ``TestStepAlertSurvivesRollback3758`` below."""
+        orch = get_related_records_orchestrator()
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                orch.reset_acr_dedup()
+                member = self._member_3758()
+                with db_fault_below({"_ensure_volunteer"}, code) as fired:
+                    with self.assertRaises(exc):
+                        get_volunteer_sync_service()._ensure_volunteer(member.name, {"create_volunteer": True})
+                self.assertTrue(fired)
+                self.assertEqual(orch._pending_alerts, [], "queued on the queue the rollback discards")
+                orch.discard_pending_alerts()
+                self.assertEqual(len(orch._post_rollback_alerts), 1)
+
+    def test_ensure_user_role_queues_its_alert_for_after_the_rollback(self):
+        orch = get_related_records_orchestrator()
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                orch.reset_acr_dedup()
+                member = self._member_3758(with_user=True)
+                with db_fault_below({"_ensure_user_role"}, code) as fired:
+                    with self.assertRaises(exc):
+                        get_volunteer_sync_service()._ensure_user_role(member.name, "Verenigingen Member")
+                self.assertTrue(fired)
+                self.assertEqual(orch._pending_alerts, [])
+                orch.discard_pending_alerts()
+                self.assertEqual(len(orch._post_rollback_alerts), 1)
+
+    def test_ensure_volunteer_control_ordinary_error_still_degrades(self):
+        self.expectErrorLog("Volunteer Creation Error")
+        result, alert = self._ensure_volunteer_with_3758(ORDINARY_CODE_3758)
+        alert.assert_called_once()
+        self.assertEqual(alert.call_args.args[0], "volunteer")
+        self.assertIn("skipped", result)
+
+    # --- create_volunteer_from_member (the layer that used to swallow it first) ---------------
+
+    def test_create_volunteer_from_member_propagates_lock_errors(self):
+        from verenigingen.verenigingen.doctype.volunteer.volunteer import create_volunteer_from_member
+
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                member = self._member_3758()
+                with db_fault_below({"create_volunteer_from_member"}, code) as fired:
+                    with self.assertRaises(exc):
+                        create_volunteer_from_member(member_name=member.name)
+                self.assertTrue(fired)
+
+    def test_create_volunteer_from_member_control_ordinary_error_returns_failure(self):
+        from verenigingen.verenigingen.doctype.volunteer.volunteer import create_volunteer_from_member
+
+        self.expectErrorLog("Volunteer Creation Error")
+        member = self._member_3758()
+        with db_fault_below({"create_volunteer_from_member"}, ORDINARY_CODE_3758) as fired:
+            result = create_volunteer_from_member(member_name=member.name)
+        self.assertTrue(fired)
+        self.assertFalse(result["success"])
+
+    # --- _ensure_user_role -------------------------------------------------------------------
+
+    def _ensure_user_role_with_3758(self, code):
+        member = self._member_3758(with_user=True)
+        user = frappe.db.get_value("Member", member.name, "user")
+        self.assertNotIn("Verenigingen Member", frappe.get_roles(user), "role already present")
+        orch = get_related_records_orchestrator()
+        with patch.object(orch, "alert_step_failed") as alert, db_fault_below(
+            {"_ensure_user_role"}, code
+        ) as fired:
+            try:
+                result = get_volunteer_sync_service()._ensure_user_role(member.name, "Verenigingen Member")
+            except Exception:
+                self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+                raise
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+        return result, alert
+
+    def test_ensure_user_role_reraises(self):
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                with self.assertRaises(exc):
+                    self._ensure_user_role_with_3758(code)
+
+    def test_ensure_user_role_control_ordinary_error_still_degrades(self):
+        result, alert = self._ensure_user_role_with_3758(ORDINARY_CODE_3758)
+        alert.assert_called_once()
+        self.assertEqual(alert.call_args.args[0], "role")
+        self.assertTrue(result is None or isinstance(result, str))
+
+
+class TestStepAlertSurvivesRollback3758(EnhancedTestCase):
+    """End to end: a real Changed admin_member event applied by the real dispatcher, a real 1213/1205 raised at
+    the MySQLdb cursor inside the step, the dispatcher's real rollback, and the staff alert read back from
+    Notification Log / Staff Alert Event after the final rollback the re-raise ends in. Only SMTP is stubbed,
+    and ``_record_event_failure`` (it commits the harness's fixtures). Scaffolding is 2309's, shared."""
+
+    def setUp(self):
+        super().setUp()
+        from verenigingen.setup.notification_registry_setup import ensure_notification_registry_rows
+        from verenigingen.tests.test_notification_registry_seed_1959 import _rows
+
+        self._baseline_rows = [dict(r.as_dict()) for r in _rows().values()]
+        self.addCleanup(self._restore_registry_rows)
+        ensure_notification_registry_rows()
+        self.addCleanup(self._purge)
+        self._purge()
+        self.member = self.create_test_member(
+            first_name="Step", last_name=f"Lock{frappe.generate_hash(length=6)}"
+        )
+        self.admin_user = self.create_test_user_with_roles(
+            email=f"stp3758.admin.{frappe.generate_hash(length=6)}@example.com",
+            roles=["Verenigingen Administrator"],
+        ).name
+
+    _purge = part2309.TestMemberStepAlerts2309._purge
+    _subject = part2309.TestMemberStepAlerts2309._subject
+    _role_config = part2309.TestMemberStepAlerts2309._role_config
+    _admin_role_event = part2309.TestMemberStepAlerts2309._admin_role_event
+    _restore_registry_rows = part2309.TestMemberStepAlerts2309._restore_registry_rows
+    _sent = part2309.TestMemberStepAlerts2309._sent
+    _recipients = part2309.TestMemberStepAlerts2309._recipients
+    _alert_events = part2309.TestMemberStepAlerts2309._alert_events
+    _apply = part2309.TestMemberStepAlerts2309._apply
+    _purge_event = part2309.TestMemberStepAlerts2309._purge_event
+
+    def _apply_under_lock_fault_3758(self, frame, code, exc, **config):
+        self.expectErrorLog("MijnRood Event Application Failed")
+        with patch.object(EventApplicationService, "_record_event_failure"), db_fault_below(
+            {frame}, code
+        ) as fired:
+            with self.assertRaises(exc):
+                self._admin_role_event(**config)
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+        frappe.db.rollback()  # the rollback that follows the re-raise in production
+
+    # One test per lock code: the dispatcher's rollback takes the harness's uncommitted fixtures (the member)
+    # with it, so a second code in the same test would have no member to apply to.
+    def _assert_abandoned_body_3758(self, subject):
+        """The alert text read back from the DB: an event a lock error abandoned was NOT applied and is to be
+        re-applied, so the 'applied without that step / do it by hand' wording would be false."""
+        body = frappe.db.get_value("Notification Log", {"subject": subject}, "email_content")
+        self.assertIn("NOT applied", body)
+        self.assertIn(self.last_event_name, body)
+        self.assertIn("re-apply the event", body)
+        self.assertNotIn("applied without that step", body)
+        self.assertNotIn("by hand", body.replace("do not do the step by hand", ""))
+
+    def _volunteer_alert_survives_3758(self, code, exc):
+        self._apply_under_lock_fault_3758("_ensure_volunteer", code, exc, create_volunteer=True)
+        self.assertGreater(self._sent(self._subject("volunteer creation")), 0, "the alert did not survive")
+        self.assertEqual(len(self._alert_events("mijnrood_sync_step_failed")), 1)
+        self.assertEqual(get_related_records_orchestrator()._post_rollback_alerts, [])
+        self._assert_abandoned_body_3758(self._subject("volunteer creation"))
+
+    def _role_alert_survives_3758(self, code, exc):
+        self.create_test_volunteer(self.member.name)
+        frappe.db.set_value("Member", self.member.name, "user", self.admin_user, update_modified=False)
+        role = frappe.db.get_value(
+            "Role", {"disabled": 0, "name": ["not in", frappe.get_roles(self.admin_user)]}, "name"
+        )
+        self._apply_under_lock_fault_3758(
+            "_ensure_user_role", code, exc, create_volunteer=True, verenigingen_role=role
+        )
+        self.assertGreater(self._sent(self._subject("role assignment")), 0, "the alert did not survive")
+        self.assertEqual(len(self._alert_events("mijnrood_sync_step_failed")), 1)
+        self._assert_abandoned_body_3758(self._subject("role assignment"))
+
+    def test_a_deadlock_in_volunteer_creation_re_raises_and_the_alert_survives_the_rollback(self):
+        self._volunteer_alert_survives_3758(*LOCK_FAULTS_3758[0])
+
+    def test_a_lock_timeout_in_volunteer_creation_re_raises_and_the_alert_survives_the_rollback(self):
+        self._volunteer_alert_survives_3758(*LOCK_FAULTS_3758[1])
+
+    def test_a_deadlock_in_role_assignment_re_raises_and_the_alert_survives_the_rollback(self):
+        self._role_alert_survives_3758(*LOCK_FAULTS_3758[0])
+
+    def test_a_lock_timeout_in_role_assignment_re_raises_and_the_alert_survives_the_rollback(self):
+        self._role_alert_survives_3758(*LOCK_FAULTS_3758[1])
+
+    def test_control_an_ordinary_error_in_volunteer_creation_still_applies_and_alerts_after_the_commit(self):
+        self.expectErrorLog("Volunteer Creation Error")
+        with db_fault_below({"_ensure_volunteer"}, ORDINARY_CODE_3758) as fired:
+            result = self._admin_role_event(create_volunteer=True)
+        self.assertTrue(fired)
+        self.assertTrue(result["success"], result)
+        self.assertGreater(self._sent(self._subject("volunteer creation")), 0)
+        body = frappe.db.get_value(
+            "Notification Log", {"subject": self._subject("volunteer creation")}, "email_content"
+        )
+        self.assertIn("applied without that step", body, "an applied event keeps the original wording")
+        self.assertNotIn("NOT applied", body)
+
+
+class TestDispatcherBatchHandlers3758(EnhancedTestCase):
+    def _event_3758(self):
+        ev = frappe.new_doc("MijnRood Sync Event")
+        ev.event_type = "New"
+        ev.status = "Pending"
+        ev.mijnrood_table = "admin_member"
+        ev.mijnrood_row_id = 970000 + int(frappe.generate_hash(length=4), 16) % 20000
+        ev.detected_at = now_datetime()
+        ev.new_data = json.dumps({"id": ev.mijnrood_row_id})
+        ev.insert()
+        self.addCleanup(self._cleanup_event_3758, ev.name)
+        return ev
+
+    def _cleanup_event_3758(self, name):
+        frappe.delete_doc("MijnRood Sync Event", name, ignore_permissions=True, force=True)
+        frappe.db.commit()
+
+    # --- batch_approve ----------------------------------------------------------------------
+
+    def test_batch_approve_reraises_and_abandons_the_batch(self):
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                first, second = self._event_3758(), self._event_3758()
+                with db_fault_below({"approve"}, code) as fired:
+                    with self.assertRaises(exc):
+                        batch_approve([first.name, second.name])
+                self.assertTrue(fired)
+                # the batch stopped at the first event: the second was never touched
+                self.assertEqual(frappe.db.get_value("MijnRood Sync Event", second.name, "status"), "Pending")
+
+    def test_batch_approve_is_all_or_nothing_on_a_lock_error(self):
+        """PINS CURRENT BEHAVIOUR under the uniform re-raise rule (#3002); awaits a maintainer view (the batch
+        worker, by contrast, continues). Event 1 is approved, event 2 hits a 1213/1205, the error propagates and
+        the request's rollback takes event 1's approval back too. A savepoint stands in for that rollback (the
+        harness holds its fixtures in one uncommitted transaction)."""
+        for code, exc in LOCK_FAULTS_3758:
+            with self.subTest(code=code):
+                first, second = self._event_3758(), self._event_3758()
+                real_approve = MijnRoodSyncEvent.approve
+
+                def _approve(doc, _second=second.name, _code=code):
+                    if doc.name != _second:
+                        return real_approve(doc)
+                    with db_fault_below({"approve"}, _code) as fired:
+                        try:
+                            return real_approve(doc)
+                        finally:
+                            faults.extend(fired)
+
+                faults = []
+                frappe.db.savepoint("batch_3758")
+                with patch.object(MijnRoodSyncEvent, "approve", _approve):
+                    with self.assertRaises(exc):
+                        batch_approve([first.name, second.name])
+                self.assertTrue(faults, "the fault never fired")
+                self.assertEqual(
+                    frappe.db.get_value("MijnRood Sync Event", first.name, "status"),
+                    "Approved",
+                    "control: event 1 was approved before the fault",
+                )
+                frappe.db.rollback(save_point="batch_3758")
+                for ev in (first, second):
+                    self.assertEqual(frappe.db.get_value("MijnRood Sync Event", ev.name, "status"), "Pending")
+
+    def test_batch_approve_control_ordinary_error_is_collected_and_batch_continues(self):
+        bad, good = self._event_3758(), self._event_3758()
+        real_approve = MijnRoodSyncEvent.approve
+        faults = []
+
+        def _approve(doc):
+            if doc.name != bad.name:
+                return real_approve(doc)
+            with db_fault_below({"_approve"}, ORDINARY_CODE_3758) as fired:
+                faults.extend(fired)
+                return real_approve(doc)
+
+        with patch.object(MijnRoodSyncEvent, "approve", _approve):
+            result = batch_approve([bad.name, good.name])
+        self.assertEqual(result["approved"], 1)
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(frappe.db.get_value("MijnRood Sync Event", good.name, "status"), "Approved")
+
+    # --- _batch_event_worker: characterisation of the documented "continue" ------------------
+
+    def test_batch_worker_continues_after_non_resumable_from_apply_event(self):
+        """CHARACTERISATION (not a fix): apply_event re-raises a 1213/1205 after rolling back and recording
+        it; the worker keeps going with the next event. Pins the documented behaviour so that a change to
+        stop-the-batch is a deliberate, visible decision. apply_event is injected (it is the collaborator)."""
+        for error in (frappe.QueryDeadlockError("Deadlock found"), frappe.QueryTimeoutError("Lock wait")):
+            with self.subTest(error=type(error).__name__):
+                first, second = self._event_3758(), self._event_3758()
+                seen = []
+
+                def _apply(name, _first=first.name, _error=error):
+                    seen.append(name)
+                    if name == _first:
+                        raise _error
+                    return {"success": True}
+
+                service = __import__(
+                    "verenigingen.mijnrood_sync.services.event_application.dispatcher", fromlist=["x"]
+                ).get_event_application_service()
+                with patch.object(service, "apply_event", side_effect=_apply), patch(
+                    "frappe.publish_realtime"
+                ) as realtime:
+                    _batch_event_worker([first.name, second.name], batch_id="b3758")
+                self.assertCountEqual(seen, [first.name, second.name])
+                payload = realtime.call_args_list[-1].args[1]
+                self.assertEqual(payload["applied"], 1)
+                self.assertEqual(len(payload["errors"]), 1)

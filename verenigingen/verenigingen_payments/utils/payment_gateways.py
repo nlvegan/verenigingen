@@ -3067,6 +3067,7 @@ def manual_payment_confirmation(donation_id, payment_reference: str, notes=None)
 
     try:
         donation = frappe.get_doc("Donation", donation_id)
+        was_paid = donation.paid
         # Donations may be submitted (docstatus=1); paid/payment_id are NOT
         # allow_on_submit, so attribute-assign + save() throws
         # "Not allowed to change ... after submission". Use db_set — the
@@ -3081,6 +3082,14 @@ def manual_payment_confirmation(donation_id, payment_reference: str, notes=None)
         # then lands paid=1 on a donation the caller was told had failed.
         donation.db_set("payment_id", payment_reference)
         donation.db_set("paid", 1)
+
+        # db_set never runs Donation.on_update, which is where every other 0 -> 1 queues the
+        # receipt (#4403, ruling 2026-12-17). Only after both writes succeeded, and only on the
+        # first confirmation, so a repeat does not re-send.
+        if not was_paid:
+            from verenigingen.verenigingen.doctype.donation.donation import queue_payment_receipt
+
+            queue_payment_receipt(donation.name)
 
         if notes:
             donation.add_comment("Comment", f"Manual payment confirmation: {notes}")

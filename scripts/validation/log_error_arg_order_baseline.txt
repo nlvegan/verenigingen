@@ -471,7 +471,6 @@ verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_sched
 verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_schedule_hooks.py::update_member_current_dues_schedule::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_contribution_options::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_or_create_membership_item::1
-verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.update_dues_schedule_template::1
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_related_records_via_services::6
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._finalize_import_results::2
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._link_tracker_atomically::2
@@ -549,7 +548,6 @@ verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTra
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._validate_duplicate_transaction::1
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._validate_mollie_custom_fields::2
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::run_bulk_import::1
-verenigingen/verenigingen_payments/core/compliance/audit_trail.py::ImmutableAuditTrail._flush_buffer::1
 verenigingen/verenigingen_payments/core/compliance/regulatory_reporter.py::RegulatoryReporter._store_report::1
 verenigingen/verenigingen_payments/core/mollie_base_client.py::MollieBaseClient._handle_parsing_error::1
 verenigingen/verenigingen_payments/core/mollie_base_client.py::MollieBaseClient._request_paginated::1

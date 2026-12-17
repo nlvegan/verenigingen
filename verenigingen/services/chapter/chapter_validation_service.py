@@ -109,17 +109,15 @@ class ChapterValidationService(StatelessService):
         Auto-fix missing required fields if possible to prevent validation errors.
 
         Auto-Fix Rules:
-            - Region: Set to "Unspecified Region" for existing chapters, "General" for
-              unnamed new chapters; a named new chapter is left for the mandatory check
+            - Region: never guessed (#4215, #4356); a missing region is refused by the
+              mandatory check
             - Introduction: Set placeholder text for unpublished chapters without introduction
 
         Args:
             chapter_doc: Chapter document instance
 
         Business Logic:
-            - Test chapters (name contains "test"): Use test introduction (no region guess, #4215)
-            - Existing chapters: Use "Unspecified Region" and generic introduction
-            - New chapters: Use "General" region
+            - The chapter name is never sniffed (#4215, #4356)
             - Only fix introduction if chapter is unpublished
 
         Example:
@@ -145,31 +143,16 @@ class ChapterValidationService(StatelessService):
                 if not member_row.status:
                     member_row.status = "Active"
 
-            # Auto-fix missing region
-            if not chapter_doc.region:
-                if hasattr(chapter_doc, "name") and chapter_doc.name:
-                    # No name-based guessing (#4215): a chapter whose name contains "test" is
-                    # treated like any other. A new regionless chapter is left for the
-                    # mandatory-field check to refuse.
-                    if not chapter_doc.get("__islocal"):  # If not a new document
-                        # For existing documents, use a generic region
-                        chapter_doc.region = "Unspecified Region"
-                        self.logger.info(f"Auto-fixed missing region for existing chapter {chapter_doc.name}")
-                else:
-                    # For new documents without region, set default
-                    chapter_doc.region = "General"
-                    self.logger.info("Auto-fixed missing region for new chapter")
+            # No region auto-fix (#4356): "Unspecified Region" is no Region row, and a value
+            # written here is never link-checked on this save, so the next save died with
+            # LinkValidationError. A regionless chapter is refused by the mandatory check.
 
             # Auto-fix missing introduction for unpublished chapters
             if not chapter_doc.introduction and not chapter_doc.published:
-                if hasattr(chapter_doc, "name") and chapter_doc.name and "test" in chapter_doc.name.lower():
-                    chapter_doc.introduction = f"This is a test chapter: {chapter_doc.name}"
-                    self.logger.info(f"Auto-fixed missing introduction for test chapter {chapter_doc.name}")
-                else:
-                    chapter_doc.introduction = "Chapter introduction will be added soon."
-                    self.logger.info(
-                        f"Auto-fixed missing introduction for chapter {getattr(chapter_doc, 'name', 'unnamed')}"
-                    )
+                chapter_doc.introduction = "Chapter introduction will be added soon."
+                self.logger.info(
+                    f"Auto-fixed missing introduction for chapter {getattr(chapter_doc, 'name', 'unnamed')}"
+                )
 
         except Exception as e:
             self.logger.error(f"Error auto-fixing chapter fields: {str(e)}")

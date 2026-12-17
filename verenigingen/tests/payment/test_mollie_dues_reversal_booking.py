@@ -39,6 +39,7 @@ from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_verenigingen_settings,
 )
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -295,6 +296,7 @@ class TestStrandedDuesReversalDraft(_DuesReversalFixture):
 
         (je,) = self._journal_entries_for(reversal_id)
         self.assertEqual(frappe.db.get_value("Journal Entry", je, "docstatus"), 1, "precondition: entry posted")
+        assert_gl_entries_balance(self, "Journal Entry", je)  # #382: "posted" means ledger rows, not docstatus
         self.assertEqual(
             frappe.db.count("Error Log", {"method": "Mollie Reversal Bank Transaction Rebuild Failed"}),
             failures_before + 1,
