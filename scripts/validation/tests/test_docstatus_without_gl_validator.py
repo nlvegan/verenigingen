@@ -142,6 +142,62 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(len(bad), 1)
 
 
+class FilterDictAndListCompShapesTest(unittest.TestCase):
+    """#4368: two assertion shapes the attribute/subscript/getter forms never saw."""
+
+    def test_filter_dict_count_on_payment_entry_is_flagged(self):
+        body = 'self.assertEqual(frappe.db.count("Payment Entry", {"reference_no": pid, "docstatus": 1}), 1)'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_filter_dict_in_filters_keyword_and_len_wrapper_is_flagged(self):
+        body = 'self.assertEqual(len(frappe.get_all("Journal Entry", filters={"docstatus": 1})), 2)'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_filter_dict_count_reversed_operands_is_flagged(self):
+        body = 'self.assertEqual(1, frappe.db.count("Payment Entry", {"docstatus": 1}))'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_listcomp_of_docstatus_equal_to_ones_is_flagged(self):
+        body = 'x = "Payment Entry"\nself.assertEqual([p.docstatus for p in pes], [1])'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_listcomp_of_dict_docstatus_equal_to_ones_is_flagged(self):
+        body = 'x = "Payment Entry"\nself.assertEqual([p["docstatus"] for p in pes], [1, 1])'
+        self.assertEqual(len(_keys_dsgl(body)), 1)
+
+    def test_filter_dict_on_a_non_ledger_doctype_is_not_flagged(self):
+        # The unit names a Payment Entry, so only the call's own doctype can clear it.
+        body = (
+            'x = "Payment Entry"\n'
+            'self.assertEqual(frappe.db.count("Bank Transaction", {"docstatus": 1}), 1)'
+        )
+        self.assertEqual(_keys_dsgl(body), [])
+
+    def test_filter_dict_with_docstatus_zero_or_a_zero_count_is_not_flagged(self):
+        # A count of 0 asserts there is NO submitted entry; docstatus 0 is a draft.
+        self.assertEqual(
+            _keys_dsgl('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": 1}), 0)'), []
+        )
+        self.assertEqual(
+            _keys_dsgl('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": 0}), 1)'), []
+        )
+
+    def test_filter_dict_without_docstatus_is_not_flagged(self):
+        body = 'self.assertEqual(frappe.db.count("Payment Entry", {"reference_no": pid}), 1)'
+        self.assertEqual(_keys_dsgl(body), [])
+
+    def test_listcomp_that_is_not_all_ones_is_not_flagged(self):
+        body = 'x = "Payment Entry"\nself.assertEqual([p.docstatus for p in pes], [0])'
+        self.assertEqual(_keys_dsgl(body), [])
+
+    def test_a_gl_check_clears_both_shapes(self):
+        gl = 'frappe.get_all("GL Entry", filters={"voucher_no": n})'
+        count = 'self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": 1}), 1)'
+        comp = 'x = "Payment Entry"\nself.assertEqual([p.docstatus for p in pes], [1])'
+        self.assertEqual(_keys_dsgl(count + "\n" + gl), [])
+        self.assertEqual(_keys_dsgl(comp + "\n" + gl), [])
+
+
 class BaselineShrinkTest(unittest.TestCase):
     def _run_dsgl(self, tree: dict, baseline_lines: list):
         with tempfile.TemporaryDirectory() as d:
