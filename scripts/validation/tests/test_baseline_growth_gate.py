@@ -23,6 +23,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
@@ -237,6 +238,37 @@ class GateCliTests(unittest.TestCase):
         self.assertEqual(gate.EXIT_FAILED_CLOSED, 2)  # the workflow tells growth (1) from a failed comparison (2)
         self.assertNotIn("new or higher", done.stdout)
         self.assertIn("failed closed", done.stdout)
+
+    def test_a_head_baseline_that_cannot_be_read_fails_closed_not_as_growth(self):
+        # Not a RuntimeError: the head baseline is read OUTSIDE base_counts, so deleting it raised
+        # FileNotFoundError, which used to escape as a traceback with exit 1 ("baseline grew").
+        (self.repo.dir / self.repo.baseline).unlink()
+        self.repo.commit("delete baseline")
+        done = self.run_gate()
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
+        self.assertIn("failed closed", done.stdout)
+        self.assertIn("FileNotFoundError", done.stdout)
+        self.assertNotIn("new or higher", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def _main_with_base_counts_raising(self, exc):
+        argv = ["--base-sha", self.base, "--baseline", self.repo.baseline,
+                "--validator", self.repo.validator, "--repo", str(self.repo.dir)]
+        with mock.patch.object(gate, "base_counts", side_effect=exc):
+            return gate.main(argv)
+
+    def test_any_unexpected_exception_type_fails_closed(self):
+        for exc in (OSError("disk"), ValueError("parse"), KeyError("k"),
+                    subprocess.CalledProcessError(1, "git")):
+            with self.subTest(exc=type(exc).__name__):
+                self.assertEqual(self._main_with_base_counts_raising(exc), gate.EXIT_FAILED_CLOSED)
+
+    def test_ctrl_c_and_system_exit_still_propagate(self):
+        # Control for the catch-all: it must be `except Exception`, not BaseException.
+        for exc in (KeyboardInterrupt(), SystemExit(7)):
+            with self.subTest(exc=type(exc).__name__):
+                with self.assertRaises(type(exc)):
+                    self._main_with_base_counts_raising(exc)
 
     def test_no_baseline_at_the_base_is_nothing_to_compare(self):
         done = subprocess.run(

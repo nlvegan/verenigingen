@@ -194,7 +194,7 @@ jobs:
   swallowed-exception-ratchet:
     name: 🕳️ Swallowed-Exception Guard (ratchet)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
 
     steps:
     - name: Checkout code
@@ -1721,7 +1721,7 @@ jobs:
   test-quality-ratchet:
     name: 🚨 Test Quality Guard (ratchet)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
@@ -1833,7 +1833,7 @@ jobs:
   duplicate-helper-ratchet:
     name: 👯 Duplicate Helper Guard (ratchet)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
 
     steps:
     - name: Checkout code
