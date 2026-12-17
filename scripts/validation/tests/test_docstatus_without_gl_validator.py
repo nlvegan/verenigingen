@@ -198,6 +198,105 @@ class FilterDictAndListCompShapesTest(unittest.TestCase):
         self.assertEqual(_keys_dsgl(comp + "\n" + gl), [])
 
 
+class MoreShapesTest(unittest.TestCase):
+    """#4416: inequality counts, alternate filter spellings, set comps and variable-held filters/rows."""
+
+    def _flag(self, body):
+        self.assertEqual(len(_keys_dsgl(body)), 1, body)
+
+    def _clear(self, body):
+        self.assertEqual(_keys_dsgl(body), [], body)
+
+    COUNT = 'frappe.db.count("Payment Entry", {"docstatus": 1})'
+
+    def test_inequality_counts_are_flagged(self):
+        self._flag(f"self.assertTrue({self.COUNT} >= 1)")
+        self._flag(f"self.assertTrue({self.COUNT} > 0)")
+        self._flag(f"assert {self.COUNT} >= 1")
+        self._flag(f"self.assertGreater({self.COUNT}, 0)")
+        self._flag(f"self.assertGreaterEqual({self.COUNT}, 1)")
+        self._flag(f"self.assertLess(0, {self.COUNT})")
+        self._flag(f"self.assertLessEqual(1, {self.COUNT})")
+        self._flag(f"self.assertNotEqual({self.COUNT}, 0)")
+        self._flag(f"self.assertTrue(0 < {self.COUNT})")
+
+    def test_inequalities_that_do_not_assert_a_submitted_row_are_not_flagged(self):
+        # Each has a real docstatus 1 count on a PE; only the bound differs.
+        self._clear(f"self.assertTrue({self.COUNT} >= 0)")
+        self._clear(f"self.assertGreaterEqual({self.COUNT}, 0)")
+        self._clear(f"self.assertLess({self.COUNT}, 1)")
+        self._clear(f"self.assertLessEqual({self.COUNT}, 3)")
+        self._clear(f"self.assertGreater(0, {self.COUNT})")
+        self._clear(f"self.assertNotEqual({self.COUNT}, 1)")
+        self._clear(f"self.assertEqual({self.COUNT}, 0)")
+
+    def test_in_filter_is_flagged_only_when_it_includes_docstatus_one(self):
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": ["in", [1, 2]]}), 1)')
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": ("in", (1,))}), 1)')
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": ["=", 1]}), 1)')
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": ["in", [0, 2]]}), 1)')
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", {"docstatus": ["!=", 1]}), 1)')
+
+    def test_list_form_filters_are_flagged(self):
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", [["docstatus", "=", 1]]), 1)')
+        self._flag('self.assertEqual(frappe.db.count("Journal Entry", [["docstatus", "=", 1], ["x", "=", 2]]), 1)')
+        self._flag('self.assertEqual(len(frappe.get_all("Journal Entry", filters=[["docstatus", "in", [1]]])), 1)')
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", [["docstatus", 1]]), 1)')
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", [["Payment Entry", "docstatus", "=", 1]]), 1)')
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", [["docstatus", "=", 0]]), 1)')
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", [["status", "=", 1]]), 1)')
+
+    def test_keyword_dict_filter_is_flagged(self):
+        self._flag('self.assertEqual(frappe.db.count("Payment Entry", dict(docstatus=1, x=2)), 1)')
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", dict(docstatus=0)), 1)')
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", dict(status=1)), 1)')
+
+    def test_set_comprehension_of_docstatus_is_flagged(self):
+        self._flag('x = "Payment Entry"\nself.assertEqual({p.docstatus for p in pes}, {1})')
+        self._flag('x = "Payment Entry"\nself.assertEqual({1}, {p["docstatus"] for p in pes})')
+        self._flag('x = "Payment Entry"\nassert {p.docstatus for p in pes} == {1}')
+        self._clear('x = "Payment Entry"\nself.assertEqual({p.docstatus for p in pes}, {0})')
+        self._clear('x = "Payment Entry"\nself.assertEqual({p.status for p in pes}, {1})')
+
+    def test_filter_dict_held_in_a_variable_is_flagged(self):
+        self._flag('f = {"docstatus": 1}\nself.assertEqual(frappe.db.count("Payment Entry", f), 1)')
+        self._flag('f = dict(docstatus=1)\nself.assertEqual(frappe.db.count("Payment Entry", filters=f), 1)')
+        self._clear('f = {"docstatus": 0}\nself.assertEqual(frappe.db.count("Payment Entry", f), 1)')
+
+    def test_rows_or_count_held_in_a_variable_are_flagged(self):
+        rows = 'jes = frappe.get_all("Journal Entry", filters={"x": 1, "docstatus": 1}, pluck="name")\n'
+        self._flag(rows + "self.assertEqual(len(jes), 1)")
+        self._flag(rows + "assert len(jes) >= 1")
+        n = 'n = frappe.db.count("Payment Entry", {"docstatus": 1})\n'
+        self._flag(n + "self.assertEqual(n, 1)")
+        self._flag(n + "self.assertGreater(n, 0)")
+        lst = 'pes = frappe.get_list("Payment Entry", [["docstatus", "=", 1]])\n'
+        self._flag(lst + "self.assertEqual(len(pes), 2)")
+
+    def test_variable_shapes_that_are_not_a_submitted_row_count_are_not_flagged(self):
+        rows = 'jes = frappe.get_all("Journal Entry", filters={"docstatus": 1}, pluck="name")\n'
+        # Real docstatus 1 rows are held, but the assertion is not a count of them.
+        self._clear(rows + "self.assertEqual(len(jes), 0)")
+        self._clear(rows + 'self.assertEqual(jes[0], "JV-1")')
+        self._clear(rows + "self.assertEqual(jes.total, 1)")
+        # A name assigned twice is not followed (no general data flow).
+        self._clear('jes = frappe.get_all("Journal Entry")\n' + rows + "self.assertEqual(len(jes), 1)")
+        # A name bound to something that is not a query call is not followed.
+        self._clear('n = helper("Payment Entry", {"docstatus": 1})\nself.assertEqual(n, 1)')
+        # Other doctype / draft filter.
+        self._clear('x = "Payment Entry"\nn = frappe.db.count("Sales Invoice", {"docstatus": 1})\nself.assertEqual(n, 1)')
+        self._clear('n = frappe.db.count("Payment Entry", {"docstatus": 0})\nself.assertEqual(n, 1)')
+
+    def test_new_shapes_are_cleared_by_a_gl_check(self):
+        gl = '\nrows = frappe.get_all("GL Entry", filters={"voucher_no": n})'
+        self._clear(f"self.assertGreaterEqual({self.COUNT}, 1)" + gl)
+        self._clear('self.assertEqual(frappe.db.count("Payment Entry", [["docstatus", "=", 1]]), 1)' + gl)
+        self._clear('x = "Payment Entry"\nself.assertEqual({p.docstatus for p in pes}, {1})' + gl)
+        self._clear(
+            'jes = frappe.get_all("Journal Entry", filters={"docstatus": 1})\nself.assertEqual(len(jes), 1)' + gl
+        )
+
+
 class BaselineShrinkTest(unittest.TestCase):
     def _run_dsgl(self, tree: dict, baseline_lines: list):
         with tempfile.TemporaryDirectory() as d:
