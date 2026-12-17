@@ -656,6 +656,7 @@ class APISecurityFramework:
                         "max_calls": result.max_calls,
                         "period_seconds": result.period_seconds,
                     },
+                    audit=False,  # audit_emitter.log_rate_limit_exceeded above is the row
                 )
                 raise VPermissionError(
                     _("Rate limit exceeded: {0}/{1} requests per {2} seconds for {3}").format(
@@ -940,7 +941,9 @@ def _log_lookup_failure_once(module_name: str, func_name: str) -> None:
 MONITOR_FEED_FAILURE_LOG_WINDOW_SECONDS = 60
 
 
-def _feed_security_monitor(metric_name: str, operation_key: str, details: Dict[str, Any]) -> None:
+def _feed_security_monitor(
+    metric_name: str, operation_key: str, details: Dict[str, Any], audit: bool = True
+) -> None:
     """Hand a refused request to the SecurityMonitor (#3825) so its detectors see real traffic.
 
     Called on the refusal paths only, right before the refusal is raised, so it must never
@@ -960,6 +963,7 @@ def _feed_security_monitor(metric_name: str, operation_key: str, details: Dict[s
             endpoint=operation_key,
             details={"operation": operation_key, **details},
             ip_address=get_client_ip_or_none(),
+            audit=audit,
         )
     except Exception:
         _log_monitor_feed_failure_once(metric_name, operation_key)

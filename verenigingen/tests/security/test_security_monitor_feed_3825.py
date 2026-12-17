@@ -31,6 +31,7 @@ from verenigingen.utils.error_handling import ValidationError as VValidationErro
 from verenigingen.utils.security import api_security_framework as asf
 from verenigingen.utils.security import security_monitoring
 from verenigingen.utils.security.api_security_framework import standard_api
+from verenigingen.utils.security.audit_logging import get_audit_logger
 from verenigingen.utils.security.rate_limit_engine import get_rate_limit_engine
 
 CLIENT_IP = "203.0.113.7"
@@ -63,9 +64,9 @@ class TestSecurityMonitorFeed3825(VereningingenTestCase):
         self.addCleanup(frappe.cache.delete, f"cor_rate_limit:{frappe.local.site}:interactive:{self.op_key}")
 
     @contextlib.contextmanager
-    def _interactive_request(self):
-        """A real werkzeug request from CLIENT_IP, with the engine's test bypass off."""
-        environ = EnvironBuilder(method="POST", environ_base={"REMOTE_ADDR": CLIENT_IP}).get_environ()
+    def _interactive_request(self, ip=CLIENT_IP):
+        """A real werkzeug request from `ip`, with the engine's test bypass off."""
+        environ = EnvironBuilder(method="POST", environ_base={"REMOTE_ADDR": ip}).get_environ()
         had_request = hasattr(frappe.local, "request")
         original_request = getattr(frappe.local, "request", None)
         original_in_test = frappe.flags.in_test
@@ -137,6 +138,54 @@ class TestSecurityMonitorFeed3825(VereningingenTestCase):
                 endpoint()
         events = self._window("rate_limit_violations")
         self.assertEqual([e["endpoint"] for e in events], [self.op_key])
+
+    def _guest_refusal_from(self, ip):
+        profile = self.framework.get_security_profile(asf.SecurityLevel.MEDIUM)
+        with self._interactive_request(ip):
+            with self.assertRaises(VPermissionError):
+                self.framework.validate_rate_limits(profile, self.op_key)
+
+    def _as_guest_with_first_call_used(self):
+        profile = self.framework.get_security_profile(asf.SecurityLevel.MEDIUM)
+        with self._interactive_request():
+            self.framework.validate_rate_limits(profile, self.op_key)  # uses the 1-call limit
+        frappe.set_user("Guest")
+        self.addCleanup(frappe.set_user, "Administrator")
+
+    def test_guests_from_many_ips_hitting_a_limit_are_not_one_abuser(self):
+        self._as_guest_with_first_call_used()
+        for n in range(3):  # the isolated monitor's threshold is 3
+            self._guest_refusal_from(f"203.0.113.{10 + n}")
+        self.assertEqual(len(self._window("rate_limit_violations")), 3, "control: all three were fed")
+        self.assertNotIn("rate_limit_abuse", self._incident_types())
+
+    def test_one_guest_ip_repeating_refusals_is_still_abuse(self):
+        self._as_guest_with_first_call_used()
+        for _ in range(3):
+            self._guest_refusal_from("203.0.113.50")
+        self.assertIn("rate_limit_abuse", self._incident_types())
+
+    # ---- audit rows ----------------------------------------------------------------------
+
+    def _audit_rows(self, event_type):
+        return frappe.db.count("API Audit Log", {"event_type": event_type})
+
+    def test_a_rate_limit_refusal_writes_exactly_one_audit_row(self):
+        # The real audit logger on the monitor: the double write is only visible in real rows.
+        self.monitor.audit_logger = get_audit_logger()
+        before = self._audit_rows("rate_limit_exceeded")
+        with self._interactive_request():
+            self._rate_limited_refusals(1)
+        self.assertEqual(self._audit_rows("rate_limit_exceeded") - before, 1)
+        self.assertEqual(len(self._window("rate_limit_violations")), 1, "and the monitor still got it")
+
+    def test_a_validation_failure_is_audited_as_validation_failed(self):
+        self.monitor.audit_logger = get_audit_logger()
+        before = {t: self._audit_rows(t) for t in ("validation_failed", "data_modification")}
+        with self.assertRaises(VValidationError):
+            standard_api(_guarded_endpoint_3825)(text=self._too_long())
+        self.assertEqual(self._audit_rows("validation_failed") - before["validation_failed"], 1)
+        self.assertEqual(self._audit_rows("data_modification"), before["data_modification"])
 
     # ---- input validation failures -------------------------------------------------------
 
