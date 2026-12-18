@@ -35,7 +35,12 @@ def _cor4523_git(repo, *args):
 def _cor4523_write_rows(repo, rel, names):
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps([{"doctype": "Critical Operation Rule", "operation_name": n} for n in names]))
+    rows = []
+    for n in names:
+        # A (name, operation_name) pair models the 12 fixture rows whose docname differs from the op.
+        name, op = n if isinstance(n, tuple) else (n, n)
+        rows.append({"doctype": "Critical Operation Rule", "name": name, "operation_name": op})
+    path.write_text(json.dumps(rows))
 
 
 def _cor4523_write_patch(repo, source):
@@ -134,6 +139,46 @@ class CorRemovalGateTest(unittest.TestCase):
         _cor4523_git(self.repo, "checkout", "-q", "-f", self.base)
         ran = self._run_cor_removal_gate(base=bare)
         self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
+        self.assertIn("failed closed", ran.stdout)
+
+    def _diverging_base(self):
+        _cor4523_write_rows(self.repo, _FIXTURE, ["keep_me", ("mod_fn", "mod.fn")])
+        _cor4523_git(self.repo, "add", "-A")
+        _cor4523_git(self.repo, "commit", "-qm", "base2")
+        self.base = _cor4523_git(self.repo, "rev-parse", "HEAD")
+        _cor4523_write_rows(self.repo, _FIXTURE, ["keep_me"])
+
+    def test_diverging_row_removed_with_only_the_op_listed_fails(self):
+        self._diverging_base()
+        _cor4523_write_patch(self.repo, 'DEAD_RULES = ["mod.fn"]\n')
+        ran = self._run_cor_removal_gate()
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn("'mod_fn'", ran.stdout)
+
+    def test_diverging_row_removed_with_both_forms_listed_passes(self):
+        self._diverging_base()
+        _cor4523_write_patch(self.repo, 'DEAD_RULES = ["mod.fn", "mod_fn"]\n')
+        ran = self._run_cor_removal_gate()
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_name_only_rename_without_a_patch_fails(self):
+        # Same operation_name, new docname: the old docname row lingers on installed sites.
+        _cor4523_write_rows(self.repo, _FIXTURE, ["keep_me", ("drop_me_new", "drop_me")])
+        ran = self._run_cor_removal_gate()
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn("'drop_me'", ran.stdout)
+
+    def test_only_dead_rules_and_dead_rule_targets_count(self):
+        _cor4523_write_rows(self.repo, _FIXTURE, ["keep_me"])
+        _cor4523_write_patch(self.repo, 'KEEP_RULES = ["drop_me"]\n')
+        self.assertEqual(self._run_cor_removal_gate().returncode, 1)
+
+    def test_the_2306_style_patch_file_name_is_read(self):
+        _cor4523_write_rows(self.repo, _FIXTURE, ["keep_me"])
+        path = self.repo / "verenigingen/patches/v2_2/remove_dead_critical_rules_matching_no_function_2306.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('DEAD_RULES = ["drop_me"]\n')
+        self.assertEqual(self._run_cor_removal_gate().returncode, 0)
 
 
 if __name__ == "__main__":

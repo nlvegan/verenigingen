@@ -252,7 +252,11 @@ def new_findings(orphans: dict[str, str], baseline: dict[str, int]) -> dict[str,
 FIXTURE_GLOB = "critical_operation_rule*.json"
 FIXTURE_DIR = "verenigingen/fixtures"
 PATCH_DIR = "verenigingen/patches"
-PATCH_GLOB = "remove_*critical_operation_rule*.py"
+# Wide enough for remove_dead_critical_rules_matching_no_function_2306.py as well as the
+# remove_*critical_operation_rule* family; `add_*` patches are deliberately not matched.
+PATCH_GLOB = "remove_*critical*rule*.py"
+# Only these targets declare rows a patch deletes; a KEEP_RULES list must not cover a removal.
+PATCH_TARGETS = ("DEAD_RULES", "DEAD_RULE")
 EXIT_FAILED_CLOSED = 2
 
 
@@ -260,54 +264,84 @@ class BaseUnreadable(Exception):
     """The base commit or one of its fixtures cannot be read: refuse to guess."""
 
 
-def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
+def _cor_removal_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True, text=True)
 
 
-def _names_from_rows(text: str, source: str) -> set[str]:
+def _names_from_rows(text: str, source: str) -> tuple[set[str], set[str]]:
+    """(docnames, operation_names) of a fixture file."""
     try:
         rows = json.loads(text)
     except ValueError as exc:
         raise BaseUnreadable(f"{source} is not valid JSON: {exc}") from exc
-    return {row["operation_name"] for row in rows if isinstance(row, dict) and row.get("operation_name")}
+    docnames: set[str] = set()
+    ops: set[str] = set()
+    for row in rows:
+        if isinstance(row, dict) and row.get("operation_name"):
+            # Migrate imports a fixture row under its `name`, and a patch deletes by docname, so both
+            # forms matter; 12 rows have name != operation_name (underscored name, dotted op).
+            ops.add(row["operation_name"])
+            docnames.add(row.get("name") or row["operation_name"])
+    return docnames, ops
 
 
-def fixture_names_at_base(repo_root: Path, base_sha: str) -> set[str]:
-    """Names in every critical_operation_rule*.json at `base_sha`; raises BaseUnreadable."""
-    if _git(repo_root, "cat-file", "-e", f"{base_sha}^{{commit}}").returncode != 0:
+def fixture_names_at_base(repo_root: Path, base_sha: str) -> tuple[set[str], set[str]]:
+    """(docnames, operation_names) in every critical_operation_rule*.json at `base_sha`.
+
+    Raises BaseUnreadable. The HEAD side below reads the WORKING TREE, not the HEAD commit."""
+    if _cor_removal_git(repo_root, "cat-file", "-e", f"{base_sha}^{{commit}}").returncode != 0:
         raise BaseUnreadable(f"base commit {base_sha!r} does not resolve in this checkout")
-    listing = _git(repo_root, "ls-tree", "--name-only", base_sha, f"{FIXTURE_DIR}/")
+    listing = _cor_removal_git(repo_root, "ls-tree", "--name-only", base_sha, f"{FIXTURE_DIR}/")
     if listing.returncode != 0:
         raise BaseUnreadable(f"cannot list {FIXTURE_DIR}/ at {base_sha}: {listing.stderr.strip()}")
     paths = [p for p in listing.stdout.splitlines() if Path(p).match(FIXTURE_GLOB)]
     if not paths:
         # ls-tree exits 0 for a missing directory; an empty base would pass every removal.
         raise BaseUnreadable(f"no {FIXTURE_GLOB} fixture at {base_sha}: wrong base or shallow checkout")
-    names: set[str] = set()
+    docnames: set[str] = set()
+    ops: set[str] = set()
     for path in paths:
-        shown = _git(repo_root, "show", f"{base_sha}:{path}")
+        shown = _cor_removal_git(repo_root, "show", f"{base_sha}:{path}")
         if shown.returncode != 0:
             raise BaseUnreadable(f"cannot read {path} at {base_sha}: {shown.stderr.strip()}")
-        names |= _names_from_rows(shown.stdout, f"{path} at {base_sha}")
-    return names
+        found = _names_from_rows(shown.stdout, f"{path} at {base_sha}")
+        docnames |= found[0]
+        ops |= found[1]
+    return docnames, ops
 
 
-def fixture_names_at_head(repo_root: Path) -> set[str]:
-    names: set[str] = set()
+def fixture_names_at_head(repo_root: Path) -> tuple[set[str], set[str]]:
+    docnames: set[str] = set()
+    ops: set[str] = set()
     for path in sorted((repo_root / FIXTURE_DIR).glob(FIXTURE_GLOB)):
-        names |= _names_from_rows(path.read_text(encoding="utf-8"), str(path))
-    return names
+        found = _names_from_rows(path.read_text(encoding="utf-8"), str(path))
+        docnames |= found[0]
+        ops |= found[1]
+    return docnames, ops
+
+
+def _declared_value(node: ast.stmt):
+    """The assigned value of `DEAD_RULES = ...` / `DEAD_RULE = ...`, else None."""
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, ast.AnnAssign):
+        targets = [node.target]
+    else:
+        return None
+    if any(isinstance(t, ast.Name) and t.id in PATCH_TARGETS for t in targets):
+        return node.value
+    return None
 
 
 def patched_rule_names(repo_root: Path) -> set[str]:
-    """Strings in module-level list/tuple/set literals (or a lone string constant)
-    of every remove-rules patch. Read with ast, never regex: the patches declare
+    """Strings in the module-level DEAD_RULES / DEAD_RULE literal (list, tuple, set or a
+    lone string) of every remove-rules patch. Read with ast, never regex: the patches declare
     DEAD_RULES, DEAD_RULE and a one-line literal, and a regex would match prose."""
     names: set[str] = set()
     for path in (repo_root / PATCH_DIR).rglob(PATCH_GLOB):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in tree.body:
-            value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+            value = _declared_value(node)
             if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
                 items = value.elts
             elif value is not None:
@@ -319,7 +353,9 @@ def patched_rule_names(repo_root: Path) -> set[str]:
 
 
 def removed_without_patch(repo_root: Path, base_sha: str) -> list[str]:
-    removed = fixture_names_at_base(repo_root, base_sha) - fixture_names_at_head(repo_root)
+    base_docnames, base_ops = fixture_names_at_base(repo_root, base_sha)
+    head_docnames, head_ops = fixture_names_at_head(repo_root)
+    removed = (base_docnames - head_docnames) | (base_ops - head_ops)
     return sorted(removed - patched_rule_names(repo_root))
 
 
@@ -337,9 +373,13 @@ def run_removal_gate(base_sha: str, repo_root: Path = REPO_ROOT) -> int:
     print(
         "\n  Critical Operation Rule is excluded from the `fixtures` hook, so deleting the\n"
         "  row from the fixture file leaves it on every site that already imported it.\n"
-        "  Add a verenigingen/patches/v2_2/remove_*critical_operation_rule*.py patch whose\n"
+"  Add a verenigingen/patches/v2_2/remove_*critical_operation_rule*.py patch whose\n"
         "  module-level DEAD_RULES lists each name (precedent:\n"
-        "  remove_dead_run_test_critical_operation_rule.py) and register it in patches.txt.\n"
+        "  remove_dead_run_test_critical_operation_rule.py) and register it with a\n"
+        "  verenigingen/patches.d/post_model_sync/<timestamp>-<slug>.txt fragment (the\n"
+        "  post_model_sync section of patches.txt is frozen).\n"
+        "  List BOTH forms of a row whose `name` differs from its `operation_name`: Migrate\n"
+        "  imports the row under `name` and a patch deletes by docname.\n"
         "  A rename needs a patch for the OLD name too.\n"
     )
     return 1
