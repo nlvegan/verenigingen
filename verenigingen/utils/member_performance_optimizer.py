@@ -25,8 +25,9 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import cint, get_datetime, getdate, now_datetime
 
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     high_security_api,
@@ -171,16 +172,6 @@ class MemberPerformanceOptimizer:
             # Mandates store the spaced form; spacing and case do not make a different IBAN (#4227).
             params.append(member_data["iban"].replace(" ", "").upper())
 
-        # Check for required field data validity
-        if member_data.get("birth_date"):
-            validation_checks.append(
-                """
-                SELECT 'age_valid' as check_type,
-                       TIMESTAMPDIFF(YEAR, %s, CURDATE()) as count
-            """
-            )
-            params.append(member_data["birth_date"])
-
         if validation_checks:
             combined_query = " UNION ALL ".join(validation_checks)
             results = frappe.db.sql(combined_query, params, as_dict=True)
@@ -190,8 +181,18 @@ class MemberPerformanceOptimizer:
                     return {"valid": False, "error": "Email address already exists"}
                 elif result["check_type"] == "iban_exists" and result["count"] > 0:
                     return {"valid": False, "error": "IBAN already has active mandate"}
-                elif result["check_type"] == "age_valid" and result["count"] < 0:
-                    return {"valid": False, "error": "Birth date cannot be in the future"}
+
+        # A birth date after the site's today is in the future: the owner's age is negative exactly
+        # then. The SQL this replaces, TIMESTAMPDIFF(YEAR, ..., CURDATE()), read the DB clock and only
+        # went negative a full year ahead (#4408). This path skips Member.validate, so this guard is
+        # the only birth-date check: a value that cannot be read as a date is refused, not waved through.
+        if member_data.get("birth_date"):
+            try:
+                birth_date = getdate(member_data["birth_date"])
+            except Exception:
+                return {"valid": False, "error": "Birth date is not a valid date"}
+            if calculate_member_age(birth_date) < 0:
+                return {"valid": False, "error": "Birth date cannot be in the future"}
 
         return {"valid": True}
 
