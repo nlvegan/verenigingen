@@ -287,6 +287,9 @@ class AccountCreationManager:
                         frappe.logger().info(
                             f"[ACR PIPELINE] ✓ Linked user {self.created_user} to {self.request.request_type} {self.request.source_record}"
                         )
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213/1205 is not a partial success (#4437, #3002).
+                    raise
                 except Exception as e:
                     error_msg = f"Failed to link user to {self.request.request_type}: {str(e)[:150]}"
                     errors.append(error_msg)
@@ -312,6 +315,9 @@ class AccountCreationManager:
                         frappe.logger().info(
                             f"[ACR PIPELINE] ✓ Linked employee {self.created_employee} to {self.request.request_type} {self.request.source_record}"
                         )
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213/1205 is not a partial success (#4437, #3002).
+                    raise
                 except Exception as e:
                     error_msg = f"Failed to link employee to {self.request.request_type}: {str(e)[:150]}"
                     errors.append(error_msg)
@@ -349,6 +355,9 @@ class AccountCreationManager:
                         frappe.logger().debug(
                             f"[ACR PIPELINE] Contact not yet created for user {self.created_user} (background job still processing), will be linked later"
                         )
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213/1205 is not a partial success (#4437, #3002).
+                    raise
                 except Exception as e:
                     error_msg = f"Failed to link contact to Member: {str(e)[:150]}"
                     errors.append(error_msg)
@@ -379,6 +388,9 @@ class AccountCreationManager:
                                     frappe.logger().info(
                                         f"[ACR PIPELINE] ✓ Linked user {self.created_user} to Volunteer {volunteer_record}"
                                     )
+                            except NON_RESUMABLE_DB_ERRORS:
+                                # 1213/1205 is not a partial success (#4437, #3002).
+                                raise
                             except Exception as e:
                                 error_msg = f"Failed to link user to Volunteer: {str(e)[:150]}"
                                 errors.append(error_msg)
@@ -402,10 +414,16 @@ class AccountCreationManager:
                                     frappe.logger().info(
                                         f"[ACR PIPELINE] ✓ Linked employee {self.created_employee} to Volunteer {volunteer_record}"
                                     )
+                            except NON_RESUMABLE_DB_ERRORS:
+                                # 1213/1205 is not a partial success (#4437, #3002).
+                                raise
                             except Exception as e:
                                 error_msg = f"Failed to link employee to Volunteer: {str(e)[:150]}"
                                 errors.append(error_msg)
                                 frappe.logger().warning(f"[ACR PIPELINE] ⚠️ {error_msg}")
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213/1205 is not a partial success (#4437, #3002).
+                    raise
                 except Exception as e:
                     error_msg = f"Failed to find/link Volunteer record: {str(e)[:150]}"
                     errors.append(error_msg)
