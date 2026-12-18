@@ -512,8 +512,8 @@ class TestCreateSingleLineFallback(_HelpersBase):
             "ledgerId": INCOME_LEDGER,
         }
         # create_single_line_fallback resolves its company from Verenigingen Settings
-        # (consolidated invoice_line_utils), which EnhancedTestCase.setUp pins to the
-        # harness company, so a ValidationError here is a real failure, not "no data".
+        # (consolidated invoice_line_utils), which EnhancedTestCase pins via
+        # own_settings_company (observed: TEST-Payment-Integration-Company), so a ValidationError here is a real failure, not "no data".
         # The old `except ValidationError: skipTest` guard named the wrong mapper (#4515).
         ih.create_single_line_fallback(si, mutation_detail, self.cost_center, debug)
         self.assertEqual(len(si.items), 1)

@@ -384,8 +384,9 @@ class TestIntegrationWithRealDatabase(unittest.TestCase):
                     filters={"company": company, "account_type": "Cash", "is_group": 0, "disabled": 0},
                     pluck="name",
                 )
-                self.assertEqual(len(cash), 1, f"{company} must own exactly one Cash leaf: {cash}")
-                self.assertEqual(ConfigurableAccountMapper(company)._find_cash_account(), cash[0])
+                expected = f"Cash - {frappe.db.get_value('Company', company, 'abbr')}"
+                self.assertIn(expected, cash, f"{company} lacks the chart's own Cash leaf")
+                self.assertEqual(ConfigurableAccountMapper(company)._find_cash_account(), expected)
 
     def test_all_detection_methods_execute(self):
         """Test all detection methods run without raising filter errors"""

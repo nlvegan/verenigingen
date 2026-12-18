@@ -39,6 +39,10 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     create_invoice_line_for_tegenrekening,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    get_test_leaf_account,
+)
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
 ABBR = "EBIC"
@@ -631,6 +635,11 @@ class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
         # The mapper resolves a ledger code to an Account of its company through
         # `eboekhouden_grootboek_nummer`; the class's own income account carries none.
         frappe.db.set_value("Account", self.income, "eboekhouden_grootboek_nummer", INCOME_LEDGER)
+        # Control: ANOTHER company carries the same code, so a lookup that drops the
+        # company filter can return the foreign account (rolled back per test).
+        foreign_company = get_second_eur_test_company()
+        foreign_income = get_test_leaf_account(foreign_company, root_type="Income")
+        frappe.db.set_value("Account", foreign_income, "eboekhouden_grootboek_nummer", INCOME_LEDGER)
         # ...and creates its EB-<code> item in the "Revenue Items" group, which only
         # exists on sites where an earlier import made it. Own it (rolled back per test).
         if not frappe.db.exists("Item Group", "Revenue Items"):
@@ -641,6 +650,8 @@ class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
                     "parent_item_group": "All Item Groups",
                 }
             ).insert()  # setUpClass runs as Administrator
+        # NB: `__defaults__` is positional against `(self, company=...)`; it would mis-bind
+        # if a parameter were ever inserted before `company`.
         with mock.patch.object(mapper_module.SmartTegenrekeningMapper.__init__, "__defaults__", (COMPANY,)):
             line = create_invoice_line_for_tegenrekening(
                 tegenrekening_code=INCOME_LEDGER,
