@@ -275,8 +275,10 @@ def _report_forward_refusal(reference_no, amount, source):
         raise
     except Exception as exc:
         # The refusal already holds and is in the Error Log above. The subscription webhook's parse
-        # stage calls this outside any handler: raising would answer Mollie with a 5xx, and it would
-        # retry the delivery that staff already decided not to book.
+        # stage calls this outside any handler: raising an ORDINARY alert failure would answer Mollie
+        # with a 5xx, and it would retry the delivery that staff already decided not to book. A lock
+        # error is different and re-raised above (#4472): the transaction is gone, and a redelivery
+        # then finds the refusal again and re-alerts.
         frappe.log_error(
             title=f"{FORWARD_REFUSED_TITLE} Alert Failed",
             message=f"Payment {reference_no}: the staff alert could not be sent ({exc}). {details}",

@@ -28,8 +28,9 @@ ALERT_TITLE = "Mollie Webhook Payment Not Found"
 def acknowledge_unknown_payment(payment_id: str) -> dict:
     """Record the 404 for staff and return the result a booked payment would carry.
 
-    Never raises: it runs inside a webhook, where an exception would become a retry (and a
-    different response than a known id gets).
+    Never raises on an ordinary failure to alert: it runs inside a webhook, where an exception would
+    become a retry (and a different response than a known id gets). A 1213/1205 DOES propagate (#4472,
+    #3002): the transaction is already rolled back, so a 5xx and a Mollie redelivery is the right answer.
     """
     try:
         _alert_staff_once(payment_id)

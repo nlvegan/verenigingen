@@ -45,6 +45,7 @@ def alert_if_door_unusable(door, plans, problems):
             staff_alert=True,
         )
     except NON_RESUMABLE_DB_ERRORS:
+        frappe.cache.delete(claim)  # the alert was rolled back (1213): do not silence staff for a day
         raise
     except Exception:
         frappe.cache.delete(claim)  # so the next visit tries again

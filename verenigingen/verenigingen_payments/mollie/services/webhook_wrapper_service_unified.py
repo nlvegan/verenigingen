@@ -493,6 +493,8 @@ class UnifiedWebhookWrapperService:
 
             # STEP 0: PAYMENT TYPE CLASSIFICATION & ROUTING
             # Try to classify the payment type first to route to appropriate processor
+            from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
             from .payment_type_router import get_payment_router
 
             router = get_payment_router()
@@ -603,6 +605,11 @@ class UnifiedWebhookWrapperService:
                         f"(type: {payment_type})"
                     )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205 from classification, routing or the unknown-id staff alert (#4472, #3002): the
+                # server already rolled the transaction back, so the donation fallback below must not run
+                # on it. The webhook answers 5xx and Mollie redelivers.
+                raise
             except Exception as classification_error:
                 # If classification fails, continue with existing donation logic as fallback
                 self.logger.warning(
