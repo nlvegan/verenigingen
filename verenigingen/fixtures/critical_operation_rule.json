@@ -316,6 +316,21 @@
  },
  {
   "doctype": "Critical Operation Rule",
+  "name": "get_metrics_for_zabbix",
+  "operation_name": "get_metrics_for_zabbix",
+  "operation_type": "reporting",
+  "description": "Zabbix monitoring metrics collection endpoint",
+  "enabled": 1,
+  "security_level": "low",
+  "business_context": "System monitoring and observability for Zabbix",
+  "required_roles": "System Manager",
+  "rate_limit_calls": 120,
+  "rate_limit_period_seconds": 60,
+  "rate_limit_scope": "global",
+  "audit_level": "minimal"
+ },
+ {
+  "doctype": "Critical Operation Rule",
   "name": "process_payment",
   "operation_name": "process_payment",
   "operation_type": "financial",

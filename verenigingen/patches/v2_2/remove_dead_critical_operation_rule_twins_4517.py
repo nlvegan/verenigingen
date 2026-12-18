@@ -16,10 +16,11 @@ Maintainer ruling on #4517 (option A):
     removed in the same change, and the removal gate (#4523) wants both forms listed).
   * 2 operations are live (`get_metrics_for_zabbix`, `execute_safe_termination`): the dotted
     row is the one the rate-limit path reads (`rate_limit_engine._get_cor_config` filters on
-    `operation_name`), so it stays and the fixture row is renamed to it; only the other
-    twin is deleted here. For `get_metrics_for_zabbix` that twin is the bare-name row.
-    The bare-name `execute_safe_termination` row is a separate shipped rule, not a twin,
-    and is NOT touched here.
+    `operation_name`), so it stays and the fixture row is renamed to it. Each also keeps a
+    bare-function-name row (name == operation_name), which the critical gate reads; those are
+    separate shipped rules, not twins, and are NOT touched here. For `execute_safe_termination`
+    the only twin is the underscore-named row. `get_metrics_for_zabbix` had no twin: its bare
+    row was what sync_fixtures made of the shipped row, and a shipped bare row now keeps it.
 
 Whether a deleted live twin carried different tuning than the kept dotted row is printed,
 never silently dropped (the measurement on #4517 found them identical).
@@ -54,12 +55,10 @@ DEAD_RULES = [
     "verenigingen.utils.verenigingen_app_request.cancel_request",
     "verenigingen_utils_verenigingen_app_request_cancel_request",
     # Live operations: ONLY the twin that is not the kept dotted row.
-    "get_metrics_for_zabbix",
     "verenigingen_api_termination_api_execute_safe_termination",
 ]
 
 KEPT_DOTTED_ROWS = {
-    "get_metrics_for_zabbix": "verenigingen.monitoring.zabbix_integration.get_metrics_for_zabbix",
     "verenigingen_api_termination_api_execute_safe_termination": "verenigingen.api.termination_api.execute_safe_termination",
 }
 

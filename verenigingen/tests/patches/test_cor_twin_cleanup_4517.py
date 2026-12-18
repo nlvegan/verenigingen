@@ -23,7 +23,9 @@ from verenigingen.setup import critical_operation_rules_setup as cor_setup
 from verenigingen.tests.patches.test_remove_dead_chapter_board_permission_critical_operation_rules import (
     _insert_rule,
 )
+from verenigingen.utils import secure_operations
 from verenigingen.utils.secure_operations import CriticalOperationsRegistry
+from verenigingen.utils.security.api_security_framework import APISecurityFramework
 from verenigingen.utils.security.rate_limit_engine import RateLimitEngine
 
 TABLE = "Critical Operation Rule"
@@ -34,6 +36,8 @@ LIVE_DOTTED = {
 }
 TERMINATION_DOTTED = "verenigingen.api.termination_api.execute_safe_termination"
 TERMINATION_BARE = "execute_safe_termination"
+ZABBIX_DOTTED = "verenigingen.monitoring.zabbix_integration.get_metrics_for_zabbix"
+ZABBIX_BARE = "get_metrics_for_zabbix"
 CONTROL = "validate_sepa_xml_compliance"
 
 
@@ -78,6 +82,15 @@ class TestFixtureNamesMatchOperationNames(FrappeTestCase):
         for dotted in LIVE_DOTTED:
             self.assertEqual([r["name"] for r in rows if r["operation_name"] == dotted], [dotted])
 
+    def test_each_live_operation_also_ships_its_bare_name_row_the_critical_gate_reads(self):
+        """Control for the guard above: a bare-name row is legitimate when name ==
+        operation_name == the function's own name."""
+        rows = _shipped_rows_4517()
+        for bare in (ZABBIX_BARE, TERMINATION_BARE):
+            self.assertEqual(
+                [(r["name"], r["operation_name"]) for r in rows if r["name"] == bare], [(bare, bare)]
+            )
+
     def test_the_patch_never_lists_a_name_the_fixtures_still_ship(self):
         shipped = {r["name"] for r in _shipped_rows_4517()} | {
             r["operation_name"] for r in _shipped_rows_4517()
@@ -89,7 +102,7 @@ class TestFixtureNamesMatchOperationNames(FrappeTestCase):
 class TestTwinPatch(FrappeTestCase):
     def setUp(self):
         super().setUp()
-        for name in (*twins_patch.DEAD_RULES, *LIVE_DOTTED, CONTROL):
+        for name in (*twins_patch.DEAD_RULES, *LIVE_DOTTED, ZABBIX_BARE, TERMINATION_BARE, CONTROL):
             _seed_rule_4517(name)
 
     def test_execute_deletes_both_forms_of_every_dead_operation(self):
@@ -99,7 +112,7 @@ class TestTwinPatch(FrappeTestCase):
 
     def test_execute_keeps_the_dotted_row_of_each_live_operation_and_the_control(self):
         twins_patch.execute()
-        for name in (*LIVE_DOTTED, CONTROL):
+        for name in (*LIVE_DOTTED, ZABBIX_BARE, TERMINATION_BARE, CONTROL):
             self.assertTrue(frappe.db.exists(TABLE, name), name)
 
     def test_the_kept_dotted_row_is_the_one_the_rate_limit_path_reads(self):
@@ -114,9 +127,7 @@ class TestTwinPatch(FrappeTestCase):
         frappe.db.delete(TABLE, {"name": TERMINATION_DOTTED})
         twins_patch.execute()
         self.assertTrue(frappe.db.exists(TABLE, twin), "the only copy is not deleted")
-        self.assertFalse(
-            frappe.db.exists(TABLE, "get_metrics_for_zabbix"), "its dotted row exists: twin goes"
-        )
+        self.assertTrue(frappe.db.exists(TABLE, ZABBIX_BARE), "the bare gate row is not a twin")
 
     def test_execute_is_idempotent(self):
         twins_patch.execute()
@@ -199,3 +210,42 @@ class TestExecuteSafeTerminationLimit(FrappeTestCase):
         cor_setup.restore_site_critical_operation_rules()
         _forget_cached_rules_4517()
         self.assertEqual(self._both_paths(), ((10, 3600), (10, 3600)))
+
+
+class TestCriticalGateStillFindsGetMetricsForZabbix(FrappeTestCase):
+    """The bare-name row is what the critical gate reads for this endpoint (its candidate names
+    are the bare function name, <module>_<name>, api_<name>); deleting it would make the endpoint
+    non-critical."""
+
+    def _gate(self):
+        from verenigingen.monitoring import zabbix_integration
+
+        func = zabbix_integration.get_metrics_for_zabbix
+        frappe.cache().delete_value(f"critical_op_check:{func.__module__}.{func.__name__}")
+        _forget_cached_rules_4517()
+        # The registry keeps the rules it loaded when first built; rebuild it from this test's rows.
+        secure_operations._critical_operations_registry = None
+        self.addCleanup(setattr, secure_operations, "_critical_operations_registry", None)
+        return APISecurityFramework().check_critical_operation_integration(func)
+
+    def _seed_shipped(self, name):
+        shipped = {r["name"]: r for r in _shipped_rows_4517()}
+        frappe.db.delete(TABLE, {"name": name})
+        frappe.get_doc(shipped[name]).insert()
+
+    def test_a_site_seeded_from_the_fixture_is_still_critical_to_the_gate(self):
+        self._seed_shipped(ZABBIX_BARE)
+        info = self._gate()
+        self.assertTrue(info["is_critical"])
+        self.assertEqual(info["operation_name"], ZABBIX_BARE)
+        self.assertEqual(info["config"]["security_level"], "low")
+
+    def test_the_twin_patch_leaves_it_critical(self):
+        self._seed_shipped(ZABBIX_BARE)
+        self._seed_shipped(ZABBIX_DOTTED)
+        twins_patch.execute()
+        self.assertTrue(self._gate()["is_critical"])
+
+    def test_control_without_the_row_the_gate_finds_nothing(self):
+        frappe.db.delete(TABLE, {"name": ZABBIX_BARE})
+        self.assertFalse(self._gate()["is_critical"])
