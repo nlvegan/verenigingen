@@ -1163,6 +1163,7 @@ class TestSubscriptionWebhookBooksTheDuesPayment(_GuestDispatchMixin, EnhancedTe
         key = f"{payment_id}_refund_{refund['id']}"
         jes = frappe.get_all("Journal Entry", filters={"cheque_no": key, "docstatus": 1}, pluck="name")
         self.assertEqual(len(jes), 1, f"the refund must book exactly one Journal Entry: {first}")
+        assert_gl_entries_balance(self, "Journal Entry", jes[0])
         self.assertEqual(self._invoice_outstanding(), refunded)
         before = self._state_of(payment_id)
 
