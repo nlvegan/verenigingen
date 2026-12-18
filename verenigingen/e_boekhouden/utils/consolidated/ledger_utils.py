@@ -214,15 +214,28 @@ def _fetch_and_create_single_mapping(
 
     This is idempotent - concurrent calls will handle duplicate creation gracefully.
     Uses retry with exponential backoff for transient API failures.
-    """
-    try:
-        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 
-        iterator = EBoekhoudenRESTIterator()
-        token = iterator._get_session_token()
+    Returns (None, None) only when the ledger does not exist (404) or has no code.
+
+    Raises:
+        IncompleteMutationFetchError: the fetch failed (no credentials or session token, transport
+            error or 429/5xx after the retries, 401/403 or any other non-200). (None, None) for
+            those read as "ledger not found" to every caller, which then fell back to a default
+            account or a description-pattern bank account (#4483; siblings #3923, #4435).
+    """
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+        EBoekhoudenRESTIterator,
+        IncompleteMutationFetchError,
+    )
+
+    try:
+        try:
+            iterator = EBoekhoudenRESTIterator()
+            token = iterator._get_session_token()
+        except Exception as e:
+            _raise_ledger_fetch_failed(ledger_id, f"error obtaining a session token: {str(e)}", debug_info, e)
         if not token:
-            debug_info.append("Could not obtain session token for ledger fetch")
-            return (None, None)
+            _raise_ledger_fetch_failed(ledger_id, "no session token", debug_info)
 
         import requests
         from requests.exceptions import RequestException
@@ -252,10 +265,12 @@ def _fetch_and_create_single_mapping(
                         )
                         time.sleep(delay)
                         continue
-                else:
-                    # Non-retryable error
-                    debug_info.append(f"API returned {resp.status_code} for ledger {ledger_id}")
+                elif resp.status_code == 404:
+                    debug_info.append(f"Ledger {ledger_id} not found in E-Boekhouden (HTTP 404)")
                     return (None, None)
+                else:
+                    # Non-retryable error (401/403/400...): not "not found"
+                    _raise_ledger_fetch_failed(ledger_id, f"HTTP {resp.status_code}", debug_info)
 
             except RequestException as e:
                 last_error = str(e)
@@ -267,12 +282,17 @@ def _fetch_and_create_single_mapping(
                     time.sleep(delay)
                     continue
                 else:
-                    debug_info.append(f"API request failed after {API_MAX_RETRIES} attempts: {last_error}")
-                    return (None, None)
+                    _raise_ledger_fetch_failed(
+                        ledger_id,
+                        f"request failed after {API_MAX_RETRIES} attempts: {last_error}",
+                        debug_info,
+                        e,
+                    )
         else:
             # All retries exhausted
-            debug_info.append(f"API request failed after {API_MAX_RETRIES} attempts: {last_error}")
-            return (None, None)
+            _raise_ledger_fetch_failed(
+                ledger_id, f"request failed after {API_MAX_RETRIES} attempts: {last_error}", debug_info
+            )
 
         ledger_data = resp.json()
         ledger_code = ledger_data.get("code")
@@ -308,6 +328,18 @@ def _fetch_and_create_single_mapping(
 
         return (ledger_code, erpnext_account)
 
+    except IncompleteMutationFetchError:
+        raise
     except Exception as e:
         debug_info.append(f"Failed to fetch/create mapping for ledger {ledger_id}: {str(e)}")
         return (None, None)
+
+
+def _raise_ledger_fetch_failed(ledger_id, reason, debug_info, cause=None):
+    """Log and raise IncompleteMutationFetchError for a ledger fetch that did not complete (#4483)."""
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
+    message = f"Failed to fetch ledger {ledger_id}: {reason}"
+    debug_info.append(message)
+    frappe.log_error(title="E-Boekhouden Ledger Fetch", message=message)
+    raise IncompleteMutationFetchError(message) from cause
