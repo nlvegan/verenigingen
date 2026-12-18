@@ -15,12 +15,12 @@ import frappe
 from frappe.utils import now_datetime, nowdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.eboekhouden_skip_guard_fixtures import (
-    eb4500_group_account,
-    eb4500_leaf_account,
-    eb4500_primary_company,
-    eb4500_second_company,
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    get_test_group_account,
+    get_test_leaf_account,
 )
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 def _insert_test_doc(doc):
@@ -42,7 +42,7 @@ class TestEBoekhoudenMigration(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = eb4500_primary_company()
+        self.company = get_eur_test_company()
 
     def _make_migration(self, **kwargs):
         """Create a migration doc with sensible defaults."""
@@ -686,8 +686,8 @@ class TestEBoekhoudenItemMapping(EnhancedTestCase):
         super().setUp()
         # Own the company (it has a chart of accounts by construction) instead of
         # scanning for whichever one happens to hold a group account (#4500).
-        self.company = eb4500_primary_company()
-        self._parent_account = frappe._dict(name=eb4500_group_account(self.company), company=self.company)
+        self.company = get_eur_test_company()
+        self._parent_account = frappe._dict(name=get_test_group_account(self.company), company=self.company)
         # Ensure a test account with account_number exists
         self.test_account = self._ensure_test_account()
         # Ensure a test item exists
@@ -781,9 +781,9 @@ class TestEBoekhoudenPaymentMapping(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = eb4500_primary_company()
-        self.test_account = eb4500_leaf_account(self.company)
-        self.mode_of_payment = frappe.db.get_value("Mode of Payment", {}, "name")
+        self.company = get_eur_test_company()
+        self.test_account = get_test_leaf_account(self.company)
+        self.mode_of_payment = self.ensure_mode_of_payment("EB Test Payment Mode")
 
     def _make_payment_mapping(self, **kwargs):
         doc = frappe.new_doc("E-Boekhouden Payment Mapping")
@@ -819,7 +819,7 @@ class TestEBoekhoudenPaymentMapping(EnhancedTestCase):
     def test_validate_account_wrong_company(self):
         """Validation fails if erpnext_account belongs to a different company."""
         # A real leaf account of a second company that owns its own chart.
-        other_account = eb4500_leaf_account(eb4500_second_company())
+        other_account = get_test_leaf_account(get_second_eur_test_company())
         self.assertNotEqual(frappe.db.get_value("Account", other_account, "company"), self.company)
 
         doc = self._make_payment_mapping(erpnext_account=other_account)
@@ -843,7 +843,7 @@ class TestEBoekhoudenImportLog(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         # Create a migration to link logs to
-        company = eb4500_primary_company()
+        company = get_eur_test_company()
         self.migration = frappe.new_doc("E-Boekhouden Migration")
         self.migration.naming_series = "EBMIG-.YYYY.-"
         self.migration.migration_name = f"Log Test Migration {frappe.generate_hash()[:8]}"

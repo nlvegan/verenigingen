@@ -30,12 +30,12 @@ from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migra
     update_account_type_mapping,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.eboekhouden_skip_guard_fixtures import (
-    eb4500_group_account,
-    eb4500_make_draft_journal_entry,
-    eb4500_primary_company,
-    eb4500_second_company,
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    get_test_group_account,
+    make_draft_journal_entry_with_mutation_nr,
 )
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 def _insert_test_doc(doc):
@@ -77,9 +77,9 @@ class TestUpdateAccountTypeMapping(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = eb4500_primary_company()
+        self.company = get_eur_test_company()
         # A real group account to parent a fresh leaf account.
-        self.parent = eb4500_group_account(self.company)
+        self.parent = get_test_group_account(self.company)
         self.account = self._make_account()
 
     def _make_account(self, account_type=""):
@@ -108,7 +108,7 @@ class TestUpdateAccountTypeMapping(EnhancedTestCase):
         self.assertEqual(result["error_code"], "ACCOUNT_NOT_FOUND")
 
     def test_company_mismatch(self):
-        other_company = eb4500_second_company()
+        other_company = get_second_eur_test_company()
         result = update_account_type_mapping(self.account.name, "Cash", other_company)
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "COMPANY_MISMATCH")
@@ -181,7 +181,7 @@ class TestStartMigrationGuards(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = eb4500_primary_company()
+        self.company = get_eur_test_company()
 
     def _make_migration(self, status="Draft"):
         doc = frappe.new_doc("E-Boekhouden Migration")
@@ -218,7 +218,7 @@ class TestImportSingleMutationGuards(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = eb4500_primary_company()
+        self.company = get_eur_test_company()
         self.migration = self._make_migration()
 
     def _make_migration(self):
@@ -237,7 +237,7 @@ class TestImportSingleMutationGuards(EnhancedTestCase):
         guard fires before any API call (no external HTTP is reached).
         """
         marker = f"TESTMUT{frappe.generate_hash()[:6]}"
-        eb4500_make_draft_journal_entry(self.company, marker)
+        make_draft_journal_entry_with_mutation_nr(self.company, marker)
 
         result = import_single_mutation(self.migration.name, marker, overwrite_existing=False)
         self.assertFalse(result["success"])
