@@ -200,9 +200,10 @@ class ImmutableAuditTrail:
     HASH_VERSION = 2
     _PAYLOAD_KEYS = ("details", "entity_type", "entity_id", "context")
     _TOMBSTONE_KEYS = {"tombstone", "reason", "payload_digest"}
-    # Hashed text columns a truncated tombstone may cut (#4378 part C). The cut value is kept whole
+    # Hashed text column a truncated tombstone may cut (#4378 part C). `event_type` is always an
+    # AuditEventType value and cannot overflow its column, so it is not here. The cut value is kept whole
     # in the tombstone's `truncated_fields`, so the entry hash still verifies.
-    _TRUNCATABLE_FIELDS = ("description", "event_type")
+    _TRUNCATABLE_FIELDS = ("description",)
 
     @staticmethod
     def _canonical_json(value) -> str:
@@ -356,9 +357,25 @@ class ImmutableAuditTrail:
         if not bare:
             return "malformed tombstone"
         row["payload_digest"] = details["payload_digest"]
+        if truncated and not self._truncation_is_genuine(row, truncated):
+            return "malformed tombstone"
         # the column holds a cut of these; the hash covers the whole value
         row.update(truncated or {})
         return None
+
+    def _truncation_is_genuine(self, row: Dict[str, Any], truncated: Dict[str, str]) -> bool:
+        """Each claimed cut must be one the flush would have made: the whole value really overflows its
+        column AND the stored column is exactly that value cut to the column. Otherwise `truncated_fields`
+        could stand in for the hashed value of a row whose column was rewritten, or of a row that never
+        overflowed."""
+        limits = self._column_limits()
+        for field, full in truncated.items():
+            if field not in limits:
+                return False
+            cut = self._cut_to_column(full, *limits[field])
+            if cut == full or row.get(field) != cut:
+                return False
+        return True
 
     def _is_truncated_fields(self, truncated) -> bool:
         return (
@@ -490,7 +507,13 @@ class ImmutableAuditTrail:
                     self.buffer[0:0] = written
                     raise
                 except Exception as e:
-                    if self._record_flush_failure(entry, e):
+                    try:
+                        retry_now = self._record_flush_failure(entry, e)
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # a lock error from the failure path's own read: same restore as above
+                        self.buffer[0:0] = written
+                        raise
+                    if retry_now:
                         continue
                     return
                 self.buffer.pop(0)
@@ -505,7 +528,7 @@ class ImmutableAuditTrail:
         """
         reason = type(error).__name__
         tombstone_now = False
-        if entry.get("_tombstone") and "_truncated" not in entry and self._truncate_for_retry(entry):
+        if entry.get("_tombstone") and "_truncated" not in entry and self._try_truncate_for_retry(entry):
             tombstone_now = True
             outcome = "its tombstone could not be stored; retrying it with over-long text cut to the column"
         elif entry.get("_tombstone"):
@@ -524,13 +547,24 @@ class ImmutableAuditTrail:
         )
         return tombstone_now
 
+    def _try_truncate_for_retry(self, entry) -> bool:
+        """`_truncate_for_retry`, except that this runs on the failure path and reads the database:
+        a failed read (a lost connection) must not replace the old log-and-return with an exception,
+        so it means "nothing to retry". A lock error still propagates, as everywhere else."""
+        try:
+            return self._truncate_for_retry(entry)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:  # noqa: BLE001 - the caller logs the failure and keeps the entry at the head
+            return False
+
     def _truncate_for_retry(self, entry) -> bool:
         """Second-stage tombstone (#4378 part C): mark each text field the entry overflows its column
         with, keeping the whole value in `entry["_truncated"]` (stored in the tombstone's
         `truncated_fields`). Returns False when nothing overflows: the failure was not about length and
         a retry would be the identical insert.
 
-        Only `description` and `event_type` can overflow, and both are hashed, so the full value
+        Only `description` can overflow, and it is hashed, so the full value
         travels with the row and `verify_integrity` hashes that, not the cut column. The digest and
         the chain fields (sequence, previous_hash, integrity_hash) are never touched.
         """
@@ -609,12 +643,12 @@ class ImmutableAuditTrail:
         # compatibility.
         audit_log = frappe.new_doc("Mollie Audit Log")
         columns = self._columns_for(entry)
-        audit_log.event_type = columns["event_type"]
+        audit_log.event_type = entry["event_type"]
         audit_log.severity = entry["severity"]
         audit_log.description = columns["description"]
         audit_log.event_data = self._serialise_event_data(entry)
         # Legacy fields (kept in sync for backward compatibility)
-        audit_log.action = columns["event_type"]
+        audit_log.action = entry["event_type"]
         audit_log.status = self._map_severity_to_status(entry["severity"])
         audit_log.details = audit_log.event_data
         audit_log.user = entry["user"]
