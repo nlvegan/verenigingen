@@ -16,7 +16,7 @@ def db_fault_below(frame_names, code=1213, write_only=True, skip=0, match=None):
     """Raise MariaDB error ``code`` from the first write issued while any frame in ``frame_names`` is on the
     stack. Injected at the driver cursor, below frappe.db.sql (which maps 1213/1205 to QueryDeadlockError /
     QueryTimeoutError itself) and so below every swallowing layer of the real path. information_schema and
-    reads never fire (unless ``write_only=False``). ``match`` limits the fault to statements containing that text and ``skip`` lets the first
+    reads never fire. ``match`` limits the fault to statements containing that text and ``skip`` lets the first
     N matching writes under those frames through (#4437). Yields a list of the statements that fired."""
     fired = []
     seen = [0]
