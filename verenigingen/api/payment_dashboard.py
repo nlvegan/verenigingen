@@ -25,17 +25,12 @@ from verenigingen.utils.security.types import SecurityLevel
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
 
-
-def member_dashboard_api(operation_type: OperationType):
-    """Security tier of the member's own payment dashboard (#3748, ruling 2026-12-03).
-
-    LOW, so a plain "Verenigingen Member" can call it. Ownership is NOT the tier's
-    job here: every endpoint resolves the member from the session, and one that takes
-    a ``member`` argument runs _authorize_member_access (own record, or an
-    ADMIN_ROLES caller). Not self_service_api: its controller refuses ANY explicit
-    foreign member id, which would lock staff out of ?member=<id> on the page.
-    """
-    return api_security_framework(security_level=SecurityLevel.LOW, operation_type=operation_type)
+# Security tier of the member's own payment dashboard (#3748, ruling 2026-12-03):
+# api_security_framework(LOW, ...) on every endpoint, so a plain "Verenigingen Member"
+# can call it. Ownership is NOT the tier's job: every endpoint resolves the member from
+# the session, and one that takes a ``member`` argument runs _authorize_member_access
+# (own record, or an ADMIN_ROLES caller). Not self_service_api: its controller refuses
+# ANY explicit foreign member id, which would lock staff out of ?member=<id>.
 
 
 def validate_member_exists(member_id: str | None) -> str:
@@ -155,7 +150,7 @@ def _unwrap_internal_result(result):
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 @performance_monitor()
 def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get payment dashboard summary data"""
@@ -266,7 +261,7 @@ def _dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.FINANCIAL)
 def get_payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get active payment method details"""
     return _gated_member_read(member, get_payment_method, lambda: _payment_method(member))
@@ -319,7 +314,7 @@ def _payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def get_payment_history(
     member: str = None, year=None, status=None, **kwargs
 ) -> OperationResult[Dict[str, Any]]:
@@ -533,7 +528,7 @@ def _payment_history(member: str = None, year=None, status=None, **kwargs) -> Op
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.FINANCIAL)
 def get_mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get SEPA mandate history"""
     return _gated_member_read(member, get_mandate_history, lambda: _mandate_history(member))
@@ -583,7 +578,7 @@ def _mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def get_payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get upcoming payment schedule"""
     return _gated_member_read(member, get_payment_schedule, lambda: _payment_schedule(member))
@@ -674,7 +669,7 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def get_next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get next scheduled payment"""
     # Audited under get_payment_schedule: the read the HIGH gate guarded on develop.
@@ -847,7 +842,7 @@ def _retry_failed_payment(invoice_id):
 
 
 @frappe.whitelist()
-@member_dashboard_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.FINANCIAL)
 def download_payment_receipt(payment_id: str) -> OperationResult[Dict[str, Any]]:
     """Generate payment receipt PDF"""
     try:
@@ -913,7 +908,7 @@ def _payment_csv_row(payment):
 
 # GET: the page opens this URL as a file download (#3748); listed in GET_OPT_IN.
 @frappe.whitelist(methods=["GET"])
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def export_payment_history_csv(year=None) -> OperationResult[Dict[str, Any]]:
     """Export payment history as CSV"""
     try:
@@ -964,7 +959,7 @@ def export_payment_history_csv(year=None) -> OperationResult[Dict[str, Any]]:
 
 # GET: the page opens this URL as a file download (#3748); listed in GET_OPT_IN.
 @frappe.whitelist(methods=["GET"])
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def export_all_financial_data() -> OperationResult[Dict[str, Any]]:
     """Export the current user's full payment and SEPA mandate history as one CSV.
 
@@ -1042,7 +1037,7 @@ _NOTIFICATION_SETTING_KEYS = {"email_notifications", "reminder_notifications", "
 
 
 @frappe.whitelist(methods=["POST"])
-@member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def save_notification_settings(settings) -> OperationResult[Dict[str, Any]]:
     """Persist the payment dashboard's notification-preference toggles.
 
@@ -1050,7 +1045,7 @@ def save_notification_settings(settings) -> OperationResult[Dict[str, Any]]:
     ignores any ``member`` argument a caller sends) -- this is a write endpoint, so
     resolving an explicit member id here would let one user edit another's settings.
 
-    @member_dashboard_api, not @critical_api: this is ordinary self-service (any member
+    @api_security_framework(LOW), not @critical_api: this is ordinary self-service (any member
     manages their own toggles), and @critical_api's authorization rules only grant
     access to admin-tier role profiles -- switching to it locked out the plain
     "Verenigingen Member" role this endpoint exists for (measured: a plain-member

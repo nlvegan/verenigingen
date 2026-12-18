@@ -32,7 +32,6 @@ SECURITY_DECORATORS = (
     "webhook_api",
     "development_only_api",
     "api_security_framework",
-    "member_dashboard_api",
 )
 # Every endpoint that may answer GET: reads only, plus the PSP/OAuth callbacks. The registry test asserts the
 # live registry equals this set, so an opt-in cannot be added (or lost) silently.
