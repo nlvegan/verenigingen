@@ -9,7 +9,7 @@ Verenigingen API security framework.
 import ipaddress
 import json
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -18,15 +18,18 @@ from typing import Any, Dict, List, Optional, Tuple
 import frappe
 from frappe import _
 from frappe.utils import add_days, get_datetime
+from redis.exceptions import RedisError
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     SecurityLevel,
+    _log_monitor_feed_failure_once,
     get_security_framework,
     high_security_api,
 )
 from verenigingen.utils.security.audit_logging import AuditSeverity, get_audit_logger
+from verenigingen.utils.security.security_monitor_state import LocalMonitorState, SharedMonitorState
 
 
 class ThreatLevel(Enum):
@@ -123,20 +126,33 @@ class SecurityMonitor:
     MAX_SOURCE_IPS = 50
     MAX_ACTIVE_THREATS = 10000
 
-    def __init__(self):
+    # Sliding-window sizes and the metrics history cap (the #1305 bounds).
+    WINDOW_SIZES = {
+        "auth_failures": 100,
+        "rate_limit_violations": 200,
+        "csrf_failures": 100,
+        "validation_errors": 200,
+        "api_response_times": 500,
+    }
+    MAX_METRICS_HISTORY = 1000  # Keep last 1000 metric snapshots
+    STATE_NAMESPACE = "default"  # one shared store per site; tests point it elsewhere
+
+    def __init__(self, state=None):
+        """`state` defaults to the SHARED (Redis) state, so every worker, the scheduler and the
+        dashboard see one monitor (#4433). Pass `LocalMonitorState(...)` for a private one."""
         self.audit_logger = get_audit_logger()
         self.security_framework = get_security_framework()
-        self.incidents: List[SecurityIncident] = []
-        self.metrics_history: deque = deque(maxlen=1000)  # Keep last 1000 metric snapshots
-        self.active_threats: Dict[str, SecurityIncident] = {}
-        # Monotonic id source: `len(self.incidents)` stops growing once the history
-        # is capped, which would make ids repeat within a second (#1305).
-        self._incident_seq = 0
+        self._state = state or SharedMonitorState(
+            self.WINDOW_SIZES, self.MAX_METRICS_HISTORY, namespace=self.STATE_NAMESPACE
+        )
+        self.incidents = self._state.incidents
+        self.metrics_history = self._state.metrics_history
+        self.active_threats = self._state.active_threats
         # (incident_type, user[, endpoint]) -> incident_id of the open MEDIUM
         # incident for a logged-in user; Guest keys on the source IP as well
         # (#2621, #2740). Entries go stale (resolved, evicted,
         # aged out) and are validated on lookup.
-        self._open_medium_index: Dict[tuple, str] = {}
+        self._open_medium_index = self._state.open_medium_index
 
         # Threat detection thresholds
         self.thresholds = {
@@ -149,13 +165,7 @@ class SecurityMonitor:
         }
 
         # Sliding window for real-time metrics
-        self.sliding_windows = {
-            "auth_failures": deque(maxlen=100),
-            "rate_limit_violations": deque(maxlen=200),
-            "csrf_failures": deque(maxlen=100),
-            "validation_errors": deque(maxlen=200),
-            "api_response_times": deque(maxlen=500),
-        }
+        self.sliding_windows = self._state.sliding_windows
 
     def record_api_call(
         self, endpoint: str, user: str, response_time: float, status: str, ip_address: str = None
@@ -200,22 +210,14 @@ class SecurityMonitor:
             "details": details or {},
         }
 
-        # Add to appropriate sliding window
-        if event_type == MonitoringMetric.AUTHENTICATION_FAILURES:
-            self.sliding_windows["auth_failures"].append(event_data)
-            self._check_authentication_threats(user, ip_address)
-
-        elif event_type == MonitoringMetric.RATE_LIMIT_VIOLATIONS:
-            self.sliding_windows["rate_limit_violations"].append(event_data)
-            self._check_rate_limit_threats(user, ip_address)
-
-        elif event_type == MonitoringMetric.CSRF_FAILURES:
-            self.sliding_windows["csrf_failures"].append(event_data)
-            self._check_csrf_threats(user, ip_address)
-
-        elif event_type == MonitoringMetric.VALIDATION_ERRORS:
-            self.sliding_windows["validation_errors"].append(event_data)
-            self._check_validation_threats(user, endpoint, ip_address)
+        try:
+            self._record_in_windows(event_type, event_data, user, endpoint, ip_address)
+        except RedisError:
+            # Fail open (#4433): the shared store (Redis) is down or locked. The request that
+            # caused this event is being refused anyway and must still be refused with its own
+            # message, so a store failure never propagates. It is logged (once per window) and
+            # the audit row below is still written, so the refusal is not lost.
+            _log_monitor_feed_failure_once(event_type.name, endpoint)
 
         # Log security event - map to valid event type
         event_type_map = {
@@ -240,6 +242,24 @@ class SecurityMonitor:
                 **event_data["details"],
             },
         )
+
+    def _record_in_windows(self, event_type, event_data, user, endpoint, ip_address):
+        """Add the event to its sliding window and run that window's detector."""
+        if event_type == MonitoringMetric.AUTHENTICATION_FAILURES:
+            self.sliding_windows["auth_failures"].append(event_data)
+            self._check_authentication_threats(user, ip_address)
+
+        elif event_type == MonitoringMetric.RATE_LIMIT_VIOLATIONS:
+            self.sliding_windows["rate_limit_violations"].append(event_data)
+            self._check_rate_limit_threats(user, ip_address)
+
+        elif event_type == MonitoringMetric.CSRF_FAILURES:
+            self.sliding_windows["csrf_failures"].append(event_data)
+            self._check_csrf_threats(user, ip_address)
+
+        elif event_type == MonitoringMetric.VALIDATION_ERRORS:
+            self.sliding_windows["validation_errors"].append(event_data)
+            self._check_validation_threats(user, endpoint, ip_address)
 
     def _check_authentication_threats(self, user: str, ip_address: str):
         """Check for authentication-based threats"""
@@ -425,15 +445,27 @@ class SecurityMonitor:
         `observed_ip` is the IP of the event that tripped the detector; it
         differs from `source_ip` when a detector reports the first event of its
         window (validation errors).
+
+        Runs under the state's lock: with several workers, two of them would otherwise
+        both open an incident for the same MEDIUM key, or both rewrite one incident (#4433).
         """
+        with self._state.lock():
+            self._create_incident_locked(
+                threat_level, incident_type, description, source_ip, user, endpoint, details, observed_ip
+            )
+
+    def _create_incident_locked(
+        self, threat_level, incident_type, description, source_ip, user, endpoint, details, observed_ip
+    ):
         observed_ip = observed_ip or source_ip
         if threat_level == ThreatLevel.MEDIUM:
             merge_key = self._medium_merge_key(incident_type, user, source_ip, endpoint)
             if self._merge_into_open_medium(merge_key, details, observed_ip):
                 return
 
-        incident_id = f"SEC_{int(time.time())}_{self._incident_seq}"
-        self._incident_seq += 1
+        # Monotonic id source: `len(self.incidents)` stops growing once the history is
+        # capped (#1305), and a per-process counter would repeat across workers (#4433).
+        incident_id = f"SEC_{int(time.time())}_{self._state.next_seq()}"
 
         incident = SecurityIncident(
             incident_id=incident_id,
@@ -537,6 +569,7 @@ class SecurityMonitor:
         open_incident.details = details
         if observed_ip and observed_ip not in open_incident.source_ips:
             self._add_source_ip(open_incident, observed_ip)
+        self._state.persist(open_incident)  # a shared incident is a copy: write the change back
         return True
 
     def _add_source_ip(self, incident, ip):
@@ -548,14 +581,13 @@ class SecurityMonitor:
 
     def _enforce_incident_bounds(self):
         """Drop the oldest entries beyond the caps (#1305); dicts keep insertion order."""
-        if len(self.incidents) > self.MAX_INCIDENTS:
-            del self.incidents[: len(self.incidents) - self.MAX_INCIDENTS]
+        self._state.cap_incidents(self.MAX_INCIDENTS)
         while len(self.active_threats) > self.MAX_ACTIVE_THREATS:
             self._evict_one_active_threat()
         if len(self._open_medium_index) > self.MAX_ACTIVE_THREATS:
-            self._open_medium_index = {
-                k: i for k, i in self._open_medium_index.items() if i in self.active_threats
-            }
+            for key, incident_id in list(self._open_medium_index.items()):
+                if incident_id not in self.active_threats:
+                    del self._open_medium_index[key]
 
     _EVICTION_TIER = {ThreatLevel.LOW: 1, ThreatLevel.MEDIUM: 2, ThreatLevel.HIGH: 3, ThreatLevel.CRITICAL: 4}
 
@@ -580,11 +612,13 @@ class SecurityMonitor:
 
     def _auto_resolve_incident(self, incident_id: str):
         """Auto-resolve low-severity incidents"""
-        if incident_id in self.active_threats:
-            incident = self.active_threats[incident_id]
-            incident.resolved = True
-            incident.resolution_notes = "Auto-resolved (low severity)"
-            del self.active_threats[incident_id]
+        with self._state.lock():
+            incident = self.active_threats.get(incident_id)
+            if incident is not None:
+                incident.resolved = True
+                incident.resolution_notes = "Auto-resolved (low severity)"
+                del self.active_threats[incident_id]
+                self._state.persist(incident)
 
     def _update_metrics_snapshot(self):
         """Update real-time security metrics"""
@@ -696,7 +730,8 @@ class SecurityMonitor:
 
     def get_security_dashboard(self) -> Dict[str, Any]:
         """Get current security dashboard data"""
-        current_metrics = self.metrics_history[-1] if self.metrics_history else None
+        history = list(self.metrics_history)
+        current_metrics = history[-1] if history else None
         # Windowed view (#962) -- see `_current_active_threats`. This dashboard is
         # rendered by a real System Manager / Verenigingen Administrator page
         # (www/monitoring_dashboard.py) on every view, and its data is also
@@ -718,26 +753,29 @@ class SecurityMonitor:
                 "medium": len([i for i in active_threats.values() if i.threat_level == ThreatLevel.MEDIUM]),
                 "low": len([i for i in active_threats.values() if i.threat_level == ThreatLevel.LOW]),
             },
-            "metrics_trend": [asdict(m) for m in list(self.metrics_history)[-20:]],  # Last 20 snapshots
+            "metrics_trend": [asdict(m) for m in history[-20:]],  # Last 20 snapshots
         }
 
     def resolve_incident(self, incident_id: str, resolution_notes: str):
         """Manually resolve security incident"""
-        if incident_id in self.active_threats:
-            incident = self.active_threats[incident_id]
+        with self._state.lock():
+            incident = self.active_threats.get(incident_id)
+            if incident is None:
+                return
             incident.resolved = True
             incident.resolution_notes = resolution_notes
             del self.active_threats[incident_id]
+            self._state.persist(incident)
 
-            self.audit_logger.log_event(
-                "other",  # Map to valid event type
-                AuditSeverity.INFO,
-                details={
-                    "incident_id": incident_id,
-                    "resolution_notes": resolution_notes,
-                    "resolver": frappe.session.user,
-                },
-            )
+        self.audit_logger.log_event(
+            "other",  # Map to valid event type
+            AuditSeverity.INFO,
+            details={
+                "incident_id": incident_id,
+                "resolution_notes": resolution_notes,
+                "resolver": frappe.session.user,
+            },
+        )
 
 
 # Global monitor instance

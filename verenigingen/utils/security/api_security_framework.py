@@ -512,8 +512,12 @@ class APISecurityFramework:
 
         return True
 
-    def validate_request_size(self, profile: SecurityProfile) -> bool:
-        """Validate request size limits"""
+    def validate_request_size(self, profile: SecurityProfile, operation_key: str = None) -> bool:
+        """Validate request size limits
+
+        An oversize request is fed to the SecurityMonitor as a validation error before it is
+        refused (#4433), under `operation_key` (the endpoint) or the request path.
+        """
         if not frappe.request:
             return True
 
@@ -522,6 +526,15 @@ class APISecurityFramework:
             try:
                 size = int(content_length)
                 if size > profile.max_request_size:
+                    _feed_security_monitor(
+                        "VALIDATION_ERRORS",
+                        operation_key or getattr(frappe.request, "path", None) or "unknown",
+                        {
+                            "reason": "request_too_large",
+                            "content_length": size,
+                            "max_request_size": profile.max_request_size,
+                        },
+                    )
                     raise VValidationError(
                         _("Request too large. Maximum size: {0} bytes").format(profile.max_request_size)
                     )
@@ -1198,12 +1211,12 @@ def api_security_framework(
                 # Security validations
                 framework.validate_authentication(profile)
                 framework.validate_request_method(profile)
-                framework.validate_request_size(profile)
+                operation_key = f"{func.__module__}.{func.__name__}"
+                framework.validate_request_size(profile, operation_key)
                 framework.validate_ip_restrictions(profile)
                 # NOTE: CSRF validation handled natively by Frappe (auth.py)
 
                 # Rate limiting
-                operation_key = f"{func.__module__}.{func.__name__}"
                 framework.validate_rate_limits(profile, operation_key)
 
                 # Self-service validation (if enabled)
