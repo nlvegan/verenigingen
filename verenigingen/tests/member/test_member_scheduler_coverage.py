@@ -40,8 +40,8 @@ class TestMemberSchedulerCoverage(VereningingenTestCase):
             frappe.get_doc("Member", self.member.name).customer,
             "factory member should have a customer",
         )
-        self._orig_last_run = frappe.db.get_single_value(
-            "Verenigingen Settings", "last_member_history_refresh"
+        self._orig_last_run = frappe.get_cached_value(
+            "Verenigingen Settings", None, "last_member_history_refresh"
         )
 
     def tearDown(self):
@@ -82,9 +82,8 @@ class TestMemberSchedulerCoverage(VereningingenTestCase):
             self.assertGreaterEqual(new_last_run, before.replace(microsecond=0))
 
     def test_refresh_all_runs_when_last_run_cleared(self):
-        # Clearing the last-run value drives the run branch (either the "First run"
-        # path when truly empty, or the forced-run path when an empty string parses
-        # to a far-past datetime). Either way it must process, not skip.
+        # An empty last-run must run, not skip. (The "First run" label itself is
+        # asserted in test_empty_last_run_is_labelled_first_run_4468.)
         frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", None)
         result = scheduler.refresh_all_member_financial_histories()
         self.assertTrue(result["success"])
