@@ -56,7 +56,7 @@ class TestHistoryTrimKeepsNewest(EnhancedTestCase):
             order_by="idx asc",
         )
 
-    def _assert_newest_first_contiguous(self, member, expected_names):
+    def _assert_oldest_first_contiguous(self, member, expected_names):
         rows = frappe.get_all(
             "Member Payment History",
             filters={"parent": member.name, "parenttype": "Member"},
@@ -64,9 +64,9 @@ class TestHistoryTrimKeepsNewest(EnhancedTestCase):
             order_by="idx asc",
         )
         self.assertEqual([r.idx for r in rows], list(range(1, len(expected_names) + 1)), "idx unique+contiguous")
-        self.assertEqual([r.invoice for r in rows], expected_names, "persisted order is newest first")
+        self.assertEqual([r.invoice for r in rows], expected_names, "persisted order is oldest first (#3973)")
 
-    def test_shuffled_drain_keeps_newest_and_persists_newest_first_with_unique_idx(self):
+    def test_shuffled_drain_keeps_newest_and_persists_oldest_first_with_unique_idx(self):
         member = self._member_3240("shuf")
         invoices = self._invoices(member, list(range(9)))  # [0] newest
         manager = get_payment_history_manager(member)
@@ -74,7 +74,7 @@ class TestHistoryTrimKeepsNewest(EnhancedTestCase):
         shuffled = list(invoices)
         random.Random(3240).shuffle(shuffled)
         self._drain(manager, member, shuffled)
-        self._assert_newest_first_contiguous(member, [i.name for i in invoices[:6]])
+        self._assert_oldest_first_contiguous(member, [i.name for i in reversed(invoices[:6])])
 
     def test_at_the_real_cap_the_newest_30_of_34_survive_whatever_the_drain_order(self):
         member = self._member_3240("cap")
@@ -89,7 +89,7 @@ class TestHistoryTrimKeepsNewest(EnhancedTestCase):
             sorted(i.name for i in invoices[:30]),
             "expected exactly the 30 newest invoices by posting_date",
         )
-        self._assert_newest_first_contiguous(member, [i.name for i in invoices[:30]])
+        self._assert_oldest_first_contiguous(member, [i.name for i in reversed(invoices[:30])])
 
     def test_the_oldest_invoice_arriving_last_at_a_full_history_is_the_one_dropped(self):
         member = self._member_3240("edge")
