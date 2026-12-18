@@ -330,7 +330,13 @@ class EnhancedEBoekhoudenMigration:
                 result["dry_run_report"] = dry_run_report
 
             # Step 8: Migration completed
-            self._update_progress("Migration completed successfully!", 100)
+            if result.get("success"):
+                self._update_progress("Migration completed successfully!", 100)
+            else:
+                # #3927: an incomplete import (#3896) must not be announced as a success
+                self._update_progress(
+                    f"Migration finished with errors: {result.get('error') or 'see Error Log'}"[:140], 100
+                )
             return result
 
         except Exception as e:
