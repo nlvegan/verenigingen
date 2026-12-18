@@ -786,19 +786,23 @@ class TestScopedRateLimiting(VereningingenTestCase):
         cor.insert(ignore_if_duplicate=True)
         frappe.db.commit()
 
-        # Mock justified: Infrastructure - simulate background-job context
-        frappe.flags.in_background_job = True
+        try:
+            # Mock justified: Infrastructure - simulate background-job context
+            frappe.flags.in_background_job = True
 
-        # Should be able to make more than 5 calls (interactive limit)
-        # but less than 100 calls (batch limit)
-        profile = self.framework.get_security_profile(SecurityLevel.HIGH)
+            # Should be able to make more than 5 calls (interactive limit)
+            # but less than 100 calls (batch limit)
+            profile = self.framework.get_security_profile(SecurityLevel.HIGH)
 
-        # Make 10 calls - should succeed with batch limits
-        for i in range(10):
-            try:
-                self.framework.validate_rate_limits(profile, "test_batch_operation")
-            except Exception as e:
-                self.fail(f"Batch rate limiting failed on call {i+1}: {str(e)}")
+            # Make 10 calls - should succeed with batch limits
+            for i in range(10):
+                try:
+                    self.framework.validate_rate_limits(profile, "test_batch_operation")
+                except Exception as e:
+                    self.fail(f"Batch rate limiting failed on call {i+1}: {str(e)}")
+        finally:
+            # The insert above was committed, so rollback cannot reach it (#4510).
+            frappe.delete_doc("Critical Operation Rule", "test_batch_operation", force=True, ignore_permissions=True)
 
     def test_interactive_rate_limits_cache_key_structure(self):
         """Test that interactive rate limit cache keys are properly structured.
@@ -1018,27 +1022,39 @@ class TestScopedRateLimiting(VereningingenTestCase):
         cor.insert(ignore_if_duplicate=True)
         frappe.db.commit()
 
-        profile = self.framework.get_security_profile(SecurityLevel.HIGH)
+        try:
+            profile = self.framework.get_security_profile(SecurityLevel.HIGH)
 
-        # Simulate interactive vs background-job context by setting the same
-        # flags/request _detect_execution_context() reads, to prove the two
-        # contexts use separate cache keys.
-        # Make 5 calls in interactive context
-        frappe.local.request = MagicMock()  # Mock justified: Infrastructure - simulated request
-        frappe.flags.in_background_job = False  # Mock justified: Infrastructure - context flag
-        for i in range(5):
-            self.framework.validate_rate_limits(profile, "test_cache_separation")
-
-        # Switch to background job context
-        frappe.flags.in_background_job = True  # Mock justified: Infrastructure - context flag
-
-        # Should be able to make 10 more calls (separate cache key)
-        for i in range(10):
-            try:
+            # Simulate interactive vs background-job context by setting the same
+            # flags/request _detect_execution_context() reads, to prove the two
+            # contexts use separate cache keys.
+            # Make 5 calls in interactive context
+            frappe.local.request = MagicMock()  # Mock justified: Infrastructure - simulated request
+            frappe.flags.in_background_job = False  # Mock justified: Infrastructure - context flag
+            for i in range(5):
                 self.framework.validate_rate_limits(profile, "test_cache_separation")
-            except Exception as e:
-                self.fail(f"Cache key separation failed: {str(e)}")
 
+            # Switch to background job context
+            frappe.flags.in_background_job = True  # Mock justified: Infrastructure - context flag
+
+            # Should be able to make 10 more calls (separate cache key)
+            for i in range(10):
+                try:
+                    self.framework.validate_rate_limits(profile, "test_cache_separation")
+                except Exception as e:
+                    self.fail(f"Cache key separation failed: {str(e)}")
+
+        finally:
+            # The insert above was committed, so rollback cannot reach it (#4510).
+            frappe.delete_doc("Critical Operation Rule", "test_cache_separation", force=True, ignore_permissions=True)
+
+    def test_zz_probe_rules_do_not_outlive_this_class(self):
+        """#4510: tests above commit probe Critical Operation Rules; none may survive."""
+        for name in ("test_batch_operation", "test_cache_separation"):
+            self.assertFalse(
+                frappe.db.exists("Critical Operation Rule", name),
+                f"probe rule {name} leaked into the site",
+            )
 
 class TestSecurityAuditFixes(VereningingenTestCase):
     """Test cases for security audit fixes (Phase 1)
