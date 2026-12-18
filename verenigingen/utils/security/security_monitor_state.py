@@ -88,7 +88,13 @@ def decode_or_skip(decode, raw):
     except Exception:
         from verenigingen.utils.security.api_security_framework import _log_monitor_feed_failure_once
 
-        _log_monitor_feed_failure_once("unreadable shared monitor entry", "security_monitor_state")
+        # Own title and dedup key: a decode error must not mask a real feed failure of the same
+        # exception type for the dedup window.
+        _log_monitor_feed_failure_once(
+            "unreadable shared monitor entry",
+            "security_monitor_state",
+            title="Security monitor unreadable entry",
+        )
         return None
 
 
@@ -199,6 +205,12 @@ class SharedIncidents:
         return shared_site_key(self._namespace, "incident_open_medium")
 
     @property
+    def history_ids_key(self):
+        """SET of the ids in the history list. A body lives exactly while its id is in this set
+        or in the active set; that is how `cap` and `SharedActiveThreats.__delitem__` decide."""
+        return shared_site_key(self._namespace, "incident_history_ids")
+
+    @property
     def seq_key(self):
         return shared_site_key(self._namespace, "incident_seq")
 
@@ -209,12 +221,27 @@ class SharedIncidents:
         return shared_site_key(self._namespace, f"incident_active_{level}")
 
     def _touch(self, pipe):
-        keys = (self.order_key, self.bodies_key, self.active_key, self.medium_key, self.seq_key)
+        keys = (
+            self.order_key,
+            self.bodies_key,
+            self.active_key,
+            self.medium_key,
+            self.seq_key,
+            self.history_ids_key,
+        )
         for key in keys + tuple(self.tier_key(level) for level in self.LEVELS):
             pipe.expire(key, INCIDENT_TTL_SECONDS)
 
     def write(self, incident):
-        """Store (or refresh) the body of an incident."""
+        """Refresh the body of an incident, unless it is in neither the history nor the active
+        set (trimmed and then resolved): its body was deleted with its last reference and a
+        write here would bring it back with nothing left to delete it."""
+        id_ = incident.incident_id
+        refs = _pipeline_run(
+            lambda p: [p.sismember(self.history_ids_key, id_), p.hexists(self.active_key, id_)]
+        )
+        if not any(refs):
+            return
 
         def build(pipe):
             pipe.hset(self.bodies_key, incident.incident_id, encode_incident(incident))
@@ -234,6 +261,7 @@ class SharedIncidents:
         def build(pipe):
             pipe.hset(self.bodies_key, incident.incident_id, encode_incident(incident))
             pipe.rpush(self.order_key, incident.incident_id)
+            pipe.sadd(self.history_ids_key, incident.incident_id)
             self._touch(pipe)
 
         _pipeline_run(build)
@@ -250,6 +278,7 @@ class SharedIncidents:
 
         def build(pipe):
             pipe.ltrim(self.order_key, overflow, -1)
+            pipe.srem(self.history_ids_key, *dropped)
             if gone:
                 pipe.hdel(self.bodies_key, *gone)
 
@@ -318,10 +347,16 @@ class SharedActiveThreats:
         _pipeline_run(build)
 
     def __delitem__(self, incident_id):
+        """Close an incident (resolve, auto-resolve, evict). Its body goes with it unless the
+        history still lists it; the history's `cap` deletes it when it is trimmed later."""
+        in_history = _pipeline_run(lambda p: p.sismember(self._i.history_ids_key, incident_id))[0]
+
         def build(pipe):
             pipe.hdel(self._i.active_key, incident_id)
             for level in self._i.LEVELS:
                 pipe.zrem(self._i.tier_key(level), incident_id)
+            if not in_history:
+                pipe.hdel(self._i.bodies_key, incident_id)
 
         _pipeline_run(build)
 
@@ -450,6 +485,7 @@ class SharedMonitorState:
             i.active_key,
             i.medium_key,
             i.seq_key,
+            i.history_ids_key,
             *[i.tier_key(level) for level in i.LEVELS],
             shared_site_key(self._namespace, "lock"),
         ]

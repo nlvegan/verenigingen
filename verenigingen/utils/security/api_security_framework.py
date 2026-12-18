@@ -982,7 +982,9 @@ def _feed_security_monitor(
         _log_monitor_feed_failure_once(metric_name, operation_key)
 
 
-def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None:
+def _log_monitor_feed_failure_once(
+    metric_name: str, operation_key: str, title: str = "Security monitor feed failed"
+) -> None:
     """Error Log row for a failed monitor feed, at most once per window per exception type.
 
     A monitor that is down fails on every refused request, and a flood of refusals is exactly
@@ -990,7 +992,10 @@ def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None
     Never raises: a cache or log failure must not replace the refusal being raised.
     """
     exc_type = type(sys.exc_info()[1]).__name__
+    # A non-default title gets its own dedup key, so it cannot mask the default one.
     key = f"security_monitor_feed_failure_logged:{exc_type}"
+    if title != "Security monitor feed failed":
+        key = f"security_monitor_feed_failure_logged:{title}:{exc_type}"
     try:
         if frappe.cache().get_value(key):
             return
@@ -999,12 +1004,12 @@ def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None
         pass  # Dedup only: the Error Log row below is the record that matters.
     try:
         frappe.log_error(
-            title="Security monitor feed failed",
+            title=title,
             message=f"metric={metric_name} operation={operation_key}\n\n{frappe.get_traceback()}",
         )
     except Exception:
         frappe.logger("verenigingen.api_security").error(
-            f"Security monitor feed failed ({metric_name}, {operation_key}) and could not be logged"
+            f"{title} ({metric_name}, {operation_key}) and could not be logged"
         )
 
 

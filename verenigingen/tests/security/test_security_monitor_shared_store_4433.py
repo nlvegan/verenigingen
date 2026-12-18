@@ -352,7 +352,92 @@ class TestSecurityMonitorSharedStore4433(VereningingenTestCase):
         self.assertEqual(self.worker_b.get_security_dashboard()["threat_summary"]["critical"], 1)
         self.assertEqual(len(self.worker_b.incidents), 3, "the history itself is still capped")
 
+    # ---- round 3: the life of an incident body is exact -----------------------------------
+
+    def _small_caps(self, history, active):
+        for worker in (self.worker_a, self.worker_b):
+            worker.MAX_INCIDENTS = history
+            worker.MAX_ACTIVE_THREATS = active
+
+    def _body_ids(self):
+        from verenigingen.utils.security.security_monitor_state import _pipeline_run
+
+        store = self.state._incidents
+        return {b.decode() for b in _pipeline_run(lambda p: p.hkeys(store.bodies_key))[0]}
+
+    def _referenced_ids(self):
+        from verenigingen.utils.security.security_monitor_state import _pipeline_run
+
+        store = self.state._incidents
+        history = _pipeline_run(lambda p: p.lrange(store.order_key, 0, -1))[0]
+        active = _pipeline_run(lambda p: p.hkeys(store.active_key))[0]
+        return {i.decode() for i in history} | {i.decode() for i in active}
+
+    def test_r3_a_flood_at_equal_caps_leaves_no_unreferenced_body(self):
+        self._small_caps(3, 3)
+        for n in range(30):
+            self._open(self.worker_a, ThreatLevel.HIGH, f"flood{n}")
+        bodies = self._body_ids()
+        self.assertLessEqual(len(bodies), 3, f"bodies beyond MAX_INCIDENTS: {len(bodies)}")
+        self.assertEqual(bodies - self._referenced_ids(), set(), "every body is in history or active")
+        self.assertEqual(len(self.worker_b.incidents), 3)
+        self.assertEqual(len(self.worker_b.active_threats), 3)
+
+    def test_r3_a_flood_with_a_history_below_the_active_cap_keeps_open_bodies_only_while_open(self):
+        self._small_caps(3, 2)
+        for n in range(30):
+            self._open(self.worker_a, ThreatLevel.HIGH, f"flood{n}")
+        self.assertEqual(self._body_ids() - self._referenced_ids(), set())
+        self.assertLessEqual(len(self._body_ids()), 3)
+
+    def test_r3_resolving_an_incident_trimmed_from_history_deletes_its_body(self):
+        self._small_caps(3, 10)
+        first = self._open(self.worker_a, ThreatLevel.HIGH, "first")
+        for n in range(3):
+            self._open(self.worker_a, ThreatLevel.MEDIUM, f"m{n}")
+        self.assertIn(first, self._body_ids(), "still open, so its body is kept after the trim")
+        self.worker_b.resolve_incident(first, "done")
+        self.assertNotIn(first, self._body_ids(), "trimmed from history and now closed")
+        self.assertEqual(self._body_ids() - self._referenced_ids(), set())
+
+    def test_r3_resolving_an_incident_still_in_history_keeps_its_body_resolved(self):
+        self._small_caps(10, 10)
+        incident = self._open(self.worker_a, ThreatLevel.HIGH, "kept")
+        self.worker_b.resolve_incident(incident, "done")
+        history = {i.incident_id: i for i in self.worker_a.incidents}
+        self.assertTrue(history[incident].resolved, "control: the history still shows it, resolved")
+        self.assertIn(incident, self._body_ids())
+
+    # a decode failure and a feed failure of the same exception type do not mask each other
+    def test_r3_a_decode_error_does_not_mask_a_feed_failure_of_the_same_type(self):
+        from verenigingen.utils.security.api_security_framework import _log_monitor_feed_failure_once
+
+        self.expectErrorLog("Security monitor feed failed")
+        self.expectErrorLog("Security monitor unreadable entry")
+        dedup = ("security_monitor_feed_failure_logged:TypeError", "security_monitor_feed_failure_logged:Security monitor unreadable entry:TypeError")
+        for key in dedup:
+            frappe.cache.delete_value(key)
+            self.addCleanup(frappe.cache.delete_value, key)
+        before = lambda title: frappe.db.count("Error Log", {"method": title})
+        feed0, decode0 = before("Security monitor feed failed"), before("Security monitor unreadable entry")
+        try:
+            raise TypeError("decode")
+        except TypeError:
+            _log_monitor_feed_failure_once("unreadable shared monitor entry", "x", title="Security monitor unreadable entry")
+        try:
+            raise TypeError("feed")
+        except TypeError:
+            _log_monitor_feed_failure_once("VALIDATION_ERRORS", "ep")
+        self.assertEqual(before("Security monitor unreadable entry"), decode0 + 1)
+        self.assertEqual(before("Security monitor feed failed"), feed0 + 1, "the real feed failure is logged")
+
     # 2. unreadable bodies
+    UNREADABLE_DEDUP_KEY = "security_monitor_feed_failure_logged:Security monitor unreadable entry:JSONDecodeError"
+
+    def _reset_unreadable_dedup(self):
+        frappe.cache.delete_value(self.UNREADABLE_DEDUP_KEY)
+        self.addCleanup(frappe.cache.delete_value, self.UNREADABLE_DEDUP_KEY)
+
     def _raw_put(self, key, field, raw):
         from verenigingen.utils.security.security_monitor_state import _pipeline_run
 
@@ -361,9 +446,8 @@ class TestSecurityMonitorSharedStore4433(VereningingenTestCase):
     def test_r2_an_unreadable_body_neither_breaks_writes_nor_reads(self):
         from verenigingen.utils.security.security_monitor_state import _pipeline_run
 
-        self.expectErrorLog("Security monitor feed failed")
-        frappe.cache.delete_value("security_monitor_feed_failure_logged:JSONDecodeError")
-        self.addCleanup(frappe.cache.delete_value, "security_monitor_feed_failure_logged:JSONDecodeError")
+        self.expectErrorLog("Security monitor unreadable entry")
+        self._reset_unreadable_dedup()
         good = self._open(self.worker_a, ThreatLevel.HIGH, "good")
         store = self.state._incidents
         body = json.loads(_pipeline_run(lambda p: p.hget(store.bodies_key, good))[0])
@@ -379,9 +463,8 @@ class TestSecurityMonitorSharedStore4433(VereningingenTestCase):
         self.assertEqual(len(list(self.worker_a.sliding_windows["validation_errors"])), 1, "the corrupt event is skipped")
 
     def test_r2_an_unreadable_entry_does_not_stop_the_audit_row(self):
-        self.expectErrorLog("Security monitor feed failed")
-        frappe.cache.delete_value("security_monitor_feed_failure_logged:JSONDecodeError")
-        self.addCleanup(frappe.cache.delete_value, "security_monitor_feed_failure_logged:JSONDecodeError")
+        self.expectErrorLog("Security monitor unreadable entry")
+        self._reset_unreadable_dedup()
         from verenigingen.utils.security.security_monitor_state import _pipeline_run
 
         _pipeline_run(lambda p: p.rpush(self.worker_a.sliding_windows["validation_errors"].key, "{not json"))

@@ -592,9 +592,13 @@ class SecurityMonitor:
 
     def _enforce_incident_bounds(self):
         """Drop the oldest entries beyond the caps (#1305); dicts keep insertion order."""
-        self._state.cap_incidents(self.MAX_INCIDENTS)
+        # Evict BEFORE trimming the history: an incident evicted here is usually still the
+        # oldest history entry, and `cap` deletes the body of an id that is no longer open.
+        # The other order trims it while still open (body kept) and then evicts it (body
+        # orphaned).
         while len(self.active_threats) > self.MAX_ACTIVE_THREATS:
             self._evict_one_active_threat()
+        self._state.cap_incidents(self.MAX_INCIDENTS)
         if len(self._open_medium_index) > self.MAX_ACTIVE_THREATS:
             for key, incident_id in list(self._open_medium_index.items()):
                 if incident_id not in self.active_threats:
