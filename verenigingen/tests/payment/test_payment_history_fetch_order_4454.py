@@ -42,8 +42,8 @@ class TestPaymentHistoryFetchOrder4454(EnhancedTestCase):
         member.save()
 
         # (posted_days_ago, coverage_end_days_ago). Three invoices TIE on coverage end; the
-        # one that should win the tie is created LAST, so a creation/name-ascending default
-        # order would keep the wrong ones.
+        # one that should win the tie is created FIRST, so its name sorts LOWEST: `name desc`
+        # alone would order the tie group oldest-posted first, the opposite of `posting_date desc`.
         specs = {
             "tie_oldest": (220, 180),
             "tie_middle": (210, 180),
@@ -58,7 +58,7 @@ class TestPaymentHistoryFetchOrder4454(EnhancedTestCase):
             "twin_a": (150, 120),
             "twin_b": (150, 120),
         }
-        order = ["ancient_null", "oldest_period", "older_period", "tie_oldest", "tie_middle", "tie_newest"]
+        order = ["ancient_null", "oldest_period", "older_period", "tie_newest", "tie_middle", "tie_oldest"]
         if with_twins:
             order += ["twin_a", "twin_b"]
         order.append("recent_null")
