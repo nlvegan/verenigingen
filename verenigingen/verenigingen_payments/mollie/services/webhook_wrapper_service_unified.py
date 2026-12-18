@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 import frappe
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience import CircuitBreakerConfig, RetryConfig
 
 # Import services for correct donation processing flow
@@ -3253,6 +3254,11 @@ class UnifiedWebhookWrapperService:
 
             return True
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: returning False let the caller go on booking refunds and chargebacks
+            # against a discarded transaction (#4313). Delivery is unchanged: a raise and an
+            # error dict both end as HTTP 500, and every money step is idempotent per payment id.
+            raise
         except Exception as e:
             self.logger.error("Error updating Donor record", error=e)
             return False
