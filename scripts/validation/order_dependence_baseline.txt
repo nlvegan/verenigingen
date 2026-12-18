@@ -444,6 +444,7 @@ COMMIT_EXEMPT tests/services/test_field_sync_integration.py::1  # order-dep-exem
 COMMIT_EXEMPT tests/services/test_member_cleanup_service.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_member_lookup_service.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/setup/__init__.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/support/eboekhouden_test_accounts.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/support/linked_donor_fixture.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/support/test_sepa_test_company.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/support/wsgi_http_session.py::2  # order-dep-exempt
@@ -503,13 +504,8 @@ REUSE tests/doctype/test_procurios_membership_import.py::1  # order-dependence
 REUSE tests/donor/test_anbi_donation_agreement_validation.py::1  # order-dependence
 REUSE tests/donor/test_donor_auto_creation.py::1  # order-dependence
 REUSE tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-dependence
-REUSE tests/e_boekhouden/test_configurable_account_mapper_unit.py::1  # order-dependence
 REUSE tests/e_boekhouden/test_cost_center_parsing.py::2  # order-dependence
-REUSE tests/e_boekhouden/test_eboekhouden_api_client.py::1  # order-dependence
-REUSE tests/e_boekhouden/test_eboekhouden_doctype_coverage.py::3  # order-dependence
 REUSE tests/e_boekhouden/test_migration_controller_config_coverage.py::1  # order-dependence
-REUSE tests/e_boekhouden/test_migration_controller_endpoints.py::3  # order-dependence
-REUSE tests/e_boekhouden/test_migration_controller_guards_coverage.py::1  # order-dependence
 REUSE tests/e_boekhouden/test_migration_controller_helpers_coverage.py::1  # order-dependence
 REUSE tests/e_boekhouden/test_migration_controller_sweep.py::1  # order-dependence
 REUSE tests/events/test_expense_events_coverage.py::1  # order-dependence
