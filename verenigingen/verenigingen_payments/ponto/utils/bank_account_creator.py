@@ -28,9 +28,7 @@ from verenigingen.utils.bank_account_creation import (
     ensure_bank_record,
 )
 from verenigingen.utils.secure_operations import secure_document_operation
-from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import (  # one IBAN normaliser
-    _normalise_iban,
-)
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.ponto.exceptions import PontoIntegrationError
 
 # Bank code mappings for Dutch banks
@@ -315,7 +313,7 @@ def resolve_bank_account_for_ponto_account(
 
     Returns ``{"bank_account", "created"}`` or ``{"pause_reason"}``.
     """
-    iban = _normalise_iban(ponto_account.iban)
+    iban = normalize_iban(ponto_account.iban)
     currency = ponto_account.currency or "EUR"
     if iban and not shared_iban:
         candidates = frappe.db.sql_list(  # stored IBANs may be grouped (#3919)
