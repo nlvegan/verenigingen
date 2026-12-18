@@ -230,8 +230,8 @@ document.addEventListener('DOMContentLoaded', function() {
     const twelveMonthsAgo = new Date(today);
     twelveMonthsAgo.setMonth(today.getMonth() - 12);
 
-    document.getElementById('filter-from-date').value = twelveMonthsAgo.toISOString().split('T')[0];
-    document.getElementById('filter-to-date').value = today.toISOString().split('T')[0];
+    document.getElementById('filter-from-date').value = verenigingen.utils.localDateString(twelveMonthsAgo);
+    document.getElementById('filter-to-date').value = verenigingen.utils.localDateString(today);
 });
 
 function showSpinner(message = 'Loading...') {
@@ -506,8 +506,8 @@ function clearFilters() {
     const twelveMonthsAgo = new Date(today);
     twelveMonthsAgo.setMonth(today.getMonth() - 12);
 
-    document.getElementById('filter-from-date').value = twelveMonthsAgo.toISOString().split('T')[0];
-    document.getElementById('filter-to-date').value = today.toISOString().split('T')[0];
+    document.getElementById('filter-from-date').value = verenigingen.utils.localDateString(twelveMonthsAgo);
+    document.getElementById('filter-to-date').value = verenigingen.utils.localDateString(today);
 }
 </script>
 {% endblock %}

@@ -295,7 +295,7 @@ function initExpenseForm() {
 
     console.log('jQuery loaded, initializing expense form...');
     // Set default expense date to today
-    $('#expense_date').val(new Date().toISOString().split('T')[0]);
+    $('#expense_date').val(verenigingen.utils.localDateString());
 
     // Amount change handler: say who can approve, by the limits the server enforces (#1651).
     // Rule: a regular board member approves up to the chapter's regular limit, the chapter's
@@ -596,7 +596,7 @@ function initExpenseForm() {
 
                     // Reset form
                     $('#expense-form')[0].reset();
-                    $('#expense_date').val(new Date().toISOString().split('T')[0]);
+                    $('#expense_date').val(verenigingen.utils.localDateString());
                     $('#approval-info').hide();
                     $('#organization_type').val('');
                     $('#chapter_group').hide();

@@ -288,7 +288,7 @@ const ExpenseClaimApp = {
 
         // Computed
         const today = computed(() => {
-            return new Date().toISOString().split('T')[0];
+            return verenigingen.utils.localDateString();
         });
 
         const totalAmount = computed(() => {

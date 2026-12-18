@@ -417,7 +417,7 @@ $(document).ready(function() {
 
             // Check if effective date is today for immediate application
             const effectiveDate = $('#effective-date').val();
-            const today = new Date().toISOString().split('T')[0];
+            const today = verenigingen.utils.localDateString();
             const isImmediate = effectiveDate === today;
 
             // Update button text to indicate approval requirement and timing
