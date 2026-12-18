@@ -446,9 +446,31 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         self.assertFalse(valid)
         self.assertTrue(any(name in e for e in errors), errors)
 
+    def test_a_lock_error_on_the_column_limits_read_puts_the_written_prefix_back(self):
+        """A 1213 raised on the failure path (the column-limits read) must re-raise AND put back the
+        rows this flush already wrote: a real 1213 rolls them back, so dropping them from the buffer
+        would lose them from both buffer and database (#3002)."""
+        trail = ImmutableAuditTrail()
+        good = self._log_4378(trail, "lock good")
+        stuck = self._log_overlong_4378(trail, "lock")
+        trail.buffer[1]["_flush_failures"] = ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS - 1
+        real = MySQLdb.cursors.BaseCursor.execute
+
+        def execute(cursor, query, args=None):
+            text = query.decode() if isinstance(query, bytes) else str(query)
+            if "information_schema" in text and "tabMollie Audit Log" in text:
+                raise MySQLdb.OperationalError(1213, "Deadlock found when trying to get lock")
+            return real(cursor, query, args)
+
+        with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                trail._flush_buffer()
+        self.assertEqual([e["hash"] for e in trail.buffer], [good, stuck])
+
     def test_an_ordinary_row_turned_into_a_truncated_tombstone_is_detected(self):
         """Probe B: a row that never overflowed is rewritten as a tombstone whose `truncated_fields`
-        holds its originals, with the description column changed."""
+        holds its originals, with the description column changed. (Caught by the column-equals-cut
+        half of the check; the overflow half is harmless to drop for a value that never overflowed.)"""
         trail = ImmutableAuditTrail()
         entry_hash = self._log_4378(trail, "probe-b original 4378")
         entry = dict(trail.buffer[0])
