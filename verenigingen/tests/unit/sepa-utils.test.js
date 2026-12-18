@@ -19,7 +19,9 @@ describe('SEPA Utilities', () => {
 		beforeEach(() => {
 			// Mock Date to have consistent tests
 			jest.useFakeTimers();
-			jest.setSystemTime(new Date('2024-01-15'));
+			// Local noon, not new Date('2024-01-15') (UTC midnight, which is 14 Jan in any
+			// zone west of UTC): the code under test reads the LOCAL day (#4271).
+			jest.setSystemTime(new Date(2024, 0, 15, 12, 0, 0));
 
 			// Mock Math.random for consistent random numbers
 			jest.spyOn(Math, 'random').mockReturnValue(0.5);
@@ -51,7 +53,7 @@ describe('SEPA Utilities', () => {
 
 		it('should handle different date formats correctly', () => {
 			// Test with a date in December
-			jest.setSystemTime(new Date('2024-12-25'));
+			jest.setSystemTime(new Date(2024, 11, 25, 12, 0, 0));
 
 			const memberDoc = {
 				member_id: 'MEM999'
@@ -59,6 +61,18 @@ describe('SEPA Utilities', () => {
 
 			const result = generateMandateReference(memberDoc);
 			expect(result).toBe('M-MEM999-20241225-550');
+		});
+
+		it('stamps the local day just after local midnight and just before the next one', () => {
+			// Control for #4271: in every zone but UTC one of these two instants has a
+			// different UTC day, so a toISOString()-based date fails here, whatever TZ runs.
+			const memberDoc = { member_id: 'MEM123' };
+
+			jest.setSystemTime(new Date(2024, 0, 15, 0, 30, 0));
+			expect(generateMandateReference(memberDoc)).toBe('M-MEM123-20240115-550');
+
+			jest.setSystemTime(new Date(2024, 0, 15, 23, 30, 0));
+			expect(generateMandateReference(memberDoc)).toBe('M-MEM123-20240115-550');
 		});
 
 		it('should generate different random suffixes', () => {
