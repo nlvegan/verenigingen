@@ -350,7 +350,7 @@ class TestEBoekhoudenMigration(EnhancedTestCase):
         frappe.db.set_value("E-Boekhouden Migration", doc.name, "migration_status", "In Progress")
         result = start_transaction_import(doc.name)
         self.assertFalse(result["success"])
-        self.assertEqual(result["error"], "Migration must be in Draft status to start")
+        self.assertIn("In Progress", result["error"])
 
     def test_start_transaction_import_rejects_completed_with_its_own_message_3927(self):
         """#3927 R2: Partial/Failed may run again; Completed (nothing failed) may not. The

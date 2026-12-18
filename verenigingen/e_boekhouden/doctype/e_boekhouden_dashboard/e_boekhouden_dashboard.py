@@ -62,7 +62,9 @@ class EBoekhoudenDashboard(Document):
             # Get migration counts
             total_migrations = frappe.db.count("E-Boekhouden Migration")
             active_migrations = frappe.db.count("E-Boekhouden Migration", {"migration_status": "In Progress"})
-            failed_migrations = frappe.db.count("E-Boekhouden Migration", {"migration_status": "Failed"})
+            failed_migrations = frappe.db.count(
+                "E-Boekhouden Migration", {"migration_status": ["in", ["Failed", "Partial"]]}
+            )
 
             self.total_migrations = total_migrations
             self.active_migrations = active_migrations

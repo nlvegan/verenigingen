@@ -1466,9 +1466,10 @@ def _process_single_mutation(mutation, company, cost_center, debug_info):
         existing_pe = _check_if_already_imported(mutation_id, "Payment Entry")
         existing_si = _check_if_already_imported(mutation_id, "Sales Invoice")
         existing_pi = _check_if_already_imported(mutation_id, "Purchase Invoice")
+        existing_sr = _check_if_already_imported(mutation_id, "Stock Reconciliation")
 
-        if existing_je or existing_pe or existing_si or existing_pi:
-            existing_doc = existing_je or existing_pe or existing_si or existing_pi
+        if existing_je or existing_pe or existing_si or existing_pi or existing_sr:
+            existing_doc = existing_je or existing_pe or existing_si or existing_pi or existing_sr
             # Mutation already imported
             return frappe.get_doc(
                 (
@@ -1477,9 +1478,13 @@ def _process_single_mutation(mutation, company, cost_center, debug_info):
                     else (
                         "Payment Entry"
                         if existing_pe
-                        else "Sales Invoice"
-                        if existing_si
-                        else "Purchase Invoice"
+                        else (
+                            "Sales Invoice"
+                            if existing_si
+                            else "Purchase Invoice"
+                            if existing_pi
+                            else "Stock Reconciliation"
+                        )
                     )
                 ),
                 existing_doc,
@@ -3893,8 +3898,9 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                 existing_pe = _check_if_already_imported(mutation_id, "Payment Entry")
                 existing_si = _check_if_already_imported(mutation_id, "Sales Invoice")
                 existing_pi = _check_if_already_imported(mutation_id, "Purchase Invoice")
+                existing_sr = _check_if_already_imported(mutation_id, "Stock Reconciliation")
 
-                if existing_je or existing_pe or existing_si or existing_pi:
+                if existing_je or existing_pe or existing_si or existing_pi or existing_sr:
                     skipped += 1
                     continue
 
