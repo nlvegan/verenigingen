@@ -31,6 +31,7 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     refuse_staff_cancelled_forward_payment,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -86,6 +87,58 @@ def _log_error_with_traceback(title, reason):
     deterministic and preserves the frame that says WHERE the failure came from.
     """
     frappe.log_error(title=title, message=f"{reason}\n\n{frappe.get_traceback(with_context=True)}")
+
+
+def allocate_submitted_payment_entries(bank_trans, payment_entries):
+    """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).
+
+    Additive: ``custom_bank_transaction`` on the Payment Entry stays as it was. The row
+    carries the bank-side amount the entry actually received (``received_amount``), not
+    the deposit, so a batch's rows add up to the deposit only when it was fully covered.
+    A draft entry (submit permission missing) is on no ledger and is skipped. ERPNext
+    removes the row itself when the entry is cancelled.
+    """
+    for payment_entry in payment_entries:
+        if payment_entry is None or payment_entry.docstatus != 1:
+            continue
+        ensure_deposit_allocated(
+            bank_trans,
+            payment_entry.name,
+            flt(payment_entry.received_amount),
+            payment_document="Payment Entry",
+        )
+
+
+def ensure_deposit_allocated(bank_trans, journal_entry_name, amount, payment_document="Journal Entry"):
+    """Allocate the deposit to its payout leg, idempotently.
+
+    Without an allocation the deposit is marked Reconciled with
+    ``allocated_amount = 0``, which is what ERPNext's own bank reconciliation view --
+    and ``reconcile_bank_transactions``' own fetch filter,
+    ``allocated_amount in (0, None)`` -- read as UNRECONCILED.
+
+    The row is appended to the caller's in-memory document and persisted by the caller's
+    ``bank_trans.save()``; ERPNext recomputes ``allocated_amount`` from this child table in
+    ``before_validate``, so nothing sets that field directly. Callers that never save
+    (the direct-call tests) get the row in memory and drop it, which is why this is
+    idempotent rather than assuming it runs once.
+    """
+    already = [
+        row
+        for row in (bank_trans.payment_entries or [])
+        if row.payment_document == payment_document and row.payment_entry == journal_entry_name
+    ]
+    if already:
+        return
+
+    bank_trans.append(
+        "payment_entries",
+        {
+            "payment_document": payment_document,
+            "payment_entry": journal_entry_name,
+            "allocated_amount": amount,
+        },
+    )
 
 
 class PaymentReconciliationManager:
@@ -1278,8 +1331,19 @@ class PaymentReconciliationManager:
                     # outstanding, paid_amount would satisfy the check precisely
                     # because of the excess, defeating the shortfall detection it
                     # exists to perform.
+                    #
+                    # #3727: only SUBMITTED entries count. A user without Payment Entry
+                    # submit permission gets DRAFTS back (allow_draft_on_permission_failure);
+                    # a draft is on no ledger, so summing it reported a fully reconciled
+                    # deposit with nothing booked. Drafts fall to the shortfall path below
+                    # (terminal "Reconciliation Failed", visible to staff, and out of the
+                    # pool so a retry cannot stack a second draft per row).
+                    draft_entries = [pe for pe in created_entries if pe.docstatus != 1]
                     allocated_total = sum(
-                        Decimal(str(ref.allocated_amount)) for pe in created_entries for ref in pe.references
+                        Decimal(str(ref.allocated_amount))
+                        for pe in created_entries
+                        if pe.docstatus == 1
+                        for ref in pe.references
                     )
                     deposit_total = Decimal(str(bank_trans.deposit or 0))
 
@@ -1308,8 +1372,16 @@ class PaymentReconciliationManager:
                     self._mark_transaction_unreconciled(
                         transaction,
                         f"Batch reconciliation incomplete: booked {allocated_total} of "
-                        f"deposit {deposit_total} from {len(created_entries)} collected "
-                        f"invoice(s); left Unreconciled for operator review",
+                        f"deposit {deposit_total} from {len(created_entries) - len(draft_entries)} "
+                        f"collected invoice(s)"
+                        + (
+                            f"; {len(draft_entries)} Payment Entr{'y' if len(draft_entries) == 1 else 'ies'} "
+                            f"left as DRAFT (submit permission missing): "
+                            f"{', '.join(pe.name for pe in draft_entries)}"
+                            if draft_entries
+                            else ""
+                        )
+                        + "; left Unreconciled for operator review",
                     )
                     return False
 
@@ -2137,6 +2209,27 @@ class PaymentReconciliationManager:
                     )
                     continue
 
+                # #2870 (maintainer ruling 2026-12-02, #2406 extended to settlements): staff
+                # cancelled this payment's forward Payment Entry on purpose, so the settlement
+                # does not book it again. The status is "unaccounted" BY DESIGN: it blocks the
+                # whole settlement's payout leg and fee entry and leaves the Bank Transaction
+                # Partly reconciled until staff book the payment by hand. The helper writes the
+                # Error Log row and the staff alert (once per payment).
+                if refuse_staff_cancelled_forward_payment(
+                    mollie_payment_id,
+                    self._safe_decimal(payment.get("amount", {}).get("value", 0)),
+                    "the Mollie settlement",
+                ):
+                    processed_payments.append(
+                        {
+                            "mollie_payment_id": mollie_payment_id,
+                            "status": "refused_staff_cancelled",
+                            "error": f"Forward Payment Entry for {mollie_payment_id} was cancelled by "
+                            "staff; not booked again. Book it by hand if it should be booked.",
+                        }
+                    )
+                    continue
+
                 try:
                     # Extract invoice reference from payment metadata or description
                     invoice_ref = self._extract_invoice_reference(payment)
@@ -2746,55 +2839,16 @@ class PaymentReconciliationManager:
     def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
         """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).
 
-        Additive: ``custom_bank_transaction`` on the Payment Entry stays as it was. The row
-        carries the bank-side amount the entry actually received (``received_amount``), not
-        the deposit, so a batch's rows add up to the deposit only when it was fully covered.
-        A draft entry (submit permission missing) is on no ledger and is skipped. ERPNext
-        removes the row itself when the entry is cancelled.
+        Thin wrapper: the SEPA reconciliation writers (#3713) call the module-level
+        ``allocate_submitted_payment_entries`` directly, so there is one implementation.
         """
-        for payment_entry in payment_entries:
-            if payment_entry is None or payment_entry.docstatus != 1:
-                continue
-            self._ensure_deposit_allocated(
-                bank_trans,
-                payment_entry.name,
-                flt(payment_entry.received_amount),
-                payment_document="Payment Entry",
-            )
+        allocate_submitted_payment_entries(bank_trans, payment_entries)
 
     def _ensure_deposit_allocated(
         self, bank_trans, journal_entry_name, amount, payment_document="Journal Entry"
     ):
-        """Allocate the deposit to its payout leg, idempotently.
-
-        Without an allocation the deposit is marked Reconciled with
-        ``allocated_amount = 0``, which is what ERPNext's own bank reconciliation view --
-        and ``reconcile_bank_transactions``' own fetch filter,
-        ``allocated_amount in (0, None)`` -- read as UNRECONCILED.
-
-        The row is appended to the caller's in-memory document and persisted by the
-        ``bank_trans.save()`` in ``create_reconciliation``'s mollie_settlement branch;
-        ERPNext recomputes ``allocated_amount`` from this child table in
-        ``before_validate``, so nothing sets that field directly. Callers that never save
-        (the direct-call tests) get the row in memory and drop it, which is why this is
-        idempotent rather than assuming it runs once.
-        """
-        already = [
-            row
-            for row in (bank_trans.payment_entries or [])
-            if row.payment_document == payment_document and row.payment_entry == journal_entry_name
-        ]
-        if already:
-            return
-
-        bank_trans.append(
-            "payment_entries",
-            {
-                "payment_document": payment_document,
-                "payment_entry": journal_entry_name,
-                "allocated_amount": amount,
-            },
-        )
+        """Allocate the deposit to its payout leg, idempotently (see ``ensure_deposit_allocated``)."""
+        ensure_deposit_allocated(bank_trans, journal_entry_name, amount, payment_document)
 
     def _get_payment_processing_fees_account(self):
         """Get configured payment processing fees account"""
@@ -3148,11 +3202,10 @@ def handle_payment_rejection(end_to_end_id, reason_code, reason_text, file_key=N
     """Handle rejected SEPA payment"""
 
     # Extract invoice number from end-to-end ID
-    invoice_match = re.search(r"E2E-(.+)", end_to_end_id)
-    if not invoice_match:
+    invoice_name = invoice_name_from_end_to_end_id(end_to_end_id)
+    if not invoice_name:
         return
 
-    invoice_name = invoice_match.group(1)
     result = None
 
     # Dunning (#3347); the file hash makes re-processing the same file count once.
@@ -3188,11 +3241,9 @@ def mark_payment_successful(end_to_end_id):
     """Mark payment as successful"""
 
     # Extract invoice number from end-to-end ID
-    invoice_match = re.search(r"E2E-(.+)", end_to_end_id)
-    if not invoice_match:
+    invoice_name = invoice_name_from_end_to_end_id(end_to_end_id)
+    if not invoice_name:
         return
-
-    invoice_name = invoice_match.group(1)
 
     # Update invoice status
     invoice = frappe.get_doc("Sales Invoice", invoice_name)

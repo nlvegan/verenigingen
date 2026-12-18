@@ -95,12 +95,6 @@ class _SEPASeqBase(EnhancedTestCase):
         if changed:
             ps.save(ignore_permissions=True)
         frappe.db.commit()
-        # Drop any cached settings so the adapter re-reads the SEPA-clean company.
-        from verenigingen.verenigingen_payments.services.sepa_configuration_service import (
-            sepa_config_service,
-        )
-
-        sepa_config_service.get_sepa_settings(force_refresh=True)
 
     def setUp(self):
         super().setUp()

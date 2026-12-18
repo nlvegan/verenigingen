@@ -18,6 +18,20 @@ from unittest.mock import patch
 from rq.timeouts import HorseMonitorTimeoutException, JobTimeoutException
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.scoped_sleep import stray_thread_sleeping, thread_sleep_mock
+
+_STRAY_SLEEPER = None
+
+
+def setUpModule():
+    """A real thread sleeping all module long: the sleep counts below must ignore it (#4387)."""
+    global _STRAY_SLEEPER
+    _STRAY_SLEEPER = stray_thread_sleeping()
+    _STRAY_SLEEPER.__enter__()
+
+
+def tearDownModule():
+    _STRAY_SLEEPER.__exit__(None, None, None)
 
 
 def _chained_timeout():
@@ -65,7 +79,7 @@ class _Mixin:
     def _drive(self, first):
         flaky = _Flaky(first)
         flaky.__name__ = "flaky"
-        with patch("time.sleep") as sleep:
+        with thread_sleep_mock() as sleep:
             try:
                 result = self.wrap(flaky)()
                 error = None
@@ -244,7 +258,7 @@ class TestSmartRetryPolicyExecuteWithClassification(EnhancedTestCase):
 
         flaky = _Flaky(first)
         flaky.__name__ = "flaky"
-        with patch("time.sleep") as sleep:
+        with thread_sleep_mock() as sleep:
             try:
                 result, error = SmartRetryPolicy().execute_with_classification(flaky), None
             except Exception as e:
@@ -273,7 +287,7 @@ class TestRetryContextShouldRetry(EnhancedTestCase):
 
         flaky = _Flaky(first)
         ctx = RetryContext(max_retries=3, base_delay=0.01)
-        with patch("time.sleep"):
+        with thread_sleep_mock():
             for _ in ctx:
                 try:
                     return flaky, flaky(), None

@@ -103,19 +103,29 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
             mutation_id: The mutation ID to fetch
 
         Returns:
-            Detailed mutation data or None if not found
-        """
-        try:
-            url = f"{self.base_url}/v1/mutation/{mutation_id}"
-            response = self._request_with_retry("GET", url)
+            Detailed mutation data, or None when the id does not exist (404)
 
+        Raises:
+            IncompleteMutationFetchError: any other failure (exception, 5xx, 401/403, other
+                non-200). Returning None for those would be read as "not found" and the
+                mutation silently dropped (#3923).
+        """
+        url = f"{self.base_url}/v1/mutation/{mutation_id}"
+        try:
+            response = self._request_with_retry("GET", url)
             if response.status_code == 200:
                 return response.json()
-            else:
-                return None
+        except Exception as e:
+            message = f"Error fetching detail of mutation {mutation_id}: {str(e)}"
+            frappe.log_error(title="REST Iterator", message=message)
+            raise IncompleteMutationFetchError(message) from e
 
-        except Exception:
+        if response.status_code == 404:
             return None
+
+        message = f"Failed to fetch detail of mutation {mutation_id}: {response.status_code}"
+        frappe.log_error(title="REST Iterator", message=message)
+        raise IncompleteMutationFetchError(message)
 
     def fetch_mutations_by_type(
         self, mutation_type: int, limit: int = 500, progress_callback=None
@@ -162,7 +172,16 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
                             mutation_id = mutation.get("id")
                             if mutation_id is not None:
                                 detailed = self.fetch_mutation_detail(mutation_id)
-                                if detailed:
+                                if not detailed:
+                                    # 404 (id gone since the list): skip it, but leave a trace.
+                                    frappe.log_error(
+                                        title="REST Iterator",
+                                        message=(
+                                            f"Skipped mutation {mutation_id} of type {mutation_type}: "
+                                            f"no detail returned (404 or empty body)"
+                                        ),
+                                    )
+                                else:
                                     # DO NOT copy amount field for Type 1 (Purchase Invoices) or Type 2 (Sales Invoices)
                                     # These mutation types can have mixed positive/negative line items,
                                     # and the summary amount (net total) would incorrectly trigger credit note detection

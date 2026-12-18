@@ -46,32 +46,7 @@ from verenigingen.services.volunteer.volunteer_activation_service import (
     activate_volunteer_record,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
-    ACCOUNT_JOB,
-    APPROVED_ACCOUNT_JOB,
-)
-
-
-def _hold_account_creation_jobs(test):
-    """Drop the RQ push of the account-creation jobs for the duration of one test (#3404).
-
-    Creating a volunteer queues an Account Creation Request, and `frappe.enqueue` pushes its job
-    to Redis even under test. CI runs no worker, so the job never executes; a bench worker does
-    run here, picks it up at an arbitrary moment (inside a later `assertNoErrorLog` window) and
-    logs "Approved Account Creation Refused". These tests check activation, not the job, so only
-    the push is stubbed; the ACR row is still written and every other job is forwarded.
-    """
-    real_enqueue = frappe.enqueue
-
-    # Mock justified: Infrastructure - the RQ push; a worker only exists on local benches (CI has none).
-    def enqueue_unless_account_job(method=None, *args, **kwargs):
-        if method in (ACCOUNT_JOB, APPROVED_ACCOUNT_JOB):
-            return None
-        return real_enqueue(method, *args, **kwargs)
-
-    patcher = patch("frappe.enqueue", side_effect=enqueue_unless_account_job)
-    patcher.start()
-    test.addCleanup(patcher.stop)
+from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 
 
 class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
@@ -79,7 +54,7 @@ class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        _hold_account_creation_jobs(self)
+        hold_account_creation_jobs(self)
 
     # ------------------------------------------------------------------ helpers
     def _make_member(self, prefix="act"):
@@ -334,10 +309,11 @@ class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
         )
 
     # ===================================================== outer swallow-and-log contract
-    def test_activate_swallows_and_logs_on_save_failure(self):
+    def test_activate_logs_and_reraises_on_save_failure(self):
         """The whole body is wrapped in a try/except that routes failures to
-        ``safe_log_error`` and SWALLOWS them, so a volunteer-activation hiccup
-        never blocks membership approval (lines 122-123).
+        ``safe_log_error`` and RE-RAISES them (#3051): the approval caller turns the
+        error into a warning on its response, so the failure is no longer invisible.
+        (This test used to assert the swallow, which was the defect.)
 
         Trigger a *real* save failure with no mock: point the volunteer's
         ``member`` link at a deleted Member, then activate. The activation's
@@ -369,9 +345,10 @@ class TestVolunteerActivationServiceCoverage(EnhancedTestCase):
         # error"); register it so the automatic tearDown check tolerates it.
         self.expectErrorLog("Volunteer activation error")
 
-        # Must NOT raise regardless of the internal mandatory-field failure.
+        # Logged AND raised (#3051): the mandatory-field failure reaches the caller.
         with self.assertErrorLog("Volunteer activation error"):
-            activate_volunteer_record(member)
+            with self.assertRaises(frappe.ValidationError):
+                activate_volunteer_record(member)
 
         # The volunteer was NOT activated (the relink save failed before the
         # status flip), proving the failure path really fired.
@@ -433,7 +410,7 @@ class TestVolunteerActivationOrphanLookup2784(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        _hold_account_creation_jobs(self)
+        hold_account_creation_jobs(self)
 
     def _member_with_email(self, prefix):
         member = self.create_test_member(first_name="Orph", last_name=prefix.title(), birth_date="1990-01-01")

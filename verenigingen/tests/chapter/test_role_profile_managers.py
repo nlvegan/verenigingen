@@ -15,6 +15,7 @@ from typing import Dict, List, Any
 import frappe
 # FrappeTestCase import removed - all classes use EnhancedTestCase
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 from verenigingen.services.member.account.base_role_profile_manager import (
@@ -429,6 +430,7 @@ class TestChapterRoleProfileManager(EnhancedTestCase):
         chapter_valid = frappe.get_doc({
             "doctype": "Chapter",
             "name": "Test Chapter Valid",  # Explicit name for prompt autoname
+            "region": ensure_test_region(),
             "status": "Active",
             "default_board_role_profile": "Test Board Profile",
             "enable_board_role_specific_profiles": 0
@@ -438,6 +440,7 @@ class TestChapterRoleProfileManager(EnhancedTestCase):
         chapter_no_config = frappe.get_doc({
             "doctype": "Chapter",
             "name": "Test Chapter No Config",  # Explicit name for prompt autoname
+            "region": ensure_test_region(),
             "status": "Active",
             "enable_board_role_specific_profiles": 0
         })

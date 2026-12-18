@@ -30,6 +30,7 @@ Run:
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import pin_mollie_settings_bank_account
 from verenigingen.verenigingen_payments.mollie.services.payment_context_resolver import PaymentContext
 from verenigingen.verenigingen_payments.mollie.services.shared.payment_entry_factory import (
     PaymentEntryFactory,
@@ -86,14 +87,10 @@ class _FactoryBase(EnhancedTestCase):
         in-memory config cache before and after each test so neither the seeded
         value nor a stale read leaks across tests.
         """
-        from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
-            get_mollie_config,
-        )
-
         mollie_account = _ensure_mollie_named_account(self.company)
-        frappe.db.set_value("Mollie Settings", None, "mollie_bank_account", mollie_account)
-        get_mollie_config().clear_cache()
-        self.addCleanup(get_mollie_config().clear_cache)
+        # Pinned, not written raw: a raw write is undone by the harness rollback only while nothing
+        # commits, and the first commit under test makes it permanent for the shard (#4307).
+        pin_mollie_settings_bank_account(self, mollie_account)
 
     def _ensure_valid_company_receivable(self):
         """Point the company's default receivable account at a real Account.
@@ -431,20 +428,12 @@ class TestGetAccountsConfiguredMollieBankAccount(_FactoryBase):
         # so a configured account was silently ignored and the "Mollie" named
         # fallback (seeded by _FactoryBase.setUp) was used instead. The read now
         # goes through the canonical MollieConfigurationService (Mollie Settings).
-        from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
-            get_mollie_config,
-        )
-
         configured = _make_named_bank_account(self.company, "Mollie Configured Test Bank")
         fallback = frappe.get_value("Account", {"company": self.company, "account_name": "Mollie"}, "name")
         self.assertNotEqual(configured, fallback, "configured account must differ from the fallback")
 
-        # Single write is rolled back at tearDown; the config cache is in-memory
-        # and is NOT, so clear it before reading and again on cleanup so the
-        # rolled-back value cannot leak into sibling tests.
-        frappe.db.set_value("Mollie Settings", None, "mollie_bank_account", configured)
-        get_mollie_config().clear_cache()
-        self.addCleanup(get_mollie_config().clear_cache)
+        # The pin restores the Single (and drops the config cache) on both ends, commit or no commit.
+        pin_mollie_settings_bank_account(self, configured)
 
         accounts = self.factory_obj._get_accounts(self.company, "membership")
         self.assertEqual(

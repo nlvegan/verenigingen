@@ -3,7 +3,7 @@ Mollie Invoices API Client
 Client for managing Mollie invoices and billing
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional
 
@@ -253,7 +253,11 @@ class InvoicesClient(MollieBaseClient):
         # Calculate days overdue if applicable
         if invoice.is_overdue() and invoice.due_at:
             due_date = datetime.fromisoformat(invoice.due_at.replace("Z", "+00:00"))
-            days_overdue = (datetime.now() - due_date).days
+            # Mollie sends an offset (Z / +00:00); a naive value is assumed UTC
+            # (project convention, #2378) so both sides are aware (#4377).
+            if due_date.tzinfo is None:
+                due_date = due_date.replace(tzinfo=timezone.utc)
+            days_overdue = (datetime.now(timezone.utc) - due_date).days
             status["days_overdue"] = days_overdue
 
             # Send alert for overdue invoices

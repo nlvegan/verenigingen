@@ -1000,6 +1000,8 @@ def create_volunteer_record(member):
                 if volunteer_interests:
                     try:
                         _add_volunteer_interest_areas(volunteer, volunteer_interests)
+                    except NON_RESUMABLE_DB_ERRORS:
+                        raise  # #4344: the server already discarded the Volunteer this "non-fatal" step follows
                     except Exception as e:
                         # Non-fatal: the volunteer already exists and is linked
                         # to the member above, so a malformed interest value
@@ -1015,6 +1017,8 @@ def create_volunteer_record(member):
                         _apply_volunteer_availability_and_experience(
                             volunteer, volunteer_availability, volunteer_experience_level
                         )
+                    except NON_RESUMABLE_DB_ERRORS:
+                        raise  # #4344: as above
                     except Exception as e:
                         # Non-fatal for the same reason as the interest-area append
                         # above: the volunteer already exists and is linked to the
@@ -1036,6 +1040,9 @@ def create_volunteer_record(member):
                 frappe.logger().error(f"Failed to create volunteer for member {member.name}: {error_msg}")
                 return None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002/#4344: a 1213/1205 is not a "no volunteer" outcome; the caller owns the transaction boundary
+        raise
     except Exception as e:
         safe_log_error(f"Error creating volunteer record: {str(e)}")
         return None

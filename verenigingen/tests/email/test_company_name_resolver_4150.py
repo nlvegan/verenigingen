@@ -171,14 +171,13 @@ class TestCompanyNameResolver4150(EnhancedTestCase):
         """The creditor name the real export builds, by its own two calls."""
         from verenigingen.verenigingen_payments.services.sepa_xml_adapter import _sanitize_sepa_name
 
-        settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+        settings = sepa_config_service.get_sepa_settings()
         return _sanitize_sepa_name(settings["organization_name"], "creditorName")
 
     def test_previews_show_the_creditor_the_export_carries(self):
         """Red before: the preview read Settings.company_name, the export reads the Company."""
         batch = self._batch_4150()
         self._configure_4150(name=SETTING_NAME, settings_company=self.company)
-        self.addCleanup(setattr, sepa_config_service, "_settings_cache", None)
         exported = self._export_creditor_4150()
         self.assertNotEqual(exported, SETTING_NAME)  # control: the two sources really differ
         self.assertTrue(exported)
@@ -189,7 +188,6 @@ class TestCompanyNameResolver4150(EnhancedTestCase):
         """No Settings.company: the export has no Company to name; a Settings.company_name must not paper over it."""
         batch = self._batch_4150()
         self._configure_4150(name=SETTING_NAME, settings_company=None)
-        self.addCleanup(setattr, sepa_config_service, "_settings_cache", None)
         for endpoint, call in self._previews_4150(batch.name).items():
             with self.assertRaises(frappe.ValidationError, msg=endpoint) as ctx:
                 call()

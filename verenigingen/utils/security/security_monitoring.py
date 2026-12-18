@@ -181,8 +181,14 @@ class SecurityMonitor:
         endpoint: str,
         details: Dict[str, Any] = None,
         ip_address: str = None,
+        audit: bool = True,
     ):
-        """Record security event for threat detection"""
+        """Record security event for threat detection
+
+        `audit=False` skips this method's own audit row, for a caller that has already
+        audited the same event (#3825): two rows for one refusal double-count in
+        `AuditLogger._count_recent_events`, the dashboards and the regulatory report.
+        """
         timestamp = get_datetime()
         ip_address = self._clean_ip(ip_address)
 
@@ -216,10 +222,12 @@ class SecurityMonitor:
             "auth_failures": "failed_login_attempt",
             "authz_failures": "unauthorized_access_attempt",
             "rate_limit_violations": "rate_limit_exceeded",
-            "validation_errors": "data_modification",
+            "validation_errors": "validation_failed",
             "suspicious_activity": "suspicious_activity",
         }
         valid_event_type = event_type_map.get(event_type.value, "suspicious_activity")
+        if not audit:
+            return
 
         self.audit_logger.log_event(
             valid_event_type,
@@ -288,7 +296,14 @@ class SecurityMonitor:
             if event["timestamp"] > cutoff_time
         ]
 
-        user_violations = [v for v in violations if v["user"] == user]
+        # Anonymous visitors share one user label, so only the same IP is one actor (#3825,
+        # as `_check_validation_threats`): many Guests hitting a public limit are not abuse.
+        user_violations = [
+            v
+            for v in violations
+            if v["user"] == user
+            and (not self._is_anonymous(user) or v["ip_address"] == (ip_address or "unknown"))
+        ]
         ip_violations = [v for v in violations if v["ip_address"] == ip_address]
 
         if len(user_violations) >= self.thresholds["rate_limit_violations_per_hour"]:

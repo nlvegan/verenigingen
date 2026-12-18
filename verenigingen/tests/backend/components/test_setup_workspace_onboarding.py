@@ -535,6 +535,15 @@ class TestWorkspaceSetupSurvivesTheFixturesSync(FrappeTestCase):
 
         self._quietly(sync_fixtures, "verenigingen")
 
+    def _sync_doc_files_as_the_3601_patch_does(self):
+        """#3601: the Workspace fixture is gone, so the standard doc-file is the only thing that
+        (re)writes the Workspace on a migrate; the post-model-sync patch force-imports it for
+        sites that still hold the old fixture copy. Then sync_fixtures, as migrate does."""
+        from verenigingen.patches.v2_2.reload_dashboard_workspace_doc_files_3601 import execute
+
+        self._quietly(execute)
+        self._sync_fixtures_as_migrate_does()
+
     def _put_the_retired_card_and_shortcuts_back(self):
         """The state an existing site is in if the old setup_workspace() ran on it."""
         workspace = frappe.get_doc("Workspace", "Verenigingen")
@@ -569,23 +578,37 @@ class TestWorkspaceSetupSurvivesTheFixturesSync(FrappeTestCase):
         self.assertNotIn(self.CARD, state["labels"])
         self.assertFalse(self.SHORTCUTS & state["shortcuts"])
 
-    def test_a_workspace_without_onboarding_converges_through_the_fixtures_sync_alone(self):
-        # Fresh install: after_install's setup_workspace runs BEFORE the fixtures sync, so the
-        # sync is the last writer and must itself carry the onboarding link.
+    def test_the_workspace_doc_file_ships_the_onboarding_and_not_the_retired_card(self):
+        # Control for the two behavioural tests below: they only pass because the doc-file says so.
+        import json
+        import os
+
+        path = os.path.join(
+            frappe.get_app_path("verenigingen"), "verenigingen", "workspace", "verenigingen", "verenigingen.json"
+        )
+        with open(path) as f:
+            data = json.load(f)
+        self.assertEqual(data.get("module_onboarding"), "Verenigingen")
+        self.assertNotIn(self.CARD, {row.get("label") for row in data["links"]})
+        self.assertFalse(self.SHORTCUTS & {row.get("label") for row in data["shortcuts"]})
+
+    def test_a_workspace_without_onboarding_converges_through_the_doc_file_sync_alone(self):
+        # The doc-file is the last writer on a migrate (#3601 removed the Workspace fixture), so
+        # it must itself carry the onboarding link (#2349).
         frappe.db.set_value("Workspace", "Verenigingen", "module_onboarding", None)
         self.assertIsNone(self._state()["module_onboarding"], "precondition: stripped")
 
-        self._sync_fixtures_as_migrate_does()
+        self._sync_doc_files_as_the_3601_patch_does()
 
         after = self._state()
         self.assertEqual(after["module_onboarding"], "Verenigingen")
         self.assertNotIn(self.CARD, after["labels"])
         self.assertFalse(self.SHORTCUTS & after["shortcuts"])
 
-    def test_an_existing_site_loses_the_retired_card_and_shortcuts_on_the_next_fixtures_sync(self):
+    def test_an_existing_site_loses_the_retired_card_and_shortcuts_on_the_next_doc_file_sync(self):
         self._put_the_retired_card_and_shortcuts_back()
 
-        self._sync_fixtures_as_migrate_does()
+        self._sync_doc_files_as_the_3601_patch_does()
 
         after = self._state()
         self.assertNotIn(self.CARD, after["labels"])

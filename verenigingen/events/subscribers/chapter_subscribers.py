@@ -10,6 +10,7 @@ import time
 import frappe
 from frappe import _
 
+from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
@@ -409,7 +410,7 @@ def _sync_board_role_profile(volunteer):
 
     volunteer_doc = frappe.get_doc("Volunteer", volunteer)
     if volunteer_doc.member:
-        member_doc = frappe.get_doc("Member", volunteer_doc.member)
+        member_doc = get_member_values(volunteer_doc.member, ["user"])  # #1748
         if member_doc.user:
             auto_sync_on_role_change(member_doc.user)
 
@@ -423,7 +424,9 @@ def _send_board_role_changed_notification(chapter, volunteer, old_role, new_role
     """Send notification when board member role changes"""
     volunteer_doc = frappe.get_doc("Volunteer", volunteer)
     if volunteer_doc.member:
-        member_doc = frappe.get_doc("Member", volunteer_doc.member)
+        member_doc = get_member_values(
+            volunteer_doc.member, ["email", "full_name", "first_name", "last_name"]
+        )  # #1748
 
         if member_doc.email:
             # MIGRATED: Use unified EmailService with professional template

@@ -175,14 +175,10 @@ function phantomMemberFields(src, fieldnames = memberFieldnames()) {
 // Member-bound = a jest test that loads the Member controller, i.e. names
 // `doctype/member/member.js`. Discovered rather than listed so a new Member
 // test is guarded the day it is written. Sources that do not name the path
-// (Cypress specs, the dead frontend/unit specs) are listed in EXTRA_MEMBER_FILES.
+// (Cypress specs) are listed in EXTRA_MEMBER_FILES.
 const DISCOVERY_ROOT = 'verenigingen/tests/unit';
 const MEMBER_CONTROLLER_PATH = 'doctype/member/member.js';
-const EXTRA_MEMBER_FILES = [
-	'cypress/integration/member-controller.spec.js',
-	'verenigingen/tests/frontend/unit/member-form.spec.js',
-	'verenigingen/tests/frontend/unit/member-lifecycle.spec.js'
-];
+const EXTRA_MEMBER_FILES = ['cypress/integration/member-controller.spec.js'];
 
 function jsFilesUnder(dir) {
 	return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

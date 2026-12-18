@@ -221,7 +221,7 @@ def _job_is_queued(job_id):
 def _digest(values):
     import hashlib
 
-    return hashlib.sha1("|".join(values).encode()).hexdigest()[:10]
+    return hashlib.sha256("|".join(values).encode()).hexdigest()[:10]
 
 
 def _is_national_chapter(chapter_name):
