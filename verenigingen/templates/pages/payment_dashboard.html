@@ -829,10 +829,12 @@
                 <div id="history-tab" class="tab-content">
                     <div class="flex justify-between items-center mb-4">
                         <h3 class="text-lg font-semibold">{{ _("Payment History") }}</h3>
+                        {% if not viewing_as_admin %}
                         <button onclick="exportPaymentHistory()"
                                 class="text-sm bg-gray-100 hover:bg-gray-200 px-4 py-2 rounded-md">
                             <i class="fa fa-download mr-2"></i>{{ _("Export CSV") }}
                         </button>
+                        {% endif %}
                     </div>
 
                     <!-- Filters -->
@@ -926,7 +928,8 @@
                                 </div>
                             </div>
 
-                            <!-- Data Export -->
+                            <!-- Data Export (own data only: hidden in the staff ?member= view, #3748) -->
+                            {% if not viewing_as_admin %}
                             <div class="bg-gray-50 rounded-lg p-4">
                                 <h4 class="font-medium text-gray-800 mb-3">{{ _("Data Export") }}</h4>
                                 <div class="space-y-3">
@@ -938,6 +941,7 @@
                                     </p>
                                 </div>
                             </div>
+                            {% endif %}
 
                             <!-- Save Settings -->
                             <div class="flex justify-end">

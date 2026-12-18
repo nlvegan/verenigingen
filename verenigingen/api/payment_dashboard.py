@@ -18,6 +18,7 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     api_security_framework,
+    get_security_framework,
 )
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
 from verenigingen.utils.security.types import SecurityLevel
@@ -75,9 +76,50 @@ def _authorize_member_access(explicit_member_id: str | None, resolved_member: st
     own_member = get_member_from_user()
     if own_member is not None and resolved_member == own_member:
         return
-    if set(frappe.get_roles()) & Roles.ADMIN_ROLES:
+    if _caller_is_staff_with_high_grant():
         return
     frappe.throw(_("You don't have permission to access this member's data"), frappe.PermissionError)
+
+
+def _caller_is_staff_with_high_grant() -> bool:
+    """May this caller read ANOTHER member's dashboard data? An admin ROLE and a HIGH grant.
+
+    The HIGH grant is what the tier decorator demanded on develop: a role PROFILE (a bare role is
+    capped at MEDIUM, PROFILE_ONLY_LEVELS, #2280). The tier is LOW now so members can reach their
+    own data (#3748), which moves this gate into the code. Same engine the decorator uses, so
+    Administrator's break-glass and profile resolution cannot drift from it.
+    """
+    if not set(frappe.get_roles()) & Roles.ADMIN_ROLES:
+        return False
+    return get_security_framework().auth_engine.authorize(frappe.session.user, SecurityLevel.HIGH).granted
+
+
+def _gate_foreign_member(explicit_member, audited_func):
+    """Door check for the endpoints that take ``member``: refuse a non-own id before any lookup.
+
+    Returns the refusal (a failure envelope, quietly: no Error Log row, no message_log entry) unless
+    the id is the caller's own or the caller is staff with a HIGH grant; None means go on. The id is
+    NOT resolved first, so an
+    unknown id and a forbidden id take the same path and are refused identically (#1314). A staff
+    pass writes the HIGH audit row the decorator wrote on develop (``audited_func`` names the
+    function it was written under).
+    """
+    if not explicit_member:
+        return None
+    own_member = get_member_from_user()
+    if explicit_member in (own_member, frappe.session.user):
+        return None
+    if not _caller_is_staff_with_high_grant():
+        return OperationResult.fail(_("Access denied. You do not have permission for this operation."))
+    get_audit_emitter().log_api_call(
+        func=audited_func,
+        security_level=SecurityLevel.HIGH,
+        success=True,
+        user=frappe.session.user,
+        args_count=0,
+        kwargs_keys=["member"],
+    )
+    return None
 
 
 def _unwrap_internal_result(result):
@@ -98,6 +140,9 @@ def _unwrap_internal_result(result):
 @performance_monitor()
 def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get payment dashboard summary data"""
+    refusal = _gate_foreign_member(member, get_dashboard_data)
+    if refusal:
+        return refusal
     try:
         # Get actual member ID
         # Modernized validation with helper
@@ -162,7 +207,7 @@ def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
 
         # Get next payment info
         # _next_payment returns the raw OperationResult; the dict branch is kept for safety
-        next_payment_result = _next_payment(member, caller_cleared_high=True)
+        next_payment_result = _next_payment(member)
         if isinstance(next_payment_result, dict):
             next_payment = next_payment_result.get("data") if next_payment_result.get("success") else None
         else:
@@ -204,6 +249,9 @@ def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
 @member_dashboard_api(operation_type=OperationType.FINANCIAL)
 def get_payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get active payment method details"""
+    refusal = _gate_foreign_member(member, get_payment_method)
+    if refusal:
+        return refusal
     try:
         # Get actual member ID
         # Modernized validation with helper
@@ -255,6 +303,9 @@ def get_payment_history(
     member: str = None, year=None, status=None, **kwargs
 ) -> OperationResult[Dict[str, Any]]:
     """Get payment history for member"""
+    refusal = _gate_foreign_member(member, get_payment_history)
+    if refusal:
+        return refusal
     return _payment_history(member, year, status, **kwargs)
 
 
@@ -465,6 +516,9 @@ def _payment_history(member: str = None, year=None, status=None, **kwargs) -> Op
 @member_dashboard_api(operation_type=OperationType.FINANCIAL)
 def get_mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get SEPA mandate history"""
+    refusal = _gate_foreign_member(member, get_mandate_history)
+    if refusal:
+        return refusal
     return _mandate_history(member)
 
 
@@ -515,6 +569,9 @@ def _mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
 @member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
 def get_payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get upcoming payment schedule"""
+    refusal = _gate_foreign_member(member, get_payment_schedule)
+    if refusal:
+        return refusal
     return _payment_schedule(member)
 
 
@@ -606,10 +663,14 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
 @member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
 def get_next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get next scheduled payment"""
+    # Audited under get_payment_schedule: the read the HIGH gate guarded on develop.
+    refusal = _gate_foreign_member(member, get_payment_schedule)
+    if refusal:
+        return refusal
     return _next_payment(member)
 
 
-def _next_payment(member: str = None, caller_cleared_high: bool = False) -> OperationResult[Dict[str, Any]]:
+def _next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
     try:
         # Get actual member ID
         explicit_member = member
@@ -624,13 +685,7 @@ def _next_payment(member: str = None, caller_cleared_high: bool = False) -> Oper
         if not member:
             return OperationResult.ok(None, message=_("No member found for current user"))
 
-        # Own record: MEDIUM is enough. ANOTHER member's schedule needs the HIGH grant that
-        # get_payment_schedule's decorator checks (and audits); calling the endpoint on that path only
-        # keeps develop's gate. get_dashboard_data is HIGH itself and says so (caller_cleared_high).
-        if explicit_member and member != get_member_from_user() and not caller_cleared_high:
-            schedule_result = get_payment_schedule(member)
-        else:
-            schedule_result = _payment_schedule(member)
+        schedule_result = _payment_schedule(member)
 
         # _unwrap_internal_result accepts a serialized dict or a raw OperationResult.
         success, schedule, raw = _unwrap_internal_result(schedule_result)

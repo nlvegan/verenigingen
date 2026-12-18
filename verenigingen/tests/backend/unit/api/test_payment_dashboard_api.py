@@ -601,15 +601,130 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
         for name, call in self._plain_member_calls().items():
             with self.subTest(endpoint=name), self.set_user(user_email):
                 self._clear_member_user_cache()
-                try:
-                    result = call()
-                except frappe.PermissionError:
-                    continue
+                # No try/except: the refusal is the endpoint's own "no member" failure, and a
+                # PermissionError here would be the tier refusing instead (what #3748 removes).
+                result = call()
                 if name == "get_next_payment":
                     # Pre-existing contract: "no member" is an empty success, never data.
                     self.assertIsNone(result["data"], msg=result)
                     continue
                 self.assertFalse(result.get("success"), msg=(name, result))
+
+    # ------------------------------------------------------------------
+    # Staff cross-member access is exactly develop's (#3748 review B2): an admin ROLE
+    # plus a real HIGH grant (a role PROFILE; a bare role is capped at MEDIUM), audited.
+    # ------------------------------------------------------------------
+    def _foreign_member_probe_calls(self, other_name):
+        return {
+            "get_dashboard_data": lambda: get_dashboard_data(other_name),
+            "get_payment_method": lambda: get_payment_method(other_name),
+            "get_payment_history": lambda: get_payment_history(other_name),
+            "get_mandate_history": lambda: get_mandate_history(other_name),
+            "get_payment_schedule": lambda: get_payment_schedule(other_name),
+            "get_next_payment": lambda: get_next_payment(other_name),
+        }
+
+    def _staff_user(self, tag, with_profile):
+        from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+
+        email = f"staff.{tag}.{self.member.name}@example.com".lower()
+        if not frappe.db.exists("User", email):
+            frappe.get_doc(
+                {
+                    "doctype": "User",
+                    "email": email,
+                    "first_name": "Staff",
+                    "last_name": tag.title(),
+                    "send_welcome_email": 0,
+                    "roles": [{"role": "Verenigingen Staff"}],
+                }
+            ).insert()
+        if with_profile:
+            grant_matching_role_profiles(email, "Verenigingen Staff")
+        self.assertEqual(bool(frappe.get_all("Has Role", filters={"parent": email, "role": "Verenigingen Staff"})), True)
+        own = self.create_test_member(first_name="Staff", last_name=tag.title(), status="Active")
+        frappe.db.set_value("Member", own.name, "user", email)
+        self._clear_member_user_cache()
+        return email
+
+    @staticmethod
+    def _audit_counts_3748():
+        import json
+        from collections import Counter
+
+        rows = frappe.get_all("API Audit Log", fields=["details"], limit_page_length=0)
+        return Counter(json.loads(r.details or "{}").get("function") for r in rows)
+
+    def _assert_foreign_refused_3748(self, name, call):
+        """A refusal is a failure envelope that names the access denial, never a raised error."""
+        result = call()
+        self.assertFalse(result["success"], msg=(name, result))
+        self.assertIn("Access denied", result["error"]["message"])
+
+    def test_bare_role_staff_is_refused_a_foreign_member_as_on_develop(self):
+        other = self.create_test_member(first_name="PayDashOther", last_name="Member", status="Active")
+        user_email = self._staff_user("bare", with_profile=False)
+        for name, call in self._foreign_member_probe_calls(other.name).items():
+            with self.subTest(endpoint=name), self.set_user(user_email):
+                self._assert_foreign_refused_3748(name, call)
+
+    def test_staff_profile_reads_a_foreign_member_and_the_audit_row_is_written(self):
+        other = self.create_test_member(first_name="PayDashOther", last_name="Member", status="Active")
+        user_email = self._staff_user("profile", with_profile=True)
+        # get_next_payment is audited under get_payment_schedule: the read the HIGH gate guarded on develop.
+        audited = {"get_next_payment": "get_payment_schedule"}
+        for name, call in self._foreign_member_probe_calls(other.name).items():
+            with self.subTest(endpoint=name), self.set_user(user_email):
+                before = self._audit_counts_3748()
+                result = call()
+                self.assertTrue(result["success"], msg=(name, result))
+                delta = self._audit_counts_3748() - before
+                self.assertEqual(dict(delta), {audited.get(name, name): 1})
+
+    def test_board_member_profile_is_still_refused_a_foreign_member(self):
+        other = self.create_test_member(first_name="PayDashOther", last_name="Member", status="Active")
+        user_email, _ = self._board_member_user()
+        for name, call in self._foreign_member_probe_calls(other.name).items():
+            with self.subTest(endpoint=name), self.set_user(user_email):
+                self._assert_foreign_refused_3748(name, call)
+
+    def test_plain_member_foreign_probes_leak_no_iban_schedule_or_next_payment(self):
+        other = self.create_test_member(first_name="PayDashVictim", last_name="Member", status="Active")
+        mandate = self.create_test_sepa_mandate(member=other.name, status="Active")
+        user_email = self._plain_member_user(self.member.name, "own")
+        for name, call in self._foreign_member_probe_calls(other.name).items():
+            if name not in ("get_payment_method", "get_payment_schedule", "get_next_payment"):
+                continue
+            with self.subTest(endpoint=name), self.set_user(user_email):
+                try:
+                    refused = call()
+                except frappe.PermissionError:
+                    continue
+                self.assertFalse(refused["success"], msg=refused)
+                self.assertNotIn(mandate.iban, frappe.as_json(refused))
+
+    def test_plain_member_probe_refusal_is_quiet_and_identical_for_unknown_and_foreign_ids(self):
+        other = self.create_test_member(first_name="PayDashVictim", last_name="Member", status="Active")
+        user_email = self._plain_member_user(self.member.name, "own")
+        observed = {}
+        for label, target in (("unknown", "MEMBER-DOES-NOT-EXIST-3748"), ("foreign", other.name)):
+            for name, call in self._foreign_member_probe_calls(target).items():
+                with self.set_user(user_email):
+                    errors_before = frappe.db.count("Error Log")
+                    logs_before = len(frappe.local.message_log)
+                    try:
+                        outcome = ("returned", self._op_result_shape(call()))
+                    except frappe.PermissionError as exc:
+                        outcome = ("raised", type(exc).__name__, str(exc))
+                    observed.setdefault(name, {})[label] = (
+                        outcome,
+                        frappe.db.count("Error Log") - errors_before,
+                        len(frappe.local.message_log) - logs_before,
+                    )
+        for name, by_label in observed.items():
+            with self.subTest(endpoint=name):
+                self.assertEqual(by_label["unknown"], by_label["foreign"])
+                self.assertEqual(by_label["foreign"][1], 0, msg="a refused probe must not write an Error Log row")
 
     def test_csv_exports_answer_get_because_the_page_navigates_to_them(self):
         # The dispatcher's own registry: a secured endpoint is POST-only unless it names GET,
