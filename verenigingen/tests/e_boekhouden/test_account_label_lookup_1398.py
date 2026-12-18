@@ -15,6 +15,7 @@ from verenigingen.e_boekhouden.utils.account_label_lookup import (
     find_account_by_label,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import get_second_eur_test_company
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
@@ -152,7 +153,7 @@ class TestAccountLabelLookup1398(EnhancedTestCase):
         self.assertEqual(self._org_service()._ensure_tax_payable_group(), live)
 
     def test_other_company_exact_match_is_not_used(self):
-        other = self._other_company()
+        other = get_second_eur_test_company()
         self._group("Belastingen", "Current Liabilities", "Liability", company=other)
         mine = self._group("Zz1398 Belastingen Mine", "Current Liabilities", "Liability")
         self.assertEqual(self._org_service()._ensure_tax_payable_group(), mine)
@@ -167,15 +168,3 @@ class TestAccountLabelLookup1398(EnhancedTestCase):
                 "Liability",
                 svc._get_passiva_root,
             )
-
-    @classmethod
-    def _other_company(cls):
-        name = "TEST 1398 Other Co"
-        if not frappe.db.exists("Company", name):
-            doc = frappe.new_doc("Company")
-            doc.company_name = name
-            doc.abbr = "T98O"
-            doc.default_currency = "EUR"
-            doc.country = "Netherlands"
-            doc.insert()
-        return name
