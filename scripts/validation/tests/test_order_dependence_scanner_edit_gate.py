@@ -55,6 +55,9 @@ class Repo:
         # the step's unchanged-scanner branch is the per-key helper (#4223)
         shutil.copy(ROOT / "scripts/validation/baseline_growth_gate.py",
                     self.dir / "scripts/validation/baseline_growth_gate.py")
+        # The gate imports the shared base-probe sibling (#4504).
+        shutil.copy(ROOT / "scripts/validation/baseline_base_probe.py",
+                    self.dir / "scripts/validation/baseline_base_probe.py")
 
     def write(self, rel, text):
         (self.dir / rel).write_text(text)
