@@ -91,6 +91,10 @@ class _Stubbed4483(_PayProcBase):
             self.addCleanup(p.stop)
         self.get_mock_4483 = requests.get
 
+    def setUp(self):
+        super().setUp()
+        self.expectErrorLog("Failed to fetch ledger")
+
     def assert_unmapped_4483(self, ledger_id):
         self.assertFalse(
             frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": str(ledger_id)}),
@@ -188,6 +192,18 @@ class TestLedgerUtilsFetchOutage4483(_Stubbed4483):
             with self.assertRaises(IncompleteMutationFetchError):
                 self._call()
 
+    def test_malformed_json_200_raises_like_invoice_helpers(self):
+        def bad_json():
+            raise ValueError("Expecting value")
+
+        resp = _Resp4483(200)
+        resp.json = bad_json
+        self.stub_http_4483(lambda *a, **k: resp)
+        with self.assertErrorLog("Expecting value"):
+            with self.assertRaises(IncompleteMutationFetchError) as ctx:
+                self._call()
+        self.assertIsInstance(ctx.exception.__cause__, ValueError)
+
     def test_missing_credentials_raise(self):
         self.stub_http_4483(lambda *a, **k: _Resp4483(200, {}))
         with patch.object(EBoekhoudenRESTIterator, "__init__", side_effect=ValueError("API token is required")):
@@ -275,3 +291,26 @@ class TestLedgerFetchOutageThroughCallers4483(_Stubbed4483):
         with self.assertErrorLog("Failed to fetch ledger"):
             with self.assertRaises(IncompleteMutationFetchError):
                 PaymentProcessor(self.company, cost_center=self.cost_center).process(mutation)
+
+
+class TestInvoicePathOutage4483(_Stubbed4483):
+    """Types 1/2: process_line_items -> map_grootboek_to_erpnext_account -> auto_create_ledger_mapping."""
+
+    def _map(self, ledger_id):
+        self.assert_unmapped_4483(ledger_id)
+        return invoice_helpers.map_grootboek_to_erpnext_account(
+            ledger_id, "sales", self.company, [], allow_fallback=False
+        )
+
+    def test_outage_surfaces_instead_of_no_mapping_found(self):
+        for status in (503, 401):
+            with self.subTest(status=status):
+                self.stub_http_4483(lambda *a, status=status, **k: _Resp4483(status))
+                with self.assertErrorLog(f"Failed to fetch ledger {_LEDGER_4483}"):
+                    with self.assertRaises(IncompleteMutationFetchError):
+                        self._map(_LEDGER_4483)
+
+    def test_404_still_reads_as_no_mapping(self):
+        """Control: a ledger that does not exist returns None (the caller raises its own refusal)."""
+        self.stub_http_4483(lambda *a, **k: _Resp4483(404))
+        self.assertIsNone(self._map(_LEDGER_4483))

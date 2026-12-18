@@ -43,6 +43,7 @@ from verenigingen.e_boekhouden.utils.processors.payment_processor import Payment
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
+
 def _stub_iterator_init_4483(self, *args, **kwargs):
     self.base_url = "https://api.e-boekhouden.nl"
 

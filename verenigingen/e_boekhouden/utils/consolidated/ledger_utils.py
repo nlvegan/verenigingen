@@ -294,7 +294,10 @@ def _fetch_and_create_single_mapping(
                 ledger_id, f"request failed after {API_MAX_RETRIES} attempts: {last_error}", debug_info
             )
 
-        ledger_data = resp.json()
+        try:
+            ledger_data = resp.json()
+        except ValueError as e:
+            _raise_ledger_fetch_failed(ledger_id, f"unreadable response: {str(e)}", debug_info, e)
         ledger_code = ledger_data.get("code")
         ledger_name = ledger_data.get("description", "")
 

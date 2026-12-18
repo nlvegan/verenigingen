@@ -927,6 +927,8 @@ def map_grootboek_to_erpnext_account(
             debug_info.append(f"Found direct account match: {grootboek_nummer} -> {account}")
             return account
 
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
     # Use E-Boekhouden Ledger Mapping system (the actual table with data)
     try:
         # Look up the account mapping in the correct table
@@ -958,6 +960,9 @@ def map_grootboek_to_erpnext_account(
     except NON_RESUMABLE_DB_ERRORS:
         # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
         # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
+    except IncompleteMutationFetchError:
+        # #4483: an e-Boekhouden outage must not be reported as "no account mapping found"
         raise
     except Exception as e:
         debug_info.append(f"Ledger mapping lookup error: {str(e)}")
