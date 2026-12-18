@@ -854,6 +854,10 @@ def _queue_volunteer_account_creation(member_name, volunteer_name, roles=None, r
         request_name, reason, expected_skip = _read_acr_queue_result(result)
         if reason is None:
             return request_name, None
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4443 (#3002, #4398): a 1213/1205 is not a "reason" for the endpoint to report next to a created
+        # volunteer; the transaction is gone or half-applied. create_volunteer_from_member re-raises it too.
+        raise
     except Exception as e:
         reason, expected_skip = str(e), False
 
