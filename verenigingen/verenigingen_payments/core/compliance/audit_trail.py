@@ -200,6 +200,9 @@ class ImmutableAuditTrail:
     HASH_VERSION = 2
     _PAYLOAD_KEYS = ("details", "entity_type", "entity_id", "context")
     _TOMBSTONE_KEYS = {"tombstone", "reason", "payload_digest"}
+    # Hashed text columns a truncated tombstone may cut (#4378 part C). The cut value is kept whole
+    # in the tombstone's `truncated_fields`, so the entry hash still verifies.
+    _TRUNCATABLE_FIELDS = ("description", "event_type")
 
     @staticmethod
     def _canonical_json(value) -> str:
@@ -341,8 +344,10 @@ class ImmutableAuditTrail:
         details = row["details"]
         if not (isinstance(details, dict) and details.get("tombstone") is True):
             return None
+        truncated = details.get("truncated_fields")
         bare = (
-            set(details) == self._TOMBSTONE_KEYS
+            set(details) - {"truncated_fields"} == self._TOMBSTONE_KEYS
+            and (truncated is None or self._is_truncated_fields(truncated))
             and isinstance(details["payload_digest"], str)
             and row["entity_type"] is None
             and row["entity_id"] is None
@@ -351,7 +356,17 @@ class ImmutableAuditTrail:
         if not bare:
             return "malformed tombstone"
         row["payload_digest"] = details["payload_digest"]
+        # the column holds a cut of these; the hash covers the whole value
+        row.update(truncated or {})
         return None
+
+    def _is_truncated_fields(self, truncated) -> bool:
+        return (
+            isinstance(truncated, dict)
+            and bool(truncated)
+            and set(truncated) <= set(self._TRUNCATABLE_FIELDS)
+            and all(isinstance(v, str) for v in truncated.values())
+        )
 
     def _get_system_context(self) -> Dict[str, Any]:
         """
@@ -490,7 +505,10 @@ class ImmutableAuditTrail:
         """
         reason = type(error).__name__
         tombstone_now = False
-        if entry.get("_tombstone"):
+        if entry.get("_tombstone") and "_truncated" not in entry and self._truncate_for_retry(entry):
+            tombstone_now = True
+            outcome = "its tombstone could not be stored; retrying it with over-long text cut to the column"
+        elif entry.get("_tombstone"):
             outcome = "even its tombstone could not be stored; it stays at the head of the buffer"
         else:
             entry["_flush_failures"] = entry.get("_flush_failures", 0) + 1
@@ -505,6 +523,43 @@ class ImmutableAuditTrail:
             message=f"Could not store audit entry {entry['hash']} ({entry['event_type']}): {reason}, {outcome}",
         )
         return tombstone_now
+
+    def _truncate_for_retry(self, entry) -> bool:
+        """Second-stage tombstone (#4378 part C): mark each text field the entry overflows its column
+        with, keeping the whole value in `entry["_truncated"]` (stored in the tombstone's
+        `truncated_fields`). Returns False when nothing overflows: the failure was not about length and
+        a retry would be the identical insert.
+
+        Only `description` and `event_type` can overflow, and both are hashed, so the full value
+        travels with the row and `verify_integrity` hashes that, not the cut column. The digest and
+        the chain fields (sequence, previous_hash, integrity_hash) are never touched.
+        """
+        cut = {
+            field: entry[field]
+            for field, (data_type, limit) in self._column_limits().items()
+            if self._cut_to_column(entry[field], data_type, limit) != entry[field]
+        }
+        if cut:
+            entry["_truncated"] = cut
+        return bool(cut)
+
+    def _column_limits(self) -> Dict[str, Tuple[str, int]]:
+        """(data_type, limit) of each truncatable column, as the database holds it: a TEXT limit is
+        in bytes, a varchar limit in characters."""
+        rows = frappe.db.sql(
+            "SELECT column_name, data_type, character_maximum_length FROM information_schema.columns "
+            "WHERE table_schema = DATABASE() AND table_name = 'tabMollie Audit Log' "
+            "AND column_name IN %(names)s",
+            {"names": self._TRUNCATABLE_FIELDS},
+        )
+        return {name: (data_type, limit) for name, data_type, limit in rows}
+
+    @staticmethod
+    def _cut_to_column(value: str, data_type: str, limit: int) -> str:
+        """`value` cut to what the column holds, never splitting a character."""
+        if data_type.endswith("text"):
+            return value.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+        return value[:limit]
 
     def _serialise_event_data(self, entry):
         """JSON for the row's event_data.
@@ -523,6 +578,7 @@ class ImmutableAuditTrail:
                         "reason": entry["_tombstone"],
                         # the hash covers the payload this replaces; its digest keeps the row verifiable
                         "payload_digest": self._payload_digest(entry),
+                        **({"truncated_fields": entry["_truncated"]} if entry.get("_truncated") else {}),
                     },
                     "entity_type": None,
                     "entity_id": None,
@@ -552,12 +608,13 @@ class ImmutableAuditTrail:
         # queries read; the legacy action/status/details fields are kept in sync for backward
         # compatibility.
         audit_log = frappe.new_doc("Mollie Audit Log")
-        audit_log.event_type = entry["event_type"]
+        columns = self._columns_for(entry)
+        audit_log.event_type = columns["event_type"]
         audit_log.severity = entry["severity"]
-        audit_log.description = entry["description"]
+        audit_log.description = columns["description"]
         audit_log.event_data = self._serialise_event_data(entry)
         # Legacy fields (kept in sync for backward compatibility)
-        audit_log.action = entry["event_type"]
+        audit_log.action = columns["event_type"]
         audit_log.status = self._map_severity_to_status(entry["severity"])
         audit_log.details = audit_log.event_data
         audit_log.user = entry["user"]
@@ -569,6 +626,14 @@ class ImmutableAuditTrail:
         with restoring_session_user():
             frappe.set_user("Administrator")
             audit_log.insert()
+
+    def _columns_for(self, entry) -> Dict[str, str]:
+        """The text columns to store: the entry's own values, cut to the column for a truncated tombstone."""
+        columns = {field: entry[field] for field in self._TRUNCATABLE_FIELDS}
+        if entry.get("_truncated"):
+            for field, (data_type, limit) in self._column_limits().items():
+                columns[field] = self._cut_to_column(columns[field], data_type, limit)
+        return columns
 
     def _audit_row_exists(self, entry):
         """True when this entry's row is already stored.
