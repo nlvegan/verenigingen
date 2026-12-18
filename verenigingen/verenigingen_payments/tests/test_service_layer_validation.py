@@ -71,7 +71,6 @@ class TestServiceLayerValidation(unittest.TestCase):
             "iban",
             "bic",
             "batch_size_limit",
-            "grace_period_days",
             "country_code",
         ]
 
@@ -111,7 +110,7 @@ class TestServiceLayerValidation(unittest.TestCase):
             for fieldname, value in configured.items():
                 frappe.db.set_single_value(doctype, fieldname, value, update_modified=False)
 
-            settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+            settings = sepa_config_service.get_sepa_settings()
 
             self.assertEqual(settings["batch_size_limit"], 42)
             self.assertTrue(settings["allow_zero_amounts"])
@@ -122,7 +121,6 @@ class TestServiceLayerValidation(unittest.TestCase):
         finally:
             for fieldname, value in original.items():
                 frappe.db.set_single_value(doctype, fieldname, value, update_modified=False)
-            sepa_config_service.refresh_settings_cache()
 
     def test_sepa_configuration_service_falls_back_when_unconfigured(self):
         """#535, the case the previous test could not distinguish from the bug.
@@ -151,7 +149,7 @@ class TestServiceLayerValidation(unittest.TestCase):
                     frappe.db.set_single_value(
                         doctype, "sepa_batch_size_limit", unset, update_modified=False
                     )
-                    settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+                    settings = sepa_config_service.get_sepa_settings()
                     self.assertEqual(settings["batch_size_limit"], 1000)
 
                     limits = sepa_config_service.get_batch_processing_limits()
@@ -160,7 +158,6 @@ class TestServiceLayerValidation(unittest.TestCase):
             frappe.db.set_single_value(
                 doctype, "sepa_batch_size_limit", original, update_modified=False
             )
-            sepa_config_service.refresh_settings_cache()
 
     def test_sepa_configuration_service_zero_amount_limit_has_a_control(self):
         """The min-amount-per-transaction check
@@ -175,14 +172,13 @@ class TestServiceLayerValidation(unittest.TestCase):
             frappe.db.set_single_value(
                 doctype, "allow_zero_amount_transactions", 0, update_modified=False
             )
-            sepa_config_service.get_sepa_settings(force_refresh=True)
+            sepa_config_service.get_sepa_settings()
             limits = sepa_config_service.get_batch_processing_limits()
             self.assertEqual(limits["min_amount_per_transaction"], 0.01)
         finally:
             frappe.db.set_single_value(
                 doctype, "allow_zero_amount_transactions", original, update_modified=False
             )
-            sepa_config_service.refresh_settings_cache()
 
     def test_sepa_configuration_service_dropped_dead_strict_validation_key(self):
         """#535: ``enable_strict_validation`` read a field
@@ -192,7 +188,7 @@ class TestServiceLayerValidation(unittest.TestCase):
         line). It is dead in both directions, so the fix removes the key
         entirely rather than wiring it to a field nothing reads.
         """
-        settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+        settings = sepa_config_service.get_sepa_settings()
         self.assertNotIn("enable_strict_validation", settings)
 
     def test_batch_validation_service_validation_result_class(self):
@@ -323,11 +319,26 @@ class TestServiceLayerValidation(unittest.TestCase):
 
         self.assertIsInstance(date_settings, dict)
 
-        expected_keys = ["offset_days", "grace_period_days", "minimum_notice_days", "maximum_notice_days"]
+        expected_keys = ["minimum_notice_days", "maximum_notice_days"]
 
         for key in expected_keys:
             self.assertIn(key, date_settings)
             self.assertIsInstance(date_settings[key], int)
+
+        # The notice window is the fixed SEPA scheme window batch_validation_service
+        # enforces; pin the values so removing the dead keys cannot drag them along.
+        self.assertEqual(date_settings["minimum_notice_days"], 1)
+        self.assertEqual(date_settings["maximum_notice_days"], 35)
+
+    def test_sepa_configuration_service_dropped_dead_grace_and_offset_keys_830(self):
+        """#830 ruling: grace_period_days / collection_date_offset had no reader and are gone."""
+        self.assertNotIn("grace_period_days", sepa_config_service.get_sepa_settings())
+        self.assertNotIn("collection_date_offset", sepa_config_service.get_sepa_settings())
+        date_settings = sepa_config_service.get_collection_date_settings()
+        self.assertNotIn("grace_period_days", date_settings)
+        self.assertNotIn("offset_days", date_settings)
+        # test_mode was never set by _load_sepa_settings, so is_test_mode() was always False.
+        self.assertFalse(hasattr(sepa_config_service, "is_test_mode"))
 
     def test_sepa_configuration_service_batch_limits(self):
         """Test batch processing limits"""
@@ -345,21 +356,6 @@ class TestServiceLayerValidation(unittest.TestCase):
         for key in expected_keys:
             self.assertIn(key, limits)
             self.assertIsInstance(limits[key], (int, float))
-
-    def test_sepa_configuration_service_caching(self):
-        """Test settings caching functionality"""
-        # Get settings twice
-        settings1 = sepa_config_service.get_sepa_settings()
-        settings2 = sepa_config_service.get_sepa_settings()
-
-        # Should be the same object (cached)
-        self.assertEqual(settings1, settings2)
-
-        # Force refresh
-        settings3 = sepa_config_service.get_sepa_settings(force_refresh=True)
-
-        # Should still be equal but potentially different object
-        self.assertEqual(settings1, settings3)
 
     def test_batch_validation_service_date_validation(self):
         """Test collection date validation logic"""

@@ -70,6 +70,7 @@ from frappe.utils import add_days, flt, getdate, today
 from verenigingen.tests.fixtures.mollie_account_fixtures import provisioned_mollie_settings
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
 from verenigingen.verenigingen_payments.utils import bank_transaction_reconciliation as btr
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 
 class _StubSettlementsClient:
@@ -2666,7 +2667,7 @@ class TestProcessSepaReturnFileLoop(MollieBase):
   <CstmrPmtStsRpt>
     <OrgnlPmtInfAndSts>
       <TxInfAndSts>
-        <OrgnlEndToEndId>E2E-{it['invoice'].name}</OrgnlEndToEndId>
+        <OrgnlEndToEndId>{build_end_to_end_id(it['invoice'].name)}</OrgnlEndToEndId>
         <TxSts>ACSP</TxSts>
       </TxInfAndSts>
     </OrgnlPmtInfAndSts>

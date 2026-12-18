@@ -37,13 +37,9 @@ def _ensure_sepa_settings_for_xml_generation():
     (tests skip) or resolves the creditor name to the underscore-prefixed
     "_Test Company" (invalid SEPA character set -> validation error). We point
     Verenigingen Settings at the EUR test company (whose name is SEPA-clean) and
-    set creditor_id / BIC / IBAN on Verenigingen Payments Settings, then refresh
-    the config service cache. Idempotent.
+    set creditor_id / BIC / IBAN on Verenigingen Payments Settings. Idempotent.
     """
     from verenigingen.tests.support.sepa_test_company import get_eur_test_company
-    from verenigingen.verenigingen_payments.services.sepa_configuration_service import (
-        sepa_config_service,
-    )
 
     company = get_eur_test_company()
     ven_settings = frappe.get_single("Verenigingen Settings")
@@ -59,7 +55,6 @@ def _ensure_sepa_settings_for_xml_generation():
     payments.flags.ignore_validate = True
     payments.save(ignore_permissions=True)
     frappe.db.commit()
-    sepa_config_service.refresh_settings_cache()
     frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
 
 

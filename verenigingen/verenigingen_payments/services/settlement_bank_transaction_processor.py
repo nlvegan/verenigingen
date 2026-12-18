@@ -28,6 +28,8 @@ from frappe.utils import getdate
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 from verenigingen.verenigingen_payments.services.settlement_cache import get_settlement_cache
+from verenigingen.verenigingen_payments.utils.shared.invalid_amount_log import log_invalid_amount_once
+from verenigingen.verenigingen_payments.utils.shared.money import strict_amount_value
 
 
 class SettlementBankTransactionProcessor:
@@ -94,6 +96,20 @@ class SettlementBankTransactionProcessor:
             result["settlement_id"] = settlement.id
             result["settlement_reference"] = settlement.reference
 
+            # Refuse before reconciling: a NaN amount would crash the reconciliation maths, and a missing
+            # one would reconcile as 0. This deliberately precedes the duplicate check (Step 4): an
+            # already-booked settlement whose amount is now corrupt reports "error" (logged once),
+            # and nothing is rebooked.
+            settlement_amount = strict_amount_value(settlement.amount)
+            if settlement_amount is None:
+                # Missing or unparseable is NOT a zero: refuse, book nothing, leave the settlement
+                # unprocessed so the next run retries it (#4273; ruling 2026-12-11, #4224).
+                error = f"Settlement {settlement.id} has no valid amount"
+                log_invalid_amount_once(
+                    "Settlement Amount Invalid", f"Settlement {settlement.id}", error, "; nothing was booked."
+                )
+                return {"status": "error", "error": error, "settlement_id": settlement.id}
+
             # Step 2: Get detailed reconciliation data (use direct method to avoid re-fetching)
             reconciliation = self._reconcile_settlement_from_object(settlement)
 
@@ -125,8 +141,7 @@ class SettlementBankTransactionProcessor:
 
             # Settlement objects have similar structure to balance transactions (amount.decimal_value)
             # For now, extract manually until we add settlement-specific handling to extractor
-            settlement_amount = float(settlement.amount.decimal_value) if settlement.amount else 0.0
-            currency = settlement.amount.currency if settlement.amount else "EUR"
+            currency = settlement.amount.currency
             settlement_date = extractor.extract_date(settlement, field_name="settled_at")
 
             # Step 6: Create Bank Transaction using centralized service

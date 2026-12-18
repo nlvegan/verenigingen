@@ -25,10 +25,22 @@ from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
+from verenigingen.tests.utils.scoped_sleep import stray_thread_sleeping, thread_sleep_mock
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 
-_SLEEP = "verenigingen.verenigingen_payments.core.resilience.retry_policy.time.sleep"
+_STRAY_SLEEPER = None
+
+
+def setUpModule():
+    """A real thread sleeping all module long: the sleep counts below must ignore it (#4387)."""
+    global _STRAY_SLEEPER
+    _STRAY_SLEEPER = stray_thread_sleeping()
+    _STRAY_SLEEPER.__enter__()
+
+
+def tearDownModule():
+    _STRAY_SLEEPER.__exit__(None, None, None)
 
 
 def _mollie_429_2755():
@@ -108,7 +120,7 @@ class _RetryWalkBase(EnhancedTestCase):
         self.client_rows_before = frappe.db.count("Error Log", {"method": "Mollie Client"})
         with patch.object(MollieClient, "_get_api_key", return_value="test_dummy"), patch.object(
             MollieClient, "_get_mollie_client", return_value=sdk
-        ), patch(_SLEEP) as sleep:
+        ), thread_sleep_mock() as sleep:
             self.sleep = sleep
             return walk()
 

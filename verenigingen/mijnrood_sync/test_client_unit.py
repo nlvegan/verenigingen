@@ -384,6 +384,32 @@ class TestDivisionEmailLookupFailure3430(EnhancedTestCase):
         )
         self.assertEqual([r["id"] for r in rows], [11])
 
+    def test_skipped_row_ids_names_only_the_withheld_rows_3890(self):
+        """#3890: the client reports which rows it withheld, and resets it on the next fetch."""
+        client_rows = [
+            {"id": 10, "name": "Amsterdam", "email_id": 99},
+            {"id": 11, "name": "Utrecht", "email_id": None},
+        ]
+        client = _make_client()
+        div_cols = [{"COLUMN_NAME": c} for c in ["id", "name", "email_id"]]
+        conn = _FakeConnection([div_cols, client_rows])
+        real_cursor, calls = conn.cursor, {"n": 0}
+
+        class _RaisingCursor(_FakeCursor):
+            def execute(self, query, params=None):
+                raise RuntimeError("join failed")
+
+        def cursor_factory():
+            calls["n"] += 1
+            return _RaisingCursor([]) if calls["n"] == 3 else real_cursor()
+
+        conn.cursor = cursor_factory
+        client._connection = conn
+        client.fetch_rows_by_ids("admin_division", [10, 11])
+        self.assertEqual(client.skipped_row_ids, [10])
+        client.fetch_rows_by_ids("admin_division", [])
+        self.assertEqual(client.skipped_row_ids, [])
+
     def test_the_failure_logs_its_cause_once_per_day(self):
         div_rows = [{"id": 10, "name": "Amsterdam", "email_id": 99}]
         for _ in range(2):

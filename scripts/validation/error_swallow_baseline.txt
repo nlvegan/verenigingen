@@ -22,10 +22,6 @@ scripts/field_rename_safety.py::FieldRenameSafety.perform_safe_field_rename::1
 scripts/install_sepa_schemas.py::download_sepa_xsd_schema::1
 scripts/maintenance/rename_roles_with_prefix.py::get_role_usage_count::1
 scripts/migration/create_missing_item_mappings.py::verify_mappings::1
-scripts/migration/migrate_amendment_data.py::cleanup_old_doctype::1
-scripts/migration/migrate_amendment_data.py::get_old_doctype_data::1
-scripts/migration/migrate_amendment_data.py::update_member_links::1
-scripts/migration/migrate_to_native_expense_system.py::migrate_to_native_expense_system::1
 scripts/migration/migration_commands.py::migrate_data::1
 scripts/migration/remove_custom_amount_fields.py::update_membership_python_file::1
 scripts/monitoring/zabbix_integration.py::get_dues_schedule_metrics::3
@@ -33,7 +29,6 @@ scripts/n_plus_one_scanner.py::N1CodebaseScanner._scan_file::1
 scripts/security/batch_secure_apis.py::add_security_framework_to_file::1
 scripts/security/batch_secure_apis.py::extract_function_names::1
 scripts/setup/comprehensive_role_profile_validation.py::RoleProfileSystemValidator.run_comprehensive_validation::1
-scripts/setup/setup_department_hierarchy.py::setup_department_hierarchy::1
 scripts/setup/validate_role_profile_db_config.py::test_new_api_functionality::1
 scripts/testing/pytest_precommit_runner.py::run_pytest_for_precommit::1
 scripts/validate_fixtures.py::validate_single_fixture::1
@@ -106,7 +101,6 @@ verenigingen/permissions.py::assign_chapter_board_role::1
 verenigingen/permissions.py::can_terminate_member::2
 verenigingen/permissions.py::can_view_financial_info::1
 verenigingen/permissions.py::get_user_chapter_board_positions::1
-verenigingen/permissions.py::has_donation_permission::1
 verenigingen/permissions.py::has_membership_termination_request_permission::1
 verenigingen/permissions.py::update_all_chapter_board_roles::1
 verenigingen/repositories/dues_schedule_repository.py::DuesScheduleRepository.get_active_or_paused_schedule::1
@@ -247,7 +241,6 @@ verenigingen/utils/member_utils.py::get_member_sepa_mandate::1
 verenigingen/utils/member_utils.py::has_active_dues_schedule::1
 verenigingen/utils/member_utils.py::has_any_dues_schedule::1
 verenigingen/utils/migration/migration_error_recovery.py::MigrationErrorRecovery._save_error_details_to_file::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.get_or_create_migration_item::1
 verenigingen/utils/optimized_queries.py::optimize_volunteer_assignment_loading::1
 verenigingen/utils/performance_cache.py::PerformanceCache.get::1
 verenigingen/utils/performance_cache.py::PerformanceCache.get_or_set::1

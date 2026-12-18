@@ -154,19 +154,3 @@ def reorganize_workspace(force_enable=False):
 def run_workspace_reorganization():
     """API endpoint for workspace reorganization"""
     return reorganize_workspace()
-
-
-if __name__ == "__main__":
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    try:
-        result = reorganize_workspace()
-        print("\n🎉 Workspace reorganization completed!")
-        print(f"📊 Result: {result}")
-    except Exception as e:
-        print(f"❌ Error during reorganization: {str(e)}")
-        frappe.db.rollback()
-        raise
-    finally:
-        frappe.destroy()

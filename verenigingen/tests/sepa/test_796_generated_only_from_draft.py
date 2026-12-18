@@ -23,15 +23,19 @@ class TestGeneratedOnlyFromDraft796(_SubmittedBatchBase):
     def setUp(self):
         super().setUp()
         self.batch = self._submitted_batch(invoice_count=1)
-        config = sepa_xml_service.config_service
-        original_cache = config._settings_cache
-        config._settings_cache = {
-            "organization_name": "Test Vereniging",
-            "creditor_id": "NL98ZZZ999999990000",
-            "bic": "ABNANL2A",
-            "iban": "NL91ABNA0417164300",
-        }
-        self.addCleanup(setattr, config, "_settings_cache", original_cache)
+        # Seeded (not mocked below validation): the REAL validate_sepa_configuration runs on it.
+        patcher = patch.object(
+            sepa_xml_service.config_service,
+            "get_sepa_settings",
+            return_value={
+                "organization_name": "Test Vereniging",
+                "creditor_id": "NL98ZZZ999999990000",
+                "bic": "ABNANL2A",
+                "iban": "NL91ABNA0417164300",
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _regenerate_from(self, status):
         frappe.db.set_value("Direct Debit Batch", self.batch.name, "status", status, update_modified=False)

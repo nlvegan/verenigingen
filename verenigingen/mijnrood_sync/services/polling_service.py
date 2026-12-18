@@ -370,6 +370,9 @@ class MijnRoodPollingService(StatefulService):
             rows = client.fetch_rows_by_ids(table, ids_needing_data)
             pk = TABLE_PRIMARY_KEY.get(table, "id")
             row_data_by_id = {row[pk]: row for row in rows}
+            # Rows the client withheld on purpose (#3430) write no event, so count them here or
+            # the run summary reads "Success" with nothing skipped (#3890).
+            stats["errors"] += len(client.skipped_row_ids)
 
         now = now_datetime()
 

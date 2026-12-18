@@ -21,9 +21,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import frappe
 from frappe import _
 from frappe.utils import get_datetime, now_datetime
+from frappe.utils.response import json_handler
 
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.service_user import restoring_session_user
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class AuditEventType(Enum):
@@ -40,6 +42,8 @@ class AuditEventType(Enum):
     SETTLEMENT_PROCESSED = "settlement_processed"
     BALANCE_CHECKED = "balance_checked"
     CHARGEBACK_RECEIVED = "chargeback_received"
+    MONITORING_CHECK = "monitoring_check"
+    AUTOMATED_ACTION = "automated_action"
 
     # Compliance events
     DATA_EXPORT = "data_export"
@@ -355,52 +359,148 @@ class ImmutableAuditTrail:
         }
         return severity_mapping.get(severity, "warning")
 
+    # An entry whose insert keeps failing (not a serialisation problem, which is handled by storing it
+    # without its details) is retried this many times, then stored as a tombstone so it cannot block
+    # every later flush. It is never dropped: a missing row breaks the next entry's previous_hash (#4378).
+    MAX_FLUSH_ATTEMPTS = 3
+
     def _flush_buffer(self):
-        """Flush audit buffer to database"""
-        if not self.buffer:
-            return
+        """Flush audit buffer to database.
 
+        An entry leaves the buffer the moment its row is inserted, so a failure part-way
+        never re-inserts the already-written prefix on the next flush (#4378).
+        """
+        with self.chain_lock:
+            written = []
+            while self.buffer:
+                entry = self.buffer[0]
+                try:
+                    self._insert_audit_row(entry)
+                except NON_RESUMABLE_DB_ERRORS:
+                    # 1213 rolls back the whole transaction, including the rows this flush already
+                    # inserted: put them back in front, in order, and let the transaction owner restart (#3002)
+                    self.buffer[0:0] = written
+                    raise
+                except Exception as e:
+                    if self._record_flush_failure(entry, e):
+                        continue
+                    return
+                self.buffer.pop(0)
+                written.append(entry)
+
+    def _record_flush_failure(self, entry, error):
+        """Log one Error Log row for a failed insert. Returns True when the entry should be retried
+        at once, as a tombstone.
+
+        Only the exception CLASS is logged: a TypeError from the JSON handler embeds the repr of the
+        offending object, which can carry fields `_mask_sensitive_fields` never saw.
+        """
+        reason = type(error).__name__
+        tombstone_now = False
+        if entry.get("_tombstone"):
+            outcome = "even its tombstone could not be stored; it stays at the head of the buffer"
+        else:
+            entry["_flush_failures"] = entry.get("_flush_failures", 0) + 1
+            if entry["_flush_failures"] >= self.MAX_FLUSH_ATTEMPTS:
+                entry["_tombstone"] = reason
+                tombstone_now = True
+                outcome = f"attempt {entry['_flush_failures']}/{self.MAX_FLUSH_ATTEMPTS}; storing a tombstone"
+            else:
+                outcome = f"attempt {entry['_flush_failures']}/{self.MAX_FLUSH_ATTEMPTS}; will retry"
+        frappe.log_error(
+            title="Audit Trail flush failed",
+            message=f"Could not store audit entry {entry['hash']} ({entry['event_type']}): {reason}, {outcome}",
+        )
+        return tombstone_now
+
+    def _serialise_event_data(self, entry):
+        """JSON for the row's event_data. Details that cannot be serialised are replaced by a marker.
+
+        The entry hash does not cover `details`, so storing the entry without them keeps the hash
+        chain intact. An entry whose insert keeps failing is stored as a tombstone for the same reason
+        (see `_record_flush_failure`): a missing row would break the next entry's `previous_hash` link.
+        """
+        if entry.get("_tombstone"):
+            # sequence and previous_hash keep the chain continuous; the payload is a bare marker
+            return json.dumps(
+                {
+                    "details": {"tombstone": True, "reason": entry["_tombstone"]},
+                    "entity_type": None,
+                    "entity_id": None,
+                    "context": {},
+                    "sequence": entry["sequence"],
+                    "previous_hash": entry["previous_hash"],
+                }
+            )
+        payload = {
+            "details": entry["details"],
+            "entity_type": entry["entity_type"],
+            "entity_id": entry["entity_id"],
+            "context": entry["context"],
+            "sequence": entry["sequence"],
+            "previous_hash": entry["previous_hash"],
+        }
+        # details may carry datetimes (#3660). Frappe's handler serialises dates/Decimals but still
+        # raises on an arbitrary object.
         try:
-            for entry in self.buffer:
-                # Create Mollie Audit Log document. Populate the CANONICAL fields
-                # (event_type / severity / description / event_data) that current
-                # queries read; the legacy action/status/details fields are kept
-                # in sync for backward compatibility. (Previously only the legacy
-                # fields were written, leaving event_type/severity/description
-                # empty so every event_type-filtered query returned nothing.)
-                audit_log = frappe.new_doc("Mollie Audit Log")
-                audit_log.event_type = entry["event_type"]
-                audit_log.severity = entry["severity"]
-                audit_log.description = entry["description"]
-                audit_log.event_data = json.dumps(
-                    {
-                        "details": entry["details"],
-                        "entity_type": entry["entity_type"],
-                        "entity_id": entry["entity_id"],
-                        "context": entry["context"],
-                        "sequence": entry["sequence"],
-                        "previous_hash": entry["previous_hash"],
-                    }
-                )
-                # Legacy fields (kept in sync for backward compatibility)
-                audit_log.action = entry["event_type"]
-                audit_log.status = self._map_severity_to_status(entry["severity"])
-                audit_log.details = audit_log.event_data
-                audit_log.user = entry["user"]
-                audit_log.timestamp = entry["timestamp"]
-                audit_log.integrity_hash = entry["hash"]
-
-                # Save audit log - use system user context for audit operations
-                # and hand the caller's own session back, not the audit entry's user (#2515)
-                with restoring_session_user():
-                    frappe.set_user("Administrator")
-                    audit_log.insert()
-
-            # Clear buffer after successful flush
-            self.buffer = []
-
+            return json.dumps(payload, default=json_handler)
         except Exception as e:
-            frappe.log_error(f"Failed to flush audit buffer: {str(e)}", "Audit Trail")
+            payload["details"] = {"details_unserialisable": True}
+            if not entry.get("_unserialisable_logged"):
+                entry["_unserialisable_logged"] = True
+                frappe.log_error(
+                    title="Audit Trail details unserialisable",
+                    message=(
+                        f"Audit entry {entry['hash']} ({entry['event_type']}) was stored without its "
+                        f"details: {type(e).__name__}"
+                    ),
+                )
+            return json.dumps(payload, default=json_handler)
+
+    def _insert_audit_row(self, entry):
+        """Insert one buffered entry as a Mollie Audit Log row, unless it is already stored.
+
+        Idempotent on the entry's `integrity_hash`: after a 1205 only the failing statement is rolled
+        back, so the rows this flush inserted earlier are still live although `_flush_buffer` restored
+        them to the buffer, and a caller that swallows the error and commits would otherwise get them
+        inserted twice. After a 1213 they are gone and are inserted again.
+        """
+        if self._audit_row_exists(entry):
+            return
+        # Populate the CANONICAL fields (event_type / severity / description / event_data) that current
+        # queries read; the legacy action/status/details fields are kept in sync for backward
+        # compatibility.
+        audit_log = frappe.new_doc("Mollie Audit Log")
+        audit_log.event_type = entry["event_type"]
+        audit_log.severity = entry["severity"]
+        audit_log.description = entry["description"]
+        audit_log.event_data = self._serialise_event_data(entry)
+        # Legacy fields (kept in sync for backward compatibility)
+        audit_log.action = entry["event_type"]
+        audit_log.status = self._map_severity_to_status(entry["severity"])
+        audit_log.details = audit_log.event_data
+        audit_log.user = entry["user"]
+        audit_log.timestamp = entry["timestamp"]
+        audit_log.integrity_hash = entry["hash"]
+
+        # Save audit log - use system user context for audit operations
+        # and hand the caller's own session back, not the audit entry's user (#2515)
+        with restoring_session_user():
+            frappe.set_user("Administrator")
+            audit_log.insert()
+
+    def _audit_row_exists(self, entry):
+        """True when this entry's row is already stored.
+
+        `integrity_hash` is not indexed; `creation` is, and a row is always created after the entry
+        was logged, so bounding by it keeps the lookup to the rows written since then.
+        """
+        return bool(
+            frappe.db.exists(
+                "Mollie Audit Log",
+                {"integrity_hash": entry["hash"], "creation": [">=", get_datetime(entry["timestamp"])]},
+            )
+        )
 
     def verify_integrity(
         self, start_date: Optional[datetime] = None, end_date: Optional[datetime] = None

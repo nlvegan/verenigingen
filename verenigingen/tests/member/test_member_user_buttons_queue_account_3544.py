@@ -182,6 +182,81 @@ class TestMemberUserButtonsQueueAccount3544(EnhancedTestCase):
             self.assertTrue(frappe.db.get_value(ACR, request.name, "failure_reason"), profile)
             frappe.db.delete(ACR, {"name": request.name})
 
+    def _insert_member_request_for_4270(self, filed_by, profile="Verenigingen Member"):
+        with self.as_user("Administrator"):
+            request = frappe.get_doc(
+                {
+                    "doctype": ACR,
+                    "request_type": "Member",
+                    "source_record": self.member.name,
+                    "email": self.member.email,
+                    "full_name": self.member.full_name,
+                    "role_profile": profile,
+                    "business_justification": "probe",
+                    "requested_roles": [{"role": "Verenigingen Member"}],
+                }
+            ).insert()
+        frappe.db.set_value(ACR, request.name, "requested_by", filed_by)
+        self.track_doc(ACR, request.name)
+        return request.name
+
+    def test_the_button_job_returns_the_standard_fail_result_for_a_request_deleted_after_queueing(self):
+        """#4270: staff delete the queued request before the job runs. Real flow: queue via the button
+        endpoint, delete the row, run the job the button enqueued. Same contract as the standard job:
+        a fail result, no Error Log row, no raise."""
+        from verenigingen.services.member.account.account_creation_api import (
+            process_account_creation_request,
+            process_button_account_creation_request,
+        )
+
+        with self.as_user(self.treasurer.email):
+            create_member_user_account(self.member.name, send_welcome_email=False)
+        (queued,) = self._requests()
+        frappe.db.delete(ACR, {"name": queued.name})
+        errors_before = frappe.db.count("Error Log", {"method": "Button Account Creation Refused"})
+
+        with self.as_user(self.treasurer.email):
+            result = process_button_account_creation_request(request_name=queued.name)
+        with self.as_user("Administrator"):
+            standard = process_account_creation_request(request_name=queued.name)
+
+        self.assertFalse(result["success"], result)
+        self.assertEqual(result["error"]["message"], standard["error"]["message"])
+        self.assertEqual(
+            frappe.db.count("Error Log", {"method": "Button Account Creation Refused"}), errors_before
+        )
+
+    def test_the_approval_job_refusal_returns_the_standard_fail_result_for_a_deleted_request(self):
+        """#4270 sibling: `_refuse_elevated_approval_request` has the same get_doc-before-mark_failed."""
+        from verenigingen.services.member.account.account_creation_api import (
+            _refuse_elevated_approval_request,
+        )
+
+        name = self._insert_member_request_for_4270("Administrator", "Verenigingen Administrator")
+        frappe.db.delete(ACR, {"name": name})
+        result = _refuse_elevated_approval_request(name)
+        self.assertFalse(result.success, result)
+        self.assertEqual(result.error_message, "Account creation request no longer exists.")
+
+    def test_a_real_failure_while_refusing_an_existing_request_still_raises(self):
+        """Control: only a missing request is benign. Fault injected into mark_failed (the unexpected
+        failure); the guard must not swallow it."""
+        from verenigingen.services.member.account.account_creation_api import (
+            process_button_account_creation_request,
+        )
+
+        self.expectErrorLog("Button Account Creation Refused")
+        name = self._insert_member_request_for_4270("Administrator")
+        # Mock justified: fault injection, a failure other than "request deleted".
+        with patch(
+            "verenigingen.verenigingen.doctype.account_creation_request.account_creation_request."
+            "AccountCreationRequest.mark_failed",
+            side_effect=RuntimeError("write failed"),
+        ):
+            with self.as_user(self.treasurer.email):
+                with self.assertRaises(RuntimeError):
+                    process_button_account_creation_request(request_name=name)
+
     def test_an_approval_style_request_leaves_the_member_owner_alone(self):
         """Only the buttons' job transfers ownership; a standard (approval-path) Member request does not."""
         from verenigingen.services.member.account.account_creation_api import process_account_creation_request

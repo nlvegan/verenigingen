@@ -223,3 +223,49 @@ class TestPageChapterJoin(EnhancedTestCase):
         self.assertFalse(
             frappe.db.exists("Chapter Member", {"member": self.member.name, "parent": self.chapter.name})
         )
+
+    def _post_render_cj_3285(self, **form):
+        """Render the REAL /chapter_join page (template + get_context) for a POST."""
+        from frappe.website.serve import get_response_content
+
+        frappe.form_dict = frappe._dict(
+            {"chapter": self.chapter.name, "introduction": "I want to help out locally.", **form}
+        )
+        frappe.local.request = self._FakeRequest("POST")
+        with self.as_user(self.user):
+            return get_response_content("chapter_join")
+
+    def test_rendered_success_says_request_awaits_approval_not_welcome(self):
+        """#3285: the success page says the request was submitted for approval; a Pending
+        request is not membership, so it must not 'welcome' the member to the chapter."""
+        self.member.db_set("status", "Active")
+        html = self._post_render_cj_3285()
+        self.assertEqual(len(self._requests_3273()), 1)
+        self.assertIn("submitted for approval", html)
+        self.assertNotIn("Welcome to chapter", html)
+
+    def test_rendered_refusal_shows_the_error(self):
+        self.member.db_set("status", "Active")
+        self._post_render_cj_3285()
+        self.expectErrorLog("Chapter Join Request Error", "Error in chapter join request")
+        html = self._post_render_cj_3285()
+        self.assertIn("Unable to submit chapter join request", html)
+        self.assertNotIn("submitted for approval", html)
+        self.assertEqual(len(self._requests_3273()), 1)
+
+    def test_rendered_success_message_is_escaped(self):
+        """The success text is raw-HTML territory too (join_message |e): markup must come out escaped."""
+        self.member.db_set("status", "Active")
+        from verenigingen.api import chapter_join as api
+
+        real = api.join_chapter
+        api.join_chapter = lambda chapter, introduction=None: {
+            "success": True,
+            "data": {"message": "<script>alert(1)</script>"},
+        }  # Mock justified: injects a message text, to see the sink
+        try:
+            html = self._post_render_cj_3285()
+        finally:
+            api.join_chapter = real
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)

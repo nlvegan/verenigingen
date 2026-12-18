@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 116 sites across 98 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 12, FALLS_THROUGH 101
+# Totals at generation: 109 sites across 91 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 95
 
 scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
@@ -30,9 +30,6 @@ scripts/generate_test_database.py::PersistentTestDataGenerator.generate_version_
 scripts/migration/add_member_field_to_sales_invoice.py::populate_existing_invoices::1
 scripts/migration/create_actual_item_mappings.py::create_actual_failing_mappings::2
 scripts/migration/create_missing_item_mappings.py::create_common_item_mappings::2
-scripts/migration/migrate_to_native_expense_system.py::cleanup_department_hierarchy::1
-scripts/migration/migrate_to_native_expense_system.py::ensure_board_members_have_approver_roles::1
-scripts/migration/migrate_to_native_expense_system.py::update_employee_approvers::1
 scripts/migration/migration_commands.py::migrate_data::1
 scripts/monitoring/zabbix_integration.py::log_alert::1
 scripts/setup/deploy_role_profiles.py::deploy_module_profiles::1
@@ -41,8 +38,6 @@ scripts/setup/deploy_role_profiles.py::link_module_profiles::1
 scripts/setup/migrate_role_profile_configuration.py::migrate_chapter_configurations::1
 scripts/setup/migrate_role_profile_configuration.py::migrate_team_configurations::1
 scripts/setup/migrate_role_profile_configuration.py::setup_example_team::1
-scripts/setup/setup_department_hierarchy.py::rollback_departments::1
-scripts/setup/setup_policy_expenses.py::setup_policy_covered_expenses::1
 scripts/validate_secure_account_creation.py::validate_account_creation_integration::1
 verenigingen/api/mollie_payment.py::update_mollie_bank_account::2
 verenigingen/api/payment_plan_management.py::initiate_installment_payment::1
@@ -95,7 +90,6 @@ verenigingen/setup/workflow_setup.py::setup_workflows_corrected::1
 verenigingen/tasks/address_optimization.py::cleanup_orphaned_address_data::1
 verenigingen/utils/account_group_project_framework.py::setup_nvv_default_mappings::1
 verenigingen/utils/document_save_retry.py::save_with_rollback::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.get_or_create_migration_item_group::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::clean_duplicate_migration_warehouses::1
 verenigingen/utils/orphaned_child_table_cleanup.py::_batch_delete_orphans::1
 verenigingen/verenigingen/doctype/account_group_project_mapping/account_group_project_mapping.py::setup_default_mappings::1
@@ -105,7 +99,6 @@ verenigingen/verenigingen/doctype/member_contact_request/contact_request_automat
 verenigingen/verenigingen/doctype/member_import/member_import.py::MemberImport._create_addresses::1
 verenigingen/verenigingen/doctype/membership/membership.py::Membership.create_or_update_dues_schedule::1
 verenigingen/verenigingen/doctype/membership/scheduler.py::_process_expired_memberships_impl::1
-verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.update_dues_schedule_template::1
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::process_import_background::1
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::create_dd_batch_document::1
 verenigingen/verenigingen_payments/doctype/direct_debit_batch/sepa_processor.py::_create_monthly_dues_collection_batch_impl::1

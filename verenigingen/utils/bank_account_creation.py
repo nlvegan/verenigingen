@@ -109,6 +109,24 @@ def create_bank_account(
     )
 
 
+def find_bank_account_by_iban(iban: Optional[str]) -> Optional[str]:
+    """Name of a Bank Account holding ``iban``, whatever spacing or case it was stored in (#3928).
+
+    Bank Account.iban is stored as entered ("NL21 INGB 0987 6543 21"), while gateways and statements
+    hand in the compact form, so a raw ``=`` misses and the duplicate-guard creates a second account.
+    Same rule as #3919: spaces and case do not make a different IBAN. Returns None for an empty IBAN.
+    """
+    from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import _normalise_iban
+
+    compact = _normalise_iban(iban)
+    if not compact:
+        return None
+    rows = frappe.db.sql(
+        "SELECT name FROM `tabBank Account` WHERE REPLACE(UPPER(iban), ' ', '') = %s LIMIT 1", compact
+    )
+    return rows[0][0] if rows else None
+
+
 def create_party_bank_account(
     party_type: str,
     party: str,

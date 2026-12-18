@@ -20,7 +20,6 @@ scripts/database/create_sepa_indexes.py::analyze_sepa_performance_api::1
 scripts/database/create_sepa_indexes.py::create_sepa_indexes_api::1
 scripts/database/fix_sepa_invoice_index.py::fix_sepa_invoice_index::1
 scripts/maintenance/rename_roles_with_prefix.py::rename_verenigingen_roles::1
-scripts/migration/manual_employee_creation.py::create_employee_for_volunteer::1
 scripts/migration/member_import_cleanup.py::_execute_cleanup::2
 scripts/migration/member_import_cleanup.py::cleanup_all_test_data::1
 scripts/migration/member_import_cleanup.py::cleanup_orphaned_chapter_members::1
@@ -28,13 +27,8 @@ scripts/migration/member_import_cleanup.py::force_cleanup_orphaned_schedules_and
 scripts/migration/member_import_cleanup.py::nuclear_cleanup_all_members::1
 scripts/migration/member_import_cleanup.py::nuclear_truncate_member_tables::2
 scripts/migration/member_import_cleanup.py::scan_and_clear_broken_links::1
-scripts/migration/migrate_to_native_expense_system.py::ensure_board_members_have_approver_roles::1
-scripts/migration/migrate_to_native_expense_system.py::migrate_to_native_expense_system::1
-scripts/migration/migrate_to_native_expense_system.py::update_employee_approvers::1
 scripts/migration/update_role_references.py::update_all_role_references::1
 scripts/monitoring/zabbix_integration.py::get_mollie_payment_metrics::3
-scripts/setup/create_chapter_dashboard.py::create_chapter_dashboard::1
-scripts/setup/setup_department_hierarchy.py::setup_department_hierarchy::1
 verenigingen/api/anbi_operations.py::export_belastingdienst_report::1
 verenigingen/api/anbi_operations.py::generate_anbi_report::1
 verenigingen/api/anbi_operations.py::get_anbi_statistics::1
@@ -366,8 +360,6 @@ verenigingen/utils/member_financial_history_manager.py::MemberFinancialHistoryMa
 verenigingen/utils/membership_dues_integration.py::create_dues_schedule_from_application::1
 verenigingen/utils/membership_type_role_profile.py::assign_membership_type_role_profile::1
 verenigingen/utils/migration/migration_audit_trail.py::MigrationAuditTrail._flush_to_file::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.log_error::1
-verenigingen/utils/migration/stock_migration.py::StockTransactionMigrator.log_info::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::clean_duplicate_migration_warehouses::1
 verenigingen/utils/migration/stock_migration_warehouse_fix.py::get_or_create_migration_warehouse_fixed::1
 verenigingen/utils/notification_helpers.py::create_system_notification::1
@@ -473,7 +465,6 @@ verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_sched
 verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_schedule_hooks.py::update_member_current_dues_schedule::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_contribution_options::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_or_create_membership_item::1
-verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.update_dues_schedule_template::1
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_related_records_via_services::6
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._finalize_import_results::2
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._link_tracker_atomically::2
@@ -551,7 +542,6 @@ verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTra
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._validate_duplicate_transaction::1
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._validate_mollie_custom_fields::2
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::run_bulk_import::1
-verenigingen/verenigingen_payments/core/compliance/audit_trail.py::ImmutableAuditTrail._flush_buffer::1
 verenigingen/verenigingen_payments/core/compliance/regulatory_reporter.py::RegulatoryReporter._store_report::1
 verenigingen/verenigingen_payments/core/mollie_base_client.py::MollieBaseClient._handle_parsing_error::1
 verenigingen/verenigingen_payments/core/mollie_base_client.py::MollieBaseClient._request_paginated::1
@@ -607,7 +597,6 @@ verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_payme
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_refund::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.get_subscription::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_customer_payments::1
-verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_mandates::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_payment_chargebacks::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.list_payment_refunds::1
 verenigingen/verenigingen_payments/mollie/core/client.py::MollieClient.revoke_mandate::1
