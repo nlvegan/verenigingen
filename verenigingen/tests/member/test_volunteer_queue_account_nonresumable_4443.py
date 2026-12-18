@@ -76,3 +76,85 @@ class TestVolunteerAccountQueueReraisesNonResumable4443(VereningingenTestCase):
         self.assertTrue(fired, "the control fault never fired")
         self.assertTrue(result.get("success"), result)
         self.assertIs(result.get("account_creation_queued"), False)
+
+
+class TestVolunteerHooksReraiseNonResumable4443(VereningingenTestCase):
+    """The Volunteer's own save hooks (maintainer ruling A, 2026-12-18): a 1213/1205 while queueing the account
+    fails the Volunteer save; an ordinary error keeps "do not fail the save". Driven through the real insert
+    and save, so the hook, not a direct call, is what meets the fault."""
+
+    def _member_4443(self):
+        h = frappe.generate_hash(length=6)
+        return self.create_test_member(
+            first_name="Hook4443", last_name=h, email=f"hook4443.{h}@test.invalid", status="Active"
+        )
+
+    def _volunteer_doc_4443(self, member, status="New"):
+        return frappe.get_doc(
+            {
+                "doctype": "Volunteer",
+                "volunteer_name": f"Hook4443 {member.last_name}",
+                "email": member.email,
+                "member": member.name,
+                "status": status,
+                "start_date": frappe.utils.today(),
+            }
+        )
+
+    def _insert_4443(self, member):
+        # The Enhanced factory switches the hook off for every volunteer it builds; a direct insert leaves it on.
+        with restored_flags("skip_volunteer_account_creation", "bulk_member_operations"):
+            frappe.flags.skip_volunteer_account_creation = False
+            frappe.flags.bulk_member_operations = False
+            volunteer = self._volunteer_doc_4443(member).insert()
+        self.track_doc("Volunteer", volunteer.name)
+        return volunteer
+
+    def test_after_insert_queueing_lock_error_fails_the_insert(self):
+        for code, exc in LOCK_FAULTS_4398:
+            with self.subTest(code=code):
+                member = self._member_4443()
+                with _raise_lock_error_at_first_write_4398({"insert_and_queue_volunteer_request"}, code) as fired:
+                    with self.assertRaises(exc):
+                        self._insert_4443(member)
+                self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+
+    def test_after_insert_queueing_ordinary_error_does_not_fail_the_insert(self):
+        self.expectErrorLog("Volunteer Account Creation Queue Error")
+        self.expectErrorLog("Queue Volunteer Account Creation Error")
+        member = self._member_4443()
+        with _raise_lock_error_at_first_write_4398(
+            {"insert_and_queue_volunteer_request"}, ORDINARY_CODE_4398
+        ) as fired:
+            volunteer = self._insert_4443(member)
+        self.assertTrue(fired, "the control fault never fired")
+        self.assertTrue(frappe.db.exists("Volunteer", volunteer.name))
+
+    def _activate_4443(self, member):
+        """Status New -> Onboarding on a saved volunteer with no employee: _check_auto_activation's trigger."""
+        with restored_flags("skip_volunteer_account_creation", "bulk_member_operations"):
+            frappe.flags.skip_volunteer_account_creation = True  # no ACR from the insert itself
+            volunteer = self._volunteer_doc_4443(member).insert()
+        self.track_doc("Volunteer", volunteer.name)
+        volunteer.reload()
+        volunteer.status = "Onboarding"
+        return volunteer
+
+    def test_auto_activation_lock_error_fails_the_save(self):
+        for code, exc in LOCK_FAULTS_4398:
+            with self.subTest(code=code):
+                member = self._member_4443()
+                volunteer = self._activate_4443(member)
+                with _raise_lock_error_at_first_write_4398(_FRAMES_4443, code) as fired:
+                    with self.assertRaises(exc):
+                        volunteer.save()
+                self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+
+    def test_auto_activation_ordinary_error_does_not_fail_the_save(self):
+        self.expectErrorLog("Queue Member Account Creation Error")
+        member = self._member_4443()
+        volunteer = self._activate_4443(member)
+        with _raise_lock_error_at_first_write_4398(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
+            volunteer.save()
+        self.assertTrue(fired, "the control fault never fired")
+        self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "status"), "Onboarding")

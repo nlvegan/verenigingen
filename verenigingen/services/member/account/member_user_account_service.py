@@ -56,6 +56,7 @@ from verenigingen.utils.dutch_name_utils import get_full_last_name
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -1141,6 +1142,10 @@ def create_secure_user_account_for_member(member, activate_as_volunteer=False):
                 action="queue_failed",
             ).to_dict()
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 (#4443, #3002): not an "Account creation failed" result for the approval to drop;
+        # the caller's transaction is gone or half-applied (maintainer ruling 2026-12-18).
+        raise
     except Exception as e:
         # Create shortened error message to avoid log title length issues
         error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)
