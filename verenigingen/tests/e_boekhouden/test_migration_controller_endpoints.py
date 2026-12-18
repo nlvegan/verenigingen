@@ -30,6 +30,12 @@ from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migra
     update_account_type_mapping,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_skip_guard_fixtures import (
+    eb4500_group_account,
+    eb4500_make_draft_journal_entry,
+    eb4500_primary_company,
+    eb4500_second_company,
+)
 
 
 def _insert_test_doc(doc):
@@ -71,13 +77,9 @@ class TestUpdateAccountTypeMapping(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = frappe.db.get_value("Company", {}, "name")
+        self.company = eb4500_primary_company()
         # A real group account to parent a fresh leaf account.
-        self.parent = frappe.db.get_value(
-            "Account", {"company": self.company, "is_group": 1, "root_type": "Asset"}, "name"
-        ) or frappe.db.get_value("Account", {"company": self.company, "is_group": 1}, "name")
-        if not self.parent:
-            self.skipTest("No group account to parent a test account")
+        self.parent = eb4500_group_account(self.company)
         self.account = self._make_account()
 
     def _make_account(self, account_type=""):
@@ -106,9 +108,7 @@ class TestUpdateAccountTypeMapping(EnhancedTestCase):
         self.assertEqual(result["error_code"], "ACCOUNT_NOT_FOUND")
 
     def test_company_mismatch(self):
-        other_company = frappe.db.get_value("Company", {"name": ["!=", self.company]}, "name")
-        if not other_company:
-            self.skipTest("Need a second company for mismatch test")
+        other_company = eb4500_second_company()
         result = update_account_type_mapping(self.account.name, "Cash", other_company)
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "COMPANY_MISMATCH")
@@ -181,7 +181,7 @@ class TestStartMigrationGuards(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = frappe.db.get_value("Company", {}, "name")
+        self.company = eb4500_primary_company()
 
     def _make_migration(self, status="Draft"):
         doc = frappe.new_doc("E-Boekhouden Migration")
@@ -218,7 +218,7 @@ class TestImportSingleMutationGuards(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = frappe.db.get_value("Company", {}, "name")
+        self.company = eb4500_primary_company()
         self.migration = self._make_migration()
 
     def _make_migration(self):
@@ -232,15 +232,12 @@ class TestImportSingleMutationGuards(EnhancedTestCase):
     def test_existing_doc_without_overwrite_is_rejected(self):
         """If a JE already carries the mutation nr and overwrite is off, refuse early.
 
-        We create a real submitted-shaped marker by stamping an existing Journal
-        Entry's eboekhouden_mutation_nr, then assert the guard fires before any
-        API call (no external HTTP is reached).
+        We build a real draft Journal Entry carrying the mutation nr (the test owns
+        the row; it never depends on the site already holding one), then assert the
+        guard fires before any API call (no external HTTP is reached).
         """
-        je_name = frappe.db.get_value("Journal Entry", {}, "name")
-        if not je_name:
-            self.skipTest("No Journal Entry exists to mark as an existing mutation")
         marker = f"TESTMUT{frappe.generate_hash()[:6]}"
-        frappe.db.set_value("Journal Entry", je_name, "eboekhouden_mutation_nr", marker)
+        eb4500_make_draft_journal_entry(self.company, marker)
 
         result = import_single_mutation(self.migration.name, marker, overwrite_existing=False)
         self.assertFalse(result["success"])
