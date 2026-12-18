@@ -697,6 +697,16 @@ class TestSecurityCompliance(VereningingenTestCase):
         pass
 
 
+def _cleanup_probe_rule_4510(name):
+    """Delete a probe Critical Operation Rule and make the delete permanent.
+
+    The probes are inserted and committed, so only a committed delete removes them; relying on
+    a later commit in the run is what #4510 found.
+    """
+    frappe.delete_doc("Critical Operation Rule", name, force=True, ignore_permissions=True)
+    frappe.db.commit()
+
+
 class TestScopedRateLimiting(VereningingenTestCase):
     """Test scope-based rate limiting with context detection"""
 
@@ -802,7 +812,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
                     self.fail(f"Batch rate limiting failed on call {i+1}: {str(e)}")
         finally:
             # The insert above was committed, so rollback cannot reach it (#4510).
-            frappe.delete_doc("Critical Operation Rule", "test_batch_operation", force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510("test_batch_operation")
 
     def test_interactive_rate_limits_cache_key_structure(self):
         """Test that interactive rate limit cache keys are properly structured.
@@ -861,7 +871,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
                 self.assertTrue(result, "Rate limit validation should return True (rate limiting skipped in test mode)")
 
         finally:
-            frappe.delete_doc("Critical Operation Rule", unique_op, force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510(unique_op)
 
     def test_batch_context_skips_rate_limiting_for_low_security_without_batch_limits(self):
         """Test that batch context skips rate limiting for LOW/MEDIUM security operations.
@@ -922,7 +932,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
                 finally:
                     frappe.flags.in_test = original_in_test  # Mock justified: Infrastructure - restore
         finally:
-            frappe.delete_doc("Critical Operation Rule", "test_low_security_no_batch_limits", force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510("test_low_security_no_batch_limits")
 
     def test_critical_operation_enforces_rate_limit_in_background(self):
         """Test that CRITICAL/HIGH operations enforce rate limits even in background context.
@@ -1002,7 +1012,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
             self.assertFalse(result.allowed, "4th call should exceed rate limit")
             self.assertIn("Rate limit exceeded", result.reason)
         finally:
-            frappe.delete_doc("Critical Operation Rule", "test_high_security_no_batch_limits", force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510("test_high_security_no_batch_limits")
 
     def test_separate_cache_keys_for_batch_and_interactive(self):
         """Test that batch and interactive contexts use separate cache keys"""
@@ -1046,10 +1056,12 @@ class TestScopedRateLimiting(VereningingenTestCase):
 
         finally:
             # The insert above was committed, so rollback cannot reach it (#4510).
-            frappe.delete_doc("Critical Operation Rule", "test_cache_separation", force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510("test_cache_separation")
 
     def test_zz_probe_rules_do_not_outlive_this_class(self):
         """#4510: tests above commit probe Critical Operation Rules; none may survive."""
+        # Discard this test's own uncommitted view: only committed rows count as surviving.
+        frappe.db.rollback()
         for name in ("test_batch_operation", "test_cache_separation"):
             self.assertFalse(
                 frappe.db.exists("Critical Operation Rule", name),
