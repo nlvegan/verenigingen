@@ -11,6 +11,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.settings_utils import is_chapter_management_enabled
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def _normalise_iban(iban):
@@ -54,6 +55,10 @@ class PaymentMixin:
                 frappe.log_error(f"Optimized payment history failed for {self.name}, using fallback")
                 return self._load_payment_history_original()
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: the fallback would
+            # repeat the work on that state and save the member with an emptied history (#4303).
+            raise
         except Exception as e:
             frappe.log_error(f"Optimized payment history failed for {self.name}: {e}, using fallback")
             return self._load_payment_history_original()
@@ -185,6 +190,9 @@ class PaymentMixin:
                     "Payment History Service Error",
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # Not an error to log and fall back from (#4303).
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Critical error in batched payment history loading: {str(e)}",
