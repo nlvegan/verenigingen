@@ -48,9 +48,13 @@ class TestChapterRoleInsertWarning4259(EnhancedTestCase):
     def test_control_flipping_is_chair_later_still_warns_a_bare_role_writer(self):
         self.expectErrorLog("Chapter Role Update Deferred")
         role = self._insert_chair_role_4259(is_chair=0)
+        errors_before = frappe.db.count("Error Log", {"method": "Chapter Role Update Deferred"})
         before = len(frappe.message_log or [])
         with self.as_role(["System Manager"]):
             role = frappe.get_doc("Chapter Role", role.name)
             role.is_chair = 1
             role.save()
         self.assertIn("not updated", self._new_messages_4259(before))
+        self.assertEqual(
+            frappe.db.count("Error Log", {"method": "Chapter Role Update Deferred"}), errors_before + 1
+        )
