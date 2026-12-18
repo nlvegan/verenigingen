@@ -27,7 +27,7 @@ Rules for the shared state:
 import json
 import threading
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, fields as dataclass_fields
 from datetime import datetime
 
 import frappe
@@ -64,12 +64,32 @@ def encode_metrics(metrics) -> str:
     return json.dumps(data, default=str)
 
 
+def _known_fields(cls, data: dict) -> dict:
+    """Only the fields this version of the dataclass has: a body written by another version
+    (a field added or removed in a rolling deploy) must still be readable."""
+    names = {f.name for f in dataclass_fields(cls)}
+    return {k: v for k, v in data.items() if k in names}
+
+
 def decode_metrics(raw):
     from verenigingen.utils.security.security_monitoring import SecurityMetrics
 
     data = json.loads(raw)
     data["timestamp"] = get_datetime(data["timestamp"])
-    return SecurityMetrics(**data)
+    return SecurityMetrics(**_known_fields(SecurityMetrics, data))
+
+
+def decode_or_skip(decode, raw):
+    """`decode(raw)`, or None for an entry nothing can read (corrupt JSON, a shape this version
+    does not know). One unreadable entry must not break every write and read for the 7 days its
+    key lives, so it is skipped and logged (once per window)."""
+    try:
+        return decode(raw)
+    except Exception:
+        from verenigingen.utils.security.api_security_framework import _log_monitor_feed_failure_once
+
+        _log_monitor_feed_failure_once("unreadable shared monitor entry", "security_monitor_state")
+        return None
 
 
 def encode_incident(incident) -> str:
@@ -87,7 +107,7 @@ def decode_incident(raw):
     data["timestamp"] = get_datetime(data["timestamp"])
     data["last_seen"] = get_datetime(data["last_seen"]) if data.get("last_seen") else None
     data["threat_level"] = ThreatLevel(data["threat_level"])
-    return SecurityIncident(**data)
+    return SecurityIncident(**_known_fields(SecurityIncident, data))
 
 
 # --- redis plumbing -------------------------------------------------------------------
@@ -135,7 +155,10 @@ class SharedWindow:
 
     def _items(self):
         key = self.key
-        return [self._decode(raw) for raw in _pipeline_run(lambda p: p.lrange(key, 0, -1))[0]]
+        decoded = (
+            decode_or_skip(self._decode, raw) for raw in _pipeline_run(lambda p: p.lrange(key, 0, -1))[0]
+        )
+        return [item for item in decoded if item is not None]
 
     def __iter__(self):
         return iter(self._items())
@@ -146,6 +169,10 @@ class SharedWindow:
 
     def __getitem__(self, index):
         return self._items()[index]
+
+    def clear(self):
+        key = self.key
+        _pipeline_run(lambda p: p.delete(key))
 
 
 class SharedIncidents:
@@ -175,8 +202,15 @@ class SharedIncidents:
     def seq_key(self):
         return shared_site_key(self._namespace, "incident_seq")
 
+    LEVELS = ("low", "medium", "high", "critical")  # eviction order, lowest priority first
+
+    def tier_key(self, level):
+        """Sorted set of the active incident ids of one level, scored by their timestamp."""
+        return shared_site_key(self._namespace, f"incident_active_{level}")
+
     def _touch(self, pipe):
-        for key in (self.order_key, self.bodies_key, self.active_key, self.medium_key):
+        keys = (self.order_key, self.bodies_key, self.active_key, self.medium_key, self.seq_key)
+        for key in keys + tuple(self.tier_key(level) for level in self.LEVELS):
             pipe.expire(key, INCIDENT_TTL_SECONDS)
 
     def write(self, incident):
@@ -192,7 +226,8 @@ class SharedIncidents:
         if not ids:
             return []
         raws = _pipeline_run(lambda p: p.hmget(self.bodies_key, ids))[0]
-        return [decode_incident(raw) for raw in raws if raw is not None]
+        decoded = (decode_or_skip(decode_incident, raw) for raw in raws if raw is not None)
+        return [incident for incident in decoded if incident is not None]
 
     # list-like history
     def append(self, incident):
@@ -209,7 +244,16 @@ class SharedIncidents:
         if overflow <= 0:
             return
         dropped = _pipeline_run(lambda p: p.lrange(self.order_key, 0, overflow - 1))[0]
-        _pipeline_run(lambda p: (p.ltrim(self.order_key, overflow, -1), p.hdel(self.bodies_key, *dropped)))
+        # An incident can leave the history while still open: its body is the active set's too.
+        still_open = _pipeline_run(lambda p: [p.hexists(self.active_key, i) for i in dropped])
+        gone = [i for i, open_ in zip(dropped, still_open) if not open_]
+
+        def build(pipe):
+            pipe.ltrim(self.order_key, overflow, -1)
+            if gone:
+                pipe.hdel(self.bodies_key, *gone)
+
+        _pipeline_run(build)
 
     def __len__(self):
         return _pipeline_run(lambda p: p.llen(self.order_key))[0]
@@ -234,7 +278,11 @@ class SharedIncidents:
         return SharedOpenMediumIndex(self)
 
     def next_seq(self):
-        return int(_pipeline_run(lambda p: p.incr(self.seq_key))[0]) - 1
+        def build(pipe):
+            pipe.incr(self.seq_key)
+            pipe.expire(self.seq_key, INCIDENT_TTL_SECONDS)
+
+        return int(_pipeline_run(build)[0]) - 1
 
 
 class SharedActiveThreats:
@@ -262,15 +310,52 @@ class SharedActiveThreats:
         def build(pipe):
             pipe.hset(self._i.bodies_key, incident_id, encode_incident(incident))
             pipe.hset(self._i.active_key, incident_id, 1)
+            pipe.zadd(
+                self._i.tier_key(incident.threat_level.value), {incident_id: incident.timestamp.timestamp()}
+            )
             self._i._touch(pipe)
 
         _pipeline_run(build)
 
     def __delitem__(self, incident_id):
-        _pipeline_run(lambda p: p.hdel(self._i.active_key, incident_id))
+        def build(pipe):
+            pipe.hdel(self._i.active_key, incident_id)
+            for level in self._i.LEVELS:
+                pipe.zrem(self._i.tier_key(level), incident_id)
+
+        _pipeline_run(build)
+
+    def evict_one(self, cutoff):
+        """Drop the lowest-priority open incident, oldest first within a level (as the in-process
+        monitor does): first anything older than `cutoff`, then LOW, MEDIUM, HIGH, CRITICAL.
+        A handful of sorted-set reads, however many incidents are open."""
+        levels, limit = self._i.LEVELS, cutoff.timestamp()
+
+        def build(pipe):
+            for level in levels:
+                pipe.zrangebyscore(
+                    self._i.tier_key(level), "-inf", f"({limit}", start=0, num=1, withscores=True
+                )
+            for level in levels:
+                pipe.zrange(self._i.tier_key(level), 0, 0, withscores=True)
+
+        found = _pipeline_run(build)
+        stale = [hit[0] for hit in found[: len(levels)] if hit]
+        oldest_per_level = [hit[0] for hit in found[len(levels) :] if hit]
+        victims = [min(stale, key=lambda hit: hit[1])] if stale else oldest_per_level[:1]
+        if victims:
+            del self[victims[0][0].decode()]
+            return
+        # Open ids with no sorted-set entry (written by an older version): still make room.
+        ids = _pipeline_run(lambda p: p.hkeys(self._i.active_key))[0]
+        if ids:
+            del self[ids[0].decode()]
 
     def __len__(self):
         return _pipeline_run(lambda p: p.hlen(self._i.active_key))[0]
+
+    def keys(self):
+        return [incident_id for incident_id, _incident in self.items()]
 
     def items(self):
         """Oldest first, so a tie in the eviction order goes to the oldest incident."""
@@ -300,7 +385,11 @@ class SharedOpenMediumIndex:
         return raw.decode() if raw is not None else default
 
     def __setitem__(self, key, incident_id):
-        _pipeline_run(lambda p: p.hset(self._i.medium_key, self._encode_merge_key(key), incident_id))
+        def build(pipe):
+            pipe.hset(self._i.medium_key, self._encode_merge_key(key), incident_id)
+            pipe.expire(self._i.medium_key, INCIDENT_TTL_SECONDS)
+
+        _pipeline_run(build)
 
     def __delitem__(self, key):
         _pipeline_run(lambda p: p.hdel(self._i.medium_key, self._encode_merge_key(key)))
@@ -361,6 +450,7 @@ class SharedMonitorState:
             i.active_key,
             i.medium_key,
             i.seq_key,
+            *[i.tier_key(level) for level in i.LEVELS],
             shared_site_key(self._namespace, "lock"),
         ]
         _pipeline_run(lambda p: p.delete(*keys))

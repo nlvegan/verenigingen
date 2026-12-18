@@ -16,6 +16,8 @@ Stated injections (nothing else is faked):
 """
 
 import contextlib
+import json
+import os
 import secrets
 from unittest.mock import patch
 
@@ -33,8 +35,13 @@ from verenigingen.utils.security import (
     security_monitoring,
 )
 from verenigingen.utils.security.api_security_framework import standard_api
-from verenigingen.utils.security.security_monitor_state import SharedMonitorState
-from verenigingen.utils.security.security_monitoring import MonitoringMetric, SecurityMonitor, ThreatLevel
+from verenigingen.utils.security.security_monitor_state import SharedMonitorState, shared_site_key
+from verenigingen.utils.security.security_monitoring import (
+    MonitoringMetric,
+    SecurityIncident,
+    SecurityMonitor,
+    ThreatLevel,
+)
 
 FAILURE_DEDUP_KEY = "security_monitor_feed_failure_logged:ConnectionError"
 
@@ -307,6 +314,13 @@ class TestSecurityMonitorSharedStore4433(VereningingenTestCase):
         self.assertEqual(broken["error_log_rows"], 1, "the failure is logged once, not swallowed silently")
         self.assertEqual(healthy["error_log_rows"], 0)
         self.assertIsNotNone(frappe.db.get_value("Error Log", {"method": "Security monitor feed failed"}, "name"))
+        # The broad except in `_feed_security_monitor` alone would also give the same refusal; what
+        # only the monitor's own fail-open does is still write the audit row of the broken run.
+        self.assertEqual(
+            [e["event_type"] for e in self.worker_a.audit_logger.events],
+            ["validation_failed", "validation_failed"],
+            "one audit row for the healthy refusal and one for the refusal during the outage",
+        )
 
     def test_a_redis_failure_still_writes_the_audit_row_of_the_refusal(self):
         self.expectErrorLog("Security monitor feed failed")
@@ -318,3 +332,200 @@ class TestSecurityMonitorSharedStore4433(VereningingenTestCase):
                 MonitoringMetric.VALIDATION_ERRORS, user="alice@example.com", endpoint="ep.one", ip_address="203.0.113.5"
             )
         self.assertEqual([e["event_type"] for e in self.worker_a.audit_logger.events], ["validation_failed"])
+
+    # ---- review round: second commit ------------------------------------------------------
+
+    def _open(self, worker, level, user, **fields):
+        worker._create_incident(level, "csrf_attack", "d", "203.0.113.5", user, "e", {})
+        return list(worker.incidents)[-1].incident_id
+
+    # 1. history cap below the active cap
+    def test_r2_trimming_history_keeps_the_body_of_an_incident_that_is_still_open(self):
+        for worker in (self.worker_a, self.worker_b):
+            worker.MAX_INCIDENTS = 3
+            worker.MAX_ACTIVE_THREATS = 10
+        self._open(self.worker_a, ThreatLevel.CRITICAL, "first")
+        for n in range(3):
+            self._open(self.worker_a, ThreatLevel.MEDIUM, f"m{n}")
+        levels = sorted(i.threat_level.value for i in self.worker_b.active_threats.values())
+        self.assertEqual(levels, ["critical", "medium", "medium", "medium"])
+        self.assertEqual(self.worker_b.get_security_dashboard()["threat_summary"]["critical"], 1)
+        self.assertEqual(len(self.worker_b.incidents), 3, "the history itself is still capped")
+
+    # 2. unreadable bodies
+    def _raw_put(self, key, field, raw):
+        from verenigingen.utils.security.security_monitor_state import _pipeline_run
+
+        _pipeline_run(lambda p: p.hset(key, field, raw))
+
+    def test_r2_an_unreadable_body_neither_breaks_writes_nor_reads(self):
+        from verenigingen.utils.security.security_monitor_state import _pipeline_run
+
+        self.expectErrorLog("Security monitor feed failed")
+        frappe.cache.delete_value("security_monitor_feed_failure_logged:JSONDecodeError")
+        self.addCleanup(frappe.cache.delete_value, "security_monitor_feed_failure_logged:JSONDecodeError")
+        good = self._open(self.worker_a, ThreatLevel.HIGH, "good")
+        store = self.state._incidents
+        body = json.loads(_pipeline_run(lambda p: p.hget(store.bodies_key, good))[0])
+        body["field_from_a_newer_version"] = 1  # another version's dataclass
+        self._raw_put(store.bodies_key, good, json.dumps(body))
+        self._raw_put(store.bodies_key, "SEC_corrupt", "{not json")
+        self._raw_put(store.active_key, "SEC_corrupt", 1)
+        _pipeline_run(lambda p: p.rpush(self.worker_a.sliding_windows["validation_errors"].key, "{not json"))
+        self._validation_error(self.worker_b)  # must not raise
+        dashboard = self.worker_a.get_security_dashboard()
+        self.assertEqual([i["incident_id"] for i in dashboard["active_incidents"]], [good])
+        self.assertEqual(dashboard["active_incidents"][0]["user"], "good", "the newer body is still read")
+        self.assertEqual(len(list(self.worker_a.sliding_windows["validation_errors"])), 1, "the corrupt event is skipped")
+
+    def test_r2_an_unreadable_entry_does_not_stop_the_audit_row(self):
+        self.expectErrorLog("Security monitor feed failed")
+        frappe.cache.delete_value("security_monitor_feed_failure_logged:JSONDecodeError")
+        self.addCleanup(frappe.cache.delete_value, "security_monitor_feed_failure_logged:JSONDecodeError")
+        from verenigingen.utils.security.security_monitor_state import _pipeline_run
+
+        _pipeline_run(lambda p: p.rpush(self.worker_a.sliding_windows["validation_errors"].key, "{not json"))
+        self.worker_a.record_security_event(
+            MonitoringMetric.VALIDATION_ERRORS, user="u@example.com", endpoint="e", ip_address="203.0.113.5"
+        )
+        self.assertEqual([e["event_type"] for e in self.worker_a.audit_logger.events], ["validation_failed"])
+
+    # 3. eviction does not read the bodies
+    def test_r2_eviction_at_the_cap_reads_no_incident_body(self):
+        for n in range(5):
+            self._open(self.worker_a, ThreatLevel.LOW, f"l{n}")
+        self.worker_a.MAX_ACTIVE_THREATS = 5
+        store = self.state._incidents
+        with patch.object(type(store), "bodies", side_effect=AssertionError("bodies read")):
+            self.worker_a._create_incident(ThreatLevel.HIGH, "csrf_attack", "d", "203.0.113.5", "h", "e", {})
+        self.assertEqual(len(self.worker_b.active_threats), 5)
+        levels = sorted(i.threat_level.value for i in self.worker_b.active_threats.values())
+        self.assertEqual(levels, ["high", "low", "low", "low", "low"], "a LOW went, the HIGH stayed")
+
+    def test_r2_an_out_of_window_incident_is_evicted_before_an_in_window_low(self):
+        from datetime import timedelta
+
+        from frappe.utils import get_datetime
+
+        self.worker_a.MAX_ACTIVE_THREATS = 2
+        stale = SecurityIncident(
+            incident_id="SEC_old_1",
+            timestamp=get_datetime() - timedelta(hours=SecurityMonitor.ACTIVE_INCIDENT_WINDOW_HOURS + 5),
+            threat_level=ThreatLevel.CRITICAL,
+            incident_type="brute_force_attack",
+            description="d",
+            source_ip="203.0.113.5",
+            user="old",
+            endpoint="e",
+            details={},
+        )
+        self.worker_a.incidents.append(stale)
+        self.worker_a.active_threats[stale.incident_id] = stale
+        fresh_low = self._open(self.worker_a, ThreatLevel.LOW, "l")
+        fresh_high = self._open(self.worker_a, ThreatLevel.HIGH, "h")
+        self.assertEqual(sorted(self.worker_b.active_threats.keys()), sorted([fresh_low, fresh_high]))
+
+    # 4. nothing slow runs while the lock is held
+    def test_r2_audit_and_enqueue_run_after_the_lock_is_released(self):
+        lock_key = shared_site_key(self.namespace, "lock")
+        seen = {}
+
+        class LockAwareAudit(RecordingAuditLogger):
+            def log_event(inner, *args, **kwargs):
+                seen["audit_while_locked"] = frappe.cache.get(lock_key) is not None
+                return super().log_event(*args, **kwargs)
+
+        self.worker_a.audit_logger = LockAwareAudit()
+        self._open(self.worker_a, ThreatLevel.CRITICAL, "c")
+        self.assertIs(seen["audit_while_locked"], False)
+
+        def fake_enqueue(*args, **kwargs):
+            seen["enqueue_while_locked"] = frappe.cache.get(lock_key) is not None
+
+        with patch.object(frappe, "enqueue", fake_enqueue):  # Mock justified: no RQ job is wanted
+            self.worker_a._create_incident(ThreatLevel.LOW, "performance_anomaly", "d", "u", "s", "e", {})
+        self.assertIs(seen["enqueue_while_locked"], False)
+
+    def test_r2_a_slow_audit_insert_cannot_outlive_the_lock(self):
+        import time
+
+        class SlowAudit(RecordingAuditLogger):
+            def log_event(inner, *args, **kwargs):
+                time.sleep(1.6)  # longer than the 1s lock timeout patched below
+                return super().log_event(*args, **kwargs)
+
+        self.worker_a.audit_logger = SlowAudit()
+        with patch.object(state_module, "LOCK_TIMEOUT_SECONDS", 1):
+            self._open(self.worker_a, ThreatLevel.HIGH, "u")  # raised LockNotOwnedError before the fix
+        self.assertEqual(len(self.worker_a.audit_logger.events), 1)
+        self.assertEqual(len(self.worker_b.active_threats), 1)
+
+    # 5. a TTL on every key
+    def test_r2_every_key_the_module_writes_has_a_ttl(self):
+        for metric in MonitoringMetric:
+            if metric.value in ("auth_failures", "rate_limit_violations", "csrf_failures", "validation_errors"):
+                for n in range(3):
+                    self.worker_a.record_security_event(
+                        metric, user="t@example.com", endpoint="e", ip_address="203.0.113.5", audit=False
+                    )
+        self.worker_a.record_api_call("e", "t@example.com", 0.1, "ok")
+        for level in ThreatLevel:
+            self.worker_a._create_incident(level, "x", "d", "203.0.113.5", f"u-{level.value}", "e", {})
+        self.worker_a._create_incident(ThreatLevel.MEDIUM, "input_fuzzing", "d", "203.0.113.5", "m", "e", {})
+        keys = frappe.cache.keys(shared_site_key(self.namespace, "*"))
+        self.assertGreaterEqual(len(keys), 14, f"expected every key kind to exist: {keys}")
+        self.assertEqual({k: frappe.cache.ttl(k) for k in keys if not 0 < frappe.cache.ttl(k)}, {})
+
+    # 6. dict facades
+    def test_r2_the_mapping_facades_work_with_dict_and_clear(self):
+        incident_id = self._open(self.worker_a, ThreatLevel.HIGH, "u")
+        self.assertEqual(list(dict(self.worker_b.active_threats)), [incident_id])
+        self._validation_error(self.worker_a)
+        window = self.worker_b.sliding_windows["validation_errors"]
+        window.clear()
+        self.assertEqual(len(window), 0)
+
+    # 8. real processes
+    def test_r2_concurrent_processes_open_exactly_one_incident(self):
+        processes, per_process = 6, 12
+        site, sites_path = frappe.local.site, frappe.local.sites_path
+        namespace = self.namespace
+        gate = os.pipe()
+        children = []
+        for n in range(processes):
+            pid = os.fork()
+            if pid == 0:  # child: own frappe context, own Redis connection, no database
+                code = 1
+                try:
+                    os.close(gate[1])
+                    frappe.init(site, sites_path=sites_path)
+                    monitor = SecurityMonitor(
+                        SharedMonitorState(
+                            SecurityMonitor.WINDOW_SIZES, SecurityMonitor.MAX_METRICS_HISTORY, namespace
+                        )
+                    )
+                    monitor.audit_logger = RecordingAuditLogger()
+                    monitor.thresholds["validation_errors_per_minute"] = 3
+                    os.read(gate[0], 1)  # released together
+                    for k in range(per_process):
+                        monitor.record_security_event(
+                            MonitoringMetric.VALIDATION_ERRORS,
+                            user="race@example.com",
+                            endpoint=f"e{n}-{k}",  # distinct, so no endpoint_probing incident
+                            ip_address="203.0.113.5",
+                            audit=False,
+                        )
+                    code = 0
+                finally:
+                    os._exit(code)
+            children.append(pid)
+        os.close(gate[0])
+        os.write(gate[1], b"x" * processes)
+        os.close(gate[1])
+        codes = [os.waitpid(pid, 0)[1] for pid in children]
+        self.assertEqual(codes, [0] * processes, "every child finished")
+        total = processes * per_process
+        incidents = list(self.worker_a.incidents)
+        self.assertEqual([i.incident_type for i in incidents], ["input_fuzzing"], "one incident, not one per process")
+        (incident,) = self.worker_a.active_threats.values()
+        self.assertTrue(total - 2 <= incident.occurrence_count <= total, incident.occurrence_count)

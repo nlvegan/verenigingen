@@ -450,18 +450,25 @@ class SecurityMonitor:
         both open an incident for the same MEDIUM key, or both rewrite one incident (#4433).
         """
         with self._state.lock():
-            self._create_incident_locked(
+            incident_id = self._create_incident_locked(
                 threat_level, incident_type, description, source_ip, user, endpoint, details, observed_ip
+            )
+        # The audit insert (DB) and the enqueue run AFTER the lock is released: a slow insert must
+        # not outlive the lock, and nothing here needs the shared state to be held.
+        if incident_id is not None:
+            self._announce_incident(
+                incident_id, threat_level, incident_type, description, source_ip, user, endpoint, details
             )
 
     def _create_incident_locked(
         self, threat_level, incident_type, description, source_ip, user, endpoint, details, observed_ip
     ):
+        """Store the incident; returns its id, or None when a MEDIUM repeat was merged."""
         observed_ip = observed_ip or source_ip
         if threat_level == ThreatLevel.MEDIUM:
             merge_key = self._medium_merge_key(incident_type, user, source_ip, endpoint)
             if self._merge_into_open_medium(merge_key, details, observed_ip):
-                return
+                return None
 
         # Monotonic id source: `len(self.incidents)` stops growing once the history is
         # capped (#1305), and a per-process counter would repeat across workers (#4433).
@@ -488,7 +495,11 @@ class SecurityMonitor:
         if threat_level == ThreatLevel.MEDIUM:
             self._open_medium_index[merge_key] = incident_id
         self._enforce_incident_bounds()
+        return incident_id
 
+    def _announce_incident(
+        self, incident_id, threat_level, incident_type, description, source_ip, user, endpoint, details
+    ):
         # Log critical incidents immediately - map to valid event type
         if threat_level in [ThreatLevel.HIGH, ThreatLevel.CRITICAL]:
             self.audit_logger.log_event(
@@ -600,6 +611,10 @@ class SecurityMonitor:
         O(n) per eviction, only reached once the cap is hit.
         """
         cutoff = get_datetime() - timedelta(hours=self.ACTIVE_INCIDENT_WINDOW_HOURS)
+        if self._state.shared:
+            # Same order from per-level sorted sets: not a read of every body under the lock.
+            self.active_threats.evict_one(cutoff)
+            return
 
         def tier(item):
             incident = item[1]
