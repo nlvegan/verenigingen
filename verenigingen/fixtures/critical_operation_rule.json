@@ -9337,21 +9337,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "retry_enrichment",
-  "operation_name": "retry_enrichment",
-  "operation_type": "admin",
-  "description": "Execute retry enrichment operation for party data enhancement retry",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "System administration for party enrichment retry",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 60,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard"
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "update_mutation_type_field_options",
   "operation_name": "update_mutation_type_field_options",
   "operation_type": "admin",
