@@ -135,9 +135,17 @@ def _census_with_head_validator(repo: Path, base_sha: str, baseline: str, valida
 
 def base_counts(repo: Path, args: argparse.Namespace) -> dict[str, int] | None:
     """The base side of the comparison, or None when the base has no baseline yet."""
+    # Only "the path is absent at a valid base commit" means no baseline yet (#4431). Any other
+    # git failure (bad/unfetched/shallow-missing sha, not a commit, git itself erroring) must
+    # not read as absence, so probe the commit and the path separately instead of parsing stderr.
+    commit = _gate_git("cat-file", "-e", f"{args.base_sha}^{{commit}}", cwd=repo)
+    if commit.returncode != 0:
+        raise RuntimeError(f"base {args.base_sha} is not a commit in this checkout: {commit.stderr.strip()}")
+    if _gate_git("cat-file", "-e", f"{args.base_sha}:{args.baseline}", cwd=repo).returncode != 0:
+        return None
     shown = _gate_git("show", f"{args.base_sha}:{args.baseline}", cwd=repo)
     if shown.returncode != 0:
-        return None
+        raise RuntimeError(f"cannot read {args.baseline} at {args.base_sha}: {shown.stderr.strip()}")
     unchanged = _gate_git("diff", "--quiet", args.base_sha, "HEAD", "--", args.validator, cwd=repo).returncode == 0
     if unchanged:
         return parse_counts(shown.stdout, args.marker)
