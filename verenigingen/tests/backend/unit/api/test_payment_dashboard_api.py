@@ -655,6 +655,21 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
         rows = frappe.get_all("API Audit Log", fields=["details"], limit_page_length=0)
         return Counter(json.loads(r.details or "{}").get("function") for r in rows)
 
+    @staticmethod
+    def _audit_rows_3748():
+        """{row name: (event_type, details dict)} of the API Audit Log."""
+        import json
+
+        return {
+            r.name: (r.event_type, json.loads(r.details or "{}"))
+            for r in frappe.get_all(
+                "API Audit Log", fields=["name", "event_type", "details"], limit_page_length=0
+            )
+        }
+
+    def _new_audit_3748(self, before):
+        return [v for k, v in self._audit_rows_3748().items() if k not in before]
+
     def _assert_foreign_refused_3748(self, name, call):
         """A refusal is a failure envelope that names the access denial, never a raised error."""
         result = call()
@@ -680,6 +695,47 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
                 self.assertTrue(result["success"], msg=(name, result))
                 delta = self._audit_counts_3748() - before
                 self.assertEqual(dict(delta), {audited.get(name, name): 1})
+
+    def test_a_refused_cross_member_attempt_writes_one_identical_failed_audit_row(self):
+        """On develop every refusal wrote +1 (the decorator audits failures); enumeration must leave a
+        trail again, and the row must not say whether the id exists."""
+        other = self.create_test_member(first_name="PayDashVictim", last_name="Member", status="Active")
+        audited = {"get_next_payment": "get_payment_schedule"}
+        callers = {
+            "plain member": self._plain_member_user(self.member.name, "own"),
+            "bare-role staff": self._staff_user("bare", with_profile=False),
+        }
+        for who, user_email in callers.items():
+            for name in self._foreign_member_probe_calls(other.name):
+                rows = {}
+                for label, target in (("unknown", "MEMBER-DOES-NOT-EXIST-3748"), ("foreign", other.name)):
+                    with self.set_user(user_email):
+                        before = self._audit_rows_3748()
+                        self._foreign_member_probe_calls(target)[name]()
+                        rows[label] = self._new_audit_3748(before)
+                with self.subTest(caller=who, endpoint=name):
+                    self.assertEqual(len(rows["unknown"]), 1, msg=rows)
+                    self.assertEqual(rows["unknown"], rows["foreign"])
+                    event_type, details = rows["foreign"][0]
+                    self.assertEqual(event_type, "api_call_failed")
+                    self.assertEqual(details["function"], audited.get(name, name))
+                    self.assertEqual(details["security_level"], "high")
+                    self.assertNotIn(other.name, frappe.as_json(details))
+
+    def test_staff_audit_row_records_the_real_outcome_of_the_read(self):
+        user_email = self._staff_user("profile", with_profile=True)
+        other = self.create_test_member(first_name="PayDashOther", last_name="Member", status="Active")
+        with self.set_user(user_email):
+            before = self._audit_rows_3748()
+            ok = get_payment_history(other.name)
+            (served,) = self._new_audit_3748(before)
+            before = self._audit_rows_3748()
+            missing = get_payment_history("MEMBER-DOES-NOT-EXIST-3748")
+            (failed,) = self._new_audit_3748(before)
+        self.assertTrue(ok["success"], msg=ok)
+        self.assertEqual(served[0], "api_call_success")
+        self.assertFalse(missing["success"], msg=missing)
+        self.assertEqual(failed[0], "api_call_failed")
 
     def test_board_member_profile_is_still_refused_a_foreign_member(self):
         other = self.create_test_member(first_name="PayDashOther", last_name="Member", status="Active")
@@ -712,6 +768,7 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
                 with self.set_user(user_email):
                     errors_before = frappe.db.count("Error Log")
                     logs_before = len(frappe.local.message_log)
+                    audits_before = len(self._audit_rows_3748())
                     try:
                         outcome = ("returned", self._op_result_shape(call()))
                     except frappe.PermissionError as exc:
@@ -720,11 +777,13 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
                         outcome,
                         frappe.db.count("Error Log") - errors_before,
                         len(frappe.local.message_log) - logs_before,
+                        len(self._audit_rows_3748()) - audits_before,
                     )
         for name, by_label in observed.items():
             with self.subTest(endpoint=name):
                 self.assertEqual(by_label["unknown"], by_label["foreign"])
                 self.assertEqual(by_label["foreign"][1], 0, msg="a refused probe must not write an Error Log row")
+                self.assertEqual(by_label["foreign"][3], 1, msg="a refused probe writes exactly one audit row")
 
     def test_csv_exports_answer_get_because_the_page_navigates_to_them(self):
         # The dispatcher's own registry: a secured endpoint is POST-only unless it names GET,

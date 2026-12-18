@@ -94,32 +94,51 @@ def _caller_is_staff_with_high_grant() -> bool:
     return get_security_framework().auth_engine.authorize(frappe.session.user, SecurityLevel.HIGH).granted
 
 
-def _gate_foreign_member(explicit_member, audited_func):
-    """Door check for the endpoints that take ``member``: refuse a non-own id before any lookup.
+def _gated_member_read(explicit_member, audited_func, read):
+    """Run ``read()`` for the endpoints that take ``member``, behind the foreign-member gate.
 
-    Returns the refusal (a failure envelope, quietly: no Error Log row, no message_log entry) unless
-    the id is the caller's own or the caller is staff with a HIGH grant; None means go on. The id is
-    NOT resolved first, so an
-    unknown id and a forbidden id take the same path and are refused identically (#1314). A staff
-    pass writes the HIGH audit row the decorator wrote on develop (``audited_func`` names the
-    function it was written under).
+    A non-own id is refused before any lookup unless the caller is staff with a HIGH grant. The id
+    is NOT resolved first, so an unknown id and a forbidden id take the same path and are refused
+    identically (#1314), quietly: a failure envelope, no Error Log row, no message_log entry.
+    Both outcomes write the HIGH audit row the decorator wrote on develop, under ``audited_func``'s
+    name and with the REAL outcome: a refusal is a failed row (it names no member, so it cannot
+    say whether the id exists), a staff read is success or failure as the read ended.
     """
     if not explicit_member:
-        return None
+        return read()
     own_member = get_member_from_user()
     if explicit_member in (own_member, frappe.session.user):
-        return None
+        return read()
     if not _caller_is_staff_with_high_grant():
-        return OperationResult.fail(_("Access denied. You do not have permission for this operation."))
+        refusal = OperationResult.fail(_("Access denied. You do not have permission for this operation."))
+        _audit_foreign_member_attempt(audited_func, refusal)
+        return refusal
+    try:
+        result = read()
+    except Exception as error:
+        _audit_foreign_member_attempt(audited_func, None, error=str(error))
+        raise
+    _audit_foreign_member_attempt(audited_func, result)
+    return result
+
+
+def _audit_foreign_member_attempt(audited_func, result, error=None):
+    succeeded = result is not None and bool(
+        result.get("success") if isinstance(result, dict) else result.success
+    )
+    if result is not None and not succeeded:
+        error = (
+            (result.get("error") or {}).get("message") if isinstance(result, dict) else result.error_message
+        )
     get_audit_emitter().log_api_call(
         func=audited_func,
         security_level=SecurityLevel.HIGH,
-        success=True,
+        success=succeeded,
+        error=None if succeeded else error,
         user=frappe.session.user,
         args_count=0,
         kwargs_keys=["member"],
     )
-    return None
 
 
 def _unwrap_internal_result(result):
@@ -140,9 +159,10 @@ def _unwrap_internal_result(result):
 @performance_monitor()
 def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get payment dashboard summary data"""
-    refusal = _gate_foreign_member(member, get_dashboard_data)
-    if refusal:
-        return refusal
+    return _gated_member_read(member, get_dashboard_data, lambda: _dashboard_data(member))
+
+
+def _dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
     try:
         # Get actual member ID
         # Modernized validation with helper
@@ -249,9 +269,10 @@ def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
 @member_dashboard_api(operation_type=OperationType.FINANCIAL)
 def get_payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get active payment method details"""
-    refusal = _gate_foreign_member(member, get_payment_method)
-    if refusal:
-        return refusal
+    return _gated_member_read(member, get_payment_method, lambda: _payment_method(member))
+
+
+def _payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
     try:
         # Get actual member ID
         # Modernized validation with helper
@@ -303,10 +324,9 @@ def get_payment_history(
     member: str = None, year=None, status=None, **kwargs
 ) -> OperationResult[Dict[str, Any]]:
     """Get payment history for member"""
-    refusal = _gate_foreign_member(member, get_payment_history)
-    if refusal:
-        return refusal
-    return _payment_history(member, year, status, **kwargs)
+    return _gated_member_read(
+        member, get_payment_history, lambda: _payment_history(member, year, status, **kwargs)
+    )
 
 
 # The _payment_history / _mandate_history / _payment_schedule / _next_payment bodies below are the
@@ -516,10 +536,7 @@ def _payment_history(member: str = None, year=None, status=None, **kwargs) -> Op
 @member_dashboard_api(operation_type=OperationType.FINANCIAL)
 def get_mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get SEPA mandate history"""
-    refusal = _gate_foreign_member(member, get_mandate_history)
-    if refusal:
-        return refusal
-    return _mandate_history(member)
+    return _gated_member_read(member, get_mandate_history, lambda: _mandate_history(member))
 
 
 def _mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
@@ -569,10 +586,7 @@ def _mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
 @member_dashboard_api(operation_type=OperationType.MEMBER_DATA)
 def get_payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get upcoming payment schedule"""
-    refusal = _gate_foreign_member(member, get_payment_schedule)
-    if refusal:
-        return refusal
-    return _payment_schedule(member)
+    return _gated_member_read(member, get_payment_schedule, lambda: _payment_schedule(member))
 
 
 def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
@@ -664,10 +678,7 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
 def get_next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get next scheduled payment"""
     # Audited under get_payment_schedule: the read the HIGH gate guarded on develop.
-    refusal = _gate_foreign_member(member, get_payment_schedule)
-    if refusal:
-        return refusal
-    return _next_payment(member)
+    return _gated_member_read(member, get_payment_schedule, lambda: _next_payment(member))
 
 
 def _next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
