@@ -102,7 +102,9 @@ class MijnRoodVolunteerSyncService:
                     member_name,
                 )
                 # Ensure User account exists — team hook needs it for profile sync
-                acr_msg = get_related_records_orchestrator()._ensure_user_account_for_volunteer(member_name)
+                acr_msg = get_related_records_orchestrator()._ensure_user_account_for_volunteer(
+                    member_name, event=event
+                )
                 return acr_msg  # None if user exists or ACR already queued
             role = config.get("verenigingen_role")
             if role:
