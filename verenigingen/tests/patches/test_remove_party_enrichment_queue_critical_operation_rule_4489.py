@@ -16,7 +16,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
-from verenigingen.patches.v2_2 import remove_party_enrichment_queue_4489 as patch
+from verenigingen.patches.v2_2 import remove_party_enrichment_queue_critical_operation_rule_4489 as patch
 from verenigingen.tests.patches.test_remove_dead_chapter_board_permission_critical_operation_rules import (
     _insert_rule,
 )
@@ -53,7 +53,7 @@ class TestPartyEnrichmentQueueIsGone(FrappeTestCase):
 
         patch_fragments.install()
         self.assertIn(
-            "verenigingen.patches.v2_2.remove_party_enrichment_queue_4489",
+            "verenigingen.patches.v2_2.remove_party_enrichment_queue_critical_operation_rule_4489",
             patch_handler.get_patches_from_app("verenigingen"),
         )
 

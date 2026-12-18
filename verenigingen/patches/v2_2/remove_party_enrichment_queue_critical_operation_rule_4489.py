@@ -10,7 +10,7 @@ Nothing outside its own tests ever enqueued or processed the queue, so the DocTy
 
 * the `retry_enrichment` Critical Operation Rule. COR is excluded from the `fixtures` hook, so
   deleting the fixture row prunes nothing already imported. The row's `name` and
-  `operation_name` are the same string, declared once in DEAD_RULES (#4523's gate reads it).
+  `operation_name` are the same string, declared once in DEAD_RULES (#4525's removal gate reads DEAD_RULES from modules named remove_*critical*rule*.py, hence this module name).
 * the `Party Enrichment Queue` DocType row and its `tab` table. `bench migrate` removes an
   orphan DocType only at the very end and `delete_doc` of a DocType does not drop a table a
   custom app owns, so do both here, idempotently.
