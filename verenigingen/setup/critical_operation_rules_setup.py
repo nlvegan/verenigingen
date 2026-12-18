@@ -155,3 +155,17 @@ def restore_site_critical_operation_rules():
         frappe.cache().delete_value("critical_operation_rules")
         frappe.cache().delete_keys("critical_operation_rule:")
     return restored
+
+
+def carry_patched_values_into_snapshot(name, values):
+    """A patch that changes a rule's value during migrate must tell the snapshot (#4517).
+
+    before_migrate snapshots every rule, patches run next, sync_fixtures after, and the
+    after_migrate restore then puts the snapshot's value back on any row whose value
+    differs from it: a patch that only edited the row is undone by the same migrate.
+    Updating the snapshot entry makes the patched value the one the restore keeps. A no-op
+    when no snapshot was taken (a direct call, a test) or the rule is not in it.
+    """
+    snapshot = getattr(frappe.local.flags, _SNAPSHOT_FLAG, None)
+    if snapshot and name in snapshot:
+        snapshot[name].update(values)
