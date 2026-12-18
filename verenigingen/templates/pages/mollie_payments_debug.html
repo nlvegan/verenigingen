@@ -4470,14 +4470,14 @@ document.addEventListener('DOMContentLoaded', function() {
     const dueDateInput = document.getElementById('test-payment-due-date');
     if (dueDateInput) {
         // Set min to tomorrow
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        dueDateInput.min = verenigingen.utils.localDateString(tomorrow);
+        // Measured against the SITE day by mollie_debug_service, so render it server-side (#4292)
+        const siteToday = {{ frappe.utils.today()|tojson }};
+        const [siteY, siteM, siteD] = siteToday.split('-').map(Number);
+        const siteDay = new Date(siteY, siteM - 1, siteD);
+        dueDateInput.min = verenigingen.utils.localDateString(siteDay, 1);
 
         // Set max to 100 days from now
-        const maxDate = new Date();
-        maxDate.setDate(maxDate.getDate() + 100);
-        dueDateInput.max = verenigingen.utils.localDateString(maxDate);
+        dueDateInput.max = verenigingen.utils.localDateString(siteDay, 100);
     }
 });
 </script>
