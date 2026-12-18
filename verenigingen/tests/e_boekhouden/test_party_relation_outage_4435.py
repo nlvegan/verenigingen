@@ -71,9 +71,11 @@ class TestFetchRelationDetailsOutage4435(_Stubbed4435, EnhancedTestCase):
         self.resolver = EBoekhoudenPartyResolver()
 
     def test_non_404_failure_status_raises_instead_of_none(self):
+        statuses = {"current": 500}
+        self.stub_http_4435(lambda *a, **k: _Resp4435(statuses["current"]))
         for status in (500, 503, 401, 403, 400):
             with self.subTest(status=status):
-                self.stub_http_4435(lambda *a, _s=status, **k: _Resp4435(_s))
+                statuses["current"] = status
                 with self.assertRaises(IncompleteMutationFetchError) as ctx:
                     self.resolver.fetch_relation_details("77", [])
                 self.assertIn(str(status), str(ctx.exception))
@@ -84,8 +86,9 @@ class TestFetchRelationDetailsOutage4435(_Stubbed4435, EnhancedTestCase):
             raise requests.exceptions.Timeout("read timed out")
 
         self.stub_http_4435(boom)
-        with self.assertRaises(IncompleteMutationFetchError) as ctx:
-            self.resolver.fetch_relation_details("77", [])
+        with self.assertErrorLog("Error fetching relation 77"):
+            with self.assertRaises(IncompleteMutationFetchError) as ctx:
+                self.resolver.fetch_relation_details("77", [])
         self.assertIsInstance(ctx.exception.__cause__, requests.exceptions.Timeout)
 
     def test_missing_credentials_raise_instead_of_none(self):
@@ -120,7 +123,9 @@ class TestRelationOutageThroughCallers4435(_Stubbed4435, EnhancedTestCase):
         self.stub_http_4435(lambda *a, **k: _Resp4435(500))
         rel = "C" + frappe.generate_hash(length=8)
         debug = []
-        name = self.resolver.resolve_customer(rel, debug)
+        # The raise is caught here, so the Error Log row is the only lasting signal.
+        with self.assertErrorLog("Failed to fetch relation"):
+            name = self.resolver.resolve_customer(rel, debug)
         self.assertEqual(name, f"E-Boekhouden Customer {rel}")
         self.assertTrue(any("API fetch failed for relation" in m and "500" in m for m in debug))
 
@@ -138,14 +143,27 @@ class TestRelationOutageThroughCallers4435(_Stubbed4435, EnhancedTestCase):
         rel_gone = "C" + frappe.generate_hash(length=8)
         _p1, q_down = self._queue_entry_4435(rel_down)
         _p2, q_gone = self._queue_entry_4435(rel_gone)
-        frappe.db.set_value("Party Enrichment Queue", q_down, "priority", "High")
-        frappe.db.set_value("Party Enrichment Queue", q_gone, "priority", "Low")
-        self.stub_http_4435(lambda url, **k: _Resp4435(404 if rel_gone in url else 500))
+        # order_by is "priority desc, creation_date" and priority is a Select (string sort), so
+        # equalise priority and order by creation_date: the outage entry must run FIRST.
+        # (add_to_enrichment_queue has no production caller: #4489.)
+        for q, created in ((q_down, "2000-01-01 00:00:00"), (q_gone, "2000-01-02 00:00:00")):
+            frappe.db.set_value(
+                "Party Enrichment Queue", q, {"priority": "High", "creation_date": created}
+            )
+        urls = []
+
+        def get(url, **k):
+            urls.append(url)
+            return _Resp4435(404 if rel_gone in url else 500)
+
+        self.stub_http_4435(get)
 
         with patch("frappe.db.commit"):
             results = self.resolver.enrich_provisional_parties(limit=500)
 
         self.assertGreaterEqual(results["failed"], 2)
+        mine = [u for u in urls if rel_down in u or rel_gone in u]
+        self.assertTrue(rel_down in mine[0] and rel_gone in mine[1], "outage entry must run first")
         down = frappe.db.get_value("Party Enrichment Queue", q_down, ["status", "notes"], as_dict=True)
         gone = frappe.db.get_value("Party Enrichment Queue", q_gone, ["status", "notes"], as_dict=True)
         self.assertEqual(down.status, "Failed")
@@ -190,8 +208,9 @@ class TestGetMutationDetailOutage4435(_Stubbed4435, EnhancedTestCase):
         for status in (500, 403):
             with self.subTest(status=status):
                 client = self._client_4435(lambda *a, _s=status, **k: _Resp4435(_s))
-                with self.assertRaises(IncompleteMutationFetchError) as ctx:
-                    client.get_mutation_detail(9)
+                with self.assertErrorLog("Failed to fetch detail of mutation 9"):
+                    with self.assertRaises(IncompleteMutationFetchError) as ctx:
+                        client.get_mutation_detail(9)
                 self.assertIn(str(status), str(ctx.exception))
         self.assertIsNone(self._client_4435(lambda *a, **k: _Resp4435(404)).get_mutation_detail(9))
         self.assertEqual(

@@ -18,10 +18,11 @@ from .http_client_mixin import EBoekhoudenHTTPClientMixin
 
 
 class IncompleteMutationFetchError(Exception):
-    """A page request failed part-way, so the mutations fetched so far are NOT the full set.
+    """An e-Boekhouden fetch failed (not a 404), so the data returned so far is NOT complete.
 
-    Returning the partial list would let an import book only part of the period and
-    report success (#3896); callers must treat this as a failed/incomplete fetch.
+    Raised for a failed mutation page (#3896), mutation detail (#3923) or relation fetch
+    (#4435). Returning a partial list or None would let an import book only part of the
+    period, or read an outage as "not found"; callers must treat this as a failed fetch.
     """
 
 
