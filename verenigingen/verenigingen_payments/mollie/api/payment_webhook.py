@@ -14,7 +14,6 @@ from verenigingen.utils.security.constant_time import safe_compare_digest
 # Import extracted handlers
 from verenigingen.verenigingen_payments.mollie.services.handlers import (
     check_payment_processing_status as _handler_check_payment_processing_status,
-    find_donation_for_payment as _handler_find_donation_for_payment,
     find_donation_for_payment_by_id as _handler_find_donation_for_payment_by_id,
     find_donation_for_subscription_payment as _handler_find_donation_for_subscription_payment,
 )
@@ -75,19 +74,6 @@ def check_payment_processing_status(donation, payment_id):
     - all_complete: Whether all components are processed
     """
     return _handler_check_payment_processing_status(donation, payment_id)
-
-
-def find_donation_for_payment(payment_id, payment):
-    """
-    Find donation record for the given payment.
-
-    DELEGATED: This function now delegates to the extracted DonationLookup handler.
-
-    Matching strategy:
-    1. Primary: Match by donation.payment_id
-    2. Fallback: Match by customer + timestamp window (for edge cases)
-    """
-    return _handler_find_donation_for_payment(payment_id, payment)
 
 
 def check_payment_processing_status_by_id(payment_id):
