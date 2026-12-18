@@ -24,6 +24,7 @@ from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import handle_api_error, log_error
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.shared.db_helpers import insert_audit_row
 from verenigingen.verenigingen_payments.utils.shared.recipient_resolver import get_recipients_by_roles
 from verenigingen.verenigingen_payments.utils.shared.severity import PriorityLevel
@@ -377,6 +378,8 @@ Generated at: {timestamp}
                 "results": results,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             error_msg = f"Notification sending failed: {str(e)}"
             log_error(
@@ -528,6 +531,8 @@ Generated at: {timestamp}
                 "delivery_results": delivery_results,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -573,6 +578,8 @@ Generated at: {timestamp}
             )
             return {"success": result["success"], "recipients_count": result["notifications_created"]}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             return {"success": False, "error": str(e)}
 

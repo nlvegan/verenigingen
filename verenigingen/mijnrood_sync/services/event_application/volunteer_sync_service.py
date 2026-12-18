@@ -709,6 +709,8 @@ class MijnRoodVolunteerSyncService:
                 document_name=event.name if event else None,
                 staff_alert=True,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             self.logger.warning("Failed to create notification: %s", e)
 

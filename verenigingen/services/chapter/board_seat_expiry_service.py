@@ -155,6 +155,8 @@ def _alert_staff(failed):
             exclude_users=["Administrator"],
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
         result = None
         frappe.log_error(title="Board seat expiry alert failed", message=frappe.get_traceback())

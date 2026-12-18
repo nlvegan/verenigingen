@@ -56,6 +56,7 @@ from verenigingen.utils.dutch_name_utils import get_full_last_name
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -395,6 +396,8 @@ class MemberUserAccountService(StatelessService):
                 staff_alert=True,
                 requires_action=True,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception:
             frappe.log_error(title="Member roles staff alert failed", message=frappe.get_traceback())
 

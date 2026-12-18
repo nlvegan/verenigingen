@@ -7,6 +7,7 @@ from frappe.utils import escape_html
 from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
 SKIP_REALERT_SECONDS = 7 * 24 * 3600
@@ -432,6 +433,8 @@ class DepartmentHierarchyManager:
                 exclude_users=["Administrator"],
                 staff_alert=True,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception:
             result = None
             frappe.log_error(title="Department approver skip alert failed", message=frappe.get_traceback())

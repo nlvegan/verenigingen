@@ -29,6 +29,7 @@ import hashlib
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.payment_services.constants import (
     MOLLIE_LIVE_PAYMENT_PREFIX,
     MOLLIE_LIVE_REFUND_PREFIX,
@@ -270,6 +271,8 @@ def _report_forward_refusal(reference_no, amount, source):
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as exc:
         # The refusal already holds and is in the Error Log above. The subscription webhook's parse
         # stage calls this outside any handler: raising would answer Mollie with a 5xx, and it would

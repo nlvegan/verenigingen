@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import escape_html
 
 from verenigingen.utils.security.client_ip import bucket_client_ip, get_client_ip
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.webhook_ack import ERROR_LOG_DEDUPE_SECONDS, short_id
 
 ALERT_KEY = "mollie_payment_not_found"
@@ -32,6 +33,8 @@ def acknowledge_unknown_payment(payment_id: str) -> dict:
     """
     try:
         _alert_staff_once(payment_id)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
         frappe.log_error(title=ALERT_TITLE + " (alert failed)", message=frappe.get_traceback())
     return {"status": "skipped", "message": "payment not found at Mollie", "payment_id": payment_id}
@@ -70,6 +73,8 @@ def _alert_staff_once(payment_id: str) -> None:
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
         # The window is NOT used: the next delivery tries the alert again.
         frappe.log_error(
