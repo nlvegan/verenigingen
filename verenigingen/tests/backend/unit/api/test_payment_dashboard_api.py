@@ -520,6 +520,133 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
             self.assertEqual(self._built_http_response().mimetype, "application/json")
 
     # ------------------------------------------------------------------
+    # Member self-service tier (#3748, maintainer ruling 2026-12-03): a plain
+    # "Verenigingen Member" may call the dashboard endpoints for their OWN data.
+    # ------------------------------------------------------------------
+    def _plain_member_user(self, member_name, tag):
+        """A real User holding ONLY the "Verenigingen Member" role profile (LOW tier)."""
+        from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+
+        email = f"plain.{tag}.{member_name}@example.com".lower()
+        if not frappe.db.exists("User", email):
+            frappe.get_doc(
+                {
+                    "doctype": "User",
+                    "email": email,
+                    "first_name": "Plain",
+                    "last_name": tag.title(),
+                    "send_welcome_email": 0,
+                    "roles": [{"role": "Verenigingen Member"}],
+                }
+            ).insert()
+        grant_matching_role_profiles(email, "Verenigingen Member")
+        if member_name:
+            frappe.db.set_value("Member", member_name, "user", email)
+        self._clear_member_user_cache()
+        return email
+
+    def _plain_member_calls(self):
+        return {
+            "get_dashboard_data": lambda: get_dashboard_data(),
+            "get_payment_method": lambda: get_payment_method(),
+            "get_payment_history": lambda: get_payment_history(),
+            "get_mandate_history": lambda: get_mandate_history(),
+            "get_payment_schedule": lambda: get_payment_schedule(),
+            "get_next_payment": lambda: get_next_payment(),
+            "export_payment_history_csv": lambda: export_payment_history_csv(),
+            "export_all_financial_data": lambda: export_all_financial_data(),
+            "save_notification_settings": lambda: save_notification_settings({"email_notifications": True}),
+        }
+
+    def test_plain_member_reaches_every_dashboard_endpoint_for_own_data(self):
+        user_email = self._plain_member_user(self.member.name, "own")
+        for name, call in self._plain_member_calls().items():
+            with self.subTest(endpoint=name), self.set_user(user_email):
+                result = call()
+                self.assertTrue(result["success"], msg=result)
+        with self.set_user(user_email):
+            # Receipt: unknown id is refused by the OWNERSHIP check, i.e. the tier let the call in.
+            receipt = download_payment_receipt("ACC-PAY-DOES-NOT-EXIST-3748")
+        self.assertFalse(receipt["success"], msg=receipt)
+        self.assertIn("permission", receipt["error"]["message"].lower())
+
+    def test_plain_member_gets_own_rows_and_never_another_members(self):
+        own_invoice = self.create_test_sales_invoice(customer=self._ensure_customer())
+        own_invoice.submit()
+        other = self.create_test_member(first_name="PayDashVictim", last_name="Member", status="Active")
+        other_doc = frappe.get_doc("Member", other.name)
+        other_doc.create_customer()
+        other_doc.reload()
+        other_invoice = self.create_test_sales_invoice(customer=other_doc.customer)
+        other_invoice.submit()
+        user_email = self._plain_member_user(self.member.name, "own")
+        with self.set_user(user_email):
+            own = get_payment_history(self.member.name)
+            self.assertIn(own_invoice.name, [h["id"] for h in own["data"]])
+            for name, call in {
+                "get_payment_history": lambda: get_payment_history(other.name),
+                "get_dashboard_data": lambda: get_dashboard_data(other.name),
+                "get_mandate_history": lambda: get_mandate_history(other.name),
+            }.items():
+                with self.subTest(endpoint=name):
+                    try:
+                        refused = call()
+                    except frappe.PermissionError:
+                        continue
+                    self.assertFalse(refused["success"], msg=refused)
+                    self.assertNotIn(other_invoice.name, frappe.as_json(refused))
+
+    def test_plain_user_without_a_member_is_refused_every_dashboard_endpoint(self):
+        user_email = self._plain_member_user(None, "memberless")
+        for name, call in self._plain_member_calls().items():
+            with self.subTest(endpoint=name), self.set_user(user_email):
+                self._clear_member_user_cache()
+                try:
+                    result = call()
+                except frappe.PermissionError:
+                    continue
+                if name == "get_next_payment":
+                    # Pre-existing contract: "no member" is an empty success, never data.
+                    self.assertIsNone(result["data"], msg=result)
+                    continue
+                self.assertFalse(result.get("success"), msg=(name, result))
+
+    def test_csv_exports_answer_get_because_the_page_navigates_to_them(self):
+        # The dispatcher's own registry: a secured endpoint is POST-only unless it names GET,
+        # and window.open() is a GET (#3748). The JSON endpoints stay POST-only.
+        import verenigingen.api.payment_dashboard as module
+
+        allowed = frappe.allowed_http_methods_for_whitelisted_func
+        for name in ("export_payment_history_csv", "export_all_financial_data"):
+            self.assertIn("GET", allowed[getattr(module, name)], msg=name)
+        self.assertEqual(list(allowed[module.get_payment_history]), ["POST"])
+
+    def test_dashboard_endpoints_stay_whitelisted_after_the_tier_move(self):
+        import verenigingen.api.payment_dashboard as module
+
+        for name in self._plain_member_calls():
+            with self.subTest(endpoint=name):
+                self.assertIn(getattr(module, name), frappe.whitelisted)
+
+    def test_export_neutralises_formula_cells(self):
+        # PROBE SHORTCUT: the Payment Entry is submitted by writing docstatus and remarks
+        # directly; the export only reads those columns.
+        customer = self._ensure_customer()
+        payment = self.create_test_payment_entry(party_type="Customer", party=customer, paid_amount=25.0)
+        frappe.db.set_value(
+            "Payment Entry", payment.name, {"docstatus": 1, "remarks": "=HYPERLINK(\"http://x\")"}
+        )
+        user_email = self._plain_member_user(self.member.name, "csv")
+        for endpoint in (export_payment_history_csv, export_all_financial_data):
+            with self.subTest(endpoint=endpoint.__name__), self.set_user(user_email):
+                frappe.local.response = frappe._dict()
+                endpoint()
+                body = self._built_http_response().get_data(as_text=True)
+                self.assertIn(payment.name, body)
+                self.assertIn("'=HYPERLINK", body)
+                self.assertNotIn(",=HYPERLINK", body)
+
+    # ------------------------------------------------------------------
     # save_notification_settings (#430 -- also never defined; the dashboard's
     # "Save Settings" button called it directly)
     # ------------------------------------------------------------------

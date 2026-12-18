@@ -32,6 +32,7 @@ SECURITY_DECORATORS = (
     "webhook_api",
     "development_only_api",
     "api_security_framework",
+    "member_dashboard_api",
 )
 # Every endpoint that may answer GET: reads only, plus the PSP/OAuth callbacks. The registry test asserts the
 # live registry equals this set, so an opt-in cannot be added (or lost) silently.
@@ -52,6 +53,9 @@ GET_OPT_IN = {
     "verenigingen.verenigingen_payments.utils.sepa_zabbix_enhanced.get_sepa_zabbix_discovery",
     "verenigingen.verenigingen_payments.utils.sepa_zabbix_enhanced.get_enhanced_metrics_for_zabbix",
     "verenigingen.templates.pages.my_dues_schedule.export_schedule",
+    # CSV file downloads the payment dashboard opens by URL (#3748): reads of the caller's own data.
+    "verenigingen.api.payment_dashboard.export_payment_history_csv",
+    "verenigingen.api.payment_dashboard.export_all_financial_data",
     "verenigingen.utils.security.permission_aware_open_count.get_open_count",
     "verenigingen.utils.security.core_client_permission_oracle.has_permission",
     "verenigingen.utils.security.core_client_permission_oracle.get_doc_permissions",
