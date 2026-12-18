@@ -4,22 +4,14 @@ Data migration and structure update scripts.
 
 ## Available Scripts
 
-- **`migrate_amendment_data.py`** - Migrate amendment data to new structure
 - **`migration_commands.py`** - General migration command utilities
 - **`fix_team_assignment_history.py`** - Fix team assignment history data
-- **`manual_employee_creation.py`** - Manually create employee records for existing volunteers
 
 ## Usage
 
 ```bash
-# Migrate amendment data
-python scripts/migration/migrate_amendment_data.py
-
 # Fix team assignment history
 python scripts/migration/fix_team_assignment_history.py
-
-# Create employee records manually
-python scripts/migration/manual_employee_creation.py
 
 # Use migration utilities
 python scripts/migration/migration_commands.py

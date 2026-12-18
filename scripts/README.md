@@ -68,16 +68,11 @@ python scripts/validation/validation_check.py
 # Add chapter tracking fields
 python scripts/setup/add_chapter_tracking_fields.py
 
-# Set up policy-covered expense categories
-python scripts/setup/setup_policy_expenses.py
 ```
 
 ### Migration Scripts
 
 ```bash
-# Migrate amendment data
-python scripts/migration/migrate_amendment_data.py
-
 # Fix team assignment history
 python scripts/migration/fix_team_assignment_history.py
 ```

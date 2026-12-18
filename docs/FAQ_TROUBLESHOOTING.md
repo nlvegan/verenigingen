@@ -574,12 +574,7 @@ For system administrators with server access, debug scripts are available in the
 
 | Script | Purpose |
 |--------|---------|
-| `debug_chapter_assignment.py` | Diagnose chapter assignment issues |
-| `debug_team_assignment.py` | Diagnose team assignment issues |
-| `debug_volunteer_lookup.py` | Diagnose volunteer record lookup issues |
-| `debug_dashboard_access.py` | Diagnose dashboard permission issues |
 | `check_ledger_mappings.py` | Verify eBoekhouden account mappings |
-| `check_email_templates.py` | Verify email template configuration |
 | `check_scheduler_status.py` | Check if scheduled tasks are running |
 | `check_scheduler_logs.py` | Review scheduler log entries |
 | `system_status_check.py` | General system health check |
@@ -587,7 +582,6 @@ For system administrators with server access, debug scripts are available in the
 | `payment_history_debugger.py` | Debug payment history records |
 | `fix_expense_claim_accounts.py` | Fix expense claim account configuration |
 | `board/debug_board_addition.py` | Debug board member addition |
-| `board/debug_chapter_membership.py` | Debug chapter membership issues |
 | `chapter/bench_debug_chapter.py` | Debug chapter-related issues |
 | `employee/debug_employee_creation.py` | Debug employee record creation |
 

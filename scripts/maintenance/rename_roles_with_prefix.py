@@ -295,18 +295,3 @@ def rollback_role_rename(role_mappings=None):
             print(f"❌ Error rolling back {new_name}: {error_msg}")
     
     return results
-
-if __name__ == "__main__":
-    # When run directly, show current status
-    frappe.init(site='dev.veganisme.net')
-    frappe.connect()
-    
-    print("🔍 Checking current role status...")
-    status = get_current_role_status()
-    
-    print(f"\n💡 Recommendations:")
-    for rec in status["recommendations"]:
-        print(f"   - {rec}")
-    
-    print(f"\n🚀 To rename roles, run:")
-    print(f"   bench --site dev.veganisme.net execute verenigingen.scripts.maintenance.rename_roles_with_prefix.rename_verenigingen_roles")
