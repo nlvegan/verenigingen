@@ -300,7 +300,17 @@ class GateCliTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("Baseline did not grow.", done.stdout)
 
-    def test_a_git_that_cannot_run_fails_closed(self):
+    def test_a_baseline_whose_blob_is_missing_at_the_base_fails_closed(self):
+        blob = _toy_git(self.repo.dir, "rev-parse", f"{self.base}:{self.repo.baseline}")
+        loose = self.repo.dir / ".git" / "objects" / blob[:2] / blob[2:]
+        self.assertTrue(loose.exists(), "toy repo blob is expected to be loose")
+        loose.chmod(0o644)
+        loose.unlink()
+        done = self._run_gate_at(self.base)
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
+        self.assertNotIn("No baseline on the base branch yet", done.stdout)
+
+    def test_a_repo_argument_that_is_not_a_git_repository_fails_closed(self):
         # Outside the toy repo, or git would discover it as the parent repository.
         broken = Path(tempfile.mkdtemp(prefix="growth4431-notrepo-"))
         self.addCleanup(shutil.rmtree, broken, True)
