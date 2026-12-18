@@ -6,11 +6,10 @@ The pre-existing test_party_resolver.py exercises the same methods but mocks
 Customer/Supplier table). This module re-tests the DB-touching and pure
 branches AGAINST THE REAL DATABASE using EnhancedTestCase: it creates real
 Customer/Supplier rows and asserts the persisted fields, drives the real
-duplicate-name dedup against seeded clashes, and exercises the real Party
-Enrichment Queue doctype.
+duplicate-name dedup against seeded clashes.
 
 OUT OF SCOPE (live eBoekhouden HTTP seam; enforcer bans mocking it):
-    fetch_relation_details, enrich_provisional_parties, enrich_party,
+    fetch_relation_details, enrich_party,
     resolve_customer/_resolve_party end-to-end (all call fetch_relation_details
     which does a live ``requests.get`` to the eBoekhouden REST API).
 
@@ -317,38 +316,6 @@ class TestUpdatePartyWithFreshDataRealDB(EnhancedTestCase):
         )
         self.assertFalse(updated)
         self.assertTrue(any("Failed to update" in m for m in debug))
-
-
-class TestEnrichmentQueueRealDB(EnhancedTestCase):
-    """add_to_enrichment_queue against the real Party Enrichment Queue doctype."""
-
-    def setUp(self):
-        super().setUp()
-        self.resolver = EBoekhoudenPartyResolver()
-
-    def test_adds_real_queue_entry(self):
-        """A queue entry is created with the expected fields."""
-        rel = frappe.generate_hash(length=8)
-        prov = self.resolver._create_provisional_party("Customer", rel, [])
-        with self.assertNoErrorLog():
-            qname = self.resolver.add_to_enrichment_queue("Customer", prov, rel, [])
-        self.assertTrue(frappe.db.exists("Party Enrichment Queue", qname))
-        entry = frappe.get_doc("Party Enrichment Queue", qname)
-        self.assertEqual(entry.party_doctype, "Customer")
-        self.assertEqual(entry.party_name, prov)
-        self.assertEqual(entry.eboekhouden_relation_id, rel)
-        self.assertEqual(entry.status, "Pending")
-        self.assertEqual(entry.priority, "High")
-
-    def test_does_not_duplicate_pending_entry(self):
-        """A second add for the same pending party returns the existing entry."""
-        rel = frappe.generate_hash(length=8)
-        prov = self.resolver._create_provisional_party("Customer", rel, [])
-        first = self.resolver.add_to_enrichment_queue("Customer", prov, rel, [])
-        debug = []
-        second = self.resolver.add_to_enrichment_queue("Customer", prov, rel, debug)
-        self.assertEqual(first, second)
-        self.assertTrue(any("already in enrichment queue" in m for m in debug))
 
 
 class TestGetDefaultPartyRealDB(EnhancedTestCase):

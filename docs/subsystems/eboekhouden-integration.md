@@ -50,7 +50,6 @@ Centralized configuration DocType (`e_boekhouden/doctype/e_boekhouden_settings/`
 | `E-Boekhouden Ledger Mapping` | Maps ledger accounts with JS UI |
 | `E-Boekhouden Migration` | Migration state tracking |
 | `E-Boekhouden Payment Mapping` | Maps payment methods |
-| `Party Enrichment Queue` | Queue for party data enrichment |
 
 ## Migration Architecture
 
