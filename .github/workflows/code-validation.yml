@@ -543,7 +543,18 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/error_swallow_baseline.txt
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
+        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
+        # path (empty output) from a real error (non-zero exit).
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
+          exit 1
+        fi
+        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
+          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
+          exit 1
+        fi
+        if [ -z "$base_entry" ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
         fi
@@ -806,7 +817,18 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/log_error_arg_order_baseline.txt
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
+        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
+        # path (empty output) from a real error (non-zero exit).
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
+          exit 1
+        fi
+        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
+          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
+          exit 1
+        fi
+        if [ -z "$base_entry" ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
         fi
@@ -1007,7 +1029,18 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/db_clock_date_window_baseline.txt
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
+        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
+        # path (empty output) from a real error (non-zero exit).
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
+          exit 1
+        fi
+        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
+          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
+          exit 1
+        fi
+        if [ -z "$base_entry" ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
         fi
