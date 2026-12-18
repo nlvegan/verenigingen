@@ -353,13 +353,17 @@ class MijnRoodVolunteerSyncService:
                 event.name if event else "N/A",
             )
             return _("Added to chapter '{0}' board as {1}").format(chapter_name, chapter_role)
-        except NON_RESUMABLE_DB_ERRORS:
+        except NON_RESUMABLE_DB_ERRORS as e:
             # Turning this into a per-member "failed" status would let the sync run march
             # on to the next member inside a transaction the server has already discarded,
             # and frappe.log_error() below would be a write on it. Let it reach whoever
             # owns the transaction boundary. Whether that job retries is its own policy
             # (execute_job retries only InternalError/RetryBackgroundJobError), so this
             # guarantees the failure is seen, not that the run is retried.
+            # Staff are still told (#4409, as #3758 for volunteer/role), but after that rollback.
+            get_related_records_orchestrator().alert_step_failed(
+                "board", member_name, str(e)[:200], after_rollback=True, event=event
+            )
             raise
         except Exception as e:
             self.logger.error(
@@ -790,10 +794,14 @@ class MijnRoodVolunteerSyncService:
                 event.name if event else "N/A",
             )
             return _("Added to team '{0}'").format(team_name)
-        except NON_RESUMABLE_DB_ERRORS:
+        except NON_RESUMABLE_DB_ERRORS as e:
             # The save's on_team_members_change hook re-raises a 1213/1205 (#1888). The
             # transaction is already discarded, so log_error() below would write on a dead
             # one and the event would be reported as handled; let it reach the owner.
+            # Staff are still told (#4409, as #3758), but after that rollback.
+            get_related_records_orchestrator().alert_step_failed(
+                "team", member_name, str(e)[:200], after_rollback=True, event=event
+            )
             raise
         except Exception as e:
             self.logger.error(
