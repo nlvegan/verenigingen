@@ -173,8 +173,14 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
         self.assertTrue(result["success"], result)
         self.assertTicksOnly(cmd, buckets)
 
+        # #3748 (ruling 2026-12-03): the tier is LOW now, so a plain member reads their OWN next
+        # payment (was refused: MEDIUM). Control: the door still refuses a caller with no login.
         member_only = self._user_with_profile_2280("Verenigingen Member")
-        _, error, _ = self._dispatch_2280(cmd, member_only, "POST")
+        self._member_for_user_2280(member_only)
+        result, error, _ = self._dispatch_2280(cmd, member_only, "POST")
+        self.assertIsNone(error)
+        self.assertTrue(result["success"], result)
+        _, error, _ = self._dispatch_2280(cmd, "Guest", "POST")
         self.assertIsInstance(error, frappe.PermissionError)
 
     def test_get_next_payment_for_another_member_still_needs_a_real_high_grant(self):
@@ -220,13 +226,17 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
             with self.subTest(endpoint=name):
                 cmd = PAY + name
                 audited_before = self._audit_counts_2280()
-                result, error, buckets = self._dispatch_2280(cmd, treasurer, "POST")
+                # The CSV downloads answer GET only (the page opens them by URL, #3748).
+                verb = "GET" if name.startswith("export_") else "POST"
+                result, error, buckets = self._dispatch_2280(cmd, treasurer, verb)
                 self.assertIsNone(error)
                 self.assertTrue(result["success"], result)
                 self.assertTicksOnly(cmd, buckets)
-                # HIGH endpoints write exactly one audit row, under their own name; MEDIUM writes none
-                expected = {} if name == "get_next_payment" else {name: 1}
-                self.assertEqual(dict(self._audit_counts_2280() - audited_before), expected)
+                # #3748: own-data reads are LOW tier now and write no audit row (the LOW profile does
+                # not audit). The audited path is another member's data: see
+                # test_get_next_payment_for_another_member_still_needs_a_real_high_grant and
+                # test_staff_profile_reads_a_foreign_member_and_the_audit_row_is_written.
+                self.assertEqual(dict(self._audit_counts_2280() - audited_before), {})
 
     @staticmethod
     def _audit_counts_2280():
@@ -312,19 +322,26 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
 
     def test_every_split_endpoint_still_refuses_a_caller_below_its_level(self):
         """Control for the whole change: the undecorated bodies are reachable only through the
-        endpoints, whose own gate still refuses a LOW-only caller."""
+        endpoints, whose own gate still refuses a caller below its level. The payment-dashboard
+        endpoints are LOW since #3748 (members read their own data), so their below-level caller is
+        a Guest; get_workflow_status keeps refusing a plain member."""
         member_only = self._user_with_profile_2280("Verenigingen Member")
         self._member_for_user_2280(member_only)
-        for cmd in (
-            DUES + "get_workflow_status",
-            PAY + "get_dashboard_data",
-            PAY + "export_payment_history_csv",
-            PAY + "export_all_financial_data",
+        _, error, buckets = self._dispatch_2280(DUES + "get_workflow_status", member_only, "POST")
+        self.assertIsInstance(error, frappe.PermissionError)
+        self.assertEqual(buckets, {}, "a refused caller must not tick any bucket")
+        for name, verb in (
+            ("get_dashboard_data", "POST"),
+            ("export_payment_history_csv", "GET"),
+            ("export_all_financial_data", "GET"),
         ):
-            with self.subTest(endpoint=cmd):
-                _, error, buckets = self._dispatch_2280(cmd, member_only, "POST")
+            with self.subTest(endpoint=name):
+                _, error, buckets = self._dispatch_2280(PAY + name, "Guest", verb)
                 self.assertIsInstance(error, frappe.PermissionError)
                 self.assertEqual(buckets, {}, "a refused caller must not tick any bucket")
+                result, error, _ = self._dispatch_2280(PAY + name, member_only, verb)
+                self.assertIsNone(error)
+                self.assertTrue(result["success"], result)
 
     def test_retry_failed_payment_body_still_refuses_a_critical_non_owner_without_write(self):
         """The body's own check (Sales Invoice write or ownership) is independent of the decorator:

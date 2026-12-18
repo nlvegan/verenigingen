@@ -350,6 +350,37 @@ verenigingen.utils.localDateString = function (date, offsetDays) {
 	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
+/**
+ * Completed calendar years between a 'YYYY-MM-DD' birth date and today, on the BROWSER's
+ * local day (#4507). The server counts completed years on the site's day
+ * (AgeValidator.calculate_age -> getdate(today())); the local day is the closest match the
+ * client has.
+ *
+ * `new Date('YYYY-MM-DD')` is UTC midnight, i.e. the previous local day west of UTC, so the
+ * date is built from its parts instead. Returns null for anything that is not a real date
+ * (a rolled-over '2026-02-30' included), so a caller can leave the value to the server.
+ * @param {string} ymd - Birth date as 'YYYY-MM-DD'
+ * @param {Date} [now] - Reference instant (defaults to the current time)
+ * @returns {number|null} Completed years, or null when ymd is not a valid date
+ */
+verenigingen.utils.completedAgeYears = function (ymd, now) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || '');
+	if (!match) {
+		return null;
+	}
+	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	const born = new Date(year, month - 1, day);
+	if (born.getFullYear() !== year || born.getMonth() !== month - 1 || born.getDate() !== day) {
+		return null;
+	}
+	const today = now || new Date();
+	let age = today.getFullYear() - year;
+	if (today.getMonth() < month - 1 || (today.getMonth() === month - 1 && today.getDate() < day)) {
+		age -= 1;
+	}
+	return age;
+};
+
 // Also expose as global functions for backward compatibility with HTML templates
 // that may have inline scripts without access to frappe namespace at load time
 if (typeof window !== 'undefined') {
@@ -359,4 +390,5 @@ if (typeof window !== 'undefined') {
 	window.getSuccessMessage = verenigingen.utils.getSuccessMessage;
 	window.getHttpErrorMessage = verenigingen.utils.getHttpErrorMessage;
 	window.parseDonorExistsResponse = verenigingen.utils.parseDonorExistsResponse;
+	window.completedAgeYears = verenigingen.utils.completedAgeYears;
 }

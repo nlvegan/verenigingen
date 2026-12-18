@@ -30,7 +30,6 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
     REST API iterator for fetching e-Boekhouden mutations by ID or type.
 
     This client specializes in:
-    - Fetching individual mutations by ID
     - Fetching mutations by type with pagination
     - Estimating mutation ID ranges
     - Bulk mutation retrieval for migrations
@@ -46,51 +45,6 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
             settings: E-Boekhouden Settings document, or None to load automatically
         """
         self._init_http_client(settings)
-
-    def fetch_mutation_by_id(self, mutation_id: int) -> Optional[Dict[str, Any]]:
-        """
-        Fetch a specific mutation by ID using the list endpoint with id filter.
-
-        Uses _request_with_retry for automatic retry on transient errors and
-        token refresh on authentication failures.
-
-        Args:
-            mutation_id: The mutation ID to fetch
-
-        Returns:
-            Mutation data or None if not found
-        """
-        try:
-            url = f"{self.base_url}/v1/mutation"
-            params = {"id": mutation_id}
-
-            response = self._request_with_retry("GET", url, params=params)
-
-            if response.status_code == 200:
-                response_data = response.json()
-
-                # Handle wrapped response format
-                if isinstance(response_data, dict) and "items" in response_data:
-                    items = response_data["items"]
-                    if items and len(items) > 0:
-                        # Should return the specific mutation
-                        return items[0]
-
-                return None
-            else:
-                if response.status_code != 404:  # Don't log 404s
-                    frappe.log_error(
-                        title="E-Boekhouden REST Iterator",
-                        message=f"Failed to fetch mutation {mutation_id}: {response.status_code}",
-                    )
-                return None
-
-        except Exception as e:
-            frappe.log_error(
-                message=f"Error fetching mutation {mutation_id}: {str(e)}",
-                title="E-Boekhouden REST Iterator",
-            )
-            return None
 
     def fetch_mutation_detail(self, mutation_id: int) -> Optional[Dict[str, Any]]:
         """
@@ -236,87 +190,6 @@ class EBoekhoudenRESTIterator(EBoekhoudenHTTPClientMixin):
 
         return all_mutations
 
-    def fetch_all_mutations_by_range(
-        self, start_id: int, end_id: int, progress_callback=None
-    ) -> List[Dict[str, Any]]:
-        """
-        Fetch all mutations in a given ID range
-
-        Args:
-            start_id: Starting mutation ID
-            end_id: Ending mutation ID (inclusive)
-            progress_callback: Optional callback function for progress updates
-
-        Returns:
-            List of mutation data
-        """
-        mutations = []
-        found_count = 0
-        not_found_count = 0
-        consecutive_not_found = 0
-        max_consecutive_not_found = 100  # Stop after 100 consecutive not found
-
-        for mutation_id in range(start_id, end_id + 1):
-            # First try to get from list endpoint with filter
-            mutation_data = self.fetch_mutation_by_id(mutation_id)
-
-            if mutation_data:
-                # Get the real ID from the response
-                real_id = mutation_data.get("id", mutation_id)
-
-                # If we got a mutation with id=0, try the detail endpoint
-                if real_id == 0 or real_id != mutation_id:
-                    detail_data = self.fetch_mutation_detail(mutation_id)
-                    if detail_data:
-                        # Preserve amount field from summary if not in detailed data
-                        if "amount" not in detail_data or detail_data.get("amount") is None:
-                            if "amount" in mutation_data:
-                                detail_data["amount"] = mutation_data["amount"]
-                        mutations.append(detail_data)
-                        found_count += 1
-                        consecutive_not_found = 0
-                    else:
-                        not_found_count += 1
-                        consecutive_not_found += 1
-                else:
-                    # We got valid data from the list endpoint
-                    # Try to get more details
-                    detail_data = self.fetch_mutation_detail(mutation_id)
-                    if detail_data:
-                        # Preserve amount field from summary if not in detailed data
-                        if "amount" not in detail_data or detail_data.get("amount") is None:
-                            if "amount" in mutation_data:
-                                detail_data["amount"] = mutation_data["amount"]
-                        mutations.append(detail_data)
-                    else:
-                        mutations.append(mutation_data)
-                    found_count += 1
-                    consecutive_not_found = 0
-            else:
-                not_found_count += 1
-                consecutive_not_found += 1
-
-            # Progress update
-            if progress_callback and mutation_id % 50 == 0:
-                progress_callback(
-                    {
-                        "current_id": mutation_id,
-                        "found": found_count,
-                        "not_found": not_found_count,
-                        "total_checked": mutation_id - start_id + 1,
-                    }
-                )
-
-            # Stop if we've had too many consecutive not found
-            if consecutive_not_found >= max_consecutive_not_found:
-                frappe.msgprint(
-                    f"Stopped at ID {mutation_id} after {max_consecutive_not_found} consecutive not found. "
-                    f"Found {found_count} mutations total."
-                )
-                break
-
-        return mutations
-
     def estimate_id_range(self) -> Dict[str, Any]:
         """
         Estimate the range of mutation IDs by probing
@@ -438,36 +311,3 @@ def fix_crediteuren_accounts():
         import traceback
 
         return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
-def fetch_mutations_batch(start_id=1, end_id=100):
-    """Fetch a batch of mutations for testing"""
-    try:
-        iterator = EBoekhoudenRESTIterator()
-
-        def progress_update(info):
-            print(
-                f"Progress: ID {info['current_id']}, Found: {info['found']}, Not found: {info['not_found']}"
-            )
-
-        mutations = iterator.fetch_all_mutations_by_range(
-            int(start_id), int(end_id), progress_callback=progress_update
-        )
-
-        # Group by type
-        by_type = {}
-        for mut in mutations:
-            mut_type = mut.get("type", "Unknown")
-            by_type[mut_type] = by_type.get(mut_type, 0) + 1
-
-        return {
-            "success": True,
-            "count": len(mutations),
-            "by_type": by_type,
-            "sample": mutations[0] if mutations else None,
-        }
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
