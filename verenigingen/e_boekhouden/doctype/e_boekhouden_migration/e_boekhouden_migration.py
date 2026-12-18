@@ -19,6 +19,10 @@ from verenigingen.e_boekhouden.utils.security_helper import (
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
+# Statuses from which start_transaction_import may run the import again on the same
+# document (#3927 R2). Completed is deliberately absent: nothing failed.
+RERUNNABLE_STATUSES = ("Partial", "Failed")
+
 
 class EBoekhoudenMigration(Document):
     def onload(self):
@@ -1523,15 +1527,30 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
 
     start_full_rest_import reports its outcome only in its return value, and a queued
     job's return value is discarded, so without this wrapper migration_status never
-    left its non-terminal value. An import with aborted types is only partly imported
-    (#3896) and the doctype has no "partial" option, so it ends as "Failed" (the same
-    status the synchronous path gives a failed phase), with the aborted types in
-    current_operation.
+    left its non-terminal value. The outcome maps to (maintainer ruling R1, 2026-12-17):
+    no aborted type -> "Completed"; some types aborted and something was imported -> "Partial";
+    nothing imported (every type aborted, or the run never started) -> "Failed". The
+    failure count is in failed_records, written by start_full_rest_import, and the
+    aborted types are named in current_operation.
+
+    A Partial or Failed document may be run again (R2, see start_transaction_import):
+    the importer skips every mutation that already has a document, so the re-run only
+    imports what is still missing. imported_records is therefore accumulated across
+    runs, since the importer itself only counts what this run imported.
     """
     from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
         _is_connection_lost,
         start_full_rest_import,
     )
+
+    prior_imported = 0
+    if (
+        frappe.db.get_value("E-Boekhouden Migration", migration_name, "migration_status")
+        in RERUNNABLE_STATUSES
+    ):
+        prior_imported = (
+            frappe.db.get_value("E-Boekhouden Migration", migration_name, "imported_records") or 0
+        )
 
     try:
         result = start_full_rest_import(migration_name, mutation_types=mutation_types)
@@ -1549,10 +1568,19 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
         result = {"success": False, "error": "REST import returned an invalid response"}
 
     values = {"end_time": frappe.utils.now_datetime()}
+    if prior_imported:
+        values["imported_records"] = prior_imported + (result.get("stats") or {}).get("invoices_created", 0)
     if result.get("success") is True:
         values["migration_status"] = "Completed"
+        values["error_log"] = ""  # a re-run that finished clean must not keep the old failure text
     else:
-        values["migration_status"] = "Failed"
+        stats = result.get("stats") or {}
+        # "others imported": something is really in the books (imported now, or already
+        # there from an earlier run). An aborted type next to empty ones imported nothing.
+        partly_done = bool(result.get("aborted_types")) and (
+            stats.get("invoices_created", 0) + stats.get("skipped_existing", 0) > 0
+        )
+        values["migration_status"] = "Partial" if partly_done else "Failed"
         if not result.get("aborted_types"):
             # an aborted run already left "Import completed WITH ABORTS: ..." there
             values["current_operation"] = f"Import failed: {result.get('error') or 'unknown error'}"[:140]
@@ -1601,7 +1629,13 @@ def start_transaction_import(
             }
 
         migration = frappe.get_doc("E-Boekhouden Migration", migration_name)
-        if migration.migration_status != "Draft":
+        if migration.migration_status == "Completed":
+            # R2 (#3927): only a Partial or Failed import has anything left to re-run
+            return {
+                "success": False,
+                "error": "Migration is Completed: nothing failed, so there is nothing to run again",
+            }
+        if migration.migration_status != "Draft" and migration.migration_status not in RERUNNABLE_STATUSES:
             return {"success": False, "error": "Migration must be in Draft status to start"}
 
         # Check if REST API is configured and verify connection

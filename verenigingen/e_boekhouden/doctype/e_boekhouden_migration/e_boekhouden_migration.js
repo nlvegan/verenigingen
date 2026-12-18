@@ -125,7 +125,8 @@ function add_migration_guide(frm) {
 				<strong>💡 Tips:</strong>
 				<ul style="margin: 5px 0; padding-left: 20px;">
 					<li>Complete Step 1 first - you need accounts before importing transactions</li>
-					<li>You can run transaction imports multiple times - duplicates are prevented</li>
+					<li>A transaction import that ends as <strong>Partial</strong> or <strong>Failed</strong> can be run again on this same document: mutations that were already imported are skipped, so only what is still missing is imported</li>
+					<li>A <strong>Completed</strong> import has nothing left to run again; start a new migration for a different period</li>
 				</ul>
 			</div>
 
@@ -772,6 +773,13 @@ function set_status_message(frm) {
 				'Account types have been set automatically based on usage. ' +
 				'Use the Review button only if you notice any issues.',
 			'green'
+		);
+	} else if (frm.doc.migration_status === 'Partial') {
+		frm.set_intro(
+			`Migration partly failed: ${frm.doc.failed_records || 0} failure(s) recorded, ` +
+				'the rest was imported. Check the error log below, then run "2. Import Transactions" again ' +
+				'to import only what is still missing.',
+			'orange'
 		);
 	} else if (frm.doc.migration_status === 'Failed') {
 		frm.set_intro('Migration failed. Check the error log below for details.', 'red');

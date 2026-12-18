@@ -632,6 +632,110 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
         doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}, raise_for={2}), [2, 7])
         self.assertEqual(doc.migration_status, "Failed")
 
+    # ---- R1 (#3927 ruling 2026-12-17): a partly failed import ends Partial ----
+
+    def test_one_type_aborts_and_another_succeeds_ends_partial_with_failure_count(self):
+        """R1: type 2 raises, type 7 imports a real memorial JE -> Partial, not Failed or
+        Completed. The failure count is stored in the existing failed_records field."""
+        mutation_id = self._unique_mutation_id()
+        fake = _FakeIterator(per_type={7: [self._type7_memorial(mutation_id)]}, raise_for={2})
+        doc = self._run_job(self._make_migration(), fake, [2, 7])
+        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.failed_records, 1)
+        self.assertEqual(doc.imported_records, 1)
+        self.assertIn("Sales Invoices", doc.current_operation)
+        self.assertIn("Sales Invoices", doc.error_log)
+        self.assertTrue(doc.end_time)
+
+    def test_every_type_aborting_ends_failed_not_partial_control(self):
+        doc = self._run_job(
+            self._make_migration(), _FakeIterator(per_type={}, raise_for={2, 7}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertEqual(doc.failed_records, 2)
+
+    def test_all_types_succeeding_ends_completed_control(self):
+        mutation_id = self._unique_mutation_id()
+        fake = _FakeIterator(per_type={7: [self._type7_memorial(mutation_id)]})
+        doc = self._run_job(self._make_migration(), fake, [2, 7])
+        self.assertEqual(doc.migration_status, "Completed")
+        self.assertEqual(doc.failed_records, 0)
+
+    # ---- R2: a finished import may re-run its failed items on the same document ----
+
+    def _start_again(self, doc, types="[2, 7]"):
+        """Drive the real start_transaction_import and return (response, enqueue mock)."""
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        with patch.object(m.frappe, "enqueue") as enqueue, patch(
+            "verenigingen.e_boekhouden.doctype.e_boekhouden_settings.e_boekhouden_settings."
+            "EBoekhoudenSettings._get_session_token",
+            return_value="session-token",
+        ):
+            res = m.start_transaction_import(doc.name, mutation_types=types)
+        return res, enqueue
+
+    def _partial_doc_with_one_imported_mutation(self):
+        mutation_id = self._unique_mutation_id()
+        mutation = self._type7_memorial(mutation_id)
+        doc = self._run_job(
+            self._make_migration(), _FakeIterator(per_type={7: [mutation]}, raise_for={2}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Partial")
+        return doc, mutation
+
+    def test_partial_doc_reruns_and_does_not_import_a_done_mutation_twice(self):
+        """The first run imported one type-7 mutation and aborted type 2. The re-run, through
+        the real start_transaction_import guard and the enqueued job, sees that mutation again
+        plus a new one: only the new one may be imported, the first must not be imported twice."""
+        doc, done = self._partial_doc_with_one_imported_mutation()
+        pending_id = self._unique_mutation_id()
+        while pending_id == done["id"]:
+            pending_id = self._unique_mutation_id()
+        pending = self._type7_memorial(pending_id)
+        res, enqueue = self._start_again(doc)
+        self.assertTrue(res["success"], msg=res)
+        enqueue.assert_called_once()
+        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types")}
+        fake = _FakeIterator(per_type={7: [done, pending], 2: []})
+        with patch(ITERATOR_TARGET, new=fake):
+            frappe.get_attr(enqueue.call_args.args[0])(**kwargs)
+        doc.reload()
+        self.assertEqual(
+            frappe.db.count("Journal Entry", {"eboekhouden_mutation_nr": str(done["id"])}),
+            1,
+            msg="the already-imported mutation was imported again",
+        )
+        self.assertEqual(doc.migration_status, "Completed")
+        self.assertEqual(doc.failed_records, 0)
+        # the total on the doc keeps the first run's import and adds the re-run's
+        self.assertEqual(doc.imported_records, 2)
+        self.assertEqual(doc.error_log or "", "")
+
+    def test_failed_doc_may_rerun(self):
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={}, raise_for={2, 7}), [2, 7])
+        self.assertEqual(doc.migration_status, "Failed")
+        res, enqueue = self._start_again(doc)
+        self.assertTrue(res["success"], msg=res)
+        enqueue.assert_called_once()
+
+    def test_completed_doc_rerun_is_refused_and_nothing_is_enqueued(self):
+        """Completed means nothing failed, so there is nothing to re-run: refused (not a silent
+        no-op that would enqueue a job and rewrite end_time)."""
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}), [7])
+        self.assertEqual(doc.migration_status, "Completed")
+        res, enqueue = self._start_again(doc, "[7]")
+        self.assertFalse(res["success"])
+        self.assertIn("Completed", res["error"])
+        enqueue.assert_not_called()
+
+    def test_in_progress_doc_is_still_refused_control(self):
+        doc = self._make_migration()
+        doc.db_set("migration_status", "In Progress")
+        res, enqueue = self._start_again(doc, "[7]")
+        self.assertFalse(res["success"])
+        enqueue.assert_not_called()
+
     def test_error_result_ends_failed_with_the_error(self):
         # no api token: start_full_rest_import returns {"success": False, "error": ...}
         doc = self._make_migration()
