@@ -46,7 +46,6 @@ from verenigingen.utils.employee_user_link import (
     find_employee_of_user_for_account_request,
     find_reusable_employee_of_user,
 )
-from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
@@ -190,9 +189,12 @@ class AccountCreationManager:
         # Subtask 2: Assign roles and role profile (independent of employee creation)
         try:
             if self.request.pipeline_stage != "Completed":
-                # Wrap role assignment with retry logic for deadlock handling
-                execute_with_deadlock_retry(self.assign_roles_and_profile, "assign_roles_and_profile")
+                # No in-place deadlock retry: a 1213 has rolled the transaction back (#4485)
+                self.assign_roles_and_profile()
         except AccountCreationCancelled:
+            raise
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 is not a partial success and is not re-wrapped: the pipeline owns the retry (#4485, #3002).
             raise
         except Exception as e:
             error_msg = f"Role assignment failed: {str(e)[:200]}"
@@ -207,8 +209,8 @@ class AccountCreationManager:
         if self.requires_employee_creation():
             try:
                 if not self.request.created_employee:
-                    # Wrap employee creation with retry logic for deadlock handling
-                    execute_with_deadlock_retry(self.create_employee_record, "create_employee_record")
+                    # No in-place deadlock retry: a 1213 has rolled the transaction back (#4485)
+                    self.create_employee_record()
                 else:
                     # Employee already exists - populate instance variable for linking
                     self.created_employee = self.request.created_employee
@@ -216,6 +218,9 @@ class AccountCreationManager:
                         f"[ACR PIPELINE] Employee already exists: {self.created_employee}, will reuse"
                     )
             except AccountCreationCancelled:
+                raise
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205 is not a partial success and is not re-wrapped: the pipeline owns the retry (#4485, #3002).
                 raise
             except Exception as e:
                 error_msg = f"Employee creation failed: {str(e)[:200]}"
@@ -633,6 +638,9 @@ class AccountCreationManager:
 
             return {"success": True, "user": user_doc.name}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 is not a partial success and is not re-wrapped: the pipeline owns the retry (#4485, #3002).
+            raise
         except Exception as e:
             error_msg = str(e)
             error_type = type(e).__name__
@@ -969,7 +977,7 @@ class AccountCreationManager:
             # but the ACR pipeline persists the role assignment decided by
             # can_assign_role() — the actual authorization gate for which
             # roles may be granted (prevents privilege escalation).
-            # Retry logic is handled at higher level via execute_with_deadlock_retry.
+            # No in-place retry: a lock error reaches the pipeline, which retries the request (#4485).
             if roles_added or self.request.role_profile:
                 frappe.logger().info(
                     f"[ACR PIPELINE] Saving user with roles | "
@@ -1004,6 +1012,9 @@ class AccountCreationManager:
             for added_role in roles_added:
                 ensure_role_survives_profile_resync(self.created_user, added_role)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 is not a partial success and is not re-wrapped: the pipeline owns the retry (#4485, #3002).
+            raise
         except Exception as e:
             error_msg = str(e)
             is_deadlock = "Deadlock" in error_msg or "1213" in error_msg
@@ -1219,6 +1230,9 @@ class AccountCreationManager:
                 f"User: {self.created_user} | Company: {default_company}"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 is not a partial success and is not re-wrapped: the pipeline owns the retry (#4485, #3002).
+            raise
         except Exception as e:
             error_msg = str(e)
             is_deadlock = "Deadlock" in error_msg or "1213" in error_msg
