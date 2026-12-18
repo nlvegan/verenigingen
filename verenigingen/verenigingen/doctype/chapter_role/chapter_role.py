@@ -97,6 +97,12 @@ class ChapterRole(Document):
         if not (self.is_chair and self.is_active and self.has_value_changed("is_chair")):
             return
 
+        # An insert reads as a change, but a brand-new role sits on no board yet, so there is
+        # nothing to propagate; without this a bare-role writer got a false "NOT updated"
+        # warning and an Error Log row on every chair-role insert (#4259).
+        if self.flags.in_insert:
+            return
+
         from verenigingen.utils.security.api_security_framework import can_clear_security_level
         from verenigingen.verenigingen.doctype.chapter_role.chapter_role import (
             update_chapters_with_role,
