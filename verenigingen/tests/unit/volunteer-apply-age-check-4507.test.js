@@ -20,7 +20,7 @@ const path = require('path');
 
 const APP = path.join(__dirname, '..', '..');
 const TEMPLATE = fs.readFileSync(path.join(APP, 'templates/pages/volunteer/apply.html'), 'utf8');
-const HELPERS = fs.readFileSync(path.join(APP, 'public/js/utils/operation-result-helpers.js'), 'utf8');
+const HELPERS_PATH = path.join(APP, 'public/js/utils/operation-result-helpers.js');
 
 const HALF_HOURS = Array.from({ length: 48 }, (_, i) => Date.UTC(2026, 11, 14, 0, i * 30));
 
@@ -52,7 +52,10 @@ function mount(minimumAge) {
 			o = o[k];
 		});
 	};
-	window.eval(HELPERS);
+	// require (not eval) so the helpers are instrumented for the coverage gate.
+	jest.isolateModules(() => {
+		require('../../public/js/utils/operation-result-helpers.js');
+	});
 	const errors = [];
 	// jsdom reports an exception thrown inside a listener to the virtual console, which
 	// jest forwards to console.error ("Uncaught [TypeError: ...]"); the window 'error' event
@@ -114,7 +117,10 @@ describe('volunteer/apply.html birth-date check (#4507)', () => {
 	it('control: minimum 0/unset does no client-side check at all', () => {
 		jest.useFakeTimers().setSystemTime(new Date(2026, 5, 15, 12, 0));
 		const errors = mount(0);
+		const spy = jest.spyOn(window.verenigingen.utils, 'completedAgeYears');
+		window.completedAgeYears = spy;
 		expect(enter('2026-06-14').value).toBe('2026-06-14');
+		expect(spy).toHaveBeenCalledTimes(1); // the listener IS attached; minimum 0 is why nothing is refused
 		expect(window.alert).not.toHaveBeenCalled();
 		expect(errors).toEqual([]);
 	});
@@ -131,5 +137,23 @@ describe('volunteer/apply.html birth-date check (#4507)', () => {
 		const age = (now) => window.verenigingen.utils.completedAgeYears('2008-02-29', now);
 		expect(age(new Date(2026, 1, 28))).toBe(17);
 		expect(age(new Date(2026, 2, 1))).toBe(18);
+	});
+
+	it('west of UTC the birth date is the local day, in ANY runner zone (child process, TZ=America/New_York)', () => {
+		// CI runs jest in UTC, where a UTC-parse regression is invisible; pin the zone in a child.
+		const script = `
+			global.window = global;
+			global.frappe = { provide(p) { let o = global; p.split('.').forEach((k) => { o[k] = o[k] || {}; o = o[k]; }); } };
+			require(${JSON.stringify(HELPERS_PATH)});
+			const f = global.verenigingen.utils.completedAgeYears;
+			const day = (m, d) => new Date(2026, m, d, 12, 0);
+			console.log(JSON.stringify([f('2010-06-15', day(5, 14)), f('2010-06-15', day(5, 15)), f('2010-06-15', day(5, 16))]));
+		`;
+		const out = require('child_process').execFileSync(process.execPath, ['-e', script], {
+			env: { ...process.env, TZ: 'America/New_York' },
+			encoding: 'utf8'
+		});
+		// birthday tomorrow -> 15, today -> 16, yesterday -> 16. A UTC parse gives 16 on the first.
+		expect(JSON.parse(out)).toEqual([15, 16, 16]);
 	});
 });
