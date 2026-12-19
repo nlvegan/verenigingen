@@ -39,6 +39,10 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     create_invoice_line_for_tegenrekening,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    get_test_leaf_account,
+)
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
 ABBR = "EBIC"
@@ -620,30 +624,47 @@ class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
             )
 
     def test_returns_well_formed_line_when_account_resolvable(self):
-        # If the mapper's default company has the income ledger we created here
-        # (i.e. the default company IS our test company on this site), assert the
-        # line shape. Otherwise skip — the function's account resolution is bound
-        # to a company we don't control.
-        from verenigingen.e_boekhouden.utils.smart_tegenrekening_mapper import (
-            SmartTegenrekeningMapper,
-        )
+        # The mapper's company is a hard-coded constructor default ("Ned Ver Vegan"),
+        # which no test site owns. Re-point that default at the company THIS class
+        # built (it owns INCOME_LEDGER's mapping), so the happy path always runs
+        # instead of skipping when the default company is absent (#4515).
+        from unittest import mock
 
-        mapper = SmartTegenrekeningMapper()
-        if not frappe.db.exists("Company", mapper.company):
-            self.skipTest(f"Mapper default company {mapper.company} not present on this site")
-        try:
+        from verenigingen.e_boekhouden.utils import smart_tegenrekening_mapper as mapper_module
+
+        # The mapper resolves a ledger code to an Account of its company through
+        # `eboekhouden_grootboek_nummer`; the class's own income account carries none.
+        frappe.db.set_value("Account", self.income, "eboekhouden_grootboek_nummer", INCOME_LEDGER)
+        # Control: ANOTHER company carries the same code, so a lookup that drops the
+        # company filter can return the foreign account (rolled back per test).
+        foreign_company = get_second_eur_test_company()
+        foreign_income = get_test_leaf_account(foreign_company, root_type="Income")
+        frappe.db.set_value("Account", foreign_income, "eboekhouden_grootboek_nummer", INCOME_LEDGER)
+        # ...and creates its EB-<code> item in the "Revenue Items" group, which only
+        # exists on sites where an earlier import made it. Own it (rolled back per test).
+        if not frappe.db.exists("Item Group", "Revenue Items"):
+            frappe.get_doc(
+                {
+                    "doctype": "Item Group",
+                    "item_group_name": "Revenue Items",
+                    "parent_item_group": "All Item Groups",
+                }
+            ).insert()  # setUpClass runs as Administrator
+        # NB: `__defaults__` is positional against `(self, company=...)`; it would mis-bind
+        # if a parameter were ever inserted before `company`.
+        with mock.patch.object(mapper_module.SmartTegenrekeningMapper.__init__, "__defaults__", (COMPANY,)):
             line = create_invoice_line_for_tegenrekening(
                 tegenrekening_code=INCOME_LEDGER,
                 amount=42.0,
                 description="Donation",
                 transaction_type="sales",
             )
-        except frappe.ValidationError:
-            self.skipTest(f"Ledger {INCOME_LEDGER} not resolvable in mapper company {mapper.company}")
         self.assertIsInstance(line, dict)
         self.assertEqual(flt(line["qty"]), 1)
         self.assertEqual(flt(line["rate"]), 42.0)
         self.assertEqual(line["description"], "Donation")
+        # Resolved to THIS company's income account, not merely "some" account.
+        self.assertEqual(line["income_account"], self.income)
 
 
 class TestDefaultWarehouseFixtureAcrossErpnextVersions(_InvoiceClusterBase):

@@ -63,7 +63,6 @@ describe('SEPA JavaScript Controller Integration Tests', () => {
 				expect(win.SepaUtils).to.exist;
 				expect(win.SepaUtils.create_sepa_mandate_with_dialog).to.be.a('function');
 				expect(win.SepaUtils.check_sepa_mandate_status).to.be.a('function');
-				expect(win.SepaUtils.generateMandateReference).to.be.a('function');
 			});
 		});
 
@@ -87,7 +86,6 @@ describe('SEPA JavaScript Controller Integration Tests', () => {
 			cy.get('.modal-title').should('contain', 'Create SEPA Mandate');
 
 			// Test that dialog fields are properly populated
-			cy.get('[data-fieldname="mandate_id"]').should('be.visible');
 			cy.get('[data-fieldname="iban"]').should('be.visible');
 			cy.get('[data-fieldname="bic"]').should('be.visible');
 			cy.get('[data-fieldname="account_holder_name"]').should('be.visible');
@@ -96,8 +94,8 @@ describe('SEPA JavaScript Controller Integration Tests', () => {
 			// Test that account holder name is pre-populated from member
 			cy.get('[data-fieldname="account_holder_name"] input').should('have.value', testMember.full_name);
 
-			// Test mandate reference generation
-			cy.get('[data-fieldname="mandate_id"] input').should('not.be.empty');
+			// The mandate id is assigned by the server's allocator, never typed or pre-filled (#4505)
+			cy.get('[data-fieldname="mandate_id"]').should('not.exist');
 
 			// Close dialog
 			cy.get('.modal .btn').contains('Close').click();

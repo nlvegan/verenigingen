@@ -530,6 +530,10 @@ def _create_user_account_safe(member, should_activate_volunteer):
         user_creation_result = create_secure_user_account_for_member(
             member, activate_as_volunteer=should_activate_volunteer
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 (#4443, #3002): the approval's transaction is gone or half-applied, so the approval
+        # fails (maintainer ruling 2026-12-18); only ordinary errors let it continue.
+        raise
     except Exception as e:
         safe_log_error(
             "User account creation failed", f"User account creation failed for {member.name}: {str(e)}"

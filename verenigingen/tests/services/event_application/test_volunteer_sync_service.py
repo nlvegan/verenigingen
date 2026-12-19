@@ -384,7 +384,7 @@ class TestEnsureVolunteer(EnhancedTestCase):
         # When add_to_team is configured and volunteer exists, the service skips
         # individual role assignment and calls
         # related_records._ensure_user_account_for_volunteer
-        mock_acr.assert_called_once_with(member.name)
+        mock_acr.assert_called_once_with(member.name, event=None)
 
     def _create_admin_session(self):
         """Administrator because the queue needs User-create plus the high-security

@@ -17,6 +17,7 @@ from frappe.utils import add_days, getdate, now, today
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class ExpenseHistoryBatchProcessor:
@@ -65,6 +66,8 @@ class ExpenseHistoryBatchProcessor:
             if total_errors > 0:
                 self._notify_administrators_of_errors(total_errors)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error in process_pending_expense_updates: {str(e)}",
@@ -215,6 +218,8 @@ class ExpenseHistoryBatchProcessor:
                 document_type="Expense Claim",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Failed to send error notification: {str(e)}", "Expense Batch Notification Error"

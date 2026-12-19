@@ -221,7 +221,6 @@
 ./verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py
 ./verenigingen/e_boekhouden/doctype/e_boekhouden_payment_mapping/e_boekhouden_payment_mapping.py
 ./verenigingen/e_boekhouden/doctype/e_boekhouden_settings/e_boekhouden_settings.py
-./verenigingen/e_boekhouden/doctype/party_enrichment_queue/party_enrichment_queue.py
 ./verenigingen/e_boekhouden/utils/cleanup_utils.py
 ./verenigingen/e_boekhouden/utils/create_eboekhouden_custom_fields.py
 ./verenigingen/e_boekhouden/utils/eboekhouden_account_group_fix.py

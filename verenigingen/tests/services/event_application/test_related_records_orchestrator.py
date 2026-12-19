@@ -1344,4 +1344,4 @@ class TestCreateRelatedRecords(EnhancedTestCase):
         event = MagicMock()
         event.name = "EVT-003"
         self.service._create_related_records("MEM-003", {}, event=event)
-        self.service._ensure_user_account.assert_called_once_with("MEM-003")
+        self.service._ensure_user_account.assert_called_once_with("MEM-003", event)

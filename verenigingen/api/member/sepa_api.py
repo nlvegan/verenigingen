@@ -108,8 +108,8 @@ def get_active_sepa_mandate(member: str, iban: str = None):
 @critical_api(operation_type=OperationType.FINANCIAL)
 def create_and_link_mandate_enhanced(
     member: str,
-    mandate_id,
-    iban: str,
+    mandate_id="",
+    iban: str = "",
     bic="",
     account_holder_name: str = "",
     mandate_type="Recurring",
@@ -138,10 +138,12 @@ def create_and_link_mandate_enhanced(
         stacklevel=2,
     )
 
-    # Validate mandatory fields for backward compatibility
-    # (Legacy API required these; service auto-generates mandate_id if empty)
+    # An empty id is the normal case (the desk dialog sends none, #4505): the service then takes
+    # the id from the one #4031 allocator. A supplied id is still passed through and checked
+    # for uniqueness by the service.
     if not mandate_id or not str(mandate_id).strip():
-        return {"success": False, "valid": False, "error": _("Mandate ID is required")}
+        mandate_id = None
+    # Validate mandatory fields for backward compatibility
     if not iban or not str(iban).strip():
         return {"success": False, "valid": False, "error": _("IBAN is required for SEPA mandate creation")}
     if not account_holder_name or not str(account_holder_name).strip():

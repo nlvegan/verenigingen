@@ -468,13 +468,21 @@ class TestReportingHelpers(EnhancedTestCase):
         by one, raises ``total_imported`` by one, and recomputes
         ``coverage_percentage`` with the exact product formula.
         """
+        # Own the interior gap instead of hoping the site has one (#4515): seed two
+        # anchors above whatever the site already holds, leaving `gap_id` between them.
+        # The report is read AFTER the anchors exist, so `before` really contains the gap.
+        baseline = get_mutation_gap_report()
+        self.assertTrue(baseline["success"])
+        low_anchor = (baseline.get("max_mutation") or 0) + 10
+        gap_id = low_anchor + 1
+        for anchor in (low_anchor, low_anchor + 2):
+            anchor_je = self._seed_journal_entry_with_mutation_nr(anchor)
+            self.addCleanup(lambda name=anchor_je: frappe.delete_doc("Journal Entry", name, force=True))
+
         before = get_mutation_gap_report()
         self.assertTrue(before["success"])
-        # Need at least one interior gap strictly between min and max to seed into.
-        interior_gaps = [g for g in before["gaps"] if before["min_mutation"] < g < before["max_mutation"]]
-        if not interior_gaps:
-            self.skipTest("No interior gap available on this site to seed into")
-        gap_id = interior_gaps[0]
+        self.assertIn(gap_id, before["gaps"])
+        self.assertTrue(before["min_mutation"] < gap_id < before["max_mutation"])
 
         je = self._seed_journal_entry_with_mutation_nr(gap_id)
         self.addCleanup(lambda: frappe.delete_doc("Journal Entry", je, force=True))

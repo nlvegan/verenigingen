@@ -846,6 +846,18 @@ def _grant_test_user_admin_role(user_email):
     frappe.clear_cache(user=user_email)
 
 
+def restore_harness_system_user():
+    """Put the harness system user back after a test ran the full ``sync_fixtures``.
+
+    The fixture sync imports role_profile.json / user.json; the User saves REPLACE the system user's
+    direct roles with its profile's and drop ``Verenigingen Administrator`` (the only role that can
+    create a Donation), so every later public-donation insert in the shard raises PermissionError
+    (#4434 merge-group red). Register it with ``cls.addClassCleanup`` BEFORE the sync.
+    """
+    _seed_verenigingen_test_system_user()
+    frappe.clear_cache(user="verenigingen-test-system@example.invalid")
+
+
 def _seed_verenigingen_test_system_user():
     """Create a test system user and wire it into Verenigingen Settings.
 

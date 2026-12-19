@@ -5,7 +5,6 @@ Extracts donation discovery and payment routing logic from payment_webhook.py
 into a dedicated handler for better separation of concerns and maintainability.
 """
 
-from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 import frappe
@@ -25,7 +24,6 @@ class DonationLookup:
     - Finding donations by payment ID
     - Finding donations for subscription payments
     - Checking payment processing status (idempotency)
-    - Fallback matching by customer + timestamp
     """
 
     def find_for_subscription_payment(
@@ -112,64 +110,6 @@ class DonationLookup:
             return frappe.get_doc("Donation", donation_name)
         return None
 
-    def find_for_payment(self, payment_id: str, payment: Any) -> Optional[Any]:
-        """
-        Find donation record for the given payment.
-
-        Matching strategy:
-        1. Primary: Match by donation.payment_id
-        2. Fallback: Match by customer + timestamp window (for edge cases)
-
-        Args:
-            payment_id: Mollie payment ID
-            payment: Mollie payment object
-
-        Returns:
-            Donation document or None if not found
-        """
-        # Primary matching: by payment_id
-        donation_name = frappe.db.get_value("Donation", {"payment_id": payment_id}, "name")
-        if donation_name:
-            return frappe.get_doc("Donation", donation_name)
-
-        # Fallback matching: by customer ID and time window
-        customer_id = getattr(payment, "customer_id", None)
-        if not customer_id:
-            return None
-
-        # Get payment creation time
-        payment_created = getattr(payment, "created_at", None)
-        if not payment_created:
-            return None
-
-        # Convert to datetime if it's a string
-        if isinstance(payment_created, str):
-            try:
-                payment_created = datetime.fromisoformat(payment_created.replace("Z", "+00:00"))
-            except (ValueError, TypeError):
-                return None
-
-        # Search for donations within 30-minute window
-        time_window_start = payment_created - timedelta(minutes=30)
-        time_window_end = payment_created + timedelta(minutes=30)
-
-        donations = frappe.get_all(
-            "Donation",
-            filters={
-                "mollie_customer_id": customer_id,
-                "creation": ["between", [time_window_start, time_window_end]],
-                "paid": 0,  # Only unpaid donations
-            },
-            order_by="creation desc",
-            limit=1,
-        )
-
-        if donations:
-            frappe.logger().info(f"Found donation via customer+timestamp fallback: {donations[0].name}")
-            return frappe.get_doc("Donation", donations[0].name)
-
-        return None
-
     def check_processing_status(self, donation: Any, payment_id: str) -> Dict[str, Any]:
         """
         Check the processing status of each component with isolated idempotency checks.
@@ -247,16 +187,6 @@ def find_donation_for_payment_by_id(payment_id: str, with_lock: bool = False) ->
     """
     lookup = DonationLookup()
     return lookup.find_by_payment_id(payment_id, with_lock)
-
-
-def find_donation_for_payment(payment_id: str, payment: Any) -> Optional[Any]:
-    """
-    Find donation record for the given payment.
-
-    This is a standalone function for backward compatibility.
-    """
-    lookup = DonationLookup()
-    return lookup.find_for_payment(payment_id, payment)
 
 
 def check_payment_processing_status(donation: Any, payment_id: str) -> Dict[str, Any]:
