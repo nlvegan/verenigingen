@@ -20,27 +20,12 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import add_days, flt, today
 
+from verenigingen.tests.fixtures.field_state_faults import field_refused_after_submit
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
 from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
 from verenigingen.verenigingen_payments.utils import bank_transaction_status as bts
-
-
-@contextmanager
-def _field_refused_after_submit_4369(fieldname):
-    """Make the field refuse changes after submit, as it did before the fix.
-
-    Flips the cached Meta only, never the Custom Field row: the full-batch writer commits, and a
-    committed flip would leave the site's real field broken for every later run.
-    """
-    field = frappe.get_meta("Bank Transaction").get_field(fieldname)
-    original = field.allow_on_submit
-    field.allow_on_submit = 0
-    try:
-        yield
-    finally:
-        field.allow_on_submit = original
 
 
 class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase):
@@ -119,7 +104,7 @@ class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase)
 
         frappe.db.commit = spy
         try:
-            with _field_refused_after_submit_4369("custom_sepa_batch"):
+            with field_refused_after_submit("Bank Transaction", "custom_sepa_batch"):
                 result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
         finally:
             del frappe.db.commit
@@ -145,7 +130,7 @@ class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase)
                 }
             ]
         )
-        with _field_refused_after_submit_4369("custom_processing_status"):
+        with field_refused_after_submit("Bank Transaction", "custom_processing_status"):
             result = recon.manual_sepa_reconciliation(bt.name, payload)
         self.assertFalse(result["success"], msg=result)
         self.assertEqual(frappe.db.get_value("Bank Transaction", bt.name, "status"), before)
