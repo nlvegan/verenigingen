@@ -211,6 +211,8 @@ class PaymentReconciliationManager:
         self._processed_mollie_payments = set()  # Track processed payment IDs
         # (window) -> settlements, for the length of this run. See _settlements_in_window.
         self._settlement_window_cache = {}
+        # settlement id -> Mollie payment ids it was processed with (#4552 staff notice).
+        self._settlement_payment_ids = {}
 
     def _validate_mollie_accounts(self):
         """
@@ -1654,17 +1656,21 @@ class PaymentReconciliationManager:
         )
 
     def _posted_settlement_vouchers(self, settlement_id):
-        """``[(doctype, name)]`` of the submitted vouchers stamped with *settlement_id*."""
+        """``[(doctype, name)]`` of the settlement's submitted vouchers: stamped with *settlement_id*, or
+        (Payment Entries) booked for one of its payment ids, e.g. by the webhook."""
         try:
-            vouchers = [
-                ("Payment Entry", name)
-                for name in frappe.get_all(
+            payment_entries = set(
+                frappe.get_all(
                     "Payment Entry",
                     filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1},
                     pluck="name",
-                    order_by="name",
                 )
-            ]
+            )
+            for payment_id in self._settlement_payment_ids.get(settlement_id, []):
+                booked = self._submitted_payment_entry_for_payment(payment_id, ["name"])
+                if booked:
+                    payment_entries.add(booked.name)
+            vouchers = [("Payment Entry", name) for name in sorted(payment_entries)]
             for name in frappe.get_all(
                 "Journal Entry",
                 filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1},
@@ -2276,6 +2282,9 @@ class PaymentReconciliationManager:
             # Get payments for this settlement from Mollie API
             settlements_client = SettlementsClient()
             payments = settlements_client.get_payments_for_settlement(settlement_id)
+            # Kept for the staff notice of a failed save (#4552): a payment booked earlier by the
+            # webhook has no settlement stamp, so only its payment id finds its Payment Entry.
+            self._settlement_payment_ids[settlement_id] = [p["id"] for p in payments if p.get("id")]
 
             processed_payments = []
             total_reconciled = Decimal("0")
@@ -2993,21 +3002,25 @@ class PaymentReconciliationManager:
             f"({reason}); needs manual review.",
         )
 
+    @staticmethod
+    def _submitted_payment_entry_for_payment(payment_id, fields, paid_to=None):
+        """The submitted Receive Payment Entry booked for a Mollie payment id (booked by this run OR
+        earlier by the webhook, so resolved by payment id, not by settlement id), or None.
+
+        The one resolution shared by the single-account linker (#4460, with ``paid_to``) and the
+        staff notice for a failed settlement save (#4552, any account)."""
+        filters = {"custom_mollie_payment_id": payment_id, "docstatus": 1, "payment_type": "Receive"}
+        if paid_to:
+            filters["paid_to"] = paid_to
+        return frappe.db.get_value("Payment Entry", filters, fields, as_dict=True)
+
     def _single_account_settlement_vouchers(self, settlement_id, payments, bank_account):
         """``[(doctype, name, signed effect on bank_account)]`` or None if any payment is unresolved."""
         vouchers = []
         seen = set()
         for payment in payments:
-            payment_entry = frappe.db.get_value(
-                "Payment Entry",
-                {
-                    "custom_mollie_payment_id": payment.get("id"),
-                    "docstatus": 1,
-                    "payment_type": "Receive",
-                    "paid_to": bank_account,
-                },
-                ["name", "received_amount"],
-                as_dict=True,
+            payment_entry = self._submitted_payment_entry_for_payment(
+                payment.get("id"), ["name", "received_amount"], paid_to=bank_account
             )
             if not payment_entry:
                 return None

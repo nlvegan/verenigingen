@@ -18,12 +18,12 @@ Run:
         --module verenigingen.tests.payment.test_mollie_failed_save_staff_notice_4552
 """
 
-from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.utils import today
 
+from verenigingen.tests.fixtures.field_state_faults import field_refused_after_submit
 from verenigingen.tests.fixtures.mollie_account_fixtures import provisioned_mollie_settings
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
 from verenigingen.tests.payment.test_sepa_literal_recipients import (
@@ -43,17 +43,6 @@ FEE = 2.5
 PAYOUT = GROSS - FEE
 ALERT_KEY_4552 = "payment_alert_reconciliation"
 NOTICE_MARKER_4552 = "posted but NOT linked"
-
-
-@contextmanager
-def _status_field_refused_after_submit_4552():
-    field = frappe.get_meta("Bank Transaction").get_field(bts.FIELD)
-    original = field.allow_on_submit
-    field.allow_on_submit = 0
-    try:
-        yield
-    finally:
-        field.allow_on_submit = original
 
 
 class TestMollieFailedSaveStaffNotice4552(NoWorkerDispatch, BTRBase):
@@ -138,7 +127,7 @@ class TestMollieFailedSaveStaffNotice4552(NoWorkerDispatch, BTRBase):
     def test_a_failed_save_after_posting_names_the_vouchers_and_alerts_staff_once(self):
         with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
             bt, payments = self._fixture_4552(accounts)
-            with _status_field_refused_after_submit_4552():
+            with field_refused_after_submit("Bank Transaction", bts.FIELD):
                 mails = self._run_pool_4552(accounts, payments)
                 second_run_mails = self._run_pool_4552(accounts, payments)
 
@@ -187,10 +176,61 @@ class TestMollieFailedSaveStaffNotice4552(NoWorkerDispatch, BTRBase):
             bt, payments = self._fixture_4552(accounts)
             # Mock justified (as #4341's twin test): stands in for _mark_transaction_unreconciled's
             # swallowed failure (it logs and returns), which a real fixture cannot provoke here.
-            with _status_field_refused_after_submit_4552(), patch.object(
+            with field_refused_after_submit("Bank Transaction", bts.FIELD), patch.object(
                 self.mgr, "_mark_transaction_unreconciled"
             ):
                 mails = self._run_pool_4552(accounts, payments)
 
             self.assertEqual(len(mails), 1)
             self.assertIn("could NOT be marked", mails[0].kwargs["message"])
+
+    def test_a_webhook_booked_payment_entry_is_named_too(self):
+        """The payment was booked by the webhook BEFORE the settlement ran: its Payment Entry carries
+        the payment id but not the settlement id, so only the payment-id resolution finds it. Staff
+        must link it as well, so the notice and the alert must name it."""
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
+            it = self._make_member_with_invoice(first_name="W4552", grand_total=GROSS)
+            bt = self._make_bank_transaction(
+                deposit=PAYOUT,
+                description=f"REF {self.reference} Mollie betalingen",
+                date=today(),
+                bank_account=accounts["bank_account_doc"],
+                submit=True,
+            )
+            payments = [
+                {
+                    "id": f"tr_4552_{frappe.generate_hash(length=6)}",
+                    "metadata": {"invoice_id": it["invoice"].name},
+                    "amount": {"value": f"{GROSS:.2f}"},
+                }
+            ]
+            pe = get_payment_entry("Sales Invoice", it["invoice"].name, party_amount=GROSS)
+            pe.paid_to = accounts["clearing_account"]
+            pe.reference_no = payments[0]["id"]
+            pe.reference_date = today()
+            pe.custom_mollie_payment_id = payments[0]["id"]
+            pe.insert()
+            pe.submit()
+            # Control: a webhook-booked Payment Entry of ANOTHER payment is not this settlement's.
+            other = self._make_member_with_invoice(first_name="X4552", grand_total=GROSS)
+            unrelated = get_payment_entry("Sales Invoice", other["invoice"].name, party_amount=GROSS)
+            unrelated.paid_to = accounts["clearing_account"]
+            unrelated.reference_no = "tr_4552_other"
+            unrelated.reference_date = today()
+            unrelated.custom_mollie_payment_id = "tr_4552_other"
+            unrelated.insert()
+            unrelated.submit()
+            with field_refused_after_submit("Bank Transaction", bts.FIELD):
+                mails = self._run_pool_4552(accounts, payments)
+
+            stamped_pe, je = self._posted_vouchers_4552()
+            self.assertEqual((stamped_pe, len(je)), ([], 2), "premise: the settlement stamped no Payment Entry")
+            notices = self._notices_4552(bt)
+            self.assertEqual(len(notices), 1, notices)
+            self.assertEqual(len(mails), 1)
+            for name in [pe.name] + je:
+                self.assertIn(name, notices[0])
+                self.assertIn(name, mails[0].kwargs["message"])
+            self.assertNotIn(unrelated.name, notices[0])
