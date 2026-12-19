@@ -8,7 +8,11 @@ from frappe import _
 from frappe.utils import validate_email_address
 from frappe.website.website_generator import WebsiteGenerator
 
-from verenigingen.utils.postal_code_patterns import nl_numeric_part, parse_comma_separated_postal_patterns
+from verenigingen.utils.postal_code_patterns import (
+    nl_numeric_part,
+    nl_postal_code_candidates,
+    parse_comma_separated_postal_patterns,
+)
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 
 
@@ -202,7 +206,7 @@ def _parse_postal_code_patterns(postal_code_patterns):
     return parse_comma_separated_postal_patterns(postal_code_patterns)
 
 
-def _postal_code_pattern_matches(postal_code, pattern, nl_part):
+def _postal_code_pattern_matches(postal_code, pattern, nl_part, candidates):
     """Check if a normalised postal code matches a single pattern."""
     try:
         # Wildcard ranges (e.g., "1*-2*") must be tested before the bare
@@ -213,7 +217,7 @@ def _postal_code_pattern_matches(postal_code, pattern, nl_part):
         # Handle wildcard patterns (e.g., "3*" matches 3000-3999)
         if "*" in pattern:
             prefix = pattern.replace("*", "")
-            return postal_code.startswith(prefix)
+            return any(c.startswith(prefix) for c in candidates)
 
         # Handle range patterns (e.g., "1000-1999")
         if "-" in pattern:
@@ -226,8 +230,8 @@ def _postal_code_pattern_matches(postal_code, pattern, nl_part):
             postal_num = int(nl_part[: len(start)])
             return start_num <= postal_num <= end_num
 
-        # Handle exact match
-        return postal_code.startswith(pattern)
+        # Bare pattern: prefix match (Chapter's is exact; #3925, not changed here)
+        return any(c.startswith(pattern) for c in candidates)
 
     except (ValueError, IndexError):
         return False
@@ -290,12 +294,13 @@ def region_postal_code_matches(postal_code_patterns, postal_code):
     # (#4553): a space inside the digits ("12 34AB") is not a postcode. Only the
     # prefix/exact comparisons run on the space-stripped form.
     nl_part = nl_numeric_part(postal_code)
-    postal_code = postal_code.strip().replace(" ", "")  # Normalize
+    candidates = nl_postal_code_candidates(postal_code)
+    postal_code = postal_code.strip().replace(" ", "").upper()  # Normalize
 
     for pattern in patterns:
-        pattern = pattern.strip().replace(" ", "")
+        pattern = pattern.strip().replace(" ", "").upper()
 
-        if _postal_code_pattern_matches(postal_code, pattern, nl_part):
+        if _postal_code_pattern_matches(postal_code, pattern, nl_part, candidates):
             return True
 
     return False

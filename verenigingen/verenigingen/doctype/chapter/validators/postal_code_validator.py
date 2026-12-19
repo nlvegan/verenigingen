@@ -7,6 +7,7 @@ import frappe
 from verenigingen.utils.postal_code_patterns import (
     NL_FULL_POSTAL_CODE,
     NL_NUMERIC_PART,
+    nl_postal_code_candidates,
     parse_comma_separated_postal_patterns,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -297,12 +298,7 @@ class PostalCodeValidator(BaseValidator):
         and any non-NL or malformed code (matched as before, never raising), behave
         exactly as they did.
         """
-        postal_code = postal_code.strip().upper()
-        candidates = [postal_code]
-        full = NL_FULL_POSTAL_CODE.match(postal_code)
-        if full:
-            candidates.extend([full.group(1) + full.group(2), full.group(1)])
-        return candidates
+        return nl_postal_code_candidates(postal_code)
 
     def _matches_pattern(self, postal_code: str, pattern: str) -> bool:
         """Check if postal code matches a specific pattern"""

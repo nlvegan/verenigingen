@@ -41,3 +41,18 @@ def nl_numeric_part(postal_code: Optional[str]) -> Optional[str]:
         return code
     full = NL_FULL_POSTAL_CODE.match(code)
     return full.group(1) if full else None
+
+
+def nl_postal_code_candidates(postal_code: str) -> List[str]:
+    """Forms of ``postal_code`` to test against a text pattern (exact, prefix, ``N*``).
+
+    The input (stripped, upper-cased) always comes first. A full NL code is also tried
+    compacted ("1234 AB" -> "1234AB") and as its 4 digits. A space INSIDE the digits
+    ("12 34AB") yields no extra forms, so it matches no digit pattern (#4553).
+    """
+    postal_code = postal_code.strip().upper()
+    candidates = [postal_code]
+    full = NL_FULL_POSTAL_CODE.match(postal_code)
+    if full:
+        candidates.extend([full.group(1) + full.group(2), full.group(1)])
+    return candidates
