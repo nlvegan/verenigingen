@@ -10,6 +10,7 @@ from frappe.website.website_generator import WebsiteGenerator
 
 from verenigingen.utils.postal_code_patterns import parse_comma_separated_postal_patterns
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
+from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import PostalCodeValidator
 
 
 class Region(WebsiteGenerator):
@@ -220,7 +221,11 @@ def _postal_code_pattern_matches(postal_code, pattern):
             start, end = pattern.split("-", 1)
             start_num = int(start)
             end_num = int(end)
-            postal_num = int(postal_code[: len(start)])
+            # A numeric range matches only a numeric NL postcode (#4464, ruling on #4280)
+            nl_part = _nl_numeric_part(postal_code)
+            if nl_part is None:
+                return False
+            postal_num = int(nl_part[: len(start)])
             return start_num <= postal_num <= end_num
 
         # Handle exact match
@@ -228,6 +233,20 @@ def _postal_code_pattern_matches(postal_code, pattern):
 
     except (ValueError, IndexError):
         return False
+
+
+def _nl_numeric_part(postal_code):
+    """The 4 numeric digits of a valid NL postcode ("1234", "1234AB"), else None.
+
+    Same definition as Chapter's ``PostalCodeValidator`` (its ``_NL_FULL_POSTAL_CODE``
+    and ``_NL_NUMERIC_PART``), reused rather than copied (#4280, #4464). The caller has
+    already stripped spaces, so "1234 AB" arrives as "1234AB".
+    """
+    code = postal_code.strip().upper()
+    if PostalCodeValidator._NL_NUMERIC_PART.fullmatch(code):
+        return code
+    full = PostalCodeValidator._NL_FULL_POSTAL_CODE.match(code)
+    return full.group(1) if full else None
 
 
 def _is_wildcard_range_pattern(pattern):
@@ -252,11 +271,18 @@ def _wildcard_range_matches(postal_code, pattern):
     start_wc, end_wc = pattern.split("-")
     start_base = start_wc.strip()[:-1]
     end_base = end_wc.strip()[:-1]
+    if start_base.isdigit() and end_base.isdigit():
+        # Numeric bases match only a numeric NL postcode, never by string (#4464)
+        nl_part = _nl_numeric_part(postal_code)
+        if nl_part is None:
+            return False
+        prefix = nl_part[: len(start_base)]
+        if len(prefix) < len(start_base):
+            return False
+        return int(start_base) <= int(prefix) <= int(end_base)
     prefix = postal_code[: len(start_base)]
     if len(prefix) < len(start_base):
         return False
-    if start_base.isdigit() and end_base.isdigit() and prefix.isdigit():
-        return int(start_base) <= int(prefix) <= int(end_base)
     return start_base <= prefix <= end_base
 
 
