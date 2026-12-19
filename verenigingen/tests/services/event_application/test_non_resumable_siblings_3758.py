@@ -488,11 +488,16 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
                 self.assertEqual((status(first), status(third)), ("Approved", "Approved"))
                 self.assertTrue(frappe.db.get_value("MijnRood Sync Event", second.name, "error_message"))
 
+    def _create_committed_bystander_4466(self):
+        """A committed event the batch does not touch (its later uncommitted write is the precision probe)."""
+        bystander = self._create_event_3758()
+        frappe.db.commit()
+        return bystander
+
     def test_batch_approve_failed_event_rollback_is_savepoint_precise_4466(self):
         """A caller's UNCOMMITTED write made before batch_approve must survive a failed event (a whole-
         transaction rollback would lose it). The failing event is first, so nothing was committed yet."""
-        bystander = self._create_event_3758()
-        frappe.db.commit()
+        bystander = self._create_committed_bystander_4466()
         FAIL_BYSTANDER = bystander.name
         frappe.db.set_value("MijnRood Sync Event", FAIL_BYSTANDER, "new_data", DIRTY_4432, update_modified=False)
         (first, second, third), result, faults = self._batch_with_post_status_save_fault_4466(fail_index=0)
