@@ -1612,8 +1612,75 @@ class PaymentReconciliationManager:
 
         if self._settlement_has_posted_accounting(settlement_id):
             self._mark_transaction_unreconciled(transaction, reason)
+            self._tell_staff_posted_vouchers_unlinked(transaction, settlement_id, reason)
         else:
             self._comment_transaction_failure(transaction, reason)
+
+    def _tell_staff_posted_vouchers_unlinked(self, transaction, settlement_id, reason):
+        """Comment the posted vouchers on the Bank Transaction and alert staff once (#4552).
+
+        Maintainer ruling 2026-12-19: no automatic retry. The row is terminal ("Reconciliation
+        Failed") and a re-run would need #4567's lock and cross-Bank-Transaction check first, so
+        staff link the vouchers by hand; this tells them which. Runs once per failure because the
+        terminal row leaves the pool. Never lets the notice change the outcome: both writers swallow
+        their own non-DB failures.
+        """
+        vouchers = self._posted_settlement_vouchers(settlement_id)
+        listed = ", ".join(f"{doctype} {name}" for doctype, name in vouchers) or (
+            "none could be listed (see Error Log)"
+        )
+        notice = (
+            f"Mollie settlement {settlement_id}: vouchers posted but NOT linked to this Bank "
+            f"Transaction ({reason}). Posted: {listed}. Staff must link them to this Bank Transaction "
+            "in the bank reconciliation tool. Do NOT re-queue it: the vouchers are already on the ledger"
+        )
+        bank_trans = frappe.get_doc("Bank Transaction", transaction["name"])
+        self._add_comment_without_failing(bank_trans, notice)
+        # _mark_transaction_unreconciled swallows its own non-DB failures; only claim "terminal" if it stuck.
+        if frappe.db.get_value("Bank Transaction", bank_trans.name, bank_transaction_status.FIELD) != (
+            bank_transaction_status.FAILED
+        ):
+            notice += (
+                ". WARNING: the row could NOT be marked Reconciliation Failed (see Error Log), so the "
+                "next run will retry it"
+            )
+        from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
+
+        PaymentAlertService().send_reconciliation_alert(
+            source="Mollie settlement reconciliation",
+            transaction_id=bank_trans.name,
+            issue_type="Posted vouchers not linked to the Bank Transaction",
+            details=notice,
+        )
+
+    def _posted_settlement_vouchers(self, settlement_id):
+        """``[(doctype, name)]`` of the submitted vouchers stamped with *settlement_id*."""
+        try:
+            vouchers = [
+                ("Payment Entry", name)
+                for name in frappe.get_all(
+                    "Payment Entry",
+                    filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1},
+                    pluck="name",
+                    order_by="name",
+                )
+            ]
+            for name in frappe.get_all(
+                "Journal Entry",
+                filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1},
+                pluck="name",
+                order_by="name",
+            ):
+                vouchers.append(("Journal Entry", name))
+            return vouchers
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:  # swallow-ok: best-effort; the notice then says the list is unavailable
+            _log_error_with_traceback(
+                "Mollie Settlement Reconciliation",
+                f"Cannot list the vouchers of settlement {settlement_id}: {str(e)}",
+            )
+            return []
 
     def _settlement_has_posted_accounting(self, settlement_id):
         """Return True if this settlement has already written to the ledger.
