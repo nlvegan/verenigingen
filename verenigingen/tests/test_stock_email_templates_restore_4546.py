@@ -34,10 +34,23 @@ class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
         # Always leave the table healed, even when an assertion fails mid-test.
         self.addCleanup(_cleanup_stock_email_templates, SEEDED_NOT_FIXTURE)
 
-    @staticmethod
-    def _drop(name):
-        if frappe.db.exists("Email Template", name):
-            frappe.delete_doc("Email Template", name, force=True)
+    def _delete_then_seed(self):
+        """Delete the 3 rows FIRST, then let the real seeders create them, so the digest taken
+        here always comes from the seeders and never from a row an earlier test (or a wrong-fix
+        cleanup) planted; the helper under test is not involved."""
+        for name in SEEDED_NOT_FIXTURE:
+            if frappe.db.exists("Email Template", name):
+                frappe.delete_doc("Email Template", name, force=True)
+        create_default_email_templates()
+        ensure_stock_email_templates()
+        before = {name: _digest(name) for name in SEEDED_NOT_FIXTURE}
+        for name, row in before.items():
+            self.assertTrue(row, f"{name} was not created by its seeder: cannot establish the stock content")
+        # Content marker: a blank row with the right name must not pass for the seeded one.
+        self.assertTrue(before["anbi_tax_receipt"].subject.startswith("Tax Deduction Receipt"))
+        for row in before.values():
+            self.assertGreater(len(row.response_html or row.response or ""), 50)
+        return before
 
     def test_premise_the_names_are_not_shipped_by_a_fixture(self):
         shipped = _load_fixture_rows()
@@ -45,13 +58,7 @@ class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
             self.assertNotIn(name, shipped, f"{name} is fixture-shipped; this test would prove nothing")
 
     def test_deleted_install_seeded_rows_come_back_with_their_seeded_content(self):
-        # Establish the stock rows through the seeders themselves (create-only), NOT through the
-        # helper under test, so a helper that restores nothing cannot satisfy its own premise.
-        create_default_email_templates()
-        ensure_stock_email_templates()
-        before = {name: _digest(name) for name in SEEDED_NOT_FIXTURE}
-        for name, row in before.items():
-            self.assertTrue(row, f"{name} missing before the test: cannot establish the stock content")
+        before = self._delete_then_seed()
         for name in SEEDED_NOT_FIXTURE:
             frappe.delete_doc("Email Template", name, force=True)
 
@@ -60,14 +67,31 @@ class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
         for name in SEEDED_NOT_FIXTURE:
             self.assertEqual(_digest(name), before[name], f"{name} was not restored by the cleanup")
 
-    def test_a_test_authored_template_stays_deleted(self):
-        # Control: a name no fixture or seeder owns must not be conjured back.
+    def test_restore_does_not_depend_on_the_callers_session(self):
+        before = self._delete_then_seed()
+        for name in SEEDED_NOT_FIXTURE:
+            frappe.delete_doc("Email Template", name, force=True)
+        self.addCleanup(frappe.set_user, frappe.session.user)
+        frappe.set_user("Guest")
+
+        _cleanup_stock_email_templates(SEEDED_NOT_FIXTURE)
+
+        self.assertEqual(frappe.session.user, "Guest", "the helper must hand the session back")
+        frappe.set_user("Administrator")
+        for name in SEEDED_NOT_FIXTURE:
+            self.assertEqual(_digest(name), before[name], f"{name} was not restored for a Guest caller")
+
+    def test_a_test_authored_template_stays_deleted_and_runs_no_seeder(self):
+        # Control with a real row: a seeder-owned row IS missing, yet restoring only a name no
+        # seeder owns must neither conjure that name back nor re-create the missing seeded row.
+        self._delete_then_seed()
+        frappe.delete_doc("Email Template", "anbi_tax_receipt", force=True)
         name = "test_4546_not_seeded"
         frappe.get_doc(
             {"doctype": "Email Template", "name": name, "subject": "s", "response": "<p>r</p>"}
         ).insert()
-        self.addCleanup(self._drop, name)
 
         _cleanup_stock_email_templates([name])
 
         self.assertFalse(frappe.db.exists("Email Template", name))
+        self.assertFalse(frappe.db.exists("Email Template", "anbi_tax_receipt"))

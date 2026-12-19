@@ -64,19 +64,39 @@ def _cleanup_stock_email_templates(names):
     frappe.db.commit()
 
 
+# Rows the create-only install seeders own and no fixture ships: create_default_email_templates()
+# (membership_rejection_*) and ensure_stock_email_templates() (anbi_tax_receipt, member_contact_request_received).
+INSTALL_SEEDED_NAMES = frozenset(
+    {
+        "membership_rejection_incomplete",
+        "membership_rejection_ineligible",
+        "membership_rejection_duplicate",
+        "anbi_tax_receipt",
+        "member_contact_request_received",
+    }
+)
+
+
 def _recreate_install_seeded(names):
     """Re-create, through the REAL install seeders, the requested rows neither source above ships.
 
-    anbi_tax_receipt, member_contact_request_received and the membership_rejection_* rows are
-    seeded by install/migrate (create-only), not by a fixture, so restoring "from the fixture"
-    left them deleted for the next module in the shard (#4546). The seeders only create what is
-    missing, so running them is the same step migrate takes and cannot overwrite a restored row.
-    A name no seeder owns (a test-authored template) stays deleted.
+    Those rows are seeded by install/migrate (create-only), not by a fixture, so restoring "from the
+    fixture" left them deleted for the next module in the shard (#4546). The seeders only create what
+    is missing, so running them is the step migrate takes and cannot overwrite a restored row. A name
+    no seeder owns (a test-authored template) is left deleted and triggers nothing.
     """
-    if all(frappe.db.exists("Email Template", name) for name in names):
+    missing = [n for n in names if n in INSTALL_SEEDED_NAMES and not frappe.db.exists("Email Template", n)]
+    if not missing:
         return
     from verenigingen.api.membership_email_templates import create_default_email_templates
     from verenigingen.setup.stock_email_templates_setup import ensure_stock_email_templates
 
-    create_default_email_templates()
-    ensure_stock_email_templates()
+    # create_default_email_templates sits behind a permission gate; the caller's session is not
+    # ours to rely on (a class cleanup can run as Guest), so seed as Administrator and put it back.
+    previous_user = frappe.session.user
+    frappe.set_user("Administrator")
+    try:
+        create_default_email_templates()
+        ensure_stock_email_templates()
+    finally:
+        frappe.set_user(previous_user)
