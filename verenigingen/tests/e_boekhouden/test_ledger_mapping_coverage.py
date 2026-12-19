@@ -29,6 +29,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_ledger_mapping import (
     quick_create_mapping_from_logs,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import pin_eboekhouden_default_company
 
 
 class TestFindErpnextAccountByCode(EnhancedTestCase):
@@ -145,8 +146,13 @@ class TestQuickCreateMappingFromLogs(EnhancedTestCase):
         super().setUp()
         # The scraper matches the E-Boekhouden Settings default company (#4543).
         self.log_company = "TEST-EB-Log-Scrape-Company-4543"
-        frappe.db.set_value("E-Boekhouden Settings", None, "default_company", self.log_company)
-        frappe.clear_document_cache("E-Boekhouden Settings")
+        # quick_create_mapping_from_logs commits, which commits the pin: registered first
+        # so it runs LAST (LIFO), i.e. commits the restore.
+        self.addCleanup(self._cleanup_commit_pin_4543)
+        pin_eboekhouden_default_company(self, self.log_company)
+
+    def _cleanup_commit_pin_4543(self):
+        frappe.db.commit()
 
     def _insert_error_log(self, ledger_id):
         # The SQL parses the id out of the message text; the title is irrelevant.

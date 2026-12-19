@@ -29,6 +29,7 @@ Configuration Structure:
 import json
 
 import frappe
+from frappe import _
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
@@ -59,7 +60,9 @@ def get_eboekhouden_default_company():
     company = frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
     if not company:
         frappe.throw(
-            "No Default Company is set in E-Boekhouden Settings; configure it or pass a company explicitly.",
+            _(
+                "No Default Company is set in E-Boekhouden Settings; configure it or pass a company explicitly."
+            ),
             title="E-Boekhouden Company Missing",
         )
     return company

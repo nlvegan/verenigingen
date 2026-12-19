@@ -42,6 +42,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_test_accounts import (
     get_second_eur_test_company,
     get_test_leaf_account,
+    pin_eboekhouden_default_company,
 )
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
@@ -607,8 +608,7 @@ class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
         super().setUp()
         # The mapper reads its company from E-Boekhouden Settings (#4543); pin it so
         # these tests do not depend on whatever a sibling suite left there.
-        frappe.db.set_value("E-Boekhouden Settings", None, "default_company", COMPANY)
-        frappe.clear_document_cache("E-Boekhouden Settings")
+        pin_eboekhouden_default_company(self, COMPANY)
 
     def test_missing_code_raises(self):
         with self.assertRaises(frappe.ValidationError):

@@ -355,9 +355,11 @@ COMMIT_EXEMPT tests/chapter/test_chapter_board_document.py::1  # order-dep-exemp
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_flow.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_row_atomicity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_company_not_hardcoded_4543.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_parsing.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_ui_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_create_custom_fields_coverage.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_ledger_mapping_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_config_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_guards_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_sweep.py::1  # order-dep-exempt

@@ -42,14 +42,9 @@ from verenigingen.e_boekhouden.utils.smart_tegenrekening_mapper import (
     get_item_for_purchase_transaction,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.eboekhouden_test_accounts import pin_eboekhouden_default_company
 from verenigingen.tests.utils.secure_operation_race_helpers import duplicate_key_result
 from verenigingen.utils.secure_operations import SecureOperationResult
-
-
-def _pin_default_company_4543(company):
-    """The module helpers read their company from E-Boekhouden Settings (#4543)."""
-    frappe.db.set_value("E-Boekhouden Settings", None, "default_company", company)
-    frappe.clear_document_cache("E-Boekhouden Settings")
 
 
 class TestSmartItemResolution(EnhancedTestCase):
@@ -267,7 +262,7 @@ class TestCreateInvoiceLine(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        _pin_default_company_4543(self.company)
+        pin_eboekhouden_default_company(self, self.company)
 
     @shared_fixture
     def _ensure_item_group(self, name):
@@ -339,7 +334,7 @@ class TestDeprecatedHelperWrappers(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        _pin_default_company_4543(self.company)
+        pin_eboekhouden_default_company(self, self.company)
 
     def test_purchase_helper_throws_on_unmappable_code(self):
         # The wrapper instantiates a default-company mapper; an unmappable code must

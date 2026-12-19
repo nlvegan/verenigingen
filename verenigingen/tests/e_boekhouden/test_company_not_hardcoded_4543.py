@@ -12,12 +12,18 @@ Run with:
 import frappe
 
 from verenigingen.e_boekhouden.utils.eboekhouden_ledger_mapping import quick_create_mapping_from_logs
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+    create_invoice_line_for_tegenrekening as rest_create_invoice_line_for_tegenrekening,
+)
 from verenigingen.e_boekhouden.utils.smart_tegenrekening_mapper import (
     SmartTegenrekeningMapper,
     create_invoice_line_for_tegenrekening,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
-from verenigingen.tests.support.eboekhouden_test_accounts import get_second_eur_test_company
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    pin_eboekhouden_default_company,
+)
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 LEDGER_CODE = "86543"
@@ -41,8 +47,13 @@ class TestCompanyFromSettings4543(EnhancedTestCase):
             ).insert()
 
     def _point_settings_at(self, company):
-        frappe.db.set_value("E-Boekhouden Settings", None, "default_company", company)
-        frappe.clear_document_cache("E-Boekhouden Settings")
+        # The scraper tests commit (and so commit the pin): registered first so it runs
+        # LAST (LIFO), i.e. commits the restore.
+        self.addCleanup(self._cleanup_commit_pin_4543)
+        pin_eboekhouden_default_company(self, company)
+
+    def _cleanup_commit_pin_4543(self):
+        frappe.db.commit()
 
     def _income_leaf_4543(self, company):
         return frappe.db.get_value(
@@ -122,3 +133,30 @@ class TestCompanyFromSettings4543(EnhancedTestCase):
         self.assertTrue(result["success"], result)
         self.assertTrue(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": mine}))
         self.assertFalse(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": foreign}))
+
+    def test_log_scraper_company_name_wildcards_are_literal(self):
+        """Control: "_" in the configured name must not match any character."""
+        mine, lookalike = "7543003", "7543004"
+        for lid in (mine, lookalike):
+            self.assertFalse(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": lid}))
+        self._point_settings_at("My_Co 4543")
+        self._insert_error_log_4543(mine, "My_Co 4543")
+        self._insert_error_log_4543(lookalike, "MyXCo 4543")
+
+        result = quick_create_mapping_from_logs()
+
+        self.assertTrue(result["success"], result)
+        self.assertTrue(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": mine}))
+        self.assertFalse(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": lookalike}))
+
+    def test_rest_migration_entry_point_passes_explicit_company_through(self):
+        """The live caller's entry point: an explicit company wins over the settings."""
+        own, foreign = self._seed_ledger_code_on_both_companies()
+        self._point_settings_at(self.other_company)
+
+        line = rest_create_invoice_line_for_tegenrekening(
+            LEDGER_CODE, 10.0, "x", "sales", company=self.company
+        )
+
+        self.assertEqual(line["income_account"], own)
+        self.assertNotEqual(line["income_account"], foreign)
