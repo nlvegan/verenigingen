@@ -16,7 +16,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.region import test_region
 
 # Region strips ALL spaces before matching ("12 34AB" -> "1234AB", valid), unlike Chapter; not changed here.
-MALFORMED = ["1234XAB", "1234X", "1234A", "1234 XAB", "1234ABC", "1234-AB", "SW1A1AA"]
+MALFORMED = ["1234XAB", "1234X", "1234A", "1234 XAB", "1234ABC", "12345", "12345AB", "1234-AB", "SW1A1AA"]
 VALID_IN_1000_1299 = ["1234", "1234AB", "1234 AB", "1234  ab", "  1234ab ", "1000", "1299ZZ"]
 
 
@@ -64,6 +64,17 @@ class Test4464RegionNumericRangesNlOnly(EnhancedTestCase):
         self.assertTrue(self._region("2500").matches_postal_code("25001"))
         self.assertTrue(self._region("3*").matches_postal_code("3500AB"))
         self.assertFalse(self._region("3*").matches_postal_code("4000"))
+
+    def test_control_leading_zero_codes_never_match_a_numeric_range(self):
+        # NL postcodes have no leading zero: "0500" is not one, even inside "0500-0999"
+        for patterns in ("0500-0999", "05*-09*"):
+            region = self._region(patterns)
+            for code in ("0500", "0500AB", "0999"):
+                with self.subTest(patterns=patterns, code=code):
+                    self.assertFalse(region.matches_postal_code(code))
+
+    def test_short_codes_do_not_match_a_numeric_wildcard_range(self):
+        self.assertFalse(self._region("10*-19*").matches_postal_code("12"))
 
     def test_control_non_numeric_bounds_still_never_match(self):
         # Region (unlike Chapter) never supported alphabetic ranges: int() refuses them
