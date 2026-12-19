@@ -2194,9 +2194,6 @@ class PaymentReconciliationManager:
             # for the WRONG amount -- see the mollie_fees note below.
             existing_fee_entry = self._existing_settlement_fee_entry(settlement_id)
             if existing_fee_entry:
-                # Repair, not skip: a first run can die between booking and the caller's
-                # `bank_trans.save()`, leaving the vouchers posted and the deposit unlinked.
-                self._allocate_single_account_settlement(bank_trans, settlement_id)
                 return self._already_processed_result(settlement_id, existing_fee_entry)
 
             # Submit preconditions, deliberately checked BEFORE the first insert and
@@ -2452,7 +2449,7 @@ class PaymentReconciliationManager:
                 self._create_mollie_fee_entry(bank_trans, mollie_fees, settlement_data)
 
             if fully_reconciled:
-                self._allocate_single_account_settlement(bank_trans, settlement_id)
+                self._allocate_single_account_settlement(bank_trans, settlement_id, payments)
 
             return {
                 "type": "mollie_settlement",
@@ -2880,7 +2877,7 @@ class PaymentReconciliationManager:
 
         return journal_entry
 
-    def _allocate_single_account_settlement(self, bank_trans, settlement_id):
+    def _allocate_single_account_settlement(self, bank_trans, settlement_id, payments):
         """Link the settlement's vouchers to the deposit when clearing == bank (#4460).
 
         With one account on both sides there is no payout leg (`_book_settlement_payout`
@@ -2890,12 +2887,18 @@ class PaymentReconciliationManager:
         debit the account and the fee Journal Entry credits it, and only together do they
         net to what the bank received. So every voucher is linked with its SIGNED effect on
         the account (maintainer ruling 2026-12-19, option A): the fee entry as a negative
-        allocation. ERPNext sums the rows in ``update_allocated_amount``, so a partly
-        booked settlement stays Unreconciled with a non-zero ``unallocated_amount``.
+        allocation.
+
+        All or nothing. An explicit non-zero ``allocated_amount`` bypasses ERPNext's own
+        over-allocation check, so this guards itself: it links only when every payment of the
+        settlement resolves to a submitted Payment Entry that lands in the account (booked by
+        this run OR earlier by the webhook, hence resolved by payment id), no voucher is
+        already held by another Bank Transaction, and the signed total equals the deposit.
+        Otherwise nothing is linked and the row stays Unreconciled for manual review.
 
         Two-account configurations are untouched: their payout leg is the link.
         """
-        if not settlement_id:
+        if not settlement_id or not payments:
             return
         try:
             clearing_account = self.config.get_clearing_account()
@@ -2905,14 +2908,37 @@ class PaymentReconciliationManager:
         if clearing_account != bank_account:
             return
 
-        for name, amount in frappe.get_all(
-            "Payment Entry",
-            filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1, "payment_type": "Receive"},
-            fields=["name", "received_amount"],
-            order_by="name",
-            as_list=True,
-        ):
-            self._ensure_deposit_allocated(bank_trans, name, flt(amount), "Payment Entry")
+        vouchers = self._single_account_settlement_vouchers(settlement_id, payments, bank_account)
+        if vouchers is None:
+            return
+        if flt(sum(amount for _doctype, _name, amount in vouchers), 2) != flt(bank_trans.deposit, 2):
+            return
+        if self._vouchers_held_by_another_bank_transaction(bank_trans, vouchers):
+            return
+        for doctype, name, amount in vouchers:
+            self._ensure_deposit_allocated(bank_trans, name, amount, doctype)
+
+    def _single_account_settlement_vouchers(self, settlement_id, payments, bank_account):
+        """``[(doctype, name, signed effect on bank_account)]`` or None if any payment is unresolved."""
+        vouchers = []
+        seen = set()
+        for payment in payments:
+            payment_entry = frappe.db.get_value(
+                "Payment Entry",
+                {
+                    "custom_mollie_payment_id": payment.get("id"),
+                    "docstatus": 1,
+                    "payment_type": "Receive",
+                    "paid_to": bank_account,
+                },
+                ["name", "received_amount"],
+                as_dict=True,
+            )
+            if not payment_entry:
+                return None
+            if payment_entry.name not in seen:
+                seen.add(payment_entry.name)
+                vouchers.append(("Payment Entry", payment_entry.name, flt(payment_entry.received_amount)))
 
         for name in frappe.get_all(
             "Journal Entry",
@@ -2929,8 +2955,26 @@ class PaymentReconciliationManager:
                 filters={"parent": name, "account": bank_account},
                 fields=["debit", "credit"],
             )
-            effect = sum(flt(r.debit) - flt(r.credit) for r in rows)
-            self._ensure_deposit_allocated(bank_trans, name, effect, "Journal Entry")
+            vouchers.append(("Journal Entry", name, sum(flt(r.debit) - flt(r.credit) for r in rows)))
+        return vouchers
+
+    @staticmethod
+    def _vouchers_held_by_another_bank_transaction(bank_trans, vouchers):
+        """True when a submitted OTHER Bank Transaction already holds any of the vouchers."""
+        for doctype, name, _amount in vouchers:
+            held = frappe.db.sql(
+                """
+                SELECT bt.name FROM `tabBank Transaction Payments` btp
+                JOIN `tabBank Transaction` bt ON bt.name = btp.parent
+                WHERE btp.payment_document = %s AND btp.payment_entry = %s
+                    AND bt.docstatus = 1 AND bt.name != %s
+                LIMIT 1
+                """,
+                (doctype, name, bank_trans.name),
+            )
+            if held:
+                return True
+        return False
 
     def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
         """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).

@@ -38,13 +38,17 @@ class TestMollieSettledSubmittedBankTransaction4460(NoWorkerDispatch, BTRBase):
         self.settlement_id = f"stl_4460_{frappe.generate_hash(length=6)}"
         self.reference = f"4460{frappe.generate_hash(length=6)}.2612.01".upper()
 
+    stated_fee = True
+
     def _settlement(self):
-        return {
+        settlement = {
             "id": self.settlement_id,
             "reference": self.reference,
             "amount": {"value": f"{PAYOUT:.2f}"},
-            "periods": {"2026": {"12": {"costs": [{"amountNet": {"value": f"{FEE:.2f}"}}]}}},
         }
+        if self.stated_fee:
+            settlement["periods"] = {"2026": {"12": {"costs": [{"amountNet": {"value": f"{FEE:.2f}"}}]}}}
+        return settlement
 
     def _run_pool_with_settlement(self, accounts, payments):
         client = MagicMock()
@@ -160,31 +164,130 @@ class TestMollieSettledSubmittedBankTransaction4460(NoWorkerDispatch, BTRBase):
             summary = self._summary()
             self.assertEqual((summary["reconciled"], summary["unmatched"]), (1, 0))
 
-    def test_a_rerun_repairs_the_links_a_dead_first_run_left_unsaved_when_clearing_is_the_bank(self):
-        """Vouchers posted but the caller's save never persisted the links (the fee entry then
-        short-circuits every later run): the already-processed path must re-link, not skip.
-        The lost save is simulated by deleting the child rows (a direct write; the real death
-        point is between the booking and ``bank_trans.save()``)."""
+    def _single_account(self):
         base = ensure_mollie_gl_accounts(self._company)
-        with provisioned_mollie_settings(
+        ctx = provisioned_mollie_settings(
             company=self._company, commits=False, mollie_bank_account=base["clearing_account"]
-        ) as accounts:
+        )
+        return base, ctx
+
+    def _links(self, bt):
+        return frappe.get_all(
+            "Bank Transaction Payments",
+            filters={"parent": bt.name},
+            fields=["payment_document", "payment_entry", "allocated_amount"],
+        )
+
+    def test_a_second_bank_transaction_for_the_same_settlement_takes_none_of_the_vouchers(self):
+        """A re-imported bank line carrying the same settlement reference must not be linked to
+        the vouchers the first line already holds (explicit non-zero allocations bypass ERPNext's
+        own over-allocation check)."""
+        base, ctx = self._single_account()
+        with ctx as accounts:
             accounts = {
                 **accounts,
                 "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
             }
             it, bt, payments = self._settled_bt(accounts, submit=True)
             self._run_pool_with_settlement(accounts, payments)
-            frappe.db.delete("Bank Transaction Payments", {"parent": bt.name})
-            frappe.db.set_value(
-                "Bank Transaction", bt.name, {"allocated_amount": 0, "unallocated_amount": PAYOUT}
+            self.assertEqual(self._row(bt).status, "Reconciled", "premise: BT1 holds the vouchers")
+
+            bt2 = self._make_bank_transaction(
+                deposit=PAYOUT,
+                description=f"REF {self.reference} Mollie betalingen",
+                date=today(),
+                bank_account=accounts["bank_account_doc"],
+                submit=True,
             )
+            self._run_pool_with_settlement(accounts, payments)
 
-            fresh = frappe.get_doc("Bank Transaction", bt.name)
-            result = self.mgr.process_mollie_settlement(fresh, self.settlement_id, self._settlement())
-            self.assertTrue(result.get("already_processed"), "premise: the fee entry short-circuited")
-            fresh.save()
+            self.assertEqual(self._links(bt2), [])
+            self.assertEqual(self._row(bt2).status, "Unreconciled")
+            self.assertEqual(len(self._links(bt)), 2, "BT1 keeps its links")
 
-            self.assertEqual(len(frappe.get_all("Bank Transaction Payments", filters={"parent": bt.name})), 2)
+    def test_a_webhook_booked_payment_entry_is_linked_with_the_fee_entry(self):
+        """The payment was already booked by the webhook (the settlement skips it as a
+        duplicate): its Payment Entry carries the payment id but not the settlement id."""
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        base, ctx = self._single_account()
+        with ctx as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            pe = get_payment_entry("Sales Invoice", it["invoice"].name, party_amount=GROSS)
+            pe.paid_to = base["clearing_account"]
+            pe.reference_no = payments[0]["id"]
+            pe.reference_date = today()
+            pe.custom_mollie_payment_id = payments[0]["id"]
+            pe.insert()
+            pe.submit()
+            self._run_pool_with_settlement(accounts, payments)
+
             row = self._row(bt)
-            self.assertEqual((row.status, flt(row.allocated_amount)), ("Reconciled", PAYOUT), msg=row)
+            fee = frappe.get_all(
+                "Journal Entry", filters={"custom_mollie_settlement_id": self.settlement_id}, pluck="name"
+            )
+            self.assertEqual(len(fee), 1, "premise: the fee entry was booked by the settlement")
+            self.assertEqual(
+                {(r.payment_entry, flt(r.allocated_amount)) for r in self._links(bt)},
+                {(pe.name, GROSS), (fee[0], -FEE)},
+            )
+            self.assertEqual((row.status, flt(row.unallocated_amount)), ("Reconciled", 0.0), msg=row)
+
+    def test_nothing_is_linked_when_the_settlement_states_no_fee(self):
+        """No fee entry: the gross Payment Entry alone (30.00) would over-allocate the 27.50
+        deposit, and ERPNext would call that Reconciled."""
+        self.stated_fee = False
+        base, ctx = self._single_account()
+        with ctx as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            self._run_pool_with_settlement(accounts, payments)
+
+            self.assertEqual(
+                len(frappe.get_all("Payment Entry", filters={"custom_mollie_settlement_id": self.settlement_id})),
+                1,
+                "premise: the Payment Entry was booked",
+            )
+            self.assertEqual(self._links(bt), [])
+            self.assertEqual(self._row(bt).status, "Unreconciled")
+
+    def test_a_voucher_already_held_by_another_bank_transaction_is_not_linked_again(self):
+        """A second settlement reporting the SAME payment (so it resolves to the Payment Entry
+        BT1 already holds) plus its own fresh fee entry nets to the deposit too, so only the
+        held-elsewhere check keeps BT2 from stealing the voucher."""
+        base, ctx = self._single_account()
+        with ctx as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            self._run_pool_with_settlement(accounts, payments)
+            self.assertEqual(self._row(bt).status, "Reconciled", "premise: BT1 holds the Payment Entry")
+
+            self.settlement_id = f"stl_4460_{frappe.generate_hash(length=6)}"
+            self.reference = f"4460{frappe.generate_hash(length=6)}.2612.02".upper()
+            self.mgr._settlement_window_cache.clear()  # the manager caches the settlement window
+            bt2 = self._make_bank_transaction(
+                deposit=PAYOUT,
+                description=f"REF {self.reference} Mollie betalingen",
+                date=today(),
+                bank_account=accounts["bank_account_doc"],
+                submit=True,
+            )
+            self._run_pool_with_settlement(accounts, payments)
+
+            self.assertEqual(
+                len(frappe.get_all("Journal Entry", filters={"custom_mollie_settlement_id": self.settlement_id})),
+                1,
+                "premise: the second settlement booked its own fee entry (full path)",
+            )
+            self.assertEqual(self._links(bt2), [])
+            self.assertEqual(self._row(bt2).status, "Unreconciled")
