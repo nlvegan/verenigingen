@@ -781,33 +781,6 @@ class EBoekhoudenPartyResolver:
         """Add address to supplier"""
         self._add_party_address(supplier, relation_details, debug_info)
 
-    def enrich_party(self, doctype, docname, relation_details, debug_info=None):
-        """Enrich existing party with relation details"""
-        if debug_info is None:
-            debug_info = []
-
-        party = frappe.get_doc(doctype, docname)
-        name_field = "customer_name" if doctype == "Customer" else "supplier_name"
-
-        # Update name if it was provisional
-        current_title = party.get_title()
-        if "E-Boekhouden" in current_title or "eBoekhouden" in current_title:
-            if relation_details.get("bedrijfsnaam"):
-                setattr(party, name_field, relation_details["bedrijfsnaam"])
-
-        # Add contact details
-        if relation_details.get("email") and not party.get("email_id"):
-            party.email_id = relation_details["email"]
-
-        if relation_details.get("telefoon") and not party.get("mobile_no"):
-            party.mobile_no = relation_details["telefoon"]
-
-        if relation_details.get("btwNummer") and not party.get("tax_id"):
-            party.tax_id = relation_details["btwNummer"]
-
-        party.save()
-        debug_info.append(f"Enriched {doctype} {docname} with API data")
-
 
 # Convenience functions for backward compatibility
 def resolve_customer(relation_id, debug_info=None):

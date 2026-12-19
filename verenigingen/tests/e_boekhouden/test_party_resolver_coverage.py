@@ -9,7 +9,7 @@ Customer/Supplier rows and asserts the persisted fields, drives the real
 duplicate-name dedup against seeded clashes.
 
 OUT OF SCOPE (live eBoekhouden HTTP seam; enforcer bans mocking it):
-    fetch_relation_details, enrich_party,
+    fetch_relation_details,
     resolve_customer/_resolve_party end-to-end (all call fetch_relation_details
     which does a live ``requests.get`` to the eBoekhouden REST API).
 
