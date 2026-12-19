@@ -323,21 +323,8 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         """Test mandate creation with missing required fields"""
         from verenigingen.verenigingen.doctype.member.member import create_and_link_mandate_enhanced
 
-        # Test missing mandate_id
-        result = create_and_link_mandate_enhanced(
-            member=self.member.name,
-            mandate_id="",  # Empty mandate ID
-            iban="NL13TEST0123456789",  # Use mock bank IBAN
-            account_holder_name=self.member.full_name,
-        )
-
-        self.assertFalse(result.get("success"))
-        # Service may return different message format
-        error_msg = result.get("error", "")
-        self.assertTrue(
-            "Mandate ID is required" in error_msg or "mandate_id" in error_msg.lower(),
-            f"Expected mandate_id error, got: {error_msg}"
-        )
+        # An empty mandate_id is no longer a missing field: the allocator assigns it (#4505,
+        # covered by tests/test_sepa_dialog_mandate_id_4505.py).
 
         # Test missing IBAN
         result = create_and_link_mandate_enhanced(
