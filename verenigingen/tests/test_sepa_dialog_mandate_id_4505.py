@@ -96,23 +96,6 @@ class TestDialogMandateIdComesFromAllocator4505(VereningingenTestCase):
         counters = [int(r["mandate_id"].rsplit("-", 1)[1]) for r in (first, second)]
         self.assertEqual(counters[1], counters[0] + 1, counters)
 
-    def test_control_a_supplied_id_is_still_honoured(self):
-        supplied = f"SUPPLIED-{self.tag}"
-        result = self._create_via_endpoint_4505(mandate_id=supplied)
-        self.assertTrue(result.get("success"), result)
-        self.track_doc("SEPA Mandate", result["mandate_name"])
-        self.assertEqual(result["mandate_id"], supplied)
-
-    def test_control_a_duplicate_supplied_id_is_still_refused(self):
-        supplied = f"DUPLICATE-{self.tag}"
-        first = self._create_via_endpoint_4505(mandate_id=supplied)
-        self.assertTrue(first.get("success"), first)
-        self.track_doc("SEPA Mandate", first["mandate_name"])
-        other_iban = "NL20INGB0001234567"
-        second = self._create_via_endpoint_4505(mandate_id=supplied, iban=other_iban)
-        self.assertFalse(second.get("success"), second)
-        self.assertIn("already exists", second.get("error", ""))
-
     def test_control_empty_id_does_not_skip_the_other_required_fields(self):
         no_iban = self._create_via_endpoint_4505(mandate_id="", iban="")
         self.assertFalse(no_iban.get("success"))

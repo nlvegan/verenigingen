@@ -1240,6 +1240,20 @@ def validate_mandate_creation_api(member: str, iban: str, mandate_id: str) -> Op
         return OperationResult.fail(result.message, errors=result.errors, data=result.data)
 
 
+def client_mandate_id_refusal(mandate_id) -> Optional[str]:
+    """
+    The refusal message when a whitelisted create endpoint was handed a mandate id, else None.
+
+    Maintainer ruling 2026-12-19 (#4563): the #4031 allocator is the only source of a new
+    mandate's id, so a non-empty caller-supplied id is refused rather than ignored (ignoring
+    it would let the client believe its id was used). Empty, blank and omitted all mean
+    "let the allocator assign it". One helper, so both endpoints refuse identically.
+    """
+    if mandate_id is None or not str(mandate_id).strip():
+        return None
+    return _("A mandate ID cannot be supplied: the mandate ID allocator assigns it. Leave it empty.")
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def create_mandate_api(
@@ -1257,7 +1271,7 @@ def create_mandate_api(
         iban: IBAN for the mandate
         bic: Optional BIC code
         account_holder_name: Optional account holder name
-        mandate_id: Optional custom mandate ID
+        mandate_id: Must be empty; a supplied id is refused (#4563), the allocator assigns it
 
     Returns:
         OperationResult[Dict]: Creation result with mandate data
@@ -1275,9 +1289,14 @@ def create_mandate_api(
     """
     validate_member_ownership(member, allow_admin=True)
 
+    # After the ownership check, so a foreign caller learns nothing from the refusal (#1328).
+    refusal = client_mandate_id_refusal(mandate_id)
+    if refusal:
+        return OperationResult.fail(refusal)
+
     manager = get_sepa_mandate_manager()
     result = manager.create_mandate(
-        member=member, iban=iban, bic=bic, account_holder_name=account_holder_name, mandate_id=mandate_id
+        member=member, iban=iban, bic=bic, account_holder_name=account_holder_name
     )
 
     if result.valid:

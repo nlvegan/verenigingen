@@ -195,12 +195,9 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         """Test basic mandate creation and linking"""
         from verenigingen.verenigingen.doctype.member.member import create_and_link_mandate_enhanced
 
-        # Use unique mandate_id for test isolation
-        unique_mandate_id = f"ENHANCED-{random_string(8)}"
-
+        # No client id: the allocator assigns it (#4563 refuses a supplied one)
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=unique_mandate_id,
             iban="NL13TEST0123456789",  # Use mock bank IBAN
             bic="TESTNL2A",
             account_holder_name=self.member.full_name,
@@ -212,7 +209,8 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         )
 
         self.assertTrue(result.get("success"), f"Expected success=True, got: {result}")
-        self.assertEqual(result.get("mandate_id"), unique_mandate_id)
+        unique_mandate_id = result.get("mandate_id")
+        self.assertTrue(unique_mandate_id)
 
         # Verify mandate was created
         mandate = frappe.get_doc("SEPA Mandate", result["mandate_name"])
@@ -236,12 +234,8 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         """Test one-off mandate creation"""
         from verenigingen.verenigingen.doctype.member.member import create_and_link_mandate_enhanced
 
-        # Use unique mandate_id for test isolation
-        unique_mandate_id = f"ONEOFF-{random_string(8)}"
-
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=unique_mandate_id,
             iban="NL13TEST0123456789",
             account_holder_name=self.member.full_name,
             mandate_type="One-off",  # Should convert to OOFF
@@ -276,10 +270,8 @@ class TestSEPAMandateCreation(VereningingenTestCase):
             status="Active",
         )
 
-        new_mandate_id = f"NEW-MAND-{random_string(8)}"
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=new_mandate_id,
             iban="NL13TEST0123456789",
             account_holder_name=self.member.full_name,
             used_for_memberships=1,
@@ -306,12 +298,8 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         """Test mandate creation with invalid member"""
         from verenigingen.verenigingen.doctype.member.member import create_and_link_mandate_enhanced
 
-        # Use unique mandate_id for test isolation
-        unique_mandate_id = f"INVALID-{random_string(8)}"
-
         result = create_and_link_mandate_enhanced(
             member="NON-EXISTENT-MEMBER",
-            mandate_id=unique_mandate_id,
             iban="NL13TEST0123456789",  # Use mock bank IBAN
             account_holder_name="Test Name",
         )
@@ -329,7 +317,6 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         # Test missing IBAN
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=f"TEST-MAND-{random_string(8)}",  # Unique mandate ID
             iban="",  # Empty IBAN
             account_holder_name=self.member.full_name,
         )
@@ -344,7 +331,6 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         # Test missing account holder name
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=f"TEST-MAND-{random_string(8)}",  # Unique mandate ID
             iban="NL13TEST0123456789",  # Use mock bank IBAN
             account_holder_name="",  # Empty account holder name
         )
@@ -380,10 +366,9 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         expected_bic = "INGBNL2A"
         self.assertEqual(bic_result.get("bic"), expected_bic)
 
-        # Step 3: Create and link mandate
+        # Step 3: Create and link mandate (no client id: the allocator assigns it, #4563)
         creation_result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=unique_mandate_id,
             iban="NL20INGB0001234567",
             bic=bic_result.get("bic"),
             account_holder_name=self.member.full_name,
@@ -414,7 +399,7 @@ class TestSEPAMandateCreation(VereningingenTestCase):
 
         Legacy contract requires:
         1. Return dict with success=True on success
-        2. Return mandate_id matching input
+        2. Return the allocator-assigned mandate_id (a client id is refused, #4563)
         3. Create mandate with status="Active" (not Draft)
         4. Create mandate with is_active=1
         5. Link mandate to member's sepa_mandates child table
@@ -423,12 +408,8 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         """
         from verenigingen.verenigingen.doctype.member.member import create_and_link_mandate_enhanced
 
-        # Use unique ID to ensure test isolation
-        unique_mandate_id = f"COMPAT-{random_string(8)}"
-
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=unique_mandate_id,
             iban="NL13TEST0123456789",
             account_holder_name=self.member.full_name,
             mandate_type="Recurring",
@@ -438,11 +419,11 @@ class TestSEPAMandateCreation(VereningingenTestCase):
         self.assertIsInstance(result, dict, "Result must be a dict")
         self.assertTrue(result.get("success"), f"Expected success=True, got: {result}")
 
-        # Contract 2: Return mandate_id matching input
+        # Contract 2: Return the allocated mandate_id, the one stored on the row
+        self.assertTrue(result.get("mandate_id"))
         self.assertEqual(
-            result.get("mandate_id"),
-            unique_mandate_id,
-            f"mandate_id must match input. Expected {unique_mandate_id}, got {result.get('mandate_id')}",
+            frappe.db.get_value("SEPA Mandate", result["mandate_name"], "mandate_id"),
+            result["mandate_id"],
         )
 
         # Contract 3 & 4: Mandate status and is_active
