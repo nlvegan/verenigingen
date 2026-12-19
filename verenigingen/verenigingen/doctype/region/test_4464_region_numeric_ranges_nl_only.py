@@ -15,7 +15,7 @@ from verenigingen.verenigingen.doctype.region.region import find_region_by_posta
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.region import test_region
 
-# Region strips ALL spaces before matching ("12 34AB" -> "1234AB", valid), unlike Chapter; not changed here.
+# Region matches numeric ranges on the NL postcode as given: "12 34AB" is not valid (#4553).
 MALFORMED = ["1234XAB", "1234X", "1234A", "1234 XAB", "1234ABC", "12345", "12345AB", "1234-AB", "SW1A1AA"]
 VALID_IN_1000_1299 = ["1234", "1234AB", "1234 AB", "1234  ab", "  1234ab ", "1000", "1299ZZ"]
 
