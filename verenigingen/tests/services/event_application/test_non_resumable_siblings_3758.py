@@ -429,14 +429,14 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
         )
         self.assertEqual(frappe.db.get_value("MijnRood Sync Event", good.name, "status"), "Approved")
 
-    def _batch_with_post_status_save_fault_4466(self, code=None):
+    def _batch_with_post_status_save_fault_4466(self, code=None, fail_index=1, run=None):
         """Run batch_approve over three events with a REAL ``on_update`` doc_event registered for MijnRood Sync
         Event (the issue's "after_save hook" shape). It fires after the status UPDATE, for event 2 only, writes
         a partial marker (a real UPDATE) and then fails: with ``code`` None an ordinary ValueError, otherwise a
         driver-level lock error raised from that write. No business method is patched.
         Returns (events, result, fired_log)."""
         first, second, third = (self._create_event_3758() for _ in range(3))
-        FAIL_4466["name"], FAIL_4466["code"], FAIL_4466["fired"] = second.name, code, []
+        FAIL_4466["name"], FAIL_4466["code"], FAIL_4466["fired"] = (first, second, third)[fail_index].name, code, []
         hooks = dict(frappe.get_doc_hooks())
         hooks["MijnRood Sync Event"] = {
             **hooks.get("MijnRood Sync Event", {}),
@@ -445,7 +445,8 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
         original = frappe.local.doc_events_hooks
         frappe.local.doc_events_hooks = hooks
         try:
-            result = batch_approve([first.name, second.name, third.name])
+            names = [first.name, second.name, third.name]
+            result = (run or batch_approve)(names)
         finally:
             frappe.local.doc_events_hooks = original
         return (first, second, third), result, FAIL_4466["fired"]
@@ -486,6 +487,40 @@ class TestDispatcherBatchHandlers3758(EnhancedTestCase):
                 self.assertEqual(status(second), "Pending")
                 self.assertEqual((status(first), status(third)), ("Approved", "Approved"))
                 self.assertTrue(frappe.db.get_value("MijnRood Sync Event", second.name, "error_message"))
+
+    def test_batch_approve_failed_event_rollback_is_savepoint_precise_4466(self):
+        """A caller's UNCOMMITTED write made before batch_approve must survive a failed event (a whole-
+        transaction rollback would lose it). The failing event is first, so nothing was committed yet."""
+        bystander = self._create_event_3758()
+        frappe.db.commit()
+        FAIL_BYSTANDER = bystander.name
+        frappe.db.set_value("MijnRood Sync Event", FAIL_BYSTANDER, "new_data", DIRTY_4432, update_modified=False)
+        (first, second, third), result, faults = self._batch_with_post_status_save_fault_4466(fail_index=0)
+        self.assertTrue(faults, "the fault never fired")
+        self.assertEqual(len(result["errors"]), 1)
+        frappe.db.rollback()  # only committed work survives
+        self.assertEqual(
+            frappe.db.get_value("MijnRood Sync Event", FAIL_BYSTANDER, "new_data"),
+            DIRTY_4432,
+            "a whole-transaction rollback discarded the caller's uncommitted write",
+        )
+        status = lambda ev: frappe.db.get_value("MijnRood Sync Event", ev.name, "status")  # noqa: E731
+        self.assertEqual((status(first), status(second), status(third)), ("Pending", "Approved", "Approved"))
+
+    def test_batch_worker_ordinary_error_after_the_status_save_does_not_persist_approved_4556(self):
+        """#4556: _batch_event_worker(approve_first=True): approve() saves, an on_update hook raises, the
+        worker's broad except records the error and its commit used to persist 'Approved'."""
+        def run(names):
+            with patch.object(EventApplicationService, "apply_event", lambda self_, n: {"success": True}):
+                _batch_event_worker(names, "b4556", approve_first=True)
+                return {}
+
+        (first, second, third), _result, faults = self._batch_with_post_status_save_fault_4466(run=run)
+        self.assertTrue(faults, "the fault never fired")
+        frappe.db.rollback()
+        status = lambda ev: frappe.db.get_value("MijnRood Sync Event", ev.name, "status")  # noqa: E731
+        self.assertEqual(status(second), "Pending", "error reported but durably Approved (#4556)")
+        self.assertEqual((status(first), status(third)), ("Approved", "Approved"))
 
     # --- _batch_event_worker: characterisation of the documented "continue" ------------------
 
