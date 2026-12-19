@@ -42,6 +42,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_test_accounts import (
     get_second_eur_test_company,
     get_test_leaf_account,
+    pin_eboekhouden_default_company,
 )
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 
@@ -596,12 +597,18 @@ class TestConsolidateMixedInvoice(_InvoiceClusterBase):
 
 class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
     """create_invoice_line_for_tegenrekening is a DEPRECATED delegator to
-    SmartTegenrekeningMapper, which is hard-coupled to a hard-coded default
-    company ("Ned Ver Vegan") and resolves accounts within THAT company. We
+    SmartTegenrekeningMapper, which resolves accounts within the E-Boekhouden
+    Settings default company (pinned to this class's company in setUp). We
     therefore assert its deterministic contract: a missing code throws, and a
     code with no resolvable account/item in the mapper's company throws with the
     documented mapping-required message (it must NEVER silently fabricate a
     fallback account)."""
+
+    def setUp(self):
+        super().setUp()
+        # The mapper reads its company from E-Boekhouden Settings (#4543); pin it so
+        # these tests do not depend on whatever a sibling suite left there.
+        pin_eboekhouden_default_company(self, COMPANY)
 
     def test_missing_code_raises(self):
         with self.assertRaises(frappe.ValidationError):
@@ -624,14 +631,6 @@ class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
             )
 
     def test_returns_well_formed_line_when_account_resolvable(self):
-        # The mapper's company is a hard-coded constructor default ("Ned Ver Vegan"),
-        # which no test site owns. Re-point that default at the company THIS class
-        # built (it owns INCOME_LEDGER's mapping), so the happy path always runs
-        # instead of skipping when the default company is absent (#4515).
-        from unittest import mock
-
-        from verenigingen.e_boekhouden.utils import smart_tegenrekening_mapper as mapper_module
-
         # The mapper resolves a ledger code to an Account of its company through
         # `eboekhouden_grootboek_nummer`; the class's own income account carries none.
         frappe.db.set_value("Account", self.income, "eboekhouden_grootboek_nummer", INCOME_LEDGER)
@@ -650,15 +649,12 @@ class TestCreateInvoiceLineForTegenrekening(_InvoiceClusterBase):
                     "parent_item_group": "All Item Groups",
                 }
             ).insert()  # setUpClass runs as Administrator
-        # NB: `__defaults__` is positional against `(self, company=...)`; it would mis-bind
-        # if a parameter were ever inserted before `company`.
-        with mock.patch.object(mapper_module.SmartTegenrekeningMapper.__init__, "__defaults__", (COMPANY,)):
-            line = create_invoice_line_for_tegenrekening(
-                tegenrekening_code=INCOME_LEDGER,
-                amount=42.0,
-                description="Donation",
-                transaction_type="sales",
-            )
+        line = create_invoice_line_for_tegenrekening(
+            tegenrekening_code=INCOME_LEDGER,
+            amount=42.0,
+            description="Donation",
+            transaction_type="sales",
+        )
         self.assertIsInstance(line, dict)
         self.assertEqual(flt(line["qty"]), 1)
         self.assertEqual(flt(line["rate"]), 42.0)
