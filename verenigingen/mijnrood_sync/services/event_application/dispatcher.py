@@ -39,7 +39,11 @@ from verenigingen.mijnrood_sync.services.event_application.related_records_orche
 from verenigingen.mijnrood_sync.utils import safe_json_load
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 
 
 class MijnRoodEventApplicationService(StatefulService):
@@ -448,7 +452,11 @@ def batch_approve(event_names: str | list) -> dict:
     errors = []
     skipped = []
     for name in event_names:
+        # One savepoint per event (#4466): an ordinary error after approve()'s status save must not leave the
+        # event half-applied for the next commit to persist.
+        save_point = safe_savepoint_name("batch_approve", name)
         try:
+            frappe.db.savepoint(save_point)
             event = frappe.get_doc("MijnRood Sync Event", name)
             if event.status == "Pending":
                 event.approve()
@@ -461,7 +469,10 @@ def batch_approve(event_names: str | list) -> dict:
             _skip_event_on_lock_error(name, e)
             skipped.append(name)
             errors.append(f"{name}: skipped, database lock error ({type(e).__name__})")
-        except Exception as e:
+        except Exception as e:  # non-resumable-ok: lock clause above skips+logs (#4432)
+            # Roll back AFTER the lock-error clause above (a 1213 destroys savepoints); the error is still
+            # recorded below, rollback_to_savepoint never raises over it.
+            rollback_to_savepoint(save_point)
             errors.append(f"{name}: {str(e)[:100]}")
 
     frappe.db.commit()
