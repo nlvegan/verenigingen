@@ -6,14 +6,14 @@ ordinary (non-lock) exception, returned ``OperationResult.fail`` with the table 
 "completed" for 30 minutes and returned ``completed``.
 
 The fault is an ordinary driver error (1064) injected at MySQLdb's cursor on the invoice SELECT
-(``_db_fault_4303``, the #4303 pattern); no business method is patched. The member's rows are checked on a
+(``persistent_select_fault``, the #4303 pattern); no business method is patched. The member's rows are checked on a
 fresh read of ``Member Payment History``, not on the in-memory doc.
 """
 
 import frappe
 
+from verenigingen.tests.fixtures.driver_lock_fault import persistent_select_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.services._db_fault_4303 import persistent_select_fault
 from verenigingen.utils.background_jobs import refresh_member_financial_history_optimized
 
 SERVICE_FRAMES = ("_fetch_invoices",)
@@ -59,7 +59,7 @@ class TestPaymentHistoryOrdinaryFailure4439(EnhancedTestCase):
     def test_failed_rebuild_keeps_persisted_history_and_reports_failure(self):
         self.expectErrorLog("payment history", "Payment History", "Failed to load")
         key = self._cache_key_4439()
-        with self._fault_4439() as (fired, _after):
+        with self._fault_4439() as fired:
             result = refresh_member_financial_history_optimized(self.member)
         self.assertTrue(fired, "fault never reached the invoice query")
         self.assertEqual(result["status"], "failed")
@@ -76,7 +76,7 @@ class TestPaymentHistoryOrdinaryFailure4439(EnhancedTestCase):
         # load_payment_history() falls back to the original loader on a failed result; that loader
         # saves the member, so it must find the history restored rather than emptied.
         self.expectErrorLog("payment history", "Payment History", "Failed to load")
-        with self._fault_4439() as (fired, _after):
+        with self._fault_4439() as fired:
             self.member.load_payment_history()
         self.assertTrue(fired)
         self.assertEqual(self._persisted_invoice_names_4439(), self.rows_before)

@@ -16,7 +16,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.services.member.account.account_creation_manager import AccountCreationManager
-from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
