@@ -28,6 +28,37 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 _STD_ROW_FIELDS = frozenset(default_fields) | frozenset(child_table_fields) | frozenset(optional_fields)
 
 
+DEFAULT_MAX_PAYMENT_HISTORY_ENTRIES = 20  # the field's own default in Verenigingen Settings
+
+
+def get_max_payment_history_entries() -> int:
+    """The ONE cap on a member's payment_history (#4547).
+
+    Read by the rebuild (`PaymentHistoryService.load_payment_history_batched`) and by the
+    incremental trim (`get_payment_history_manager`), which used to keep a hardcoded 30
+    against the rebuild's setting. An unset or non-positive value falls back to the default:
+    a cap of 0 would make the trim delete the whole history.
+    """
+    value = frappe.db.get_single_value("Verenigingen Settings", "max_payment_history_entries")
+    return int(value) if value and int(value) > 0 else DEFAULT_MAX_PAYMENT_HISTORY_ENTRIES
+
+
+def payment_history_rank_date(coverage_end_date, posting_date):
+    """The ONE ranking date of a payment-history row (#4547, #4454).
+
+    Coverage end (the running-period ledger), the posting date when there is no coverage.
+    `PaymentHistoryService._fetch_invoices` ranks the Sales Invoices by the SQL form of this
+    (`COALESCE(custom_coverage_end_date, posting_date)`); the trim ranks stored rows by this.
+    """
+    return coverage_end_date or posting_date
+
+
+def _payment_history_row_rank_date(entry):
+    return payment_history_rank_date(
+        getattr(entry, "coverage_end_date", None), getattr(entry, "posting_date", None)
+    )
+
+
 class MemberFinancialHistoryManager:
     """
     Consolidated manager for member financial history updates.
@@ -48,6 +79,7 @@ class MemberFinancialHistoryManager:
         date_field: Optional[str] = None,
         id_field: str = "invoice",
         sort_by_date: bool = False,
+        rank_date_of=None,
     ):
         """
         Initialize the financial history manager.
@@ -66,6 +98,9 @@ class MemberFinancialHistoryManager:
             sort_by_date: With a date_field, also rewrite the table oldest first
                 (by date, then id) on every trim (payment_history, #3240/#3973). When
                 False the trim only drops the oldest rows and survivors keep their order.
+            rank_date_of: Optional callable(row) -> the date the trim ranks by, when that is
+                not the plain `date_field` (payment_history: coverage end, else posting date,
+                #4547). `date_field` then only breaks ties.
         """
         self.doc = doc
         self.history_field = history_field_name
@@ -73,6 +108,7 @@ class MemberFinancialHistoryManager:
         self.date_field = date_field
         self.id_field = id_field
         self.sort_by_date = sort_by_date
+        self.rank_date_of = rank_date_of
 
     def add_or_update_entry(
         self, entry_id: str, entry_builder: Callable, id_field_name: str = "invoice"
@@ -437,8 +473,11 @@ class MemberFinancialHistoryManager:
             return list(history_list[-self.max_entries :])
 
         def rank(entry):
+            own_date = getattr(entry, self.date_field, None)
+            ranked_date = self.rank_date_of(entry) if self.rank_date_of else own_date
             return (
-                getdate(getattr(entry, self.date_field, None) or "1900-01-01"),
+                getdate(ranked_date or "1900-01-01"),
+                getdate(own_date or "1900-01-01"),
                 str(getattr(entry, self.id_field, None) or ""),
             )
 
@@ -571,7 +610,12 @@ class MemberFinancialHistoryManager:
 def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for payment history manager."""
     return MemberFinancialHistoryManager(
-        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_by_date=True
+        member_doc,
+        "payment_history",
+        max_entries=get_max_payment_history_entries(),
+        date_field="posting_date",
+        sort_by_date=True,
+        rank_date_of=_payment_history_row_rank_date,
     )
 
 
