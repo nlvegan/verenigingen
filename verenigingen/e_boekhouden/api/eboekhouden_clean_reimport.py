@@ -3,6 +3,7 @@ API for clean re-import of E-Boekhouden data with enhanced features
 """
 
 import frappe
+from frappe import _
 from frappe.utils import add_days, getdate
 
 from verenigingen.utils.boolean_utils import is_confirmed
@@ -24,9 +25,10 @@ def preview_clean_import(from_date=None, to_date=None):
     from verenigingen.utils.nuke_financial_data import check_financial_data_status
 
     # The clean import clears the company it re-imports into: E-Boekhouden Settings.default_company
-    current_data = check_financial_data_status(
-        company=frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
-    )
+    company = frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
+    if not company or not frappe.db.exists("Company", company):
+        frappe.throw(_("Set E-Boekhouden Settings > Default Company to an existing company first."))
+    current_data = check_financial_data_status(company=company)
 
     return {
         "warning": "This will DELETE ALL financial data and re-import with enhanced features",

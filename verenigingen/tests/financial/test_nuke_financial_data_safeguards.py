@@ -249,6 +249,11 @@ class TestNukeRequiresExplicitCompany(EnhancedTestCase):
             _insert_rows(self.control, dt, self.control_rows[dt])
         self.assertEqual(_counts(self.target), self.target_rows)
         self.assertEqual(_counts(self.control), self.control_rows)
+        # Make the settings company the CONTROL: a "fall back to the settings company" fix then
+        # aims the delete at the control's books, whatever the site's own default_company is (CI: blank).
+        previous = frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
+        frappe.db.set_single_value("E-Boekhouden Settings", "default_company", self.control)
+        self.addCleanup(frappe.db.set_single_value, "E-Boekhouden Settings", "default_company", previous)
 
     def tearDown(self):
         frappe.db.rollback()
@@ -345,11 +350,54 @@ class TestCleanImportNamesItsCompany(EnhancedTestCase):
         from verenigingen.e_boekhouden.utils.import_manager import EBoekhoudenImportManager
 
         manager = EBoekhoudenImportManager.__new__(EBoekhoudenImportManager)
-        manager.company = "Some Import Company"
+        manager.company = _insert_company("Nuke Import Mgr")
+        self.addCleanup(frappe.db.rollback)
         stub = MagicMock(return_value={"success": True, "deleted": {"GL Entries": 2}})
 
         with patch("verenigingen.utils.nuke_financial_data.nuke_all_financial_data", stub):
             total = manager._delete_existing_imports()
 
         self.assertEqual(total, 2)
-        stub.assert_called_once_with(company="Some Import Company", confirm=VALID_CONFIRM)
+        stub.assert_called_once_with(company=manager.company, confirm=VALID_CONFIRM)
+
+
+class TestPreviewCleanImportWiring(EnhancedTestCase):
+    """preview_clean_import previews the settings company, and says so when none is set (#4543)."""
+
+    def setUp(self):
+        super().setUp()
+        previous = frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
+        self.addCleanup(frappe.db.rollback)
+        self.addCleanup(frappe.db.set_single_value, "E-Boekhouden Settings", "default_company", previous)
+        self.settings_company = _insert_company("Nuke Preview Settings")
+        self.other = _insert_company("Nuke Preview Other")
+        _insert_rows(self.settings_company, "GL Entry", 2)
+        _insert_rows(self.other, "GL Entry", 5)
+        frappe.db.set_single_value("E-Boekhouden Settings", "default_company", self.settings_company)
+
+    def _preview(self):
+        from verenigingen.e_boekhouden.api.eboekhouden_clean_reimport import preview_clean_import
+
+        return _fully_unwrap(preview_clean_import)()
+
+    def test_preview_reports_the_settings_companys_counts(self):
+        self.assertEqual(self._preview()["data_to_delete"]["GL Entries"], 2)
+
+    def test_preview_without_a_settings_company_names_the_setting(self):
+        for value in ("", self.other + " missing"):
+            with self.subTest(value=value):
+                frappe.db.set_single_value("E-Boekhouden Settings", "default_company", value)
+                with self.assertRaises(frappe.ValidationError) as ctx:
+                    self._preview()
+                self.assertIn("E-Boekhouden Settings > Default Company", str(ctx.exception))
+
+    def test_blank_or_unknown_manager_company_names_the_setting(self):
+        from verenigingen.e_boekhouden.utils.import_manager import EBoekhoudenImportManager
+
+        for value in ("", None, "No Such Company"):
+            with self.subTest(value=value):
+                manager = EBoekhoudenImportManager.__new__(EBoekhoudenImportManager)
+                manager.company = value
+                with self.assertRaises(frappe.ValidationError) as ctx:
+                    manager._delete_existing_imports()
+                self.assertIn("E-Boekhouden Settings > Default Company", str(ctx.exception))
