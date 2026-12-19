@@ -463,7 +463,7 @@ class SEPAXMLAdapter:
         """
         Build SEPATransaction list from batch invoice items.
 
-        Takes sign date and BIC from each row's Active mandate (#3486).
+        Takes sign date, BIC and IBAN from each row's Active mandate (#3486, #3942).
         Caches mandate lookups to prevent N+1 queries.
         Tracks skipped transactions in validation summary.
         """
@@ -602,7 +602,8 @@ class SEPAXMLAdapter:
         # the ENTIRE batch — stopping every other member's debit.
         from verenigingen.utils.validation.iban_validator import validate_iban
 
-        iban_result = validate_iban(invoice_item.iban or "")
+        debtor_iban = self._get_mandate_iban(invoice_item)
+        iban_result = validate_iban(debtor_iban)
         if not iban_result["valid"]:
             raise ValueError(f"Invalid debtor IBAN: {iban_result['message']}")
 
@@ -619,7 +620,7 @@ class SEPAXMLAdapter:
         # Build debtor
         debtor = SEPADebtor(
             name=debtor_name,
-            iban=invoice_item.iban or "",
+            iban=debtor_iban,
             bic=self._get_mandate_bic(invoice_item),
             country="NL",
         )
@@ -690,6 +691,19 @@ class SEPAXMLAdapter:
             self._prefetch_mandate_data([invoice_item])
         return (self._mandate_cache.get(mandate_ref) or {}).get("bic") or None
 
+    def _get_mandate_iban(self, invoice_item) -> str:
+        """IBAN of the row's Active mandate, the same one BIC, MndtId and DtOfSgntr come from (#3942).
+
+        An Active mandate's IBAN can be edited in place after the row was written, and
+        the row's copy would then ship next to the mandate's BIC. With no Active mandate
+        the row's IBAN is kept: that row already counts as a missing mandate (strict mode
+        refuses the batch), exactly as before.
+        """
+        mandate_ref = invoice_item.mandate_reference
+        if mandate_ref and mandate_ref not in self._mandate_cache:
+            self._prefetch_mandate_data([invoice_item])
+        return (self._mandate_cache.get(mandate_ref) or {}).get("iban") or invoice_item.iban or ""
+
     def _lookup_mandate_sign_date(
         self,
         mandate_reference: Optional[str],
@@ -716,14 +730,18 @@ class SEPAXMLAdapter:
             mandate_data = frappe.db.get_value(
                 "SEPA Mandate",
                 {"mandate_id": mandate_reference, "status": "Active"},
-                ["sign_date", "bic", "name"],
+                ["sign_date", "bic", "iban", "name"],
                 as_dict=True,
             )
 
             if mandate_data and mandate_data.sign_date:
                 sign_date = getdate(mandate_data.sign_date)
                 # Cache for future lookups
-                self._mandate_cache[mandate_reference] = {"sign_date": sign_date, "bic": mandate_data.bic}
+                self._mandate_cache[mandate_reference] = {
+                    "sign_date": sign_date,
+                    "bic": mandate_data.bic,
+                    "iban": mandate_data.iban,
+                }
                 return sign_date, False
 
             # There is deliberately NO fallback to "another Active mandate of this
@@ -778,7 +796,7 @@ class SEPAXMLAdapter:
                     "mandate_id": ["in", list(mandate_refs_to_lookup)],
                     "status": "Active",
                 },
-                fields=["mandate_id", "sign_date", "bic"],
+                fields=["mandate_id", "sign_date", "bic", "iban"],
             )
 
             for mandate in mandates:
@@ -787,6 +805,7 @@ class SEPAXMLAdapter:
                 self._mandate_cache[mandate.mandate_id] = {
                     "sign_date": getdate(mandate.sign_date) if mandate.sign_date else None,
                     "bic": mandate.bic,
+                    "iban": mandate.iban,
                 }
 
             frappe.logger().info(f"Pre-fetched {len(mandates)} mandates for SEPA XML generation")

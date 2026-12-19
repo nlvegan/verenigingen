@@ -39,6 +39,7 @@ from verenigingen.tests.support.sepa_test_company import (
     get_eur_bank_account,
     get_eur_test_company,
 )
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.doctype.ponto_payment_request.ponto_payment_request import (
     PontoPaymentRequest,
 )
@@ -591,3 +592,4 @@ class TestCreatePaymentEntryMisconfigurationGuards(_PontoPaymentRequestFixtures,
             pluck="name",
         )
         self.assertEqual(len(entries), 1, f"the payment was posted more than once: {entries}")
+        assert_gl_entries_balance(self, "Payment Entry", entries[0])

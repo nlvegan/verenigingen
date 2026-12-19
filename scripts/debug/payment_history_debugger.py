@@ -30,7 +30,7 @@ def check_member_payment_history(member_name):
 
     # Check payment history entries
     if hasattr(member, "payment_history") and member.payment_history:
-        for entry in member.payment_history[:10]:  # Last 10 entries
+        for entry in member.payment_history[-10:]:  # Last 10 entries (rows are oldest first, #3973)
             results["recent_invoices"].append(
                 {
                     "invoice": entry.invoice,

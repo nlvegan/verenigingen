@@ -51,10 +51,13 @@ def approve_volunteer_application(volunteer: str, additional_roles=None) -> dict
 
 
 @frappe.whitelist(methods=["POST"])
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
 def can_approve_volunteer_application(volunteer: str) -> dict:
     """What the Approve button needs: would approve_volunteer_application accept this volunteer from this
     caller, and is the only thing in the way that the email already has a User (so the form can say why).
+
+    No security-tier decorator (maintainer, 2026-12-17, #4263): the tier refused a viewer who passes the
+    form's User-create pre-check and popped a "Not permitted" dialog; the User-create test below is the
+    gate and the answer is two booleans.
 
     Everything is False for a caller without the gate, and for an unknown or not-pending volunteer, so it
     is no existence oracle."""

@@ -1,22 +1,25 @@
 name: Pre-push gates
 
-# #4118: the pre-push hooks that need no bench, DB or site, run as a CI job so they can be a
-# REQUIRED check. Locally the whole pre-push suite takes 10-25 minutes, SSH idles out and the push
-# silently fails. Once this check is required AND the prerequisites in the PR body are met (pylint
-# 7.0, ruff on tests, and six code-validation.yml twins that are not required checks), the local
-# hook can be trimmed. Hooks that need a bench (make test-quick, pytest-coverage-critical,
-# runtime-import-check) or Node (jest) stay local; hooks skipped here are listed under SKIP below.
+# #4118: the pre-push hooks that need no bench, DB or site, run as a CI job. Hooks that need a
+# bench (make test-quick, pytest-coverage-critical, runtime-import-check) or Node (jest) stay
+# local; hooks skipped here are listed under SKIP below.
+#
+# Since 2026-12-17 this job is NOT on the road to a required check, and it ENFORCES NOTHING:
+# it runs only on merge_group, and a red non-required check does not stop a merge group from
+# merging (it reports after the fact). The LOCAL pre-push hook is the only enforcement, so do
+# NOT trim it. Making this check required again means restoring a pull_request trigger first:
+# a required check that never reports on a PR leaves it "Expected" and blocks enqueueing.
 
 on:
-  # merge_group: a REQUIRED check must report on queue runs or the queue stalls. No `paths:` on
-  # purpose: a path-skipped workflow reports nothing, and a required check that never reports
-  # blocks the PR.
+  # No `paths:` on purpose: a path-skipped workflow reports nothing.
   merge_group:
     types: [checks_requested]
-  push:
-    branches: [develop]
-  pull_request:
-    branches: [main, develop]
+  # No push / pull_request triggers (2026-12-17, maintainer): every commit pushed from the bench
+  # already passed these exact hooks locally, and in 563 runs (12-10..12-17) the CI job never
+  # failed once. Running it per push/PR on the two shared hybrid runners queued it for up to
+  # ~9 h and starved the ratchet jobs behind it, which stalled auto-approval and the merge queue.
+  # The merge_group run is kept as a signal only: it is where two individually clean PRs can
+  # combine into something these hooks flag, which the local hook cannot see. It does not block.
 
 concurrency:
   # merge_group: queue runs have their own gh-readonly-queue/... ref, so the per-ref group never
@@ -28,10 +31,10 @@ permissions:
   contents: read
 
 jobs:
-  # The job name below is the future required-check name: keep it stable.
+  # Keep the job name stable (dashboards and history key on it).
   prepush-gates:
     name: Pre-push gates
-    # #4118: optional job until it is added to the ruleset; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send it back to GitHub-hosted (runner outage).
+    # #4118: optional job (see header). The pull_request/push cases in this expression, the concurrency group and the refs step are kept for when a pull_request trigger comes back. Trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send it back to GitHub-hosted (runner outage).
     # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
     runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
     timeout-minutes: 30

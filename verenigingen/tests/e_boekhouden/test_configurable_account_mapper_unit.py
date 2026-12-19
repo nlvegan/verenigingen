@@ -16,6 +16,7 @@ from verenigingen.e_boekhouden.utils.configurable_account_mapper import (
     get_account_mapper,
     validate_account_setup,
 )
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 class TestConfigurableAccountMapperDetection(unittest.TestCase):
@@ -340,11 +341,8 @@ class TestIntegrationWithRealDatabase(unittest.TestCase):
     """Integration tests that use the actual database"""
 
     def setUp(self):
-        """Get an existing company from the database"""
-        # Use the first available company
-        self.company = frappe.db.get_value("Company", {}, "name")
-        if not self.company:
-            self.skipTest("No company exists in database")
+        """Use the owned test company (never "whichever Company comes first")"""
+        self.company = get_eur_test_company()
         self.mapper = ConfigurableAccountMapper(self.company)
 
     def test_find_main_bank_account_no_error(self):

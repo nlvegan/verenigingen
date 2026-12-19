@@ -162,6 +162,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
 
         self.assertTrue(refund_pe, "Refund Payment Entry should be created")
         self.assertEqual(len(refund_pe), 1)
+        assert_gl_entries_balance(self, "Payment Entry", refund_pe[0].name)
 
         pe = refund_pe[0]
         self.assertEqual(pe.paid_amount, 30.0)
@@ -228,6 +229,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
 
         self.assertTrue(chargeback_pe, "Chargeback Payment Entry should be created")
         self.assertEqual(len(chargeback_pe), 1)
+        assert_gl_entries_balance(self, "Payment Entry", chargeback_pe[0].name)
 
         pe = chargeback_pe[0]
         self.assertEqual(pe.paid_amount, 25.0)
@@ -281,6 +283,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
             },
         )
         self.assertEqual(len(refund_entries), 1, "Should only create one Payment Entry")
+        assert_gl_entries_balance(self, "Payment Entry", refund_entries[0].name)
 
         print("✅ Idempotency test passed")
 

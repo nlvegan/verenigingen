@@ -7,7 +7,7 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 # Re-exports from canonical locations for backward compatibility
 # New code should import directly from the consolidated modules
 from .consolidated.date_utils import ensure_fiscal_year_exists  # noqa: F401
-from .consolidated.ledger_utils import resolve_ledger_code  # noqa: F401
+from .consolidated.ledger_utils import _raise_ledger_fetch_failed, resolve_ledger_code  # noqa: F401
 from .field_mapping import (
     ACCOUNT_TYPE_MAP,
     BTW_CODE_MAP,
@@ -476,7 +476,15 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
 
     Returns:
         str: ERPNext account name if successful, None otherwise
+
+    Raises:
+        IncompleteMutationFetchError: the ledger could not be fetched (no credentials, no session
+            token, timeout or other exception, 5xx, 401/403, other non-200). Only a 404 means
+            "ledger does not exist" and returns None; returning None for an outage let callers
+            carry on as if the ledger were absent (#4483; siblings #3923, #4435).
     """
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
     try:
         import requests
 
@@ -487,27 +495,27 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
         # Get eBoekhouden settings
         settings = frappe.get_single("E-Boekhouden Settings")
         if not settings.api_token:
-            debug_info.append("E-Boekhouden API not configured")
-            return None
-
-        client = EBoekhoudenRESTClient(settings)
+            _raise_ledger_fetch_failed(ledger_id, "E-Boekhouden API not configured", debug_info)
 
         # Fetch ledger details from API
         try:
+            client = EBoekhoudenRESTClient(settings)
+
             # Get session token
             session_token = client._get_session_token()
             if not session_token:
-                debug_info.append("Failed to get session token")
-                return None
+                _raise_ledger_fetch_failed(ledger_id, "no session token", debug_info)
 
             headers = {"Authorization": session_token, "Accept": "application/json"}
             ledger_url = f"{client.base_url}/v1/ledger/{ledger_id}"
 
             response = requests.get(ledger_url, headers=headers, timeout=30)
 
-            if response.status_code != 200:
-                debug_info.append(f"API error fetching ledger {ledger_id}: HTTP {response.status_code}")
+            if response.status_code == 404:
+                debug_info.append(f"Ledger {ledger_id} not found in eBoekhouden (HTTP 404)")
                 return None
+            if response.status_code != 200:
+                _raise_ledger_fetch_failed(ledger_id, f"HTTP {response.status_code}", debug_info)
 
             ledger_data = response.json()
             ledger_code = ledger_data.get("code") or ledger_data.get("Code")
@@ -529,9 +537,10 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
                 f"Fetched ledger details: code={ledger_code}, name={ledger_name}, category={ledger_category}"
             )
 
+        except IncompleteMutationFetchError:
+            raise
         except Exception as e:
-            debug_info.append(f"Error fetching ledger from API: {str(e)}")
-            return None
+            _raise_ledger_fetch_failed(ledger_id, f"error: {str(e)}", debug_info, cause=e)
 
         # Check if ERPNext Account already exists with this code
         # MODIFIED 2025-11-11: When multiple accounts exist with same grootboek_nummer,
@@ -753,6 +762,9 @@ def auto_create_ledger_mapping(ledger_id, transaction_type, company, debug_info)
         # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
         # log it and carry on against a transaction the server has discarded or half-applied.
         raise
+    except IncompleteMutationFetchError:
+        # #4483: a failed ledger fetch must reach the caller, not read as "no such ledger".
+        raise
     except Exception as e:
         debug_info.append(f"Unexpected error in auto_create_ledger_mapping: {str(e)}")
         return None
@@ -915,6 +927,8 @@ def map_grootboek_to_erpnext_account(
             debug_info.append(f"Found direct account match: {grootboek_nummer} -> {account}")
             return account
 
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
     # Use E-Boekhouden Ledger Mapping system (the actual table with data)
     try:
         # Look up the account mapping in the correct table
@@ -946,6 +960,9 @@ def map_grootboek_to_erpnext_account(
     except NON_RESUMABLE_DB_ERRORS:
         # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
         # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
+    except IncompleteMutationFetchError:
+        # #4483: an e-Boekhouden outage must not be reported as "no account mapping found"
         raise
     except Exception as e:
         debug_info.append(f"Ledger mapping lookup error: {str(e)}")
