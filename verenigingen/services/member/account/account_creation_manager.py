@@ -787,7 +787,7 @@ class AccountCreationManager:
 
         Args:
             user_doc: The user document that failed to insert
-            user_data: The user data dict (used to recreate doc on retry)
+            user_data: The user data dict (only read, for the log line; the retry reuses ``user_doc``)
 
         Returns:
             The inserted user document, or None if user already existed
@@ -797,7 +797,6 @@ class AccountCreationManager:
         )
         username = self.request.email.split("@")[0]
         user_doc.username = username
-        user_data["username"] = username
         try:
             return self._insert_user(user_doc)
         except NON_RESUMABLE_DB_ERRORS:
@@ -1279,6 +1278,9 @@ class AccountCreationManager:
             get_member_role_service().set_member_user_modules(self.created_user)
             frappe.logger().info(f"Module access configured for user {self.created_user}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # Only an ordinary module-configuration error is non-fatal; a 1213/1205 reaches the pipeline (#4535).
+            raise
         except Exception as e:
             frappe.logger().error(f"Error setting member user modules: {str(e)}")
             # Don't fail the entire process for module configuration
