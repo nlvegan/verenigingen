@@ -260,7 +260,7 @@ class TestPaymentHistoryReconciliation(EnhancedTestCase):
         self.assertGreaterEqual(result["deferred_members"], 2)
 
     def test_reconciliation_query_count_does_not_grow_with_gaps(self):
-        """Two batched queries (scan + row-cap check), however many members have gaps (the
+        """Three batched queries (scan + the cap setting + row-cap check, #4547), however many members have gaps (the
         decorator stack's own queries are excluded by calling the undecorated function)."""
         from verenigingen.utils import payment_history_validator as validator
 
@@ -286,7 +286,7 @@ class TestPaymentHistoryReconciliation(EnhancedTestCase):
             result = inner()
 
         self.assertGreaterEqual(result["missing_found"], 3)
-        self.assertEqual(len(sql_calls), 2, sql_calls)
+        self.assertEqual(len(sql_calls), 3, sql_calls)
 
     def _assert_clean_after_drain(self, member):
         from verenigingen.utils.background_jobs import drain_member_payment_history
@@ -376,14 +376,21 @@ class TestPaymentHistoryReconciliation(EnhancedTestCase):
         self.assertNotIn(f"fin_history_payment_{member.name}", job_ids)
 
     def test_member_over_the_row_cap_is_clean_after_drain(self):
-        """Flap control: 33 invoices, drain, validate. _trim_history keeps 30 rows, so the
-        3 dropped invoices must not be re-reported as missing every hour."""
-        from verenigingen.utils.payment_history_validator import PAYMENT_HISTORY_MAX_ROWS
+        """Flap control: cap+3 invoices, drain, validate. The trim keeps `cap` rows (the
+        Verenigingen Settings cap, #4547), so the 3 dropped invoices must not be re-reported
+        as missing every hour. The cap is pinned small and read back from the one function."""
+        from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
+
+        previous = frappe.db.get_single_value("Verenigingen Settings", "max_payment_history_entries")
+        frappe.db.set_single_value("Verenigingen Settings", "max_payment_history_entries", 4)
+        self.addCleanup(
+            frappe.db.set_single_value, "Verenigingen Settings", "max_payment_history_entries", previous
+        )
+        cap = get_max_payment_history_entries()
+        self.assertEqual(cap, 4, "control: the pinned cap is what the trim will use")
 
         member = self._make_member_with_customer("cap33")
-        for _ in range(PAYMENT_HISTORY_MAX_ROWS + 3):
+        for _ in range(cap + 3):
             build_eur_membership_invoice(self, member.customer, 42.0)
         self._assert_clean_after_drain(member)
-        self.assertEqual(
-            frappe.db.count("Member Payment History", {"parent": member.name}), PAYMENT_HISTORY_MAX_ROWS
-        )
+        self.assertEqual(frappe.db.count("Member Payment History", {"parent": member.name}), cap)
