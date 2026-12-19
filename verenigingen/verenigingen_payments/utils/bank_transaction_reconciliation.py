@@ -2910,13 +2910,21 @@ class PaymentReconciliationManager:
 
         vouchers = self._single_account_settlement_vouchers(settlement_id, payments, bank_account)
         if vouchers is None:
+            reason = "a payment of the settlement has no submitted Payment Entry in the bank account"
+        elif flt(sum(amount for _doctype, _name, amount in vouchers), 2) != flt(bank_trans.deposit, 2):
+            reason = "the settlement's vouchers do not net to the deposit"
+        elif self._vouchers_held_by_another_bank_transaction(bank_trans, vouchers):
+            reason = "a voucher is already allocated to another Bank Transaction"
+        else:
+            for doctype, name, amount in vouchers:
+                self._ensure_deposit_allocated(bank_trans, name, amount, doctype)
             return
-        if flt(sum(amount for _doctype, _name, amount in vouchers), 2) != flt(bank_trans.deposit, 2):
-            return
-        if self._vouchers_held_by_another_bank_transaction(bank_trans, vouchers):
-            return
-        for doctype, name, amount in vouchers:
-            self._ensure_deposit_allocated(bank_trans, name, amount, doctype)
+        # Not linking is silent otherwise: the row is marked processed yet stays Unreconciled.
+        self._add_comment_without_failing(
+            bank_trans,
+            f"Mollie settlement {settlement_id}: vouchers not linked to this Bank Transaction "
+            f"({reason}); needs manual review.",
+        )
 
     def _single_account_settlement_vouchers(self, settlement_id, payments, bank_account):
         """``[(doctype, name, signed effect on bank_account)]`` or None if any payment is unresolved."""

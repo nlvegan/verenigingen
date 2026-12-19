@@ -171,6 +171,13 @@ class TestMollieSettledSubmittedBankTransaction4460(NoWorkerDispatch, BTRBase):
         )
         return base, ctx
 
+    def _decline_comments(self, bt):
+        return frappe.get_all(
+            "Comment",
+            filters={"reference_doctype": "Bank Transaction", "reference_name": bt.name},
+            pluck="content",
+        )
+
     def _links(self, bt):
         return frappe.get_all(
             "Bank Transaction Payments",
@@ -257,6 +264,7 @@ class TestMollieSettledSubmittedBankTransaction4460(NoWorkerDispatch, BTRBase):
             )
             self.assertEqual(self._links(bt), [])
             self.assertEqual(self._row(bt).status, "Unreconciled")
+            self.assertTrue(any("do not net to the deposit" in c for c in self._decline_comments(bt)))
 
     def test_a_voucher_already_held_by_another_bank_transaction_is_not_linked_again(self):
         """A second settlement reporting the SAME payment (so it resolves to the Payment Entry
@@ -291,3 +299,59 @@ class TestMollieSettledSubmittedBankTransaction4460(NoWorkerDispatch, BTRBase):
             )
             self.assertEqual(self._links(bt2), [])
             self.assertEqual(self._row(bt2).status, "Unreconciled")
+            self.assertTrue(any("another Bank Transaction" in c for c in self._decline_comments(bt2)))
+
+    def _book_webhook_pe(self, invoice, payment_id, paid_to, amount=GROSS):
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        pe = get_payment_entry("Sales Invoice", invoice.name, party_amount=amount)
+        pe.paid_to = paid_to
+        pe.reference_no = payment_id
+        pe.reference_date = today()
+        pe.custom_mollie_payment_id = payment_id
+        pe.insert()
+        pe.submit()
+        return pe
+
+    def test_the_payment_entry_is_chosen_by_payment_id_not_by_amount(self):
+        """Unrelated Payment Entries of the same amount (one booked before, one after the
+        settlement's own) sit in the same account: only the payment id picks the right one,
+        whichever order a by-amount lookup would return them in."""
+        base, ctx = self._single_account()
+        with ctx as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            clearing = base["clearing_account"]
+            other_before = self._make_member_with_invoice(first_name="B4460a", grand_total=GROSS)
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            other_after = self._make_member_with_invoice(first_name="B4460b", grand_total=GROSS)
+            before = self._book_webhook_pe(other_before["invoice"], "tr_other_before", clearing)
+            own = self._book_webhook_pe(it["invoice"], payments[0]["id"], clearing)
+            after = self._book_webhook_pe(other_after["invoice"], "tr_other_after", clearing)
+            self._run_pool_with_settlement(accounts, payments)
+
+            linked = {r.payment_entry for r in self._links(bt)}
+            self.assertIn(own.name, linked)
+            self.assertNotIn(before.name, linked)
+            self.assertNotIn(after.name, linked)
+            self.assertEqual(self._row(bt).status, "Reconciled")
+
+    def test_a_payment_entry_booked_to_another_account_is_not_linked(self):
+        """The settlement's payment was booked into a different account than the configured
+        bank account, so it has no effect on the deposit's account: nothing is linked."""
+        base, ctx = self._single_account()
+        with ctx as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            self.assertNotEqual(base["bank_account"], base["clearing_account"])
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            self._book_webhook_pe(it["invoice"], payments[0]["id"], base["bank_account"])
+            self._run_pool_with_settlement(accounts, payments)
+
+            self.assertEqual(self._links(bt), [])
+            self.assertEqual(self._row(bt).status, "Unreconciled")
+            self.assertTrue(any("no submitted Payment Entry" in c for c in self._decline_comments(bt)))
