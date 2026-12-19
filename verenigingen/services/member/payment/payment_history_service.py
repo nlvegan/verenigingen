@@ -162,6 +162,9 @@ class PaymentHistoryService(StatelessService):
                 message="No customer linked to member",
             )
 
+        # Kept so a failed rebuild can put the rows back instead of leaving the table emptied (#4439)
+        previous_rows = list(member_doc.payment_history or [])
+
         try:
             # Get max entries from settings if not specified
             if max_entries is None:
@@ -222,6 +225,8 @@ class PaymentHistoryService(StatelessService):
             # 1213 rolled the whole transaction back, 1205 left it half-applied: a fail result lets callers carry on (#3984, #4303).
             raise
         except Exception as e:
+            # The table was emptied above; a caller that saves after this failed result must not persist that (#4439).
+            member_doc.payment_history = previous_rows
             self._end_operation("load_payment_history_batched", start_time, success=False)
             self.logger.error(f"Critical error loading payment history for {member_doc.name}: {str(e)}")
             return OperationResult.fail(
