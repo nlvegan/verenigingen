@@ -65,7 +65,6 @@ verenigingen/auth_hooks.py::has_member_role::1
 verenigingen/auth_hooks.py::has_volunteer_role::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_import_log/e_boekhouden_import_log.py::create_import_log::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration.get_account_code_from_ledger_id::1
-verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration.get_suspense_account::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration.parse_account_group_mappings::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_settings/e_boekhouden_settings.py::EBoekhoudenSettings._get_session_token::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_settings/e_boekhouden_settings.py::EBoekhoudenSettings.test_connection::1
