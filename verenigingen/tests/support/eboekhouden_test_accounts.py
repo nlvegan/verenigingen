@@ -94,16 +94,22 @@ def make_draft_journal_entry_with_mutation_nr(company: str, mutation_nr: str):
     return je
 
 
-def pin_eboekhouden_default_company(testcase, company):
+def _cleanup_commit_default_company_pin():
+    frappe.db.commit()
+
+
+def pin_eboekhouden_default_company(testcase, company, commits=False):
     """Point E-Boekhouden Settings.default_company at ``company`` for one test and
     restore the previous value through ``addCleanup`` (#4543).
 
     ``set_single_value`` writes without validation and without a commit; the restore
     is registered on the test case so a harness commit cannot make the pin permanent.
-    If the code under test COMMITS, it commits the pin and an uncommitted restore is
-    rolled back by the class cleanup: register a committing cleanup BEFORE calling this
-    (cleanups run LIFO, so it then runs after the restore).
+    Pass ``commits=True`` when the code under test COMMITS: it then commits the pin, and
+    an uncommitted restore would be rolled back by the class cleanup. A committing
+    cleanup is registered BEFORE the restore, so (cleanups run LIFO) it runs after it.
     """
+    if commits:
+        testcase.addCleanup(_cleanup_commit_default_company_pin)
     previous = frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
     frappe.db.set_single_value("E-Boekhouden Settings", "default_company", company)
     frappe.clear_document_cache("E-Boekhouden Settings")

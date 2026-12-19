@@ -13,6 +13,7 @@ import frappe
 
 from verenigingen.e_boekhouden.utils.eboekhouden_ledger_mapping import quick_create_mapping_from_logs
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+    _resolve_journal_row_account,
     create_invoice_line_for_tegenrekening as rest_create_invoice_line_for_tegenrekening,
 )
 from verenigingen.e_boekhouden.utils.smart_tegenrekening_mapper import (
@@ -47,13 +48,8 @@ class TestCompanyFromSettings4543(EnhancedTestCase):
             ).insert()
 
     def _point_settings_at(self, company):
-        # The scraper tests commit (and so commit the pin): registered first so it runs
-        # LAST (LIFO), i.e. commits the restore.
-        self.addCleanup(self._cleanup_commit_pin_4543)
-        pin_eboekhouden_default_company(self, company)
-
-    def _cleanup_commit_pin_4543(self):
-        frappe.db.commit()
+        # The scraper tests commit (and so commit the pin).
+        pin_eboekhouden_default_company(self, company, commits=True)
 
     def _income_leaf_4543(self, company):
         return frappe.db.get_value(
@@ -160,3 +156,24 @@ class TestCompanyFromSettings4543(EnhancedTestCase):
 
         self.assertEqual(line["income_account"], own)
         self.assertNotEqual(line["income_account"], foreign)
+
+    def test_journal_row_fallback_uses_the_passed_company_not_the_settings(self):
+        """The live caller: _resolve_journal_row_account falls back to the tegenrekening
+        mapper for a ledger whose mapping row has no account. The company it was given
+        (A) must scope that lookup while the settings point at B; the code exists on both."""
+        own, foreign = self._seed_ledger_code_on_both_companies()
+        ledger_id = "7543900"
+        self.assertFalse(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": ledger_id}))
+        mapping = frappe.new_doc("E-Boekhouden Ledger Mapping")
+        mapping.ledger_id = ledger_id
+        mapping.ledger_code = LEDGER_CODE
+        mapping.ledger_name = "4543 fallback"
+        mapping.insert()
+        self._point_settings_at(self.other_company)
+
+        account = _resolve_journal_row_account(
+            ledger_id, 10.0, "d", {"ID": "4543"}, self.company, []
+        )
+
+        self.assertEqual(account, own)
+        self.assertNotEqual(account, foreign)

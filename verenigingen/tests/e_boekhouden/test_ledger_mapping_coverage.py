@@ -146,13 +146,8 @@ class TestQuickCreateMappingFromLogs(EnhancedTestCase):
         super().setUp()
         # The scraper matches the E-Boekhouden Settings default company (#4543).
         self.log_company = "TEST-EB-Log-Scrape-Company-4543"
-        # quick_create_mapping_from_logs commits, which commits the pin: registered first
-        # so it runs LAST (LIFO), i.e. commits the restore.
-        self.addCleanup(self._cleanup_commit_pin_4543)
-        pin_eboekhouden_default_company(self, self.log_company)
-
-    def _cleanup_commit_pin_4543(self):
-        frappe.db.commit()
+        # quick_create_mapping_from_logs commits, which commits the pin.
+        pin_eboekhouden_default_company(self, self.log_company, commits=True)
 
     def _insert_error_log(self, ledger_id):
         # The SQL parses the id out of the message text; the title is irrelevant.
