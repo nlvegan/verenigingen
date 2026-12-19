@@ -42,10 +42,11 @@ def _stray_thread_sleeps_once(seconds):
     return ran.is_set()
 
 
-_BYSTANDER_SECONDS = 0.123
+_BYSTANDER_SECONDS = 1  # equal to the control's stray 1.0 under mock call equality
+_STRAY_SECONDS = 0.731  # unique: no other thread in a merge group sleeps this long
 
 
-def _start_bystander_sleeper(slept):
+def _start_bystander_sleeper():
     """Another thread that sleeps with a different argument, inside the patched window."""
 
     def bystander():
@@ -64,10 +65,14 @@ class TestScopedSleep(unittest.TestCase):
         the control counts only the stray thread's OWN argument, not the global call count (#4559).
         """
         with patch.object(_Module.time, "sleep") as slept:
-            bystander = _start_bystander_sleeper(slept)
-            self.assertTrue(_stray_thread_sleeps_once(1.0))
+            bystander = _start_bystander_sleeper()
+            self.assertTrue(_stray_thread_sleeps_once(_STRAY_SECONDS))
             bystander.join(10)
-        self.assertEqual(slept.call_args_list.count(unittest.mock.call(1.0)), 1, "control: the stray thread's sleep must land here")
+        self.assertEqual(
+            slept.call_args_list.count(unittest.mock.call(_STRAY_SECONDS)),
+            1,
+            "control: the stray thread's sleep must land here",
+        )
         self.assertIn(unittest.mock.call(_BYSTANDER_SECONDS), slept.call_args_list)
 
     def test_module_patch_records_only_the_module(self):
