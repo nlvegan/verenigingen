@@ -120,12 +120,41 @@ class TestOrchestratorStepsLockAlert4540(EnhancedTestCase):
         return self._apply(new_data={**self._member_fields(), "mollie_customer_id": "cst_4540abcdefgh"})
 
     def _default_membership_type_4540(self):
-        """Probe shortcut: the site's default membership type, which the membership step resolves."""
+        """Probe shortcut: the site's default membership type, which the membership step resolves.
+
+        The real ``apply_event`` commits, so the pointer is committed; the restore must be committed too,
+        or the next rollback discards it and the pointer dangles once the drain deletes the test type
+        (merge-group red, shard 4: every later ``TestDonation`` test failed on "Default Membership Type")."""
         membership_type = self.create_test_membership_type()
         previous = frappe.db.get_single_value("Verenigingen Settings", "default_membership_type")
-        frappe.db.set_single_value("Verenigingen Settings", "default_membership_type", membership_type.name)
-        self.addCleanup(
-            frappe.db.set_single_value, "Verenigingen Settings", "default_membership_type", previous
+        self.addCleanup(self._cleanup_default_type_4540, previous)
+        self._write_default_type_4540(membership_type.name)
+
+    @staticmethod
+    def _write_default_type_4540(value):
+        """The one place the pointer is written AND committed (setter and restore share it)."""
+        frappe.db.set_single_value("Verenigingen Settings", "default_membership_type", value)
+        frappe.db.commit()
+
+    @staticmethod
+    def _cleanup_default_type_4540(previous):
+        TestOrchestratorStepsLockAlert4540._write_default_type_4540(previous)
+
+    def test_the_default_membership_type_restore_survives_a_rollback_4540(self):
+        before = frappe.db.get_single_value("Verenigingen Settings", "default_membership_type")
+        self._default_membership_type_4540()
+        self.assertNotEqual(
+            frappe.db.get_single_value("Verenigingen Settings", "default_membership_type"),
+            before,
+            "control: the pointer was moved",
+        )
+
+        self._cleanup_default_type_4540(before)
+        frappe.db.rollback()  # what the next class cleanup / framework rollback does
+
+        self.assertEqual(
+            frappe.db.get_single_value("Verenigingen Settings", "default_membership_type") or None,
+            before or None,
         )
 
     def _run_event_4540(self, step):
