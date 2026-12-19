@@ -123,12 +123,9 @@ class TestAcrPhase1SubtasksReraiseLockErrors4485(VereningingenTestCase):
 
     # --- subtask 1: user creation ---------------------------------------------------------------
 
-    def test_user_creation_lock_timeout_escapes(self):
-        """1205 only: a 1213 on the User insert is retried by ``_insert_user_with_deadlock_retry``
-        (a different in-place retry, kept: see the PR body), so it cannot be injected once and observed."""
-        self._assert_lock_errors_escape_4485(
-            {"create_user_account"}, codes=LOCK_FAULTS_4485[1:], match="`tabUser`"
-        )
+    def test_user_creation_lock_errors_escape(self):
+        """1213 and 1205 on the User insert escape unchanged and fire once: no in-place retry (#4535)."""
+        self._assert_lock_errors_escape_4485({"create_user_account"}, match="`tabUser`")
 
     def test_user_creation_ordinary_error_is_still_a_validation_error(self):
         self.expectErrorLog("Account Creation Request failed")
@@ -138,3 +135,44 @@ class TestAcrPhase1SubtasksReraiseLockErrors4485(VereningingenTestCase):
                 self._run_4485({})
         self.assertTrue(fired, "the control fault never fired")
         self.assertIn("User account creation failed", str(ctx.exception))
+
+    # --- username-conflict fallback (#4535) -----------------------------------------------------
+
+    def _manager_for_conflict_4535(self):
+        request = self._acr_for_4485()
+        manager = AccountCreationManager(request.name)
+        manager.request = request
+        user_data = {
+            "doctype": "User",
+            "email": request.email,
+            "first_name": "Phase4485",
+            "send_welcome_email": 0,
+        }
+        return manager, request, user_data
+
+    def test_username_conflict_fallback_lets_a_lock_error_escape_even_if_the_user_exists(self):
+        """The fallback's broad ``except Exception`` must not turn a 1213/1205 into "user already existed"."""
+        for code, exc in LOCK_FAULTS_4485:
+            with self.subTest(code=code):
+                manager, request, user_data = self._manager_for_conflict_4535()
+                existing = frappe.get_doc(dict(user_data)).insert()
+                self.track_doc("User", existing.name)
+                with db_fault_below({"_handle_username_conflict"}, code=code, match="`tabUser`") as fired:
+                    with self.assertRaises(exc):
+                        manager._handle_username_conflict(frappe.get_doc(dict(user_data)), dict(user_data))
+                self.assertEqual(len(fired), 1)
+                self.assertFalse(manager.created_user, "a lock error was swallowed as 'user already existed'")
+
+    def test_username_conflict_fallback_still_adopts_a_user_created_concurrently(self):
+        manager, request, user_data = self._manager_for_conflict_4535()
+        existing = frappe.get_doc(dict(user_data)).insert()
+        self.track_doc("User", existing.name)
+        result = manager._handle_username_conflict(frappe.get_doc(dict(user_data)), dict(user_data))
+        self.assertIsNone(result)
+        self.assertEqual(manager.created_user, request.email)
+
+    def test_username_conflict_fallback_inserts_with_the_email_prefix_username(self):
+        manager, request, user_data = self._manager_for_conflict_4535()
+        user = manager._handle_username_conflict(frappe.get_doc(dict(user_data)), dict(user_data))
+        self.track_doc("User", user.name)
+        self.assertEqual(user.username, request.email.split("@")[0])
