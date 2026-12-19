@@ -60,7 +60,6 @@
  * - **Progressive Enhancement**: Graceful degradation for basic mandate functionality
  *
  * ## Module Functions
- * - `generateMandateReference()`: Create unique mandate identifiers
  * - `create_sepa_mandate_with_dialog()`: Interactive mandate creation interface
  * - `check_sepa_mandate_status()`: Real-time mandate status monitoring
  * - `clear_sepa_ui_elements()`: Clean UI state management
@@ -73,8 +72,6 @@
  * // Check mandate status
  * SepaUtils.check_sepa_mandate_status(frm);
  *
- * // Generate mandate reference
- * const ref = SepaUtils.generateMandateReference(memberDoc);
  * ```
  *
  * @version 1.4.0
@@ -92,28 +89,11 @@
 
 // SEPA mandate utility functions for Member doctype
 
-function generateMandateReference(memberDoc) {
-	// Format: M-[MemberID]-[YYYYMMDD]-[Random3Digits]
-	const today = new Date();
-	const dateStr =
-		today.getFullYear().toString() +
-		(today.getMonth() + 1).toString().padStart(2, '0') +
-		today.getDate().toString().padStart(2, '0');
-
-	const randomSuffix = Math.floor(Math.random() * 900) + 100; // 3-digit random number
-
-	const memberId = memberDoc.member_id || memberDoc.name.replace('Assoc-Member-', '').replace(/-/g, '');
-
-	return `M-${memberId}-${dateStr}-${randomSuffix}`;
-}
-
 function create_sepa_mandate_with_dialog(frm, message = null) {
 	// Prevent multiple mandate creation dialogs from being opened simultaneously
 	if (frm._sepa_mandate_dialog_open) {
 		return;
 	}
-
-	const suggestedReference = generateMandateReference(frm.doc);
 
 	const confirmMessage = message || __('Would you like to create a new SEPA mandate for this bank account?');
 
@@ -129,14 +109,6 @@ function create_sepa_mandate_with_dialog(frm, message = null) {
 					frm._sepa_mandate_dialog_open = false;
 				},
 				fields: [
-					{
-						fieldname: 'mandate_id',
-						fieldtype: 'Data',
-						label: __('Mandate Reference'),
-						reqd: 1,
-						default: suggestedReference,
-						description: __('Unique identifier for this mandate')
-					},
 					{
 						fieldname: 'iban',
 						fieldtype: 'Data',
@@ -303,7 +275,8 @@ function create_mandate_with_values(frm, values, dialog) {
 		args: {
 			member: frm.doc.name,
 			iban: values.iban,
-			mandate_id: values.mandate_id,
+			// No client-side id (#4505): the server's one allocator assigns it on create.
+			mandate_id: '',
 			// The purposes this mandate will serve, so "will be replaced" below names
 			// a mandate that actually will be: create_and_link_mandate_enhanced
 			// supersedes only overlapping purposes (#605).
@@ -328,7 +301,7 @@ function create_mandate_with_values(frm, values, dialog) {
 				method: 'verenigingen.api.member.sepa_api.create_and_link_mandate_enhanced',
 				args: {
 					member: frm.doc.name,
-					mandate_id: values.mandate_id,
+					mandate_id: '',
 					iban: values.iban,
 					bic: values.bic || '',
 					account_holder_name: values.account_holder_name,
@@ -347,11 +320,11 @@ function create_mandate_with_values(frm, values, dialog) {
 						const warnings = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
 						let alertMessage;
 						if (warnings.length) {
-							alertMessage = `${__('SEPA Mandate {0} created with warnings:', [values.mandate_id])} ${warnings
+							alertMessage = `${__('SEPA Mandate {0} created with warnings:', [data.mandate_id])} ${warnings
 								.map((w) => verenigingen.utils.escapeHtml(w))
 								.join('; ')}`;
 						} else {
-							alertMessage = __('SEPA Mandate {0} created successfully', [values.mandate_id]);
+							alertMessage = __('SEPA Mandate {0} created successfully', [data.mandate_id]);
 						}
 						if (serverData && serverData.existing_mandate) {
 							alertMessage += `. ${__('Previous mandate has been marked as replaced.')}`;
@@ -541,7 +514,6 @@ function clear_sepa_ui_elements(frm) {
 
 // Export functions for use in member.js
 window.SepaUtils = {
-	generateMandateReference,
 	create_sepa_mandate_with_dialog,
 	check_sepa_mandate_status,
 	clear_sepa_ui_elements
