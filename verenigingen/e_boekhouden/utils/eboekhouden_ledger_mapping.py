@@ -258,16 +258,25 @@ def quick_create_mapping_from_logs():
     """Quick create mapping from error logs to fix immediate issue"""
 
     try:
+        from verenigingen.e_boekhouden.utils.eboekhouden_migration_config import (
+            get_eboekhouden_default_company,
+        )
+
+        # The mapper logs "... not found in company <name>" with ITS company; scrape
+        # the rows of the company E-Boekhouden Settings points at.
+        company = get_eboekhouden_default_company()
+
         # Get unique ledger IDs from error logs
         ledger_ids = frappe.db.sql(
             """
             SELECT DISTINCT
                 SUBSTRING_INDEX(SUBSTRING_INDEX(error, 'Account code ', -1), ' not found', 1) as ledger_id
             FROM `tabError Log`
-            WHERE error LIKE 'Account code % not found in company Ned Ver Vegan'
+            WHERE error LIKE %s
             AND creation > '2025-01-01'
             LIMIT 100
         """,
+            f"Account code % not found in company {company}",
             as_dict=True,
         )
 

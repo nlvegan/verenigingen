@@ -1,0 +1,124 @@
+"""
+#4543: the E-Boekhouden mapper and the ledger-mapping log scraper used to name one
+organisation's company ("Ned Ver Vegan") in code. They now resolve the company from
+E-Boekhouden Settings.default_company (the source every other E-Boekhouden service
+reads), and an explicit company still wins.
+
+Run with:
+    bench --site test_site_14 run-tests --app verenigingen \
+        --module verenigingen.tests.e_boekhouden.test_company_not_hardcoded_4543
+"""
+
+import frappe
+
+from verenigingen.e_boekhouden.utils.eboekhouden_ledger_mapping import quick_create_mapping_from_logs
+from verenigingen.e_boekhouden.utils.smart_tegenrekening_mapper import (
+    SmartTegenrekeningMapper,
+    create_invoice_line_for_tegenrekening,
+)
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.eboekhouden_test_accounts import get_second_eur_test_company
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+
+LEDGER_CODE = "86543"
+HARDCODED_NAME = "Ned Ver Vegan"
+
+
+class TestCompanyFromSettings4543(EnhancedTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.company = get_eur_test_company()
+        cls.other_company = get_second_eur_test_company()
+
+    @shared_fixture
+    def _ensure_group_4543(self, name):
+        """@shared_fixture: site-wide master data."""
+        if not frappe.db.exists("Item Group", name):
+            parent = frappe.db.get_value("Item Group", {"is_group": 1}, "name")
+            frappe.get_doc(
+                {"doctype": "Item Group", "item_group_name": name, "parent_item_group": parent}
+            ).insert()
+
+    def _point_settings_at(self, company):
+        frappe.db.set_value("E-Boekhouden Settings", None, "default_company", company)
+        frappe.clear_document_cache("E-Boekhouden Settings")
+
+    def _income_leaf_4543(self, company):
+        return frappe.db.get_value(
+            "Account",
+            {"company": company, "root_type": "Income", "is_group": 0},
+            "name",
+            order_by="name asc",
+        )
+
+    def _seed_ledger_code_on_both_companies(self):
+        """Same ledger code on two companies, so a lookup that picks the wrong
+        company returns a real (foreign) account rather than nothing."""
+        own = self._income_leaf_4543(self.company)
+        foreign = self._income_leaf_4543(self.other_company)
+        self.assertTrue(own and foreign and own != foreign)
+        for acct in (own, foreign):
+            frappe.db.set_value("Account", acct, "eboekhouden_grootboek_nummer", LEDGER_CODE)
+        self._ensure_group_4543("Revenue Items")
+        if not frappe.db.exists("Item", f"EB-{LEDGER_CODE}"):
+            item = frappe.new_doc("Item")
+            item.item_code = f"EB-{LEDGER_CODE}"
+            item.item_name = "EB 4543 item"
+            item.item_group = "Revenue Items"
+            item.stock_uom = "Nos"
+            item.is_stock_item = 0
+            item.insert()
+        return own, foreign
+
+    def test_module_helper_resolves_company_from_settings(self):
+        own, _foreign = self._seed_ledger_code_on_both_companies()
+        self._point_settings_at(self.company)
+
+        line = create_invoice_line_for_tegenrekening(LEDGER_CODE, 10.0, "x", "sales")
+
+        self.assertEqual(line["income_account"], own)
+
+    def test_mapper_default_company_is_the_configured_one(self):
+        self._point_settings_at(self.other_company)
+        self.assertEqual(SmartTegenrekeningMapper().company, self.other_company)
+        self.assertNotEqual(self.other_company, HARDCODED_NAME)
+
+    def test_explicit_company_wins_over_settings(self):
+        """Control: a company-explicit call is unchanged by the settings value."""
+        own, foreign = self._seed_ledger_code_on_both_companies()
+        self._point_settings_at(self.other_company)
+
+        line = create_invoice_line_for_tegenrekening(
+            LEDGER_CODE, 10.0, "x", "sales", company=self.company
+        )
+
+        self.assertEqual(line["income_account"], own)
+        self.assertNotEqual(line["income_account"], foreign)
+        self.assertEqual(SmartTegenrekeningMapper(company=self.company).company, self.company)
+
+    def test_unconfigured_company_raises_instead_of_guessing(self):
+        self._point_settings_at("")
+        with self.assertRaises(frappe.ValidationError):
+            SmartTegenrekeningMapper()
+
+    def _insert_error_log_4543(self, ledger_id, company):
+        self.expectErrorLog("not found in company")
+        doc = frappe.new_doc("Error Log")
+        doc.method = "Account code error"
+        doc.error = f"Account code {ledger_id} not found in company {company}"
+        doc.insert(ignore_permissions=True)
+
+    def test_log_scraper_uses_configured_company_and_ignores_other_companies(self):
+        mine, foreign = "7543001", "7543002"
+        for lid in (mine, foreign):
+            self.assertFalse(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": lid}))
+        self._point_settings_at(self.company)
+        self._insert_error_log_4543(mine, self.company)
+        self._insert_error_log_4543(foreign, self.other_company)
+
+        result = quick_create_mapping_from_logs()
+
+        self.assertTrue(result["success"], result)
+        self.assertTrue(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": mine}))
+        self.assertFalse(frappe.db.exists("E-Boekhouden Ledger Mapping", {"ledger_id": foreign}))

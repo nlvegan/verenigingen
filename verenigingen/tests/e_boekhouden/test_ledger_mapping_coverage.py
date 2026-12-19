@@ -137,18 +137,25 @@ class TestGetAccountCodeFromLedgerId(EnhancedTestCase):
 class TestQuickCreateMappingFromLogs(EnhancedTestCase):
     """
     quick_create_mapping_from_logs scrapes Error Log rows of the form
-    'Account code <id> not found in company Ned Ver Vegan' and creates temporary
+    'Account code <id> not found in company <default company>' and creates temporary
     E-Boekhouden Ledger Mapping rows for each new numeric id.
     """
+
+    def setUp(self):
+        super().setUp()
+        # The scraper matches the E-Boekhouden Settings default company (#4543).
+        self.log_company = "TEST-EB-Log-Scrape-Company-4543"
+        frappe.db.set_value("E-Boekhouden Settings", None, "default_company", self.log_company)
+        frappe.clear_document_cache("E-Boekhouden Settings")
 
     def _insert_error_log(self, ledger_id):
         # The SQL parses the id out of the message text; the title is irrelevant.
         # Mark our own fixture rows as expected so the tearDown Error-Log guard
         # does not flag the bait we deliberately planted.
-        self.expectErrorLog("not found in company Ned Ver Vegan")
+        self.expectErrorLog(f"not found in company {self.log_company}")
         doc = frappe.new_doc("Error Log")
         doc.method = "Account code error"
-        doc.error = f"Account code {ledger_id} not found in company Ned Ver Vegan"
+        doc.error = f"Account code {ledger_id} not found in company {self.log_company}"
         doc.insert(ignore_permissions=True)
         # The production SQL filters creation > '2025-01-01'; rows insert with now().
         return doc.name

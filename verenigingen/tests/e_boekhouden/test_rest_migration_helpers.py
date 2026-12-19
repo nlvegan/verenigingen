@@ -399,7 +399,11 @@ class TestCreateInvoiceLineForTegenrekening(EnhancedTestCase):
     """create_invoice_line_for_tegenrekening delegates to smart_tegenrekening_mapper."""
 
     def test_no_code_raises_validation_error(self):
-        # Smart mapper now raises instead of using a fallback account.
+        # Smart mapper now raises instead of using a fallback account. Pin the
+        # settings company so the raise is the missing-code one, not #4543's
+        # "no Default Company configured" one.
+        frappe.db.set_value("E-Boekhouden Settings", None, "default_company", "_Test Company")
+        frappe.clear_document_cache("E-Boekhouden Settings")
         with self.assertRaises(frappe.ValidationError):
             create_invoice_line_for_tegenrekening(
                 tegenrekening_code=None, amount=100, description="X", transaction_type="purchase"

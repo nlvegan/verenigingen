@@ -46,6 +46,12 @@ from verenigingen.tests.utils.secure_operation_race_helpers import duplicate_key
 from verenigingen.utils.secure_operations import SecureOperationResult
 
 
+def _pin_default_company_4543(company):
+    """The module helpers read their company from E-Boekhouden Settings (#4543)."""
+    frappe.db.set_value("E-Boekhouden Settings", None, "default_company", company)
+    frappe.clear_document_cache("E-Boekhouden Settings")
+
+
 class TestSmartItemResolution(EnhancedTestCase):
     """_get_smart_item / get_item_for_tegenrekening against a pre-created EB item."""
 
@@ -241,8 +247,9 @@ class TestCreateInvoiceLine(EnhancedTestCase):
     """
     create_invoice_line_for_tegenrekening assembles the ERPNext line dict.
 
-    NOTE: this module-level helper hardcodes ``SmartTegenrekeningMapper()`` with the
-    default company ("Ned Ver Vegan"), which does NOT exist on this site. So the
+    NOTE: this module-level helper builds ``SmartTegenrekeningMapper()`` with the
+    E-Boekhouden Settings default company, pinned in setUp to the EUR test company,
+    which owns none of these codes. So the
     company-scoped account/cost-center lookups deliberately MISS, and we assert the
     parts that ARE reachable regardless of company: the smart Item resolves (Items
     are global), qty/abs-amount math, the description fallback, and the
@@ -250,6 +257,17 @@ class TestCreateInvoiceLine(EnhancedTestCase):
     line carries no income_account/expense_account). The account-routing branch
     itself is covered by TestSmartItemResolution via the company-scoped mapper.
     """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+
+        cls.company = get_eur_test_company()
+
+    def setUp(self):
+        super().setUp()
+        _pin_default_company_4543(self.company)
 
     @shared_fixture
     def _ensure_item_group(self, name):
@@ -318,6 +336,10 @@ class TestDeprecatedHelperWrappers(EnhancedTestCase):
 
         cls.company = get_eur_test_company()
         cls.abbr = frappe.db.get_value("Company", cls.company, "abbr")
+
+    def setUp(self):
+        super().setUp()
+        _pin_default_company_4543(self.company)
 
     def test_purchase_helper_throws_on_unmappable_code(self):
         # The wrapper instantiates a default-company mapper; an unmappable code must

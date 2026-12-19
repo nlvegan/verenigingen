@@ -48,6 +48,23 @@ PAYMENT_ACCOUNT_CONFIG = {
 }
 
 
+def get_eboekhouden_default_company():
+    """Return the company configured in E-Boekhouden Settings (Default Company).
+
+    This is the company every other E-Boekhouden service reads (account migration,
+    diagnostics, dashboard), so code that has no company in hand resolves it here
+    instead of naming one organisation's company in code. Raises rather than
+    guessing when nothing is configured.
+    """
+    company = frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
+    if not company:
+        frappe.throw(
+            "No Default Company is set in E-Boekhouden Settings; configure it or pass a company explicitly.",
+            title="E-Boekhouden Company Missing",
+        )
+    return company
+
+
 def is_payment_account(account_code, company=None):
     """
     Determine if an eBoekhouden account code represents a payment account.
