@@ -31,8 +31,6 @@ Architecture:
 Author: Verenigingen Development Team
 """
 
-import random
-import time
 import traceback
 from contextlib import contextmanager
 
@@ -587,7 +585,7 @@ class AccountCreationManager:
 
             with self._bulk_import_flags(is_bulk_operation and not self._wants_welcome_mail()):
                 try:
-                    user_doc = self._insert_user_with_deadlock_retry(user_doc, user_data)
+                    user_doc = self._insert_user(user_doc)
                 except frappe.exceptions.UniqueValidationError as e:
                     error_msg = str(e)
                     if "Duplicate entry" in error_msg and "for key 'username'" in error_msg:
@@ -766,54 +764,20 @@ class AccountCreationManager:
             for key, val in original.items():
                 setattr(frappe.flags, key, val)
 
-    def _insert_user_with_deadlock_retry(self, user_doc, user_data, max_retries=5, retry_delay_base=0.1):
-        """Insert user document with exponential backoff retry on MySQL deadlocks.
+    def _insert_user(self, user_doc):
+        """Insert the User. A 1213/1205 propagates to the pipeline, which owns the retry (#4535, #4485).
 
-        MySQL deadlocks can occur when multiple users are created concurrently
-        and they all try to insert default values (timezone, etc.) simultaneously.
-
-        Args:
-            user_doc: The frappe User document to insert
-            user_data: The user data dict (used to recreate doc on retry)
-            max_retries: Maximum number of retry attempts (default 5)
-            retry_delay_base: Initial delay in seconds before first retry (default 0.1)
-
-        Returns:
-            The inserted user document
+        No in-place retry: a 1213 has already rolled the transaction back, and the rollback-and-retry
+        that used to live here discarded the request's own uncommitted state.
         """
-        for attempt in range(max_retries):
-            try:
-                # Security: ACR pipeline is authorization-gated upstream by
-                # @high_security_api at the entry point and by
-                # validate_processing_permissions() (Roles.ADMIN_ROLES check) at
-                # job start. The User doctype only grants create to System
-                # Manager, but Verenigingen Staff/Admin must be able to create
-                # the user as part of this internal workflow.
-                user_doc.insert(ignore_permissions=True)
-                return user_doc
-            except (frappe.exceptions.QueryDeadlockError, frappe.db.InternalError) as deadlock_error:
-                error_str = str(deadlock_error)
-                is_deadlock = (
-                    "1213" in error_str or "Deadlock" in error_str or "deadlock" in error_str.lower()
-                )
-
-                if not is_deadlock or attempt >= max_retries - 1:
-                    raise
-
-                # Exponential backoff: 100ms, 200ms, 400ms, 800ms, 1600ms
-                delay = retry_delay_base * (2**attempt) + random.uniform(0, 0.05)
-                frappe.logger().warning(
-                    f"Deadlock during user creation for {self.request.email}, "
-                    f"retrying in {delay:.3f}s (attempt {attempt + 1}/{max_retries})"
-                )
-                time.sleep(delay)
-
-                # Rollback any partial transaction before retrying
-                frappe.db.rollback()
-
-                # Create a fresh user document for retry
-                user_doc = frappe.get_doc(user_data)
-        raise frappe.ValidationError(f"Deadlock retry loop exhausted for {self.request.email}")
+        # Security: ACR pipeline is authorization-gated upstream by
+        # @high_security_api at the entry point and by
+        # validate_processing_permissions() (Roles.ADMIN_ROLES check) at
+        # job start. The User doctype only grants create to System
+        # Manager, but Verenigingen Staff/Admin must be able to create
+        # the user as part of this internal workflow.
+        user_doc.insert(ignore_permissions=True)
+        return user_doc
 
     def _handle_username_conflict(self, user_doc, user_data):
         """Handle duplicate username by retrying with email prefix as username.
@@ -833,10 +797,12 @@ class AccountCreationManager:
         )
         username = self.request.email.split("@")[0]
         user_doc.username = username
-        # Set in user_data so deadlock retries (which recreate user_doc) preserve the username
         user_data["username"] = username
         try:
-            return self._insert_user_with_deadlock_retry(user_doc, user_data)
+            return self._insert_user(user_doc)
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 is not "created by a concurrent process": the pipeline owns the retry (#4535).
+            raise
         except Exception:
             # If still fails, check if user was created by a concurrent process
             if frappe.db.exists("User", self.request.email):
