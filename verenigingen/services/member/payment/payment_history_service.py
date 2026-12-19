@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 import frappe
 from frappe import _
+from frappe.query_builder import Order
+from frappe.query_builder.functions import Coalesce
 from frappe.utils import flt
 
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -278,22 +280,27 @@ class PaymentHistoryService(StatelessService):
 
         query_fields = base_fields + coverage_fields
 
-        # Determine sort order
-        order_by_clause = (
-            "custom_coverage_end_date desc"
-            if "custom_coverage_end_date" in coverage_fields
-            else "posting_date desc"
+        # Rank for the cap. Coverage end ranks the period ledger, but MariaDB sorts NULL LAST in
+        # DESC, so an invoice with no coverage dates (manual, donation-linked, pre-coverage) was
+        # the first out of the cap however recent: rank it by its posting_date instead. posting_date
+        # then name break ties, so the kept N never depend on row order (#4454). frappe.get_all
+        # refuses an expression in order_by, hence the query builder.
+        invoice = frappe.qb.DocType("Sales Invoice")
+        query = (
+            frappe.qb.from_(invoice)
+            .select(*[invoice[field] for field in query_fields])
+            .where(invoice.customer == customer)
+            .where(invoice.docstatus.isin([0, 1]))
         )
-
-        return frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "customer": customer,
-                "docstatus": ["in", [0, 1]],
-            },
-            fields=query_fields,
-            order_by=order_by_clause,
-            limit=max_entries,
+        if "custom_coverage_end_date" in coverage_fields:
+            query = query.orderby(
+                Coalesce(invoice.custom_coverage_end_date, invoice.posting_date), order=Order.desc
+            )
+        return (
+            query.orderby(invoice.posting_date, order=Order.desc)
+            .orderby(invoice.name, order=Order.desc)
+            .limit(max_entries)
+            .run(as_dict=True)
         )
 
     def _fetch_payment_data(self, invoices: List[Any]) -> PaymentDataCache:
