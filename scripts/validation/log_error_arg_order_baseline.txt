@@ -152,7 +152,6 @@ verenigingen/events/invoice_events.py::emit_invoice_submitted::1
 verenigingen/events/invoice_events.py::emit_invoice_updated_after_submit::1
 verenigingen/events/member_events.py::emit_member_lifecycle_changed::1
 verenigingen/events/member_events.py::emit_member_status_changed::1
-verenigingen/events/migration_helper.py::ensure_payment_history_current::2
 verenigingen/events/subscribers/chapter_subscribers.py::handle_board_notifications::1
 verenigingen/events/subscribers/chapter_subscribers.py::handle_board_role_assignments::1
 verenigingen/events/subscribers/chapter_subscribers.py::handle_cache_invalidation::1
