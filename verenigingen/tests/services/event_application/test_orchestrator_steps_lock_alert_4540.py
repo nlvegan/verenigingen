@@ -23,9 +23,9 @@ from verenigingen.mijnrood_sync.services.event_application.dispatcher import (
 from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
     get_related_records_orchestrator,
 )
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.services.event_application import test_member_step_alerts_2309 as part2309
-from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
 from verenigingen.tests.services.event_application.test_config_fault_alerts_2309 import (
     _unused_division_id,
 )
