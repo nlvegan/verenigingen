@@ -29,6 +29,7 @@ import hashlib
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.payment_services.constants import (
     MOLLIE_LIVE_PAYMENT_PREFIX,
     MOLLIE_LIVE_REFUND_PREFIX,
@@ -270,10 +271,14 @@ def _report_forward_refusal(reference_no, amount, source):
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as exc:
         # The refusal already holds and is in the Error Log above. The subscription webhook's parse
-        # stage calls this outside any handler: raising would answer Mollie with a 5xx, and it would
-        # retry the delivery that staff already decided not to book.
+        # stage calls this outside any handler: raising an ORDINARY alert failure would answer Mollie
+        # with a 5xx, and it would retry the delivery that staff already decided not to book. A lock
+        # error is different and re-raised above (#4472): the transaction is gone, and a redelivery
+        # then finds the refusal again and re-alerts.
         frappe.log_error(
             title=f"{FORWARD_REFUSED_TITLE} Alert Failed",
             message=f"Payment {reference_no}: the staff alert could not be sent ({exc}). {details}",

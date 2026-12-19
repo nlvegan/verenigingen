@@ -396,6 +396,8 @@ class MemberUserAccountService(StatelessService):
                 staff_alert=True,
                 requires_action=True,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception:
             frappe.log_error(title="Member roles staff alert failed", message=frappe.get_traceback())
 
