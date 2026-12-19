@@ -8,9 +8,12 @@ from frappe import _
 from frappe.utils import validate_email_address
 from frappe.website.website_generator import WebsiteGenerator
 
-from verenigingen.utils.postal_code_patterns import parse_comma_separated_postal_patterns
+from verenigingen.utils.postal_code_patterns import (
+    nl_numeric_part,
+    nl_postal_code_candidates,
+    parse_comma_separated_postal_patterns,
+)
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
-from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import PostalCodeValidator
 
 
 class Region(WebsiteGenerator):
@@ -203,18 +206,18 @@ def _parse_postal_code_patterns(postal_code_patterns):
     return parse_comma_separated_postal_patterns(postal_code_patterns)
 
 
-def _postal_code_pattern_matches(postal_code, pattern):
+def _postal_code_pattern_matches(postal_code, pattern, nl_part, candidates):
     """Check if a normalised postal code matches a single pattern."""
     try:
         # Wildcard ranges (e.g., "1*-2*") must be tested before the bare
         # wildcard branch, which would read them as the prefix "1-2" (#3933)
         if _is_wildcard_range_pattern(pattern):
-            return _wildcard_range_matches(postal_code, pattern)
+            return _wildcard_range_matches(postal_code, pattern, nl_part)
 
         # Handle wildcard patterns (e.g., "3*" matches 3000-3999)
         if "*" in pattern:
             prefix = pattern.replace("*", "")
-            return postal_code.startswith(prefix)
+            return any(c.startswith(prefix) for c in candidates)
 
         # Handle range patterns (e.g., "1000-1999")
         if "-" in pattern:
@@ -222,31 +225,16 @@ def _postal_code_pattern_matches(postal_code, pattern):
             start_num = int(start)
             end_num = int(end)
             # A numeric range matches only a numeric NL postcode (#4464, ruling on #4280)
-            nl_part = _nl_numeric_part(postal_code)
             if nl_part is None:
                 return False
             postal_num = int(nl_part[: len(start)])
             return start_num <= postal_num <= end_num
 
-        # Handle exact match
-        return postal_code.startswith(pattern)
+        # Bare pattern: prefix match (Chapter's is exact; #3925, not changed here)
+        return any(c.startswith(pattern) for c in candidates)
 
     except (ValueError, IndexError):
         return False
-
-
-def _nl_numeric_part(postal_code):
-    """The 4 numeric digits of a valid NL postcode ("1234", "1234AB"), else None.
-
-    Same definition as Chapter's ``PostalCodeValidator`` (its ``_NL_FULL_POSTAL_CODE``
-    and ``_NL_NUMERIC_PART``), reused rather than copied (#4280, #4464). The caller has
-    already stripped spaces, so "1234 AB" arrives as "1234AB".
-    """
-    code = postal_code.strip().upper()
-    if PostalCodeValidator._NL_NUMERIC_PART.fullmatch(code):
-        return code
-    full = PostalCodeValidator._NL_FULL_POSTAL_CODE.match(code)
-    return full.group(1) if full else None
 
 
 def _is_wildcard_range_pattern(pattern):
@@ -263,7 +251,7 @@ def _is_wildcard_range_pattern(pattern):
     return start.strip().endswith("*") and end.strip().endswith("*")
 
 
-def _wildcard_range_matches(postal_code, pattern):
+def _wildcard_range_matches(postal_code, pattern, nl_part):
     """Compare the code's leading digits against both bounds ("10*-19*").
 
     Mirrors ``PostalCodeValidator._matches_wildcard_range``.
@@ -273,7 +261,6 @@ def _wildcard_range_matches(postal_code, pattern):
     end_base = end_wc.strip()[:-1]
     if start_base.isdigit() and end_base.isdigit():
         # Numeric bases match only a numeric NL postcode, never by string (#4464)
-        nl_part = _nl_numeric_part(postal_code)
         if nl_part is None:
             return False
         prefix = nl_part[: len(start_base)]
@@ -303,12 +290,17 @@ def region_postal_code_matches(postal_code_patterns, postal_code):
         return False
 
     patterns = _parse_postal_code_patterns(postal_code_patterns)
-    postal_code = postal_code.strip().replace(" ", "")  # Normalize
+    # The numeric part is read from the code as given, through the helper Chapter uses
+    # (#4553): a space inside the digits ("12 34AB") is not a postcode. Only the
+    # prefix/exact comparisons run on the space-stripped form.
+    nl_part = nl_numeric_part(postal_code)
+    candidates = nl_postal_code_candidates(postal_code)
+    postal_code = postal_code.strip().replace(" ", "").upper()  # Normalize
 
     for pattern in patterns:
-        pattern = pattern.strip().replace(" ", "")
+        pattern = pattern.strip().replace(" ", "").upper()
 
-        if _postal_code_pattern_matches(postal_code, pattern):
+        if _postal_code_pattern_matches(postal_code, pattern, nl_part, candidates):
             return True
 
     return False

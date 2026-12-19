@@ -4,7 +4,12 @@ from typing import Dict, List, Optional
 
 import frappe
 
-from verenigingen.utils.postal_code_patterns import parse_comma_separated_postal_patterns
+from verenigingen.utils.postal_code_patterns import (
+    NL_FULL_POSTAL_CODE,
+    NL_NUMERIC_PART,
+    nl_postal_code_candidates,
+    parse_comma_separated_postal_patterns,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from .base_validator import BaseValidator, ValidationResult
@@ -282,14 +287,6 @@ class PostalCodeValidator(BaseValidator):
 
         return False
 
-    # Full Dutch postal code: 4 digits, optional whitespace, 2 letters ("1099AB", "3500 ab").
-    # [^\S\r\n] is any Unicode whitespace except line breaks: a double space, tab or NBSP
-    # (U+00A0) counts (#3934), an embedded newline does not; "6533  DW" exists in real address data.
-    _NL_FULL_POSTAL_CODE = re.compile(r"^([1-9][0-9]{3})[^\S\r\n]*([A-Z]{2})$")
-
-    # A numeric NL postcode part: exactly 4 digits, no leading zero (COUNTRY_PATTERNS["NL"]).
-    _NL_NUMERIC_PART = re.compile(r"[1-9][0-9]{3}")
-
     def _postal_code_candidates(self, postal_code: str) -> List[str]:
         """Forms of ``postal_code`` to test against each pattern.
 
@@ -301,12 +298,7 @@ class PostalCodeValidator(BaseValidator):
         and any non-NL or malformed code (matched as before, never raising), behave
         exactly as they did.
         """
-        postal_code = postal_code.strip().upper()
-        candidates = [postal_code]
-        full = self._NL_FULL_POSTAL_CODE.match(postal_code)
-        if full:
-            candidates.extend([full.group(1) + full.group(2), full.group(1)])
-        return candidates
+        return nl_postal_code_candidates(postal_code)
 
     def _matches_pattern(self, postal_code: str, pattern: str) -> bool:
         """Check if postal code matches a specific pattern"""
@@ -329,7 +321,7 @@ class PostalCodeValidator(BaseValidator):
             # A numeric range matches only a numeric NL postcode part; anything else
             # (malformed, non-NL) never matches it, with no string fallback (#4280)
             if start.isdigit() and end.isdigit():
-                if not self._NL_NUMERIC_PART.fullmatch(postal_code):
+                if not NL_NUMERIC_PART.fullmatch(postal_code):
                     return False
                 return int(start) <= int(postal_code) <= int(end)
 
@@ -359,7 +351,7 @@ class PostalCodeValidator(BaseValidator):
 
             # Numeric bases match only a numeric NL postcode part, never by string (#4280)
             if start_base.isdigit() and end_base.isdigit():
-                if not self._NL_NUMERIC_PART.fullmatch(postal_code):
+                if not NL_NUMERIC_PART.fullmatch(postal_code):
                     return False
                 return int(start_base) <= int(prefix) <= int(end_base)
 
