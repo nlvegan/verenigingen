@@ -42,12 +42,33 @@ def _stray_thread_sleeps_once(seconds):
     return ran.is_set()
 
 
+_BYSTANDER_SECONDS = 0.123
+
+
+def _start_bystander_sleeper(slept):
+    """Another thread that sleeps with a different argument, inside the patched window."""
+
+    def bystander():
+        time.sleep(_BYSTANDER_SECONDS)
+
+    thread = threading.Thread(target=bystander, daemon=True)
+    thread.start()
+    return thread
+
+
 class TestScopedSleep(unittest.TestCase):
     def test_control_global_patch_records_the_stray_thread(self):
-        """The old shape: patching ``<module>.time.sleep`` is the global ``time.sleep``."""
+        """The old shape: patching ``<module>.time.sleep`` is the global ``time.sleep``.
+
+        A bystander thread also sleeps inside the window (a CI merge group has such threads), so
+        the control counts only the stray thread's OWN argument, not the global call count (#4559).
+        """
         with patch.object(_Module.time, "sleep") as slept:
+            bystander = _start_bystander_sleeper(slept)
             self.assertTrue(_stray_thread_sleeps_once(1.0))
-        self.assertEqual(slept.call_count, 1, "control: the stray thread's sleep must land here")
+            bystander.join(10)
+        self.assertEqual(slept.call_args_list.count(unittest.mock.call(1.0)), 1, "control: the stray thread's sleep must land here")
+        self.assertIn(unittest.mock.call(_BYSTANDER_SECONDS), slept.call_args_list)
 
     def test_module_patch_records_only_the_module(self):
         with patch_module_sleep(_Module) as fake_time:
