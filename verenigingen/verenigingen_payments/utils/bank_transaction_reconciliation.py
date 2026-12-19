@@ -2194,6 +2194,9 @@ class PaymentReconciliationManager:
             # for the WRONG amount -- see the mollie_fees note below.
             existing_fee_entry = self._existing_settlement_fee_entry(settlement_id)
             if existing_fee_entry:
+                # Repair, not skip: a first run can die between booking and the caller's
+                # `bank_trans.save()`, leaving the vouchers posted and the deposit unlinked.
+                self._allocate_single_account_settlement(bank_trans, settlement_id)
                 return self._already_processed_result(settlement_id, existing_fee_entry)
 
             # Submit preconditions, deliberately checked BEFORE the first insert and
@@ -2447,6 +2450,9 @@ class PaymentReconciliationManager:
 
             if bookable and abs(mollie_fees) > Decimal("0.01"):
                 self._create_mollie_fee_entry(bank_trans, mollie_fees, settlement_data)
+
+            if fully_reconciled:
+                self._allocate_single_account_settlement(bank_trans, settlement_id)
 
             return {
                 "type": "mollie_settlement",
@@ -2873,6 +2879,58 @@ class PaymentReconciliationManager:
         self._ensure_deposit_allocated(bank_trans, journal_entry.name, leg)
 
         return journal_entry
+
+    def _allocate_single_account_settlement(self, bank_trans, settlement_id):
+        """Link the settlement's vouchers to the deposit when clearing == bank (#4460).
+
+        With one account on both sides there is no payout leg (`_book_settlement_payout`
+        returns early, correctly), so nothing was ever linked and a SUBMITTED deposit kept
+        ERPNext's ``Unreconciled`` / ``allocated_amount = 0``, which the summary reads as
+        unmatched forever. No single voucher equals the deposit: the gross Payment Entries
+        debit the account and the fee Journal Entry credits it, and only together do they
+        net to what the bank received. So every voucher is linked with its SIGNED effect on
+        the account (maintainer ruling 2026-12-19, option A): the fee entry as a negative
+        allocation. ERPNext sums the rows in ``update_allocated_amount``, so a partly
+        booked settlement stays Unreconciled with a non-zero ``unallocated_amount``.
+
+        Two-account configurations are untouched: their payout leg is the link.
+        """
+        if not settlement_id:
+            return
+        try:
+            clearing_account = self.config.get_clearing_account()
+            bank_account = self.config.get_bank_account_gl()
+        except frappe.ValidationError:
+            return
+        if clearing_account != bank_account:
+            return
+
+        for name, amount in frappe.get_all(
+            "Payment Entry",
+            filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1, "payment_type": "Receive"},
+            fields=["name", "received_amount"],
+            order_by="name",
+            as_list=True,
+        ):
+            self._ensure_deposit_allocated(bank_trans, name, flt(amount), "Payment Entry")
+
+        for name in frappe.get_all(
+            "Journal Entry",
+            filters={
+                "custom_mollie_settlement_id": settlement_id,
+                "voucher_type": self.SETTLEMENT_FEE_VOUCHER_TYPE,
+                "docstatus": 1,
+            },
+            pluck="name",
+            order_by="name",
+        ):
+            rows = frappe.get_all(
+                "Journal Entry Account",
+                filters={"parent": name, "account": bank_account},
+                fields=["debit", "credit"],
+            )
+            effect = sum(flt(r.debit) - flt(r.credit) for r in rows)
+            self._ensure_deposit_allocated(bank_trans, name, effect, "Journal Entry")
 
     def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
         """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).

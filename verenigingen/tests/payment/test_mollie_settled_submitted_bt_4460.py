@@ -1,0 +1,190 @@
+"""#4460: a SUBMITTED Bank Transaction settled by the daily pool's Mollie-settlement branch must end
+reconciled everywhere, not only carry the app's marker.
+
+Real flow: ``reconcile_bank_transactions`` (the daily pool) -> ``match_mollie_settlement`` ->
+``create_reconciliation`` -> the real ``process_mollie_settlement`` (Payment Entry through the
+clearing account, payout leg, fee Journal Entry). The only stub is ``SettlementsClient``, the Mollie
+HTTP boundary (both the settlement window listing and the settlement's payments). Mollie Settings
+are provisioned coherently (clearing != bank) through ``provisioned_mollie_settings``.
+
+Run:
+    PYTHONPATH=<worktree> bench --site test_site_5 run-tests --app verenigingen \\
+        --module verenigingen.tests.payment.test_mollie_settled_submitted_bt_4460
+"""
+
+from unittest.mock import MagicMock, patch
+
+import frappe
+from frappe.utils import flt, today
+
+from verenigingen.tests.fixtures.mollie_account_fixtures import (
+    ensure_bank_account_record,
+    ensure_mollie_gl_accounts,
+    provisioned_mollie_settings,
+)
+from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
+from verenigingen.verenigingen_payments.utils import bank_transaction_reconciliation as btr
+from verenigingen.verenigingen_payments.utils import bank_transaction_status as bts
+
+GROSS = 30.0
+FEE = 2.5
+PAYOUT = GROSS - FEE
+
+
+class TestMollieSettledSubmittedBankTransaction4460(NoWorkerDispatch, BTRBase):
+    def setUp(self):
+        super().setUp()
+        self.settlement_id = f"stl_4460_{frappe.generate_hash(length=6)}"
+        self.reference = f"4460{frappe.generate_hash(length=6)}.2612.01".upper()
+
+    def _settlement(self):
+        return {
+            "id": self.settlement_id,
+            "reference": self.reference,
+            "amount": {"value": f"{PAYOUT:.2f}"},
+            "periods": {"2026": {"12": {"costs": [{"amountNet": {"value": f"{FEE:.2f}"}}]}}},
+        }
+
+    def _run_pool_with_settlement(self, accounts, payments):
+        client = MagicMock()
+        client.get_settlements_by_date_range.return_value = [self._settlement()]
+        client.get_payments_for_settlement.return_value = payments
+        with patch.object(btr, "SettlementsClient", return_value=client):
+            return self.mgr.reconcile_bank_transactions(
+                bank_account=accounts["bank_account_doc"], from_date=today(), to_date=today()
+            )
+
+    def _settled_bt(self, accounts, submit):
+        it = self._make_member_with_invoice(first_name="S4460", grand_total=GROSS)
+        bt = self._make_bank_transaction(
+            deposit=PAYOUT,
+            description=f"REF {self.reference} Mollie betalingen",
+            date=today(),
+            bank_account=accounts["bank_account_doc"],
+            submit=submit,
+        )
+        payments = [
+            {
+                "id": f"tr_4460_{frappe.generate_hash(length=6)}",
+                "metadata": {"invoice_id": it["invoice"].name},
+                "amount": {"value": f"{GROSS:.2f}"},
+            }
+        ]
+        return it, bt, payments
+
+    def _summary(self):
+        return btr.get_reconciliation_summary(from_date=today(), to_date=today())
+
+    def _row(self, bt):
+        return frappe.db.get_value(
+            "Bank Transaction",
+            bt.name,
+            ["docstatus", "status", "allocated_amount", "unallocated_amount", bts.FIELD],
+            as_dict=True,
+        )
+
+    def test_a_settled_submitted_row_is_reconciled_in_erpnext_and_in_the_summary(self):
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            self.assertEqual(bt.docstatus, 1)
+            self._run_pool_with_settlement(accounts, payments)
+
+            row = self._row(bt)
+            payout = frappe.get_all(
+                "Journal Entry",
+                filters={
+                    "custom_mollie_settlement_id": self.settlement_id,
+                    "voucher_type": "Bank Entry",
+                    "docstatus": 1,
+                },
+                pluck="name",
+            )
+            self.assertEqual(len(payout), 1, "premise: the real settlement booked its payout leg")
+            self.assertEqual(row[bts.FIELD], "Mollie Settlement Processed")
+            self.assertEqual(row.status, "Reconciled", msg=row)
+            self.assertEqual(flt(row.allocated_amount), PAYOUT)
+            summary = self._summary()
+            self.assertEqual((summary["reconciled"], summary["unmatched"]), (1, 0))
+
+    def test_a_settled_submitted_row_is_reconciled_when_clearing_is_the_bank_account(self):
+        """Clearing == bank (veg11's configuration): no payout leg exists, so the gross Payment
+        Entry (+30.00) and the fee Journal Entry (-2.50) are both linked and net to the deposit
+        (maintainer ruling 2026-12-19, option A)."""
+        base = ensure_mollie_gl_accounts(self._company)
+        with provisioned_mollie_settings(
+            company=self._company, commits=False, mollie_bank_account=base["clearing_account"]
+        ) as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            self.assertEqual(bt.docstatus, 1)
+            self._run_pool_with_settlement(accounts, payments)
+
+            row = self._row(bt)
+            self.assertEqual(
+                frappe.get_all(
+                    "Journal Entry",
+                    filters={"custom_mollie_settlement_id": self.settlement_id, "voucher_type": "Bank Entry"},
+                ),
+                [],
+                "premise: this configuration has no payout leg",
+            )
+            linked = {
+                (r.payment_document, r.payment_entry): flt(r.allocated_amount)
+                for r in frappe.get_all(
+                    "Bank Transaction Payments",
+                    filters={"parent": bt.name},
+                    fields=["payment_document", "payment_entry", "allocated_amount"],
+                )
+            }
+            pe = frappe.get_all(
+                "Payment Entry",
+                filters={"custom_mollie_settlement_id": self.settlement_id, "docstatus": 1},
+                pluck="name",
+            )
+            fee = frappe.get_all(
+                "Journal Entry",
+                filters={"custom_mollie_settlement_id": self.settlement_id, "docstatus": 1},
+                pluck="name",
+            )
+            self.assertEqual((len(pe), len(fee)), (1, 1), "premise: gross PE and fee JE were booked")
+            self.assertEqual(
+                linked, {("Payment Entry", pe[0]): GROSS, ("Journal Entry", fee[0]): -FEE}, msg=linked
+            )
+            self.assertEqual(row[bts.FIELD], "Mollie Settlement Processed")
+            self.assertEqual(row.status, "Reconciled", msg=row)
+            self.assertEqual((flt(row.allocated_amount), flt(row.unallocated_amount)), (PAYOUT, 0.0))
+            summary = self._summary()
+            self.assertEqual((summary["reconciled"], summary["unmatched"]), (1, 0))
+
+    def test_a_rerun_repairs_the_links_a_dead_first_run_left_unsaved_when_clearing_is_the_bank(self):
+        """Vouchers posted but the caller's save never persisted the links (the fee entry then
+        short-circuits every later run): the already-processed path must re-link, not skip.
+        The lost save is simulated by deleting the child rows (a direct write; the real death
+        point is between the booking and ``bank_trans.save()``)."""
+        base = ensure_mollie_gl_accounts(self._company)
+        with provisioned_mollie_settings(
+            company=self._company, commits=False, mollie_bank_account=base["clearing_account"]
+        ) as accounts:
+            accounts = {
+                **accounts,
+                "bank_account_doc": ensure_bank_account_record(self._company, base["clearing_account"]),
+            }
+            it, bt, payments = self._settled_bt(accounts, submit=True)
+            self._run_pool_with_settlement(accounts, payments)
+            frappe.db.delete("Bank Transaction Payments", {"parent": bt.name})
+            frappe.db.set_value(
+                "Bank Transaction", bt.name, {"allocated_amount": 0, "unallocated_amount": PAYOUT}
+            )
+
+            fresh = frappe.get_doc("Bank Transaction", bt.name)
+            result = self.mgr.process_mollie_settlement(fresh, self.settlement_id, self._settlement())
+            self.assertTrue(result.get("already_processed"), "premise: the fee entry short-circuited")
+            fresh.save()
+
+            self.assertEqual(len(frappe.get_all("Bank Transaction Payments", filters={"parent": bt.name})), 2)
+            row = self._row(bt)
+            self.assertEqual((row.status, flt(row.allocated_amount)), ("Reconciled", PAYOUT), msg=row)
