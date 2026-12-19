@@ -1636,6 +1636,12 @@ class PaymentReconciliationManager:
             f"Transaction ({reason}). Posted: {listed}. Staff must link them to this Bank Transaction "
             "in the bank reconciliation tool. Do NOT re-queue it: the vouchers are already on the ledger"
         )
+        if settlement_id not in self._settlement_payment_ids:
+            # Without the payment ids only stamped vouchers can be found (#4552).
+            notice += ". " + _(
+                "The settlement's payment list could not be read; Payment Entries booked earlier by the "
+                "webhook may also need linking."
+            )
         bank_trans = frappe.get_doc("Bank Transaction", transaction["name"])
         self._add_comment_without_failing(bank_trans, notice)
         # _mark_transaction_unreconciled swallows its own non-DB failures; only claim "terminal" if it stuck.

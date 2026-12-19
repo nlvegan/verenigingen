@@ -43,6 +43,7 @@ FEE = 2.5
 PAYOUT = GROSS - FEE
 ALERT_KEY_4552 = "payment_alert_reconciliation"
 NOTICE_MARKER_4552 = "posted but NOT linked"
+LIST_UNAVAILABLE_4552 = "payment list could not be read"
 
 
 class TestMollieFailedSaveStaffNotice4552(NoWorkerDispatch, BTRBase):
@@ -146,6 +147,8 @@ class TestMollieFailedSaveStaffNotice4552(NoWorkerDispatch, BTRBase):
             self.assertIn(bt.name, mails[0].kwargs["subject"] + mails[0].kwargs["message"])
             for name in pe + je:
                 self.assertIn(name, mails[0].kwargs["message"])
+            self.assertNotIn(LIST_UNAVAILABLE_4552, notices[0])
+            self.assertNotIn(LIST_UNAVAILABLE_4552, mails[0].kwargs["message"])
             self.assertEqual(second_run_mails, [], "terminal row is out of the pool: no second alert")
             self.assertEqual(len(self._notices_4552(bt)), 1, "still one comment after the second run")
 
@@ -234,3 +237,31 @@ class TestMollieFailedSaveStaffNotice4552(NoWorkerDispatch, BTRBase):
                 self.assertIn(name, notices[0])
                 self.assertIn(name, mails[0].kwargs["message"])
             self.assertNotIn(unrelated.name, notices[0])
+
+    def test_when_the_payment_list_cannot_be_read_stamped_vouchers_are_named_and_the_gap_is_said(self):
+        """The payment-id lookup needs the settlement's payment list; if fetching it fails, only the
+        vouchers stamped with the settlement id can be found, and the notice must say webhook-booked
+        Payment Entries may be missing. A stamped Payment Entry (left by an earlier run) is the voucher."""
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
+            bt, payments = self._fixture_4552(accounts)
+            it = self._make_member_with_invoice(first_name="L4552", grand_total=GROSS)
+            pe = get_payment_entry("Sales Invoice", it["invoice"].name, party_amount=GROSS)
+            pe.paid_to = accounts["clearing_account"]
+            pe.reference_no = "tr_4552_earlier"
+            pe.reference_date = today()
+            pe.custom_mollie_payment_id = "tr_4552_earlier"
+            pe.custom_mollie_settlement_id = self.settlement_id
+            pe.insert()
+            pe.submit()
+            self.expectErrorLog("Mollie")
+            mails = self._run_pool_4552(accounts, payments, payments_error=RuntimeError("Mollie API down"))
+
+            notices = self._notices_4552(bt)
+            self.assertEqual(len(notices), 1, notices)
+            self.assertIn(pe.name, notices[0])
+            self.assertIn(LIST_UNAVAILABLE_4552, notices[0])
+            self.assertEqual(len(mails), 1)
+            self.assertIn(pe.name, mails[0].kwargs["message"])
+            self.assertIn(LIST_UNAVAILABLE_4552, mails[0].kwargs["message"])
