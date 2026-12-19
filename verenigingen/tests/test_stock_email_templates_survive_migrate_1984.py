@@ -11,6 +11,7 @@ import json
 import frappe
 from frappe.utils.fixtures import sync_fixtures
 
+from verenigingen.tests.setup import restore_harness_system_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.paths import APP_ROOT
 from verenigingen.tests.utils.stock_email_templates import _cleanup_stock_email_templates
@@ -37,22 +38,17 @@ def _run_migrate_steps():
             frappe.get_attr(path)()
 
 
-def _restore_harness_system_user():
-    from verenigingen.tests.setup import _seed_verenigingen_test_system_user
-
-    _seed_verenigingen_test_system_user()
-    frappe.clear_cache(user=SYSTEM_USER)
-
-
 class TestStockEmailTemplatesSurviveMigrate1984(VereningingenTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # The full fixture sync below strips the harness system user's roles (#4434); a class
+        # cleanup runs even if tearDownClass raises before reaching it.
+        cls.addClassCleanup(restore_harness_system_user)
+
     @classmethod
     def tearDownClass(cls):
         _cleanup_stock_email_templates(MANAGED)
-        # sync_fixtures imports role_profile.json / user.json, whose User saves REPLACE the harness
-        # system user's direct roles with its profile's (#4434 merge-group red: it lost
-        # "Verenigingen Administrator", so every later public-donation insert hit PermissionError).
-        # Re-seed it exactly as the harness bootstrap does.
-        _restore_harness_system_user()
         super().tearDownClass()
 
     def setUp(self):
