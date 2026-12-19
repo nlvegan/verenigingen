@@ -12,6 +12,7 @@ from verenigingen.api.membership_email_templates import create_default_email_tem
 from verenigingen.setup.stock_email_templates_setup import ensure_stock_email_templates
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.stock_email_templates import (
+    INSTALL_SEEDED_NAMES,
     _cleanup_stock_email_templates,
     _load_fixture_rows,
 )
@@ -26,6 +27,15 @@ def _digest(name):
         ["subject", "response", "response_html", "use_html", "reference_doctype"],
         as_dict=True,
     )
+
+
+def _cleanup_restore_whole_table_4546(rows):
+    """Put the whole Email Template table back exactly as it was snapshotted (seeders commit, so a
+    rollback alone would leave the deletes in place)."""
+    frappe.db.sql("delete from `tabEmail Template`")
+    for row in rows:
+        frappe.get_doc(row).db_insert()
+    frappe.db.commit()
 
 
 class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
@@ -95,3 +105,21 @@ class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
 
         self.assertFalse(frappe.db.exists("Email Template", name))
         self.assertFalse(frappe.db.exists("Email Template", "anbi_tax_receipt"))
+
+    def test_install_seeded_names_equal_what_the_seeders_create_beyond_the_fixture(self):
+        # Keeps INSTALL_SEEDED_NAMES honest: a newly seeded template that is missing from the set
+        # would otherwise be silently left deleted by the cleanup.
+        names = frappe.get_all("Email Template", pluck="name")
+        snapshot = [frappe.get_doc("Email Template", n).as_dict() for n in names]
+        self.addCleanup(_cleanup_restore_whole_table_4546, snapshot)
+        frappe.db.sql("delete from `tabEmail Template`")
+        previous_user = frappe.session.user
+        self.addCleanup(frappe.set_user, previous_user)
+        frappe.set_user("Administrator")
+
+        create_default_email_templates()
+        ensure_stock_email_templates()
+
+        seeded = set(frappe.get_all("Email Template", pluck="name"))
+        self.assertTrue(seeded, "the seeders created nothing: the derivation proves nothing")
+        self.assertEqual(seeded - set(_load_fixture_rows()), set(INSTALL_SEEDED_NAMES))

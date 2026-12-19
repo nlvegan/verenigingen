@@ -464,6 +464,7 @@ COMMIT_EXEMPT tests/test_notification_sender_keys_registered_1999.py::1  # order
 COMMIT_EXEMPT tests/test_perf_edge_scenario_teardown_4381.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_public_document_creator_setup.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_settings_named_service_users_locked_3544.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/test_stock_email_templates_restore_4546.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_system_alert_dedup_3774.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_throwaway_chapter_role_leak_1070.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
