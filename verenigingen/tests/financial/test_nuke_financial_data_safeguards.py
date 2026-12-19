@@ -371,8 +371,8 @@ class TestPreviewCleanImportWiring(EnhancedTestCase):
         self.addCleanup(frappe.db.set_single_value, "E-Boekhouden Settings", "default_company", previous)
         self.settings_company = _insert_company("Nuke Preview Settings")
         self.other = _insert_company("Nuke Preview Other")
-        _insert_rows(self.settings_company, "GL Entry", 2)
-        _insert_rows(self.other, "GL Entry", 5)
+        _insert_rows(self.settings_company, "GL Entry", 7)
+        _insert_rows(self.other, "GL Entry", 11)
         frappe.db.set_single_value("E-Boekhouden Settings", "default_company", self.settings_company)
 
     def _preview(self):
@@ -381,7 +381,8 @@ class TestPreviewCleanImportWiring(EnhancedTestCase):
         return _fully_unwrap(preview_clean_import)()
 
     def test_preview_reports_the_settings_companys_counts(self):
-        self.assertEqual(self._preview()["data_to_delete"]["GL Entries"], 2)
+        # 7 is distinctive: no stock test company holds exactly 7 GL entries by accident.
+        self.assertEqual(self._preview()["data_to_delete"]["GL Entries"], 7)
 
     def test_preview_without_a_settings_company_names_the_setting(self):
         for value in ("", self.other + " missing"):
