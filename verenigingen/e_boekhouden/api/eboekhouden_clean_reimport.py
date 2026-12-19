@@ -23,7 +23,10 @@ def preview_clean_import(from_date=None, to_date=None):
     # Check current data
     from verenigingen.utils.nuke_financial_data import check_financial_data_status
 
-    current_data = check_financial_data_status()
+    # The clean import clears the company it re-imports into: E-Boekhouden Settings.default_company
+    current_data = check_financial_data_status(
+        company=frappe.db.get_single_value("E-Boekhouden Settings", "default_company")
+    )
 
     return {
         "warning": "This will DELETE ALL financial data and re-import with enhanced features",

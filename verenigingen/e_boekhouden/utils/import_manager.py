@@ -145,7 +145,8 @@ class EBoekhoudenImportManager:
         from verenigingen.utils.nuke_financial_data import nuke_all_financial_data
 
         # Call the nuke function with proper confirmation
-        result = nuke_all_financial_data(confirm="YES_DELETE_ALL_FINANCIAL_DATA")
+        # The clean import re-imports into this manager's company, so that is the company it clears.
+        result = nuke_all_financial_data(company=self.company, confirm="YES_DELETE_ALL_FINANCIAL_DATA")
 
         if result.get("success"):
             total_deleted = sum(result.get("deleted", {}).values())
