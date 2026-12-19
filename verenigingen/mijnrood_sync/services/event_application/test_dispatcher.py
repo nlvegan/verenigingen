@@ -920,7 +920,11 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
                 get_event_application_service().apply_event(ev.name)
 
         self.assertTrue(calls, "the injection point was never reached; the test proves nothing")
-        alert.assert_not_called()
+        # #4540 (maintainer ruling 2026-12-18): the abandoned event still tells staff, but only AFTER the
+        # rollback, so the alert goes on the post-rollback queue and is never the ordinary (discarded) one.
+        alert.assert_called_once()
+        self.assertEqual(alert.call_args.args[0], "membership")
+        self.assertTrue(alert.call_args.kwargs.get("after_rollback"))
         ev.reload()
         self.assertEqual(ev.status, "Approved")
         self.assertTrue(ev.error_message, "the abandoned event left no durable record")
@@ -969,7 +973,9 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
 
     # --- the sibling steps in the same file (class sweep) ----------------------------------------
 
-    def _assert_step_reraises_3750(self, step, error):
+    def _assert_step_reraises_3750(self, step, error, alert_step=None):
+        """``alert_step``: the step name the (post-rollback, #4540) staff alert must carry; None for the chapter
+        move, which alerts through its own path (#2199) and never through ``alert_step_failed``."""
         orch = self._orchestrator_3750()
         with (
             patch.object(orch, "alert_step_failed") as alert,
@@ -977,7 +983,12 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
         ):
             with self.assertRaises(type(error)):
                 step(orch)
-        alert.assert_not_called()
+        if alert_step is None:
+            alert.assert_not_called()
+        else:
+            alert.assert_called_once()
+            self.assertEqual(alert.call_args.args[0], alert_step)
+            self.assertTrue(alert.call_args.kwargs.get("after_rollback"), "must survive the rollback")
         chapter_alert.assert_not_called()
 
     def _errors_3750(self):
@@ -996,7 +1007,9 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
                 with patch.object(
                     get_address_import_service(), "create_or_update_address", side_effect=error
                 ):
-                    self._assert_step_reraises_3750(lambda o: o._ensure_address(member.name, row), error)
+                    self._assert_step_reraises_3750(
+                        lambda o: o._ensure_address(member.name, row), error, "address"
+                    )
 
     def test_mollie_step_reraises(self):
         from verenigingen.services.csv_import.mollie_sync_service import get_mollie_sync_service
@@ -1006,7 +1019,9 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
         for error in self._errors_3750():
             with self.subTest(error=type(error).__name__):
                 with patch.object(get_mollie_sync_service(), "sync_mollie_data", side_effect=error):
-                    self._assert_step_reraises_3750(lambda o: o._ensure_mollie_data(member.name, row), error)
+                    self._assert_step_reraises_3750(
+                        lambda o: o._ensure_mollie_data(member.name, row), error, "mollie"
+                    )
 
     def test_chapter_assignment_step_reraises(self):
         from verenigingen.services.chapter.chapter_assignment_service import ChapterAssignmentService
@@ -1035,7 +1050,9 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
                 orch = self._orchestrator_3750()
                 orch.reset_acr_dedup()
                 with patch.object(orch, "_queue_account_request", side_effect=error):
-                    self._assert_step_reraises_3750(lambda o: o._ensure_user_account(member.name), error)
+                    self._assert_step_reraises_3750(
+                        lambda o: o._ensure_user_account(member.name), error, "account"
+                    )
 
     def test_volunteer_account_step_reraises(self):
         member = self._member_3750()
@@ -1046,7 +1063,7 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
                 orch.reset_acr_dedup()
                 with patch.object(orch, "_queue_account_request", side_effect=error):
                     self._assert_step_reraises_3750(
-                        lambda o: o._ensure_user_account_for_volunteer(member.name), error
+                        lambda o: o._ensure_user_account_for_volunteer(member.name), error, "account"
                     )
 
     def test_dues_backfill_step_reraises(self):
@@ -1063,7 +1080,9 @@ class TestOrchestratorStepsReraiseNonResumableDbErrors(TestDispatcherBase):
                     patch.object(MembershipDuesSchedule, "create_from_template", side_effect=error),
                 ):
                     self._assert_step_reraises_3750(
-                        lambda o: o._backfill_dues_schedule(member, "MEM-3750", self._row_3750()), error
+                        lambda o: o._backfill_dues_schedule(member, "MEM-3750", self._row_3750()),
+                        error,
+                        "dues_backfill",
                     )
 
     def test_address_step_still_degrades_for_an_ordinary_error(self):
