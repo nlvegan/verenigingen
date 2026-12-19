@@ -55,6 +55,14 @@ class Test4553OneNlPostcodeHelper(FrappeTestCase):
                         chapter_postal_codes_match(pattern, code),
                     )
 
+    def test_lowercase_pattern_matches_like_chapter(self):
+        """Candidates are upper-cased, so Region must upper-case the pattern too."""
+        for pattern, code in [("1234ab", "1234AB"), ("1234ab", "1234 ab"), ("b123", "B123"), ("12a*", "12A9")]:
+            with self.subTest(pattern=pattern, code=code):
+                self.assertTrue(chapter_postal_codes_match(pattern, code))
+                self.assertTrue(region_postal_code_matches(pattern, code))
+        self.assertFalse(region_postal_code_matches("1234ab", "1234AC"))
+
     def test_control_text_grid_has_hits_misses_and_the_embedded_space_cells_refuse(self):
         hits = [(p, c) for p in TEXT_PATTERNS for c in TEXT_INPUTS if chapter_postal_codes_match(p, c)]
         self.assertGreater(len(hits), 15)
