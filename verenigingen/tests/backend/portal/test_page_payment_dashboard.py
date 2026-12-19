@@ -89,6 +89,37 @@ class TestPagePaymentDashboard(EnhancedTestCase):
         self.assertTrue(context.viewing_as_admin)
         self.assertTrue(context.is_admin)
 
+    def _rendered_dashboard(self, email, **form):
+        import os
+
+        with self.as_user(email):
+            frappe.local.form_dict = frappe._dict(form)
+            context = frappe._dict()
+            payment_dashboard.get_context(context)
+        path = os.path.join(os.path.dirname(payment_dashboard.__file__), "payment_dashboard.html")
+        with open(path) as handle:
+            source = handle.read()
+        # Without the layout the blocks render in place: the page body is what is under test.
+        source = source.replace('{% extends "templates/base_portal.html" %}', "", 1)
+        return frappe.render_template(source, context)
+
+    def test_export_buttons_show_on_own_dashboard_but_not_in_staff_member_view(self):
+        """The exports always export the caller's OWN member (#3748), so the staff ?member= view,
+        which shows someone else's data, must not offer them."""
+        member_email = f"dash.member.{frappe.generate_hash(length=8)}@example.com"
+        self._member_with_user(member_email)
+        own_view = self._rendered_dashboard(member_email)
+        # Control: the buttons exist on the own view, so their absence below is the condition's work.
+        self.assertIn("exportPaymentHistory()", own_view.split("function exportPaymentHistory", 1)[0])
+        self.assertIn("exportAllData()", own_view.split("function exportAllData", 1)[0])
+
+        staff_email = f"dash.staff.{frappe.generate_hash(length=8)}@example.com"
+        self.create_test_user(staff_email, roles=["Verenigingen Administrator"])
+        target = self.create_test_member(first_name="Target", last_name="Member", birth_date="1988-03-03")
+        staff_view = self._rendered_dashboard(staff_email, member=target.name)
+        self.assertNotIn('onclick="exportPaymentHistory()"', staff_view)
+        self.assertNotIn('onclick="exportAllData()"', staff_view)
+
     def test_admin_invalid_member_param_raises(self):
         """An admin passing a non-existent member id gets a DoesNotExistError."""
         email = f"dash.admin2.{frappe.generate_hash(length=8)}@example.com"

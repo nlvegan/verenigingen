@@ -61,8 +61,9 @@ frappe.listview_settings['MijnRood Sync Event'] = {
 				args: { event_names: names },
 				freeze: true,
 				freeze_message: __('Approving events...'),
-				callback() {
+				callback(r) {
 					listview.refresh();
+					_show_batch_approve_result(r.message);
 				}
 			});
 		});
@@ -189,4 +190,21 @@ function _show_batch_progress_dialog(listview, message, progress_event, complete
 		frappe.realtime.off(progress_event, onProgress);
 		frappe.realtime.off(complete_event, onComplete);
 	};
+}
+
+function _show_batch_approve_result(result) {
+	if (!result) {
+		return;
+	}
+	const errors = result.errors || [];
+	if (!errors.length) {
+		return;
+	}
+	// msgprint renders raw HTML, and error strings carry event names and exception text
+	const lines = errors.map((e) => frappe.utils.escape_html(e)).join('<br>');
+	frappe.msgprint({
+		title: __('Approved {0}, skipped or failed {1}', [result.approved, errors.length]),
+		indicator: 'orange',
+		message: lines
+	});
 }

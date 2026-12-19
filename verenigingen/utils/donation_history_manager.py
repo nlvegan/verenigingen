@@ -230,7 +230,7 @@ def _fetch_donations(donor_name):
             "docstatus",
             "journal_entry",
         ],
-        order_by="donation_date desc",
+        order_by="donation_date asc, creation asc",
     )
 
 
@@ -299,12 +299,13 @@ def _build_entry_dict(donation_doc) -> dict:
 
 
 def _sort_history(donor):
-    """Sort donor history by date, most recent first."""
+    """Sort donor history by date, oldest first (#3973), and renumber idx to match."""
     donor.donor_history = sorted(
         donor.donor_history,
         key=lambda x: getdate(x.donation_date) if x.donation_date else getdate("1900-01-01"),
-        reverse=True,
     )
+    for position, row in enumerate(donor.donor_history, start=1):
+        row.idx = position
 
 
 # --- Whitelisted API endpoints ---

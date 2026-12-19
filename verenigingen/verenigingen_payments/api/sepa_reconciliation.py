@@ -379,20 +379,39 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
 
         received_amount = flt(bank_transaction.deposit)
         expected_amount = flt(sepa_batch.total_amount)
-        booked_payment_entries = []
+        outcome = {"saved": False, "update_failed": False}
+
+        def save_full_reconciliation(reconciled_items):
+            # #4369: runs INSIDE reconcile_full_sepa_batch, before its commit, so the Payment
+            # Entries and the Bank Transaction that carries them persist together or not at all.
+            # "Fully Reconciled" is a terminal pool outcome (#2082): written only here, i.e. when
+            # the batch really reconciled; on a failure the row keeps "SEPA Identified" and
+            # stays in the auto-reconciliation pool.
+            bank_transaction.custom_processing_status = "Fully Reconciled"
+            try:
+                _save_bank_transaction_with_payment_entries(
+                    bank_transaction, [d["payment_entry"] for d in reconciled_items]
+                )
+            except Exception:
+                outcome["update_failed"] = True
+                raise
+            outcome["saved"] = True
 
         if received_amount == expected_amount:
             # Full success - reconcile all items
-            result = reconcile_full_sepa_batch(bank_transaction, sepa_batch)
+            result = reconcile_full_sepa_batch(
+                bank_transaction, sepa_batch, before_commit=save_full_reconciliation
+            )
             if result.get("reason") == "already_booked_by_mark_as_processed":
                 # #2937: nothing was written; leave the Bank Transaction as it was (unsaved).
                 return {"success": False, "error": result["error"], "processing_result": result}
-            # "Fully Reconciled" is a terminal pool outcome (#2082): write it only when the
-            # batch really reconciled. On a failure the row keeps "SEPA Identified" and
-            # stays in the auto-reconciliation pool.
-            if result.get("type") == "full_reconciliation":
+            if outcome["update_failed"]:
+                # The Bank Transaction could not carry the result, so reconcile_full_sepa_batch
+                # rolled the Payment Entries back with it: nothing is booked.
+                return {"success": False, "error": result.get("error"), "processing_result": result}
+            if result.get("type") == "full_reconciliation" and not outcome["saved"]:
+                # An empty batch books nothing, so before_commit never ran; same outcome as before.
                 bank_transaction.custom_processing_status = "Fully Reconciled"
-                booked_payment_entries = [d["payment_entry"] for d in result["details"]]
 
         elif received_amount < expected_amount:
             # Partial success - hold for manual review
@@ -404,13 +423,8 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             result = handle_excess_sepa_payment(bank_transaction, sepa_batch)
             bank_transaction.custom_processing_status = "Excess - Manual Review Required"
 
-        # One unit (#3713): a refused save (a SUBMITTED Bank Transaction rejects the SEPA Batch
-        # change, #4369) must also undo the status ERPNext's before_update_after_submit has
-        # already db_set, and the child rows linked above.
-        with atomic_status_transition("sepa_bt_link"):
-            if booked_payment_entries:
-                _link_payment_entries_to_bank_transaction(bank_transaction, booked_payment_entries)
-            bank_transaction.save()
+        if not outcome["saved"]:
+            _save_bank_transaction_with_payment_entries(bank_transaction, [])
 
         return {
             "success": True,
@@ -424,6 +438,18 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
     except Exception as e:
         frappe.log_error(f"Error processing SEPA transaction: {str(e)}")
         return {"success": False, "error": str(e)}
+
+
+def _save_bank_transaction_with_payment_entries(bank_transaction, payment_entry_names):
+    """Save ``bank_transaction`` with the booked Payment Entries linked, as one unit (#3713).
+
+    A refused save of a SUBMITTED Bank Transaction must also undo the status ERPNext's
+    before_update_after_submit has already db_set, and the child rows linked here.
+    """
+    with atomic_status_transition("sepa_bt_link"):
+        if payment_entry_names:
+            _link_payment_entries_to_bank_transaction(bank_transaction, payment_entry_names)
+        bank_transaction.save()
 
 
 def _link_payment_entries_to_bank_transaction(bank_transaction, payment_entry_names) -> bool:
@@ -604,7 +630,7 @@ def _refuse_batch_booked_by_mark_as_processed(batch_name, batch_items, booked_in
     }
 
 
-def reconcile_full_sepa_batch(bank_transaction, sepa_batch) -> Dict[str, Any]:
+def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) -> Dict[str, Any]:
     """
     Reconcile all items in SEPA batch atomically with transaction boundaries.
 
@@ -618,6 +644,9 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch) -> Dict[str, Any]:
     Args:
         bank_transaction: Bank Transaction document
         sepa_batch: Direct Debit Batch document
+        before_commit: optional callable taking the per-item results, run after every
+            Payment Entry is booked and BEFORE the commit (#4369). The caller updates the
+            Bank Transaction there, so a failure rolls the Payment Entries back with it.
 
     Returns:
         Dict with reconciliation result:
@@ -774,6 +803,10 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch) -> Dict[str, Any]:
 
         # #2798: batch status follows the rows just recorded (Processed when all collected).
         batch_processing_service.refresh_batch_status_from_rows(sepa_batch)
+
+        # #4369: the Bank Transaction is updated before the commit, never after it.
+        if before_commit:
+            before_commit(reconciled_items)
 
         # All items processed successfully - commit the transaction
         frappe.db.commit()

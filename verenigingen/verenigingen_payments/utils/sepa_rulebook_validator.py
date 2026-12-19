@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, now_datetime
+from frappe.utils import convert_utc_to_system_timezone, getdate, now_datetime
 
 from verenigingen.utils.error_handling import handle_api_error
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
@@ -446,6 +446,12 @@ class SEPARulebookValidator:
         if datetime_elem is not None:
             try:
                 creation_dt = datetime.fromisoformat(datetime_elem.text.replace("Z", "+00:00"))
+                # A Z/offset value parses aware; now_datetime() is naive, so the compare
+                # below raised TypeError, which _validate_rule swallowed: a future-dated
+                # aware file passed silently (#4385). Express it on the site clock first
+                # (convert, do not just strip: stripping reads 01:00Z as 01:00 site time).
+                if creation_dt.tzinfo is not None:
+                    creation_dt = convert_utc_to_system_timezone(creation_dt).replace(tzinfo=None)
                 # Site-tz now, not the process clock. CreDtTm is stamped on the SITE
                 # clock -- sepa_xml_generation_service stores sepa_generation_date as
                 # f"{nowdate()} {nowtime()}" -- so comparing it against datetime.now()
