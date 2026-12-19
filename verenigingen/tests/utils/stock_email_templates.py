@@ -60,4 +60,23 @@ def _cleanup_stock_email_templates(names):
             # reference_doctype at a name that is not a DocType here.
             doc.flags.ignore_links = True
             doc.insert()
+    _recreate_install_seeded(names)
     frappe.db.commit()
+
+
+def _recreate_install_seeded(names):
+    """Re-create, through the REAL install seeders, the requested rows neither source above ships.
+
+    anbi_tax_receipt, member_contact_request_received and the membership_rejection_* rows are
+    seeded by install/migrate (create-only), not by a fixture, so restoring "from the fixture"
+    left them deleted for the next module in the shard (#4546). The seeders only create what is
+    missing, so running them is the same step migrate takes and cannot overwrite a restored row.
+    A name no seeder owns (a test-authored template) stays deleted.
+    """
+    if all(frappe.db.exists("Email Template", name) for name in names):
+        return
+    from verenigingen.api.membership_email_templates import create_default_email_templates
+    from verenigingen.setup.stock_email_templates_setup import ensure_stock_email_templates
+
+    create_default_email_templates()
+    ensure_stock_email_templates()
