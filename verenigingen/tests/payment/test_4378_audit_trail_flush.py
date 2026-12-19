@@ -15,16 +15,14 @@ Run: scripts/testing/run_without_credentials.sh test_site_2 verenigingen.tests.p
 """
 
 import re
-from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
-import MySQLdb
-import MySQLdb.cursors
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
     AuditEventType,
@@ -47,44 +45,16 @@ def _count_flush_error_logs_4378():
 _AUDIT_INSERT_4378 = re.compile(r"^\s*insert\s+into\s+`tabMollie Audit Log`", re.I)
 
 
-@contextmanager
-def _driver_error_on_nth_audit_insert_4378(nth, code):
-    """DRIVER-LEVEL FAULT: raise MariaDB error ``code`` from MySQLdb's Cursor.execute on the ``nth``
-    INSERT into `tabMollie Audit Log`, once, and do NOT roll anything back: a 1205 undoes only the
-    failing statement, so the rows inserted earlier in the same transaction stay live. Injected below
-    frappe.db.sql, which maps 1205/1213 to QueryTimeoutError/QueryDeadlockError itself."""
-    seen = []
-    real = MySQLdb.cursors.BaseCursor.execute
-
-    def execute(self, query, args=None):
-        text = query.decode() if isinstance(query, bytes) else str(query)
-        if _AUDIT_INSERT_4378.match(text):
-            seen.append(text)
-            if len(seen) == nth:
-                raise MySQLdb.OperationalError(code, "Lock wait timeout exceeded")
-        return real(self, query, args)
-
-    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
-        yield seen
+def _is_audit_insert_4378(text, args):
+    return bool(_AUDIT_INSERT_4378.match(text))
 
 
-@contextmanager
-def _driver_error_on_truncated_tombstone_4378(code):
-    """DRIVER-LEVEL FAULT: raise MariaDB error ``code`` from MySQLdb's Cursor.execute for every INSERT
-    into `tabMollie Audit Log` whose values carry a truncated tombstone (`truncated_fields`), so the
-    second-stage tombstone fails while every other insert is real."""
-    seen = []
-    real = MySQLdb.cursors.BaseCursor.execute
+def _is_truncated_tombstone_insert_4378(text, args):
+    return bool(_AUDIT_INSERT_4378.match(text)) and "truncated_fields" in f"{text} {args}"
 
-    def execute(self, query, args=None):
-        text = query.decode() if isinstance(query, bytes) else str(query)
-        if _AUDIT_INSERT_4378.match(text) and "truncated_fields" in f"{text} {args}":
-            seen.append(text)
-            raise MySQLdb.OperationalError(code, "injected 4378 truncated tombstone")
-        return real(self, query, args)
 
-    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
-        yield seen
+def _is_column_limits_read_4378(text, args):
+    return "information_schema" in text and "tabMollie Audit Log" in text
 
 
 class TestAuditTrailFlush4378(VereningingenTestCase):
@@ -347,12 +317,15 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         trail = ImmutableAuditTrail()
         hashes = [self._log_4378(trail, f"timeout {i} 4378") for i in range(4)]
 
-        with _driver_error_on_nth_audit_insert_4378(3, 1205) as inserts:
+        # DRIVER-LEVEL FAULT, once, on the 3rd INSERT into `tabMollie Audit Log`; no rollback, because a 1205
+        # undoes only the failing statement, so the rows inserted earlier in the transaction stay live.
+        with driver_fault(1205, predicate=_is_audit_insert_4378, skip=2) as fired:
             try:
                 trail._flush_buffer()
             except Exception:  # noqa: BLE001 - the caller under test swallows it
                 pass
-        self.assertEqual(len(inserts), 3, "the fault did not fire on the 3rd insert")
+        self.assertEqual(len(fired.matched), 3, "the fault did not fire on the 3rd insert")
+        self.assertEqual(len(fired), 1)
         trail._flush_buffer()
 
         rows = self._rows_for_4378(*hashes)
@@ -454,17 +427,12 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         good = self._log_4378(trail, "lock good")
         stuck = self._log_overlong_4378(trail, "lock")
         trail.buffer[1]["_flush_failures"] = ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS - 1
-        real = MySQLdb.cursors.BaseCursor.execute
-
-        def execute(cursor, query, args=None):
-            text = query.decode() if isinstance(query, bytes) else str(query)
-            if "information_schema" in text and "tabMollie Audit Log" in text:
-                raise MySQLdb.OperationalError(1213, "Deadlock found when trying to get lock")
-            return real(cursor, query, args)
-
-        with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+        with driver_fault(
+            1213, predicate=_is_column_limits_read_4378, persistent=True, include_information_schema=True
+        ) as fired:
             with self.assertRaises(frappe.QueryDeadlockError):
                 trail._flush_buffer()
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
         self.assertEqual([e["hash"] for e in trail.buffer], [good, stuck])
 
     def test_an_ordinary_row_turned_into_a_truncated_tombstone_is_detected(self):
@@ -500,16 +468,15 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         2006 (server gone). The flush must still log and leave the entry at the head, not raise."""
         trail = ImmutableAuditTrail()
         stuck = self._log_overlong_4378(trail, "gone")
-        real = MySQLdb.cursors.BaseCursor.execute
-
-        def execute(self, query, args=None):
-            text = query.decode() if isinstance(query, bytes) else str(query)
-            if "information_schema" in text and "tabMollie Audit Log" in text:
-                raise MySQLdb.OperationalError(2006, "injected 4378 server gone")
-            return real(self, query, args)
-
-        with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+        with driver_fault(
+            2006,
+            predicate=_is_column_limits_read_4378,
+            persistent=True,
+            include_information_schema=True,
+            message="injected 4378 server gone",
+        ) as fired:
             self._flush_until_stable_4378(trail)
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
 
         self.assertEqual([e["hash"] for e in trail.buffer], [stuck])
         self.assertEqual(self._rows_for_4378(stuck), [])
@@ -520,7 +487,7 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         stuck = self._log_overlong_4378(trail, "doomed")
         later = self._log_4378(trail, "behind doomed 4378")
 
-        with _driver_error_on_truncated_tombstone_4378(1406) as fired:
+        with driver_fault(1406, predicate=_is_truncated_tombstone_insert_4378, persistent=True) as fired:
             self._flush_until_stable_4378(trail, 6)
 
         self.assertTrue(fired, "the truncated tombstone was never attempted")
@@ -538,10 +505,11 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         stuck = self._log_overlong_4378(trail, "deadlock-trunc")
         self._flush_until_stable_4378(trail, ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS - 1)
 
-        with _driver_error_on_truncated_tombstone_4378(1213):
+        with driver_fault(1213, predicate=_is_truncated_tombstone_insert_4378, persistent=True) as fired:
             with self.assertRaises(frappe.QueryDeadlockError):
                 trail._flush_buffer()
                 trail._flush_buffer()
+        self.assertTrue(fired, "the truncated tombstone was never attempted")
 
         self.assertEqual([e["hash"] for e in trail.buffer], [stuck])
         self.assertEqual(self._rows_for_4378(stuck), [])

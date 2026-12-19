@@ -10,10 +10,10 @@ which must keep the old handling: the endpoint still succeeds and reports ``acco
 
 import frappe
 
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.member.test_account_creation_api_nonresumable_4398 import (
     LOCK_FAULTS_4398,
     ORDINARY_CODE_4398,
-    _raise_lock_error_at_first_write_4398,
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.flag_restore import restored_flags
@@ -36,7 +36,7 @@ class TestVolunteerAccountQueueReraisesNonResumable4443(VereningingenTestCase):
         for code, exc in LOCK_FAULTS_4398:
             with self.subTest(code=code):
                 member = self._member_4443()
-                with _raise_lock_error_at_first_write_4398(_FRAMES_4443, code) as fired:
+                with db_fault_below(_FRAMES_4443, code) as fired:
                     with self.assertRaises(exc):
                         _queue_volunteer_account_creation(member.name, "Vol-X")
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -45,7 +45,7 @@ class TestVolunteerAccountQueueReraisesNonResumable4443(VereningingenTestCase):
         self.expectErrorLog("Volunteer Account Creation Queue Error")
         self.expectErrorLog("Queue Member Account Creation Error")
         member = self._member_4443()
-        with _raise_lock_error_at_first_write_4398(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
+        with db_fault_below(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
             request_name, reason = _queue_volunteer_account_creation(member.name, "Vol-X")
         self.assertTrue(fired, "the control fault never fired")
         self.assertIsNone(request_name)
@@ -62,7 +62,7 @@ class TestVolunteerAccountQueueReraisesNonResumable4443(VereningingenTestCase):
         for code, exc in LOCK_FAULTS_4398:
             with self.subTest(code=code):
                 member = self._member_4443()
-                with _raise_lock_error_at_first_write_4398(_FRAMES_4443, code) as fired:
+                with db_fault_below(_FRAMES_4443, code) as fired:
                     with self.assertRaises(exc):
                         self._endpoint_4443(member)
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -71,7 +71,7 @@ class TestVolunteerAccountQueueReraisesNonResumable4443(VereningingenTestCase):
         self.expectErrorLog("Volunteer Account Creation Queue Error")
         self.expectErrorLog("Queue Member Account Creation Error")
         member = self._member_4443()
-        with _raise_lock_error_at_first_write_4398(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
+        with db_fault_below(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
             result = self._endpoint_4443(member)
         self.assertTrue(fired, "the control fault never fired")
         self.assertTrue(result.get("success"), result)
@@ -114,7 +114,7 @@ class TestVolunteerHooksReraiseNonResumable4443(VereningingenTestCase):
         for code, exc in LOCK_FAULTS_4398:
             with self.subTest(code=code):
                 member = self._member_4443()
-                with _raise_lock_error_at_first_write_4398({"insert_and_queue_volunteer_request"}, code) as fired:
+                with db_fault_below({"insert_and_queue_volunteer_request"}, code) as fired:
                     with self.assertRaises(exc):
                         self._insert_4443(member)
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -123,7 +123,7 @@ class TestVolunteerHooksReraiseNonResumable4443(VereningingenTestCase):
         self.expectErrorLog("Volunteer Account Creation Queue Error")
         self.expectErrorLog("Queue Volunteer Account Creation Error")
         member = self._member_4443()
-        with _raise_lock_error_at_first_write_4398(
+        with db_fault_below(
             {"insert_and_queue_volunteer_request"}, ORDINARY_CODE_4398
         ) as fired:
             volunteer = self._insert_4443(member)
@@ -145,7 +145,7 @@ class TestVolunteerHooksReraiseNonResumable4443(VereningingenTestCase):
             with self.subTest(code=code):
                 member = self._member_4443()
                 volunteer = self._activate_4443(member)
-                with _raise_lock_error_at_first_write_4398(_FRAMES_4443, code) as fired:
+                with db_fault_below(_FRAMES_4443, code) as fired:
                     with self.assertRaises(exc):
                         volunteer.save()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -154,7 +154,7 @@ class TestVolunteerHooksReraiseNonResumable4443(VereningingenTestCase):
         self.expectErrorLog("Queue Member Account Creation Error")
         member = self._member_4443()
         volunteer = self._activate_4443(member)
-        with _raise_lock_error_at_first_write_4398(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
+        with db_fault_below(_FRAMES_4443, ORDINARY_CODE_4398) as fired:
             volunteer.save()
         self.assertTrue(fired, "the control fault never fired")
         self.assertEqual(frappe.db.get_value("Volunteer", volunteer.name, "status"), "Onboarding")

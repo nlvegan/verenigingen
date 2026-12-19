@@ -18,8 +18,8 @@ develop does) but logged under the ORDINARY title, so a "lock" log that fires fo
 
 import frappe
 
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
 from verenigingen.utils.notification_helpers import create_system_notification
 from verenigingen.utils.staff_alert_events import begin_event, finish_event
 

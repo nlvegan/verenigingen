@@ -23,8 +23,8 @@ from types import SimpleNamespace
 
 import frappe
 
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
 
 HELPER_FRAMES_4472 = {"create_system_notification", "begin_event", "finish_event"}
 USER_LOOKUP_4472 = "FROM `tabUser`"  # plain substring: the helper's recipient lookup (frappe.get_all("User"))
