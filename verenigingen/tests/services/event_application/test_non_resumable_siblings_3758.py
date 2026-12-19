@@ -30,9 +30,9 @@ from verenigingen.mijnrood_sync.services.event_application.related_records_orche
 from verenigingen.mijnrood_sync.services.event_application.volunteer_sync_service import (
     get_volunteer_sync_service,
 )
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.services.event_application import test_member_step_alerts_2309 as part2309
-from verenigingen.tests.services.event_application._db_fault_3758 import db_fault_below
 
 
 # (driver code, exception class frappe raises for it)
