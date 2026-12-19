@@ -128,17 +128,17 @@ class TestOrchestratorStepsLockAlert4540(EnhancedTestCase):
         membership_type = self.create_test_membership_type()
         previous = frappe.db.get_single_value("Verenigingen Settings", "default_membership_type")
         self.addCleanup(self._cleanup_default_type_4540, previous)
-        self._write_default_type_4540(membership_type.name)
+        self._create_committed_default_type_4540(membership_type.name)
 
     @staticmethod
-    def _write_default_type_4540(value):
+    def _create_committed_default_type_4540(value):
         """The one place the pointer is written AND committed (setter and restore share it)."""
         frappe.db.set_single_value("Verenigingen Settings", "default_membership_type", value)
         frappe.db.commit()
 
     @staticmethod
     def _cleanup_default_type_4540(previous):
-        TestOrchestratorStepsLockAlert4540._write_default_type_4540(previous)
+        TestOrchestratorStepsLockAlert4540._create_committed_default_type_4540(previous)
 
     def test_the_default_membership_type_restore_survives_a_rollback_4540(self):
         before = frappe.db.get_single_value("Verenigingen Settings", "default_membership_type")
