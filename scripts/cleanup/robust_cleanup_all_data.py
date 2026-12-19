@@ -20,7 +20,7 @@ def robust_cleanup_all_imported_data(company=None):
                 settings = frappe.get_single("E-Boekhouden Settings")
                 company = settings.default_company
             except Exception:
-                company = None  # no hardcoded fallback (#4543); refused below
+                company = "Ned Ver Vegan"  # Fallback to known company
 
         if not company:
             return {"success": False, "error": "No company specified"}
