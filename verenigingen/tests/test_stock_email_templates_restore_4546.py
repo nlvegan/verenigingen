@@ -6,6 +6,9 @@ created (create-only) by the install seeders. Modules that force-delete them and
 fixture" left them deleted for every later module in the shard.
 """
 
+import ast
+import inspect
+
 import frappe
 
 from verenigingen.api.membership_email_templates import create_default_email_templates
@@ -29,13 +32,24 @@ def _digest(name):
     )
 
 
-def _cleanup_restore_whole_table_4546(rows):
-    """Put the whole Email Template table back exactly as it was snapshotted (seeders commit, so a
-    rollback alone would leave the deletes in place)."""
-    frappe.db.sql("delete from `tabEmail Template`")
-    for row in rows:
-        frappe.get_doc(row).db_insert()
-    frappe.db.commit()
+def _seeded_names_in(module, function):
+    """Template names a seeder creates, read from its own source: the string key "name" of every
+    dict literal and the name argument of every ``frappe.db.exists("Email Template", "<name>")``.
+    Static on purpose: running the seeders to learn their names needs a table-wide delete."""
+    tree = ast.parse(inspect.getsource(module))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
+    found = set()
+    for node in ast.walk(func):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "name" and isinstance(value, ast.Constant):
+                    found.add(value.value)
+        elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "exists":
+            args = node.args
+            if len(args) == 2 and all(isinstance(a, ast.Constant) for a in args):
+                if args[0].value == "Email Template":
+                    found.add(args[1].value)
+    return found
 
 
 class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
@@ -107,19 +121,15 @@ class TestStockEmailTemplatesRestore4546(VereningingenTestCase):
         self.assertFalse(frappe.db.exists("Email Template", "anbi_tax_receipt"))
 
     def test_install_seeded_names_equal_what_the_seeders_create_beyond_the_fixture(self):
-        # Keeps INSTALL_SEEDED_NAMES honest: a newly seeded template that is missing from the set
-        # would otherwise be silently left deleted by the cleanup.
-        names = frappe.get_all("Email Template", pluck="name")
-        snapshot = [frappe.get_doc("Email Template", n).as_dict() for n in names]
-        self.addCleanup(_cleanup_restore_whole_table_4546, snapshot)
-        frappe.db.sql("delete from `tabEmail Template`")
-        previous_user = frappe.session.user
-        self.addCleanup(frappe.set_user, previous_user)
-        frappe.set_user("Administrator")
+        # Keeps INSTALL_SEEDED_NAMES honest: a newly seeded template missing from the set would
+        # otherwise be silently left deleted by the cleanup.
+        from verenigingen.api import email_template_manager, membership_email_templates
 
-        create_default_email_templates()
-        ensure_stock_email_templates()
+        seeded = _seeded_names_in(
+            membership_email_templates, "create_default_email_templates"
+        ) | _seeded_names_in(email_template_manager, "_seed_comprehensive_email_templates")
+        # Control: the derivation really read both seeders (it would be empty if the AST walk broke).
+        self.assertIn("anbi_tax_receipt", seeded)
+        self.assertIn("membership_rejection_duplicate", seeded)
 
-        seeded = set(frappe.get_all("Email Template", pluck="name"))
-        self.assertTrue(seeded, "the seeders created nothing: the derivation proves nothing")
         self.assertEqual(seeded - set(_load_fixture_rows()), set(INSTALL_SEEDED_NAMES))
