@@ -50,6 +50,7 @@ from frappe.utils import flt
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.payment.payment_coverage_service import get_payment_coverage_service
 from verenigingen.utils import batch_fetch_with_chunking
+from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -170,8 +171,7 @@ class PaymentHistoryService(StatelessService):
         try:
             # Get max entries from settings if not specified
             if max_entries is None:
-                settings = frappe.get_single("Verenigingen Settings")
-                max_entries = getattr(settings, "max_payment_history_entries", 20)
+                max_entries = get_max_payment_history_entries()
 
             # Clear existing payment history
             member_doc.payment_history = []
@@ -289,7 +289,8 @@ class PaymentHistoryService(StatelessService):
         # DESC, so an invoice with no coverage dates (manual, donation-linked, pre-coverage) was
         # the first out of the cap however recent: rank it by its posting_date instead. posting_date
         # then name break ties, so the kept N never depend on row order (#4454). frappe.get_all
-        # refuses an expression in order_by, hence the query builder.
+        # refuses an expression in order_by, hence the query builder. The trim of the stored rows
+        # ranks by the same rule: member_financial_history_manager.payment_history_rank_date (#4547).
         invoice = frappe.qb.DocType("Sales Invoice")
         query = (
             frappe.qb.from_(invoice)
