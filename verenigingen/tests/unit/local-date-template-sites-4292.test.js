@@ -66,7 +66,7 @@ describe('verenigingen.utils.localDateString (#4292)', () => {
 
 describe('www/dues-coverage-manager.html date range (#4292), real inline script in jsdom', () => {
 	const html = fs.readFileSync(path.join(__dirname, '../../www/dues-coverage-manager.html'), 'utf8');
-	const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].map((m) => m[1]);
 	const pageScript = scripts.find((s) => s.includes('filter-from-date'));
 
 	beforeEach(() => {
