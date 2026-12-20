@@ -676,7 +676,7 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
         reco.purpose = "Stock Reconciliation"
         reco.posting_date = nowdate()
         reco.eboekhouden_mutation_nr = str(mutation_id)
-        reco.set_new_name()
+        reco.name = self.unique_seed_name("SR")
         reco.db_insert()
         self.addCleanup(frappe.db.delete, "Stock Reconciliation", {"name": reco.name})
         mutation = {**self._type7_memorial(mutation_id), "type": 10}
@@ -706,7 +706,7 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
         reco.purpose = "Stock Reconciliation"
         reco.posting_date = nowdate()
         reco.eboekhouden_mutation_nr = str(mutation_id)
-        reco.set_new_name()
+        reco.name = self.unique_seed_name("SR")
         reco.db_insert()
         self.addCleanup(frappe.db.delete, "Stock Reconciliation", {"name": reco.name})
         mutation = {**self._type7_memorial(mutation_id), "type": 10}
