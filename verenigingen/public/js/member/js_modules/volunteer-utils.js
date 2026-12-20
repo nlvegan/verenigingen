@@ -296,6 +296,8 @@ function show_volunteer_activities(member_name) {
  * @param {string} options.member_name - Member document name
  * @param {string} options.display_name - Name to display in dialog
  * @param {Function} options.on_success - Callback on successful activation
+ * @param {string} [options.volunteer_name] - Standalone Volunteer to APPROVE (#4245) instead of a Member
+ *   to activate: same dialog and role choice, but it calls approve_volunteer_application
  */
 function show_volunteer_activation_dialog(options) {
 	// Offer only real roles this user may grant (never more than their own);
@@ -307,14 +309,15 @@ function show_volunteer_activation_dialog(options) {
 }
 
 function build_volunteer_activation_dialog(options, requestable_roles) {
-	const { member_name, display_name, on_success } = options;
+	const { member_name, volunteer_name, display_name, on_success } = options;
+	const approving = Boolean(volunteer_name);
 
 	const d = new frappe.ui.Dialog({
-		title: __('Activate Volunteer'),
+		title: approving ? __('Approve Volunteer') : __('Activate Volunteer'),
 		fields: [
 			{
 				fieldtype: 'HTML',
-				options: `<p>${__('Activate full volunteer access for')} <strong>${frappe.utils.escape_html(display_name)}</strong></p>
+				options: `<p>${approving ? __('Approve the volunteer application of') : __('Activate full volunteer access for')} <strong>${frappe.utils.escape_html(display_name)}</strong></p>
 				<p class="text-muted small">${__('This will:')}</p>
 				<ul class="text-muted small">
 					<li>${__('Assign Verenigingen Volunteer role')}</li>
@@ -332,7 +335,7 @@ function build_volunteer_activation_dialog(options, requestable_roles) {
 				description: __('Optional additional roles to assign')
 			}
 		],
-		primary_action_label: __('Activate'),
+		primary_action_label: approving ? __('Approve') : __('Activate'),
 		primary_action(values) {
 			// Build roles list - always include Verenigingen Volunteer
 			const roles = ['Verenigingen Volunteer'];
@@ -344,18 +347,37 @@ function build_volunteer_activation_dialog(options, requestable_roles) {
 				});
 			}
 
+			const call = approving
+				? {
+						method: 'verenigingen.services.volunteer.volunteer_approval_service.approve_volunteer_application',
+						args: {
+							volunteer: volunteer_name,
+							additional_roles: roles.filter((r) => r !== 'Verenigingen Volunteer')
+						}
+					}
+				: {
+						method: 'verenigingen.services.member.account.account_creation_api.queue_account_creation_for_member',
+						args: { member_name, roles, role_profile: 'Verenigingen Volunteer', priority: 'Normal' }
+					};
+
 			frappe.call({
-				method: 'verenigingen.services.member.account.account_creation_api.queue_account_creation_for_member',
-				args: {
-					member_name,
-					roles,
-					role_profile: 'Verenigingen Volunteer',
-					priority: 'Normal'
-				},
+				...call,
 				freeze: true,
-				freeze_message: __('Activating volunteer...'),
+				freeze_message: approving ? __('Approving volunteer...') : __('Activating volunteer...'),
 				callback(r) {
-					if (r.message && r.message.success) {
+					if (approving && r.message && r.message.request_name) {
+						frappe.show_alert(
+							{
+								message: __('Volunteer approved, account queued: {0}', [r.message.request_name]),
+								indicator: 'green'
+							},
+							7
+						);
+						d.hide();
+						if (on_success) {
+							on_success(r.message);
+						}
+					} else if (r.message && r.message.success) {
 						frappe.show_alert(
 							{
 								message: __('Volunteer activation queued: {0}', [r.message.data.request_name]),

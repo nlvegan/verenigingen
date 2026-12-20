@@ -30,6 +30,7 @@ from verenigingen.verenigingen_payments.services.sepa_xml_adapter import (
     SEPAXMLAdapter,
     get_sepa_xml_adapter,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import (
     SEPASequenceType,
 )
@@ -43,7 +44,9 @@ def tearDownModule():
         frappe.db.delete("SEPA Mandate", {"mandate_id": reference})
 
 
-def seed_mandate(reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status="Active"):
+def seed_mandate(
+    reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status="Active", iban="NL91ABNA0417164300"
+):
     """Insert a real SEPA Mandate row for `reference`.
 
     Since #3486 (ruling #3048) the adapter takes DtOfSgntr and the debtor BIC from the
@@ -62,7 +65,7 @@ def seed_mandate(reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status=
             "status": status,
             "sign_date": sign_date,
             "bic": bic,
-            "iban": "NL91ABNA0417164300",
+            "iban": iban,
         }
     )
     mandate.db_insert()
@@ -189,8 +192,9 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         transaction = self.adapter._build_transaction(mock_invoice)
 
         self.assertIsNotNone(transaction)
-        # EndToEndId should NOT double-prefix if invoice already has INV- prefix
-        self.assertEqual(transaction.end_to_end_id, "INV-2024-001")
+        # The shared builder always prefixes (#4002), so the id reads back as this invoice.
+        self.assertEqual(transaction.end_to_end_id, "INV-INV-2024-001")
+        self.assertEqual(invoice_name_from_end_to_end_id(transaction.end_to_end_id), "INV-2024-001")
         self.assertEqual(transaction.amount, Decimal("50.00"))
         self.assertEqual(transaction.currency, "EUR")
         self.assertEqual(transaction.debtor.name, "Jan de Vries")
@@ -249,8 +253,10 @@ class TestSEPAXMLAdapter(FrappeTestCase):
 
         self.assertIs(adapter1, adapter2)
 
-    def test_end_to_end_id_no_double_prefix(self):
-        """Test that EndToEndId doesn't double-prefix INV-"""
+    def test_end_to_end_id_is_prefixed_even_when_the_invoice_name_starts_with_it(self):
+        """#4002: skipping the prefix for an `INV-` name made "INV-2024-001" ambiguous between
+        the invoice `INV-2024-001` and the prefix + invoice `2024-001`; the pain.002 handlers
+        could not read it back. The prefix is always added, so the id round-trips."""
         mock_invoice = MagicMock()
         mock_invoice.invoice = "INV-2024-001"  # Already has INV- prefix
         mock_invoice.amount = 50.00
@@ -267,8 +273,8 @@ class TestSEPAXMLAdapter(FrappeTestCase):
         self.adapter._validation_summary = None  # Reset
         transaction = self.adapter._build_transaction(mock_invoice)
 
-        # Should NOT be INV-INV-2024-001
-        self.assertEqual(transaction.end_to_end_id, "INV-2024-001")
+        self.assertEqual(transaction.end_to_end_id, "INV-INV-2024-001")
+        self.assertEqual(invoice_name_from_end_to_end_id(transaction.end_to_end_id), "INV-2024-001")
 
     def test_end_to_end_id_adds_prefix_when_missing(self):
         """Test that EndToEndId adds INV- prefix when not present"""
@@ -515,7 +521,8 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
         inv.bic = "ABNANL2A"
         inv.mandate_reference = f"MAND-{invoice_id}"
         inv.mandate_sign_date = date(2024, 6, 15)
-        seed_mandate(inv.mandate_reference, sign_date=date(2024, 6, 15))
+        # The mandate carries the row's IBAN: since #3942 the IBAN sent is the mandate's.
+        seed_mandate(inv.mandate_reference, sign_date=date(2024, 6, 15), iban=iban)
         inv.member = None
         inv.sequence_type = "RCUR"
         return inv

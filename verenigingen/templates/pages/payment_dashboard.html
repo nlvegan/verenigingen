@@ -829,10 +829,12 @@
                 <div id="history-tab" class="tab-content">
                     <div class="flex justify-between items-center mb-4">
                         <h3 class="text-lg font-semibold">{{ _("Payment History") }}</h3>
+                        {% if not viewing_as_admin %}
                         <button onclick="exportPaymentHistory()"
                                 class="text-sm bg-gray-100 hover:bg-gray-200 px-4 py-2 rounded-md">
                             <i class="fa fa-download mr-2"></i>{{ _("Export CSV") }}
                         </button>
+                        {% endif %}
                     </div>
 
                     <!-- Filters -->
@@ -926,7 +928,8 @@
                                 </div>
                             </div>
 
-                            <!-- Data Export -->
+                            <!-- Data Export (own data only: hidden in the staff ?member= view, #3748) -->
+                            {% if not viewing_as_admin %}
                             <div class="bg-gray-50 rounded-lg p-4">
                                 <h4 class="font-medium text-gray-800 mb-3">{{ _("Data Export") }}</h4>
                                 <div class="space-y-3">
@@ -938,6 +941,7 @@
                                     </p>
                                 </div>
                             </div>
+                            {% endif %}
 
                             <!-- Save Settings -->
                             <div class="flex justify-end">
@@ -1738,32 +1742,21 @@ function submitBankDetailsForm(event) {
     return false;
 }
 
-// Export functions
+// Export functions: the endpoints answer with a file download (type "download"), not
+// JSON, so frappe.call cannot read them. Navigate to the method URL instead. The
+// server always exports the logged-in user's own member; no member argument is sent.
+function openExportDownload(method, args) {
+    const query = $.param(args || {});
+    window.open('/api/method/' + method + (query ? '?' + query : ''), '_blank');
+}
+
 function exportPaymentHistory() {
     const year = document.getElementById('history-filter-year').value;
-    frappe.call({
-        method: 'verenigingen.api.payment_dashboard.export_payment_history_csv',
-        args: { year: year, member: memberParam },
-        callback: function(r) {
-            if (!r.exc && r.message) {
-                window.open(r.message.url);
-                showMessage(__("Payment history exported successfully"), 'success');
-            }
-        }
-    });
+    openExportDownload('verenigingen.api.payment_dashboard.export_payment_history_csv', { year: year });
 }
 
 function exportAllData() {
-    frappe.call({
-        method: 'verenigingen.api.payment_dashboard.export_all_financial_data',
-        args: { member: memberParam },
-        callback: function(r) {
-            if (!r.exc && r.message) {
-                window.open(r.message.url);
-                showMessage(__("All financial data exported successfully"), 'success');
-            }
-        }
-    });
+    openExportDownload('verenigingen.api.payment_dashboard.export_all_financial_data');
 }
 
 // Settings functions

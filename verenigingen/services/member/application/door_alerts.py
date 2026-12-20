@@ -16,6 +16,7 @@ import frappe
 from frappe.utils import escape_html
 
 from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 NOTIFICATION_KEY = "door_unavailable"
 REALERT_SECONDS = 24 * 3600
@@ -43,6 +44,9 @@ def alert_if_door_unusable(door, plans, problems):
             exclude_users=["Administrator"],
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        frappe.cache.delete(claim)  # the alert was rolled back (1213): do not silence staff for a day
+        raise
     except Exception:
         frappe.cache.delete(claim)  # so the next visit tries again
         frappe.log_error(title="Door unavailable alert failed", message=frappe.get_traceback())

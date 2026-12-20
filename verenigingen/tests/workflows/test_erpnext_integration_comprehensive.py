@@ -6,6 +6,7 @@ VAT/BTW compliance, chart of accounts synchronization, and GL Entry validation
 
 import frappe
 from frappe.utils import today, add_days, add_months, flt, nowdate, getdate
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.base import VereningingenTestCase
 from decimal import Decimal
 import json
@@ -62,27 +63,8 @@ class TestERPNextIntegrationComprehensive(VereningingenTestCase):
             self.track_doc("Company", company.name)
 
         # A Fiscal Year covering today is required for any GL-posting document.
-        self._ensure_fiscal_year(company_name)
+        ensure_company_scoped_fiscal_year(company_name)
         return company_name
-
-    def _ensure_fiscal_year(self, company_name):
-        """Ensure a Fiscal Year covering today exists and includes the company."""
-        from frappe.utils import getdate
-
-        current_year = getdate().year
-        fy_name = f"FY-{current_year}"
-        if not frappe.db.exists("Fiscal Year", fy_name):
-            fy = frappe.new_doc("Fiscal Year")
-            fy.year = fy_name
-            fy.year_start_date = f"{current_year}-01-01"
-            fy.year_end_date = f"{current_year}-12-31"
-            fy.append("companies", {"company": company_name})
-            fy.insert(ignore_permissions=True)
-        else:
-            fy = frappe.get_doc("Fiscal Year", fy_name)
-            if not any(c.company == company_name for c in fy.companies):
-                fy.append("companies", {"company": company_name})
-                fy.save(ignore_permissions=True)
 
     def _get_or_create_root_parent(self, company, root_type):
         """Return a group account under which a leaf/group account may be created.

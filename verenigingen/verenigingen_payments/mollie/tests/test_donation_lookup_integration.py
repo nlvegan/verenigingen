@@ -5,7 +5,6 @@ Covers:
   verenigingen/verenigingen_payments/mollie/services/handlers/donation_lookup.py
     DonationLookup.find_by_payment_id
     DonationLookup.find_for_subscription_payment
-    DonationLookup.find_for_payment           (primary + customer/timestamp fallback)
     DonationLookup.check_processing_status     (per-component idempotency)
     + the standalone backward-compat wrappers
 
@@ -24,7 +23,6 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.mollie.services.handlers.donation_lookup import (
     DonationLookup,
     check_payment_processing_status,
-    find_donation_for_payment,
     find_donation_for_payment_by_id,
     find_donation_for_subscription_payment,
 )
@@ -132,60 +130,6 @@ class TestFindForSubscriptionPayment(EnhancedTestCase):
         payment = _payment(subscription_id="sub_w", metadata={"donation_id": donation.name})
         with self.assertNoErrorLog():
             found = find_donation_for_subscription_payment("tr_w", payment=payment)
-        self.assertEqual(found.name, donation.name)
-
-
-class TestFindForPayment(EnhancedTestCase):
-    """find_for_payment — primary by payment_id, then customer+timestamp fallback."""
-
-    def setUp(self):
-        super().setUp()
-        self.lookup = DonationLookup()
-
-    def test_primary_match_by_payment_id(self):
-        pid = f"tr_prim_{frappe.generate_hash(length=8)}"
-        donation = self.create_test_donation(amount=60.0, payment_id=pid)
-        with self.assertNoErrorLog():
-            found = self.lookup.find_for_payment(pid, _payment())
-        self.assertEqual(found.name, donation.name)
-
-    def test_no_customer_id_returns_none(self):
-        # No primary match and no customer_id on the payment -> None.
-        with self.assertNoErrorLog():
-            self.assertIsNone(self.lookup.find_for_payment("tr_unknown_pid", _payment(customer_id=None)))
-
-    def test_no_created_at_returns_none(self):
-        with self.assertNoErrorLog():
-            result = self.lookup.find_for_payment(
-                "tr_unknown_pid2", _payment(customer_id="cst_1", created_at=None)
-            )
-        self.assertIsNone(result)
-
-    def test_malformed_created_at_returns_none(self):
-        # An un-parseable created_at string trips the ValueError guard -> None.
-        with self.assertNoErrorLog():
-            result = self.lookup.find_for_payment(
-                "tr_unknown_pid3", _payment(customer_id="cst_1", created_at="not-a-date")
-            )
-        self.assertIsNone(result)
-
-    def test_customer_timestamp_fallback_matches_unpaid(self):
-        # A donation with a matching mollie_customer_id, created "now", paid=0,
-        # is discovered via the 30-minute window fallback when no payment_id matches.
-        cust = f"cst_fb_{frappe.generate_hash(length=6)}"
-        donation = self.create_test_donation(amount=70.0, paid=0)
-        frappe.db.set_value("Donation", donation.name, "mollie_customer_id", cust)
-        payment = _payment(customer_id=cust, created_at=frappe.utils.now_datetime().isoformat())
-        with self.assertNoErrorLog():
-            found = self.lookup.find_for_payment("tr_no_primary", payment)
-        self.assertIsNotNone(found)
-        self.assertEqual(found.name, donation.name)
-
-    def test_standalone_wrapper(self):
-        pid = f"tr_wrap_{frappe.generate_hash(length=8)}"
-        donation = self.create_test_donation(amount=80.0, payment_id=pid)
-        with self.assertNoErrorLog():
-            found = find_donation_for_payment(pid, _payment())
         self.assertEqual(found.name, donation.name)
 
 

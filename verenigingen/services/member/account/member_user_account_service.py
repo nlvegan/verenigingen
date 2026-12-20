@@ -56,6 +56,7 @@ from verenigingen.utils.dutch_name_utils import get_full_last_name
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -385,7 +386,7 @@ class MemberUserAccountService(StatelessService):
                     f"<p>A member was linked to the account <b>{escape_html(user_name)}</b>, but adding the "
                     "member profile to it failed or was refused.</p>"
                     "<p>Action required: check the account's roles and add the Verenigingen Member profile "
-                    "by hand. The Error Log has the cause.</p>"
+                    "by hand. The Error Log may hold the cause; a permission refusal writes no entry.</p>"
                 ),
                 notification_key="system_alert",
                 document_type="User",
@@ -395,6 +396,8 @@ class MemberUserAccountService(StatelessService):
                 staff_alert=True,
                 requires_action=True,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception:
             frappe.log_error(title="Member roles staff alert failed", message=frappe.get_traceback())
 
@@ -1141,6 +1144,10 @@ def create_secure_user_account_for_member(member, activate_as_volunteer=False):
                 action="queue_failed",
             ).to_dict()
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 (#4443, #3002): not an "Account creation failed" result for the approval to drop;
+        # the caller's transaction is gone or half-applied (maintainer ruling 2026-12-18).
+        raise
     except Exception as e:
         # Create shortened error message to avoid log title length issues
         error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)

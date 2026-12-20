@@ -26,7 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     self_service_api,
 )
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
 )
@@ -108,8 +108,8 @@ def get_active_sepa_mandate(member: str, iban: str = None):
 @critical_api(operation_type=OperationType.FINANCIAL)
 def create_and_link_mandate_enhanced(
     member: str,
-    mandate_id,
-    iban: str,
+    mandate_id="",
+    iban: str = "",
     bic="",
     account_holder_name: str = "",
     mandate_type="Recurring",
@@ -130,7 +130,10 @@ def create_and_link_mandate_enhanced(
     """
     import warnings
 
-    from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
+    from verenigingen.services.payment.sepa_mandate_manager import (
+        client_mandate_id_refusal,
+        get_sepa_mandate_manager,
+    )
 
     warnings.warn(
         "create_and_link_mandate_enhanced() is deprecated. Use SEPAMandateManager.create_mandate() instead.",
@@ -138,10 +141,12 @@ def create_and_link_mandate_enhanced(
         stacklevel=2,
     )
 
+    # An empty id is the normal case (the desk dialog sends none, #4505): the service then takes
+    # the id from the one #4031 allocator. A supplied id is refused (#4563), not ignored.
+    refusal = client_mandate_id_refusal(mandate_id)
+    if refusal:
+        return {"success": False, "valid": False, "error": refusal}
     # Validate mandatory fields for backward compatibility
-    # (Legacy API required these; service auto-generates mandate_id if empty)
-    if not mandate_id or not str(mandate_id).strip():
-        return {"success": False, "valid": False, "error": _("Mandate ID is required")}
     if not iban or not str(iban).strip():
         return {"success": False, "valid": False, "error": _("IBAN is required for SEPA mandate creation")}
     if not account_holder_name or not str(account_holder_name).strip():
@@ -164,7 +169,6 @@ def create_and_link_mandate_enhanced(
         iban=iban,
         bic=bic or None,
         account_holder_name=account_holder_name or None,
-        mandate_id=mandate_id,
         sign_date=sign_date,
         used_for_memberships=cbool(used_for_memberships),
         used_for_donations=cbool(used_for_donations),
@@ -375,106 +379,111 @@ def setup_sepa_direct_debit(
     bic = derive_bic_from_iban(iban) or ""
 
     try:
-        # Update member bank details with ignore_permissions: the Member write
-        # DocPerm for plain members is if_owner-gated, but member records are owned
-        # by the staff who created them, so a self-service member can never satisfy
-        # the framework write check on their OWN record (and secure_document_operation
-        # can't help — it escalates to a system user, which plain members may not
-        # request). Ownership was already verified via validate_member_ownership
-        # above, and Member.validate() (IBAN history, etc.) still runs under
-        # ignore_permissions — only the mis-fitting if_owner perm check is skipped.
-        member.iban = iban
-        member.bic = bic
-        member.bank_account_name = account_holder_name
-        member.payment_method = "SEPA Direct Debit"
-        # Security: self-service caller verified as the record owner via
-        # validate_member_ownership above; ignore_permissions only skips the
-        # mis-fitting if_owner DocPerm, Member.validate() still runs.
-        member.save(ignore_permissions=True)
+        # Member bank fields, cancel and insert are one unit (#3920): the except below returns
+        # a failure dict, which Frappe commits, so without the savepoint a failed insert left
+        # the old mandate Cancelled (or member.iban, which create_subscription hands to Mollie,
+        # moved to an IBAN with no mandate). Same shape as #3252.
+        with atomic_status_transition("sepa_setup_mandate"):
+            # Update member bank details with ignore_permissions: the Member write
+            # DocPerm for plain members is if_owner-gated, but member records are owned
+            # by the staff who created them, so a self-service member can never satisfy
+            # the framework write check on their OWN record (and secure_document_operation
+            # can't help — it escalates to a system user, which plain members may not
+            # request). Ownership was already verified via validate_member_ownership
+            # above, and Member.validate() (IBAN history, etc.) still runs under
+            # ignore_permissions — only the mis-fitting if_owner perm check is skipped.
+            member.iban = iban
+            member.bic = bic
+            member.bank_account_name = account_holder_name
+            member.payment_method = "SEPA Direct Debit"
+            # Security: self-service caller verified as the record owner via
+            # validate_member_ownership above; ignore_permissions only skips the
+            # mis-fitting if_owner DocPerm, Member.validate() still runs.
+            member.save(ignore_permissions=True)
 
-        # Check for an existing active MEMBERSHIP mandate with the same IBAN. The
-        # block below creates `used_for_memberships: 1`, and the supersede call
-        # under it is already purpose-scoped -- this guard was not, so a member's
-        # donation mandate on the same account would have suppressed the membership
-        # mandate this endpoint exists to set up (#605).
-        #
-        # `iban` here is the cleaned (unspaced, uppercase) input, but
-        # `SEPAMandate.validate_iban` reformats the stored value WITH spaces
-        # before saving -- so filtering the DB query on `iban` directly never
-        # matched, and this guard was unreachable: every repeat call cancelled
-        # the mandate it had just created and minted a new mandate_id for no
-        # reason (#624). Compare the normalized form instead, in Python, the
-        # same way `member_utils.need_new_mandate` already does.
-        #
-        # No `is_active` filter, for the same reason the supersede call below
-        # drops it: `status` is the field this guard and the batch query both
-        # read, and a row with status Active but is_active 0 would otherwise
-        # slip past this guard and get superseded and re-minted.
-        active_membership_mandates = frappe.get_all(
-            "SEPA Mandate",
-            filters={
-                "member": member_name,
-                "status": "Active",
-                "used_for_memberships": 1,
-            },
-            fields=["name", "mandate_id", "iban"],
-        )
-        existing_mandate = next(
-            (m for m in active_membership_mandates if (m.iban or "").replace(" ", "").upper() == iban),
-            None,
-        )
+            # Check for an existing active MEMBERSHIP mandate with the same IBAN. The
+            # block below creates `used_for_memberships: 1`, and the supersede call
+            # under it is already purpose-scoped -- this guard was not, so a member's
+            # donation mandate on the same account would have suppressed the membership
+            # mandate this endpoint exists to set up (#605).
+            #
+            # `iban` here is the cleaned (unspaced, uppercase) input, but
+            # `SEPAMandate.validate_iban` reformats the stored value WITH spaces
+            # before saving -- so filtering the DB query on `iban` directly never
+            # matched, and this guard was unreachable: every repeat call cancelled
+            # the mandate it had just created and minted a new mandate_id for no
+            # reason (#624). Compare the normalized form instead, in Python, the
+            # same way `member_utils.need_new_mandate` already does.
+            #
+            # No `is_active` filter, for the same reason the supersede call below
+            # drops it: `status` is the field this guard and the batch query both
+            # read, and a row with status Active but is_active 0 would otherwise
+            # slip past this guard and get superseded and re-minted.
+            active_membership_mandates = frappe.get_all(
+                "SEPA Mandate",
+                filters={
+                    "member": member_name,
+                    "status": "Active",
+                    "used_for_memberships": 1,
+                },
+                fields=["name", "mandate_id", "iban"],
+            )
+            existing_mandate = next(
+                (m for m in active_membership_mandates if (m.iban or "").replace(" ", "").upper() == iban),
+                None,
+            )
 
-        if existing_mandate:
-            # Mandate already exists for this IBAN
-            return {
-                "success": True,
-                "message": _("Bank details updated. Your existing SEPA mandate remains active."),
-                "mandate_id": existing_mandate.mandate_id,
-                "redirect": "/payment_dashboard?success=bank_details_updated",
-            }
+            if existing_mandate:
+                # Mandate already exists for this IBAN
+                return {
+                    "success": True,
+                    "message": _("Bank details updated. Your existing SEPA mandate remains active."),
+                    "mandate_id": existing_mandate.mandate_id,
+                    "redirect": "/payment_dashboard?success=bank_details_updated",
+                }
 
-        # Deactivate any other active mandates for this member. Note the filter no
-        # longer requires is_active=1: `status` is the field the guard and the batch
-        # query both read, and a row with status Active but is_active 0 would have
-        # been left behind to block the new mandate.
-        # Membership self-service: supersede only the membership mandate, so a
-        # member's separate donation mandate keeps collecting (#584).
-        superseded = cancel_active_mandates(
-            member_name,
-            f"Replaced by a new mandate on {today()}",
-            purposes=["used_for_memberships"],
-        )
+            # Deactivate any other active mandates for this member. Note the filter no
+            # longer requires is_active=1: `status` is the field the guard and the batch
+            # query both read, and a row with status Active but is_active 0 would have
+            # been left behind to block the new mandate.
+            # Membership self-service: supersede only the membership mandate, so a
+            # member's separate donation mandate keeps collecting (#584).
+            superseded = cancel_active_mandates(
+                member_name,
+                f"Replaced by a new mandate on {today()}",
+                purposes=["used_for_memberships"],
+            )
 
-        # Generate unique mandate ID
-        mandate_id = sepa_mandate_identity_service.generate_mandate_id()
+            # Generate unique mandate ID
+            mandate_id = sepa_mandate_identity_service.generate_mandate_id()
 
-        # Create new SEPA mandate
-        mandate = frappe.get_doc(
-            {
-                "doctype": "SEPA Mandate",
-                "mandate_id": mandate_id,
-                "member": member_name,
-                "account_holder_name": account_holder_name,
-                "iban": iban,
-                "bic": bic,
-                "status": "Active",
-                "is_active": 1,
-                "mandate_type": "RCUR",
-                "scheme": "SEPA",
-                "sign_date": today(),
-                # This is the membership self-service flow, so memberships stays on
-                # (set below); donations/other are carried forward from whatever was
-                # superseded, so a replacement cannot silently narrow what the member
-                # is collected for (#584).
-                "used_for_donations": 1 if superseded["purposes"]["used_for_donations"] else 0,
-                "used_for_other": 1 if superseded["purposes"]["used_for_other"] else 0,
-                "first_collection_date": frappe.utils.add_days(today(), 5),
-                "used_for_memberships": 1,
-                "frequency": "Monthly",
-            }
-        )
-        record_member_consent(mandate, consent_text)
-        mandate.insert()
+            # Create new SEPA mandate
+            mandate = frappe.get_doc(
+                {
+                    "doctype": "SEPA Mandate",
+                    "mandate_id": mandate_id,
+                    "member": member_name,
+                    "account_holder_name": account_holder_name,
+                    "iban": iban,
+                    "bic": bic,
+                    "status": "Active",
+                    "is_active": 1,
+                    "mandate_type": "RCUR",
+                    "scheme": "SEPA",
+                    "sign_date": today(),
+                    # This is the membership self-service flow, so memberships stays on
+                    # (set below); donations/other are carried forward from whatever was
+                    # superseded, so a replacement cannot silently narrow what the member
+                    # is collected for (#584).
+                    "used_for_donations": 1 if superseded["purposes"]["used_for_donations"] else 0,
+                    "used_for_other": 1 if superseded["purposes"]["used_for_other"] else 0,
+                    "first_collection_date": frappe.utils.add_days(today(), 5),
+                    "used_for_memberships": 1,
+                    "frequency": "Monthly",
+                }
+            )
+            record_member_consent(mandate, consent_text)
+            mandate.insert()
 
         frappe.db.commit()
 
@@ -490,6 +499,10 @@ def setup_sepa_direct_debit(
             "redirect": "/payment_dashboard?success=sepa_mandate_created",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A deadlock/lock wait leaves no transaction to answer from; a failure dict
+        # would be committed over discarded state (#3252).
+        raise
     except Exception as e:
         frappe.log_error(f"SEPA setup failed for member {member_name}: {str(e)}", "SEPA Setup Error")
         return {"success": False, "error": _("Failed to set up SEPA Direct Debit: {0}").format(str(e))}

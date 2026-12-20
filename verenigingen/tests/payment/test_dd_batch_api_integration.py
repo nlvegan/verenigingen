@@ -1,247 +1,292 @@
-#!/usr/bin/env python3
-"""
-Integration Test Suite for Direct Debit Batch API - SEPA mandate_id Field Fix Verification
-This test suite specifically verifies that the critical SEPA field reference fix
-(mandate_reference → mandate_id) works correctly in real workflow contexts.
+"""#4204: the direct-debit eligibility queries, exercised through their REAL callers.
 
-CRITICAL FIX TESTED:
-- File: verenigingen/api/dd_batch_api.py:420
-- Change: sm.mandate_reference → sm.mandate_id
-- Issue: Incorrect field name caused runtime errors in production SEPA processing
+This module used to import nothing from `dd_batch_api`: its tests ran SQL written in the test
+itself over a raw-INSERTed Sales Invoice (`customer=member.name`, not a Customer) and asserted
+on that, so deleting or breaking `get_eligible_invoices` or
+`dd_batch_optimizer.get_eligible_invoices_for_batching` could not turn a single one red.
+
+Both queries are now called as production calls them, on a chain built by the SEPA factory
+(real Member -> real Customer -> Active SEPA Mandate -> Membership -> dues schedule -> submitted
+Sales Invoice). `get_eligible_invoices` is called as a Verenigingen Treasurer (a real role
+profile that holds Accounts Manager, not System Manager / Administrator), and an outsider
+holding no SEPA-batch role is refused.
+
+PROBE SHORTCUTS (declared, per the harness rules):
+  * the invoice's `due_date` and the member's `payment_method`/`iban` are written with
+    `db.set_value` so the chain is selectable (the optimizer also needs a SEPA Direct Debit
+    member); the member `status` ("Quit") and `selected_membership_type` likewise;
+  * mandate states are NOT shortcut: Suspended / Cancelled go through `doc.status = X; doc.save()`
+    (a real save also clears `is_active`), and the donations-only mandate is saved with
+    `used_for_donations=1, used_for_memberships=0`.
+The open-batch state is NOT shortcut: the batch is a real Direct Debit Batch document, and the
+released control is a batch that was really submitted and then cancelled.
+
+Canonical "already in an open batch" rule (#1222; the maintainer's rulings are recorded on
+#2946): a batch holds its invoices unless it is Cancelled / Rolled Back, or Failed AND
+cancelled (docstatus 2) -- `sepa_constants.non_locking_batch_sql_condition`. The tests assert
+only the undisputed ends of that rule (a live batch holds; a cancelled batch releases), not the
+cases #1222 still lists as divergent between the copies.
 """
 
 import frappe
-import unittest
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from frappe.utils import add_days, today
 
-class TestDDBatchAPIIntegration(EnhancedTestCase):
-    """Test suite for DD Batch API integration with mandate_id fix verification."""
-    
-    @classmethod
-    def setUpClass(cls):
-        """Set up test environment."""
-        super().setUpClass()
-        # Enhanced Test Factory handles transaction management
-        
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestDataFactory
+from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase, _next_weekday
+from verenigingen.verenigingen_payments.api.dd_batch_api import get_eligible_invoices
+from verenigingen.verenigingen_payments.api.dd_batch_optimizer import get_eligible_invoices_for_batching
+
+MEMBERSHIP_IBAN_4204 = "NL91ABNA0417164300"
+FAR_DUE_DATE_4204 = 400  # days; the factory's SEPA payment terms put due_date at +14
+
+
+class DDEligibilityFixture4204(SepaBatchUITestBase):
     def setUp(self):
-        """Set up test data for each test."""
         super().setUp()
-        # Enhanced Test Factory handles user context
-        
-        # Create test member using enhanced factory (no hardcoded names to avoid Customer collisions)
-        self.test_member = self.create_test_member()
-        
-        # Create test SEPA mandate with correct field name
-        self.test_mandate = self._create_test_sepa_mandate()
-        
-        # Create test sales invoice
-        self.test_invoice = self._create_test_invoice()
-        
-    def tearDown(self):
-        """Clean up test data."""
-        # Enhanced Test Factory handles rollback automatically
-        super().tearDown()
-        
-    def _create_test_sepa_mandate(self):
-        """Create a test SEPA mandate with the correct mandate_id field."""
-        mandate = frappe.get_doc({
-            "doctype": "SEPA Mandate",
-            "member": self.test_member.name,
-            "mandate_id": f"TEST-MANDATE-{frappe.generate_hash(length=8)}",
-            "account_holder_name": f"{self.test_member.first_name} {self.test_member.last_name}",
-            "iban": "NL91ABNA0417164300",
-            "bic": "ABNANL2A",
-            "status": "Active",
-            "scheme": "SEPA",
-            "sign_date": frappe.utils.today(),
-            "mandate_type": "RCUR"
-        })
+        # A real role profile: Accounts Manager (can_create_dd_batches), not System Manager.
+        self.operator4204 = self._user_with_profile4204("Verenigingen Treasurer", "ddop4204")
+        self.outsider4204 = self._user_with_profile4204("Verenigingen Member", "ddout4204")
+        self._batch_days4204 = 20
 
-        mandate.insert(ignore_permissions=True)
-            
-        return mandate
-        
-    def _create_test_invoice(self):
-        """Create a test sales invoice for SEPA collection."""
-        invoice = frappe.get_doc({
-            "doctype": "Sales Invoice",
-            "customer": self.test_member.name,
-            "posting_date": frappe.utils.today(),
-            "due_date": frappe.utils.add_days(frappe.utils.today(), 14),
-            "items": [{
-                "item_code": "MEMBERSHIP-FEE",
-                "qty": 1,
-                "rate": 50.00
-            }],
-            "outstanding_amount": 50.00,
-            "status": "Unpaid"
-        })
-        # Don't insert if items don't exist, just mock it
-        return invoice
-        
-    def test_mandate_id_field_reference(self):
-        """Test that the mandate_id field is correctly referenced in SQL queries."""
-        # This test verifies that SEPA Mandate's mandate_id field can be queried correctly
-        sql_query = """
-            SELECT 
-                si.name,
-                sm.mandate_id as mandate_reference
-            FROM `tabSales Invoice` si
-            INNER JOIN `tabSEPA Mandate` sm ON sm.member = si.customer
-            WHERE sm.status = 'Active'
-            LIMIT 1
-        """
-        
-        # Execute the corrected query to ensure it doesn't fail
-        try:
-            result = frappe.db.sql(sql_query, as_dict=True)
-            # Query should execute without error
-            self.assertIsNotNone(result, "Query with mandate_id should execute successfully")
-        except Exception as e:
-            self.fail(f"Query with mandate_id failed: {str(e)}")
-            
-    def test_get_eligible_invoices_with_mandate(self):
-        """Test that get_eligible_invoices correctly uses mandate_id field."""
-        # This simulates the actual API call that was failing before the fix
-        
-        # Create a mock invoice with SEPA mandate
-        frappe.db.sql("""
-            INSERT INTO `tabSales Invoice` 
-            (name, customer, posting_date, due_date, outstanding_amount, status, docstatus, creation, modified, modified_by, owner)
-            VALUES 
-            (%s, %s, %s, %s, %s, 'Unpaid', 1, NOW(), NOW(), 'Administrator', 'Administrator')
-        """, (f"TEST-INV-{frappe.utils.now()}", self.test_member.name, 
-              frappe.utils.today(), frappe.utils.add_days(frappe.utils.today(), 14), 50.00))
-        
-        # Test the SQL query that was failing
-        query = """
-            SELECT 
-                si.name as invoice,
-                si.customer,
-                si.outstanding_amount,
-                sm.mandate_id as mandate_reference,
-                sm.iban,
-                sm.bic
-            FROM `tabSales Invoice` si
-            INNER JOIN `tabSEPA Mandate` sm ON sm.member = si.customer
-            WHERE si.docstatus = 1
-                AND si.outstanding_amount > 0
-                AND sm.status = 'Active'
-                AND sm.mandate_id IS NOT NULL
-                AND sm.member = %s
-            LIMIT 10
-        """
-        
-        try:
-            # #4202: scoped to the member whose invoice and mandate setUp/this test built,
-            # so an empty result is a failure, not a skipped check.
-            results = frappe.db.sql(query, (self.test_member.name,), as_dict=True)
-            self.assertIsInstance(results, list, "Query should return a list")
-            self.assertEqual(len(results), 1, "The seeded invoice/mandate pair should be returned")
-            self.assertEqual(results[0]['mandate_reference'], self.test_mandate.mandate_id,
-                             "mandate_reference should be aliased from mandate_id")
-                
-        except Exception as e:
-            self.fail(f"Query failed with mandate_id field: {str(e)}")
-            
-    def test_batch_creation_with_fixed_field(self):
-        """Test that DD batch creation works with the fixed mandate_id field."""
-        # Test that we can query mandates using the correct field
-        mandate_query = """
-            SELECT 
-                name,
-                member,
-                mandate_id,
-                iban,
-                bic,
-                status,
-                mandate_type
-            FROM `tabSEPA Mandate`
-            WHERE status = 'Active'
-                AND mandate_id IS NOT NULL
-                AND member = %s
-            LIMIT 5
-        """
-        
-        try:
-            # #4202: scoped to setUp's own mandate so the row must exist.
-            mandates = frappe.db.sql(mandate_query, (self.test_member.name,), as_dict=True)
-            self.assertIsInstance(mandates, list, "Should retrieve mandates successfully")
-            self.assertEqual(len(mandates), 1, "setUp's Active mandate should be returned")
-            self.assertEqual(mandates[0]['mandate_id'], self.test_mandate.mandate_id)
-                
-        except Exception as e:
-            self.fail(f"Failed to query mandates with mandate_id: {str(e)}")
-            
-    def test_reconciliation_with_mandate_id(self):
-        """Test SEPA reconciliation uses correct mandate_id field."""
-        # Test the reconciliation process that depends on mandate_id
-        
-        reconciliation_query = """
-            SELECT 
-                pe.name as payment_entry,
-                pe.party,
-                pe.paid_amount,
-                sm.mandate_id,
-                sm.member
-            FROM `tabPayment Entry` pe
-            LEFT JOIN `tabSEPA Mandate` sm ON sm.member = pe.party
-            WHERE pe.payment_type = 'Receive'
-                AND pe.party_type = 'Customer'
-                AND sm.mandate_id IS NOT NULL
-            LIMIT 5
-        """
-        
-        try:
-            results = frappe.db.sql(reconciliation_query, as_dict=True)
-            # Should execute without error
-            self.assertIsInstance(results, list, "Reconciliation query should work")
-            
-        except Exception as e:
-            self.fail(f"Reconciliation query failed: {str(e)}")
-            
-    def test_performance_with_mandate_id_index(self):
-        """Test that queries using mandate_id are performant with proper indexing."""
-        # Verify that the mandate_id field has an index for performance
-        
-        index_check = """
-            SELECT 
-                COUNT(*) as indexed
-            FROM information_schema.STATISTICS
-            WHERE table_schema = DATABASE()
-                AND table_name = 'tabSEPA Mandate'
-                AND column_name = 'mandate_id'
-        """
-        
-        index_exists = frappe.db.sql(index_check, as_dict=True)
-        
-        # Note: Index might not exist in test DB, but query should still work
-        self.assertIsNotNone(index_exists, "Should be able to check for index")
-        
-        # Performance test: Query should complete quickly even without index in test
-        import time
-        start_time = time.time()
-        
-        perf_query = """
-            SELECT mandate_id, member, status
-            FROM `tabSEPA Mandate`
-            WHERE mandate_id LIKE 'TEST-%'
-            LIMIT 100
-        """
-        
-        frappe.db.sql(perf_query)
-        elapsed = time.time() - start_time
-        
-        # Should complete in under 1 second even in test environment
-        self.assertLess(elapsed, 1.0, f"Query should be fast, took {elapsed:.3f}s")
-        
+    def _user_with_profile4204(self, role_profile, prefix):
+        email = f"{prefix}-{frappe.generate_hash(length=8).lower()}@example.com"
+        user = frappe.get_doc(
+            {"doctype": "User", "email": email, "first_name": prefix, "last_name": "Dd", "enabled": 1}
+        )
+        user.insert(ignore_permissions=True)
+        self.track_doc("User", user.name)
+        user.set("role_profiles", [{"role_profile": role_profile}])
+        user.role_profile_name = role_profile
+        user.save(ignore_permissions=True)
+        return user.name
 
-def run_tests():
-    """Run the test suite."""
-    suite = unittest.TestLoader().loadTestsFromTestCase(TestDDBatchAPIIntegration)
-    runner = unittest.TextTestRunner(verbosity=2)
-    result = runner.run(suite)
-    return result.wasSuccessful()
+    def _chain4204(self, first_name):
+        """A chain both queries will offer: past due, SEPA member with an IBAN, a distinctive amount."""
+        grand_total = round(25.0 + next(EnhancedTestDataFactory._global_unique_seq) / 100, 2)
+        chain = self._build_member_with_invoice(first_name=first_name, grand_total=grand_total)
+        chain["grand_total"] = grand_total
+        frappe.db.set_value(
+            "Member",
+            chain["member"].name,
+            {"payment_method": "SEPA Direct Debit", "iban": MEMBERSHIP_IBAN_4204},
+        )
+        frappe.db.set_value(
+            "Sales Invoice", chain["invoice"].name, "due_date", add_days(today(), -1), update_modified=False
+        )
+        return chain
 
-if __name__ == "__main__":
-    run_tests()
+    def _api_rows4204(self, chain, user=None, **filters):
+        """Rows for the chain's invoice from the REAL endpoint, called as `user`."""
+        filters.setdefault("amount_min", chain["grand_total"])
+        filters.setdefault("amount_max", chain["grand_total"])
+        original = frappe.session.user
+        frappe.set_user(user or self.operator4204)
+        try:
+            result = get_eligible_invoices(filters=filters)
+        finally:
+            frappe.set_user(original)
+        return [r for r in result["invoices"] if r["name"] == chain["invoice"].name]
+
+    def _optimizer_rows4204(self, chain):
+        return [r for r in get_eligible_invoices_for_batching() if r["invoice"] == chain["invoice"].name]
+
+    def _set_mandate_status4204(self, chain, status):
+        mandate = frappe.get_doc("SEPA Mandate", chain["mandate"].name)
+        mandate.status = status
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "is_active"), 0)
+
+    def _batch_holding4204(self, chain, cancel=False):
+        """A real Direct Debit Batch with one Pending row for the chain's invoice."""
+        self._batch_days4204 += 1
+        batch_date = _next_weekday(add_days(today(), self._batch_days4204))
+        while frappe.db.exists("Direct Debit Batch", {"batch_date": batch_date}):
+            batch_date = _next_weekday(add_days(batch_date, 1))
+        batch = frappe.new_doc("Direct Debit Batch")
+        batch.update(
+            {
+                "batch_date": batch_date,
+                "batch_description": f"4204 {chain['invoice'].name}",
+                "currency": "EUR",
+                "batch_type": "CORE",
+                "sequence_type": "FRST",
+                "total_amount": chain["grand_total"],
+                "entry_count": 1,
+            }
+        )
+        batch.append(
+            "invoices",
+            {
+                "invoice": chain["invoice"].name,
+                "membership": chain["membership"].name,
+                "member": chain["member"].name,
+                "member_name": chain["member"].full_name,
+                "amount": chain["grand_total"],
+                "currency": "EUR",
+                "iban": chain["mandate"].iban,
+                "mandate_reference": chain["mandate"].mandate_id,
+                "status": "Pending",
+                "sequence_type": "FRST",
+            },
+        )
+        batch.insert()
+        if cancel:
+            batch.sepa_file_generated = 1
+            batch.save()
+            batch.submit()
+            batch.cancel()
+        return batch
+
+
+class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
+    def test_an_active_mandate_invoice_is_offered_with_its_own_member_and_mandate(self):
+        """CONTROL for every exclusion below: the chain IS offerable."""
+        chain = self._chain4204("ApiOk")
+        rows = self._api_rows4204(chain)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["member_id"], chain["member"].name)
+        self.assertEqual(rows[0]["mandate_reference"], chain["mandate"].mandate_id)
+        self.assertEqual(rows[0]["iban"], chain["mandate"].iban)
+        self.assertEqual(rows[0]["mandate_status"], "Active")
+
+    def test_an_invoice_whose_mandate_is_not_active_is_excluded(self):
+        control = self._chain4204("ApiMandOk")
+        chain = self._chain4204("ApiMandOff")
+        for status in ("Suspended", "Cancelled"):
+            with self.subTest(status=status):
+                self._set_mandate_status4204(chain, status)
+                self.assertEqual(self._api_rows4204(chain), [])
+                # A real row for a wrong "ignore the mandate" behaviour to find, and proof the
+                # endpoint still offers an Active one in the same state of the site.
+                self.assertEqual(len(self._api_rows4204(control)), 1)
+
+    def test_an_invoice_whose_only_active_mandate_is_not_for_memberships_is_excluded(self):
+        chain = self._chain4204("ApiDonationOnly")
+        mandate = frappe.get_doc("SEPA Mandate", chain["mandate"].name)
+        mandate.used_for_donations = 1
+        mandate.used_for_memberships = 0
+        mandate.save()
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
+        self.assertEqual(self._api_rows4204(chain), [])
+
+    def test_an_invoice_in_a_live_batch_is_excluded_and_one_in_a_cancelled_batch_is_offered(self):
+        held = self._chain4204("ApiHeld")
+        released = self._chain4204("ApiReleased")
+        self.assertEqual(len(self._api_rows4204(held)), 1, "precondition: offered before batching")
+        self._batch_holding4204(held)
+        self._batch_holding4204(released, cancel=True)
+        self.assertEqual(self._api_rows4204(held), [], "an invoice in a live batch must not be re-offered")
+        self.assertEqual(len(self._api_rows4204(released)), 1, "a cancelled batch releases its invoice")
+
+    def test_another_members_invoice_is_not_offered_under_this_members_type_filter(self):
+        """Generic filter test: member_type must not surface an invoice of a different member."""
+        mine = self._chain4204("ApiTypeMine")
+        other = self._chain4204("ApiTypeOther")
+        my_type = self._membership_type(mine)
+        other_type = self._membership_type(other)
+        self.assertNotEqual(my_type, other_type, "fixture precondition: one membership type per chain")
+        frappe.db.set_value("Member", mine["member"].name, "selected_membership_type", my_type)
+        frappe.db.set_value("Member", other["member"].name, "selected_membership_type", other_type)
+        self.assertEqual(len(self._api_rows4204(mine, member_type=my_type)), 1)
+        self.assertEqual(self._api_rows4204(other, member_type=my_type), [])
+
+    def test_two_members_sharing_a_customer_offer_the_invoice_once_under_its_own_member(self):
+        """#662: `Member.customer` is not unique; the join must go through the invoice's own schedule."""
+        chain = self._chain4204("ApiShared")
+        sibling = self.factory.create_test_member(first_name="ApiSharedSib")
+        sibling.db_set("customer", chain["customer"])
+        self.factory.create_test_sepa_mandate(member=sibling.name, iban="NL39RABO0300065264", status="Active")
+        sharing = frappe.get_all("Member", filters={"customer": chain["customer"]}, pluck="name")
+        self.assertEqual(sorted(sharing), sorted([chain["member"].name, sibling.name]), "fixture precondition")
+        rows = self._api_rows4204(chain)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["member_id"], chain["member"].name)
+        self.assertEqual(rows[0]["mandate_reference"], chain["mandate"].mandate_id)
+
+    def test_an_invoice_not_yet_due_is_excluded_by_default_and_offered_when_the_window_allows(self):
+        chain = self._chain4204("ApiDue")
+        frappe.db.set_value(
+            "Sales Invoice", chain["invoice"].name, "due_date", add_days(today(), 30), update_modified=False
+        )
+        self.assertEqual(self._api_rows4204(chain), [])
+        self.assertEqual(len(self._api_rows4204(chain, due_date=add_days(today(), 60))), 1)
+
+    def test_a_caller_without_a_sepa_batch_role_is_refused_by_the_tier_gate(self):
+        """A plain Member is refused by the security-tier decorator, which fires first."""
+        chain = self._chain4204("ApiOutsider")
+        self.assertEqual(len(self._api_rows4204(chain)), 1, "control: the operator is served")
+        with self.assertRaisesRegex(frappe.PermissionError, "Access denied"):
+            self._api_rows4204(chain, user=self.outsider4204)
+
+    def test_a_tier_cleared_caller_without_accounts_roles_is_refused_by_the_inner_gate(self):
+        """A National Board Member clears the tier decorator but `can_create_dd_batches()` is False
+        for them, so the endpoint's own gate refuses. `handle_api_error` swallows the
+        PermissionError, so the caller sees `success: False` and no invoice rows."""
+        chain = self._chain4204("ApiBoard")
+        board = self._user_with_profile4204("Verenigingen National Board Member", "ddbd4204")
+        self.expectErrorLog("You do not have permission to create direct debit batches")
+        original = frappe.session.user
+        frappe.set_user(board)
+        try:
+            from verenigingen.verenigingen_payments.api.dd_batch_api import can_create_dd_batches
+
+            self.assertFalse(can_create_dd_batches(), "fixture precondition: the user lacks the batch roles")
+            result = get_eligible_invoices(
+                filters={"amount_min": chain["grand_total"], "amount_max": chain["grand_total"]}
+            )
+        finally:
+            frappe.set_user(original)
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("permission to create direct debit batches", str(result))
+        self.assertFalse(result.get("invoices"), result)
+        self.assertEqual(len(self._api_rows4204(chain)), 1, "control: the operator is served")
+
+
+class TestOptimizerEligibility4204(DDEligibilityFixture4204):
+    def test_an_active_mandate_invoice_is_batched_with_its_mandates_iban(self):
+        """CONTROL for every exclusion below."""
+        chain = self._chain4204("OptOk")
+        rows = self._optimizer_rows4204(chain)
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["member"], chain["member"].name)
+        self.assertEqual(rows[0]["mandate_reference"], chain["mandate"].mandate_id)
+        self.assertEqual(rows[0]["iban"], chain["mandate"].iban)
+
+    def test_an_invoice_whose_mandate_is_not_active_is_excluded(self):
+        control = self._chain4204("OptMandOk")
+        chain = self._chain4204("OptMandOff")
+        for status in ("Suspended", "Cancelled"):
+            with self.subTest(status=status):
+                self._set_mandate_status4204(chain, status)
+                self.assertEqual(self._optimizer_rows4204(chain), [])
+                self.assertEqual(len(self._optimizer_rows4204(control)), 1)
+
+    def test_an_invoice_in_a_live_batch_is_excluded_and_one_in_a_cancelled_batch_is_offered(self):
+        held = self._chain4204("OptHeld")
+        released = self._chain4204("OptReleased")
+        self.assertEqual(len(self._optimizer_rows4204(held)), 1, "precondition: offered before batching")
+        self._batch_holding4204(held)
+        self._batch_holding4204(released, cancel=True)
+        self.assertEqual(self._optimizer_rows4204(held), [])
+        self.assertEqual(len(self._optimizer_rows4204(released)), 1)
+
+    def test_each_invoice_carries_its_own_members_mandate(self):
+        """Two real chains in one call: neither row may borrow the other's member or mandate."""
+        first = self._chain4204("OptPairA")
+        second = self._chain4204("OptPairB")
+        by_invoice = {r["invoice"]: r for r in get_eligible_invoices_for_batching()}
+        for chain in (first, second):
+            row = by_invoice[chain["invoice"].name]
+            self.assertEqual(row["member"], chain["member"].name)
+            self.assertEqual(row["mandate_reference"], chain["mandate"].mandate_id)
+        self.assertNotEqual(
+            by_invoice[first["invoice"].name]["mandate_reference"],
+            by_invoice[second["invoice"].name]["mandate_reference"],
+        )
+
+    def test_a_terminated_members_invoice_is_excluded(self):
+        control = self._chain4204("OptStatusOk")
+        chain = self._chain4204("OptQuit")
+        frappe.db.set_value("Member", chain["member"].name, "status", "Quit")
+        self.assertEqual(self._optimizer_rows4204(chain), [])
+        self.assertEqual(len(self._optimizer_rows4204(control)), 1)

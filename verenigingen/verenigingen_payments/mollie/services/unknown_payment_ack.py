@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import escape_html
 
 from verenigingen.utils.security.client_ip import bucket_client_ip, get_client_ip
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.webhook_ack import ERROR_LOG_DEDUPE_SECONDS, short_id
 
 ALERT_KEY = "mollie_payment_not_found"
@@ -27,11 +28,14 @@ ALERT_TITLE = "Mollie Webhook Payment Not Found"
 def acknowledge_unknown_payment(payment_id: str) -> dict:
     """Record the 404 for staff and return the result a booked payment would carry.
 
-    Never raises: it runs inside a webhook, where an exception would become a retry (and a
-    different response than a known id gets).
+    Never raises on an ordinary failure to alert: it runs inside a webhook, where an exception would
+    become a retry (and a different response than a known id gets). A 1213/1205 DOES propagate (#4472,
+    #3002): the transaction is already rolled back, so a 5xx and a Mollie redelivery is the right answer.
     """
     try:
         _alert_staff_once(payment_id)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
         frappe.log_error(title=ALERT_TITLE + " (alert failed)", message=frappe.get_traceback())
     return {"status": "skipped", "message": "payment not found at Mollie", "payment_id": payment_id}
@@ -70,6 +74,8 @@ def _alert_staff_once(payment_id: str) -> None:
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:
         # The window is NOT used: the next delivery tries the alert again.
         frappe.log_error(

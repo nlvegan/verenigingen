@@ -599,11 +599,13 @@ class TestLedgerUtilsAutoCreate(unittest.TestCase):
                 mock_error_response.status_code = 503
                 mock_requests.return_value = mock_error_response
 
-                code, account = _fetch_and_create_single_mapping("13201916", "NVV", self.debug_info)
+                # #4483: exhausting the retries is an outage, not "ledger not found" -> raise
+                from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+                    IncompleteMutationFetchError,
+                )
 
-                # Should fail after max retries
-                self.assertIsNone(code)
-                self.assertIsNone(account)
+                with self.assertRaises(IncompleteMutationFetchError):
+                    _fetch_and_create_single_mapping("13201916", "NVV", self.debug_info)
 
                 # Verify all retries were attempted
                 self.assertEqual(mock_requests.call_count, API_MAX_RETRIES)
