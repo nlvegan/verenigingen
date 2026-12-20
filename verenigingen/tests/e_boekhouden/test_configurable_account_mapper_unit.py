@@ -16,6 +16,8 @@ from verenigingen.e_boekhouden.utils.configurable_account_mapper import (
     get_account_mapper,
     validate_account_setup,
 )
+from verenigingen.tests.support.eboekhouden_test_accounts import get_second_eur_test_company
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 class TestConfigurableAccountMapperDetection(unittest.TestCase):
@@ -340,11 +342,8 @@ class TestIntegrationWithRealDatabase(unittest.TestCase):
     """Integration tests that use the actual database"""
 
     def setUp(self):
-        """Get an existing company from the database"""
-        # Use the first available company
-        self.company = frappe.db.get_value("Company", {}, "name")
-        if not self.company:
-            self.skipTest("No company exists in database")
+        """Use the owned test company (never "whichever Company comes first")"""
+        self.company = get_eur_test_company()
         self.mapper = ConfigurableAccountMapper(self.company)
 
     def test_find_main_bank_account_no_error(self):
@@ -370,6 +369,24 @@ class TestIntegrationWithRealDatabase(unittest.TestCase):
             if "Unknown filter format" in str(e):
                 self.fail(f"Invalid filter format in _find_cash_account: {e}")
             raise
+
+    def test_find_cash_account_returns_the_cash_account_of_its_own_company(self):
+        """The exact account, per company (#4515, the #4500 re-review).
+
+        Two companies with a Cash account each: a `_find_cash_account` that drops the
+        company filter returns ONE global account for both, so it cannot equal both
+        expected values. Expected values are read from the fixtures, not hardcoded.
+        """
+        for company in (self.company, get_second_eur_test_company()):
+            with self.subTest(company=company):
+                cash = frappe.get_all(
+                    "Account",
+                    filters={"company": company, "account_type": "Cash", "is_group": 0, "disabled": 0},
+                    pluck="name",
+                )
+                expected = f"Cash - {frappe.db.get_value('Company', company, 'abbr')}"
+                self.assertIn(expected, cash, f"{company} lacks the chart's own Cash leaf")
+                self.assertEqual(ConfigurableAccountMapper(company)._find_cash_account(), expected)
 
     def test_all_detection_methods_execute(self):
         """Test all detection methods run without raising filter errors"""

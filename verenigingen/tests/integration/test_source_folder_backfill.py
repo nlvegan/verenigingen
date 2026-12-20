@@ -22,7 +22,10 @@ class TestSourceFolderBackfill(VereningingenTestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.factory.cleanup()
+        # Roll back first, then make the factory's deletes durable (#4381): the class-end
+        # commit that used to do it now runs behind a rollback.
+        frappe.db.rollback()
+        cls.factory.cleanup(commit=True)
         super().tearDownClass()
 
     def _make_doc(self, file_hash, source_folder_id=None):
@@ -40,6 +43,10 @@ class TestSourceFolderBackfill(VereningingenTestCase):
         )
         doc.flags.ignore_permissions = True
         doc.insert()
+        # Tracked on the class factory (registered after the chapters, so `cleanup(commit=True)`
+        # deletes it first): the per-test `addCleanup` delete below is rolled back with the
+        # class, which would bring the row back and block the chapter delete (#4381).
+        type(self).factory.track_doc("Organization Document", doc.name)
         self.addCleanup(lambda n=doc.name: frappe.delete_doc(
             "Organization Document", n, ignore_permissions=True, force=True))
         return doc

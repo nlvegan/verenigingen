@@ -390,9 +390,26 @@ class SEPARulebookValidator:
                         )
                     )
 
+        # A lock/timeout error is not a verdict on the file; let it reach the caller (#505).
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
-            # Log validation error but continue
-            frappe.logger().warning(f"Error validating rule {rule.rule_id}: {str(e)}")
+            # Fail closed (#4497): a rule that cannot be evaluated is an unverified file, not
+            # a passing one. Return the highest severity so is_compliant is False, and write
+            # the traceback to the Error Log (frappe.logger() output is read by nobody).
+            frappe.log_error(
+                title=f"SEPA rulebook rule {rule.rule_id} could not be evaluated",
+                message=frappe.get_traceback(),
+            )
+            issues.append(
+                ValidationIssue(
+                    rule_id=rule.rule_id,
+                    severity=ValidationSeverity.CRITICAL,
+                    message=f"Rule {rule.rule_id} could not be evaluated: {type(e).__name__}: {e}",
+                    xpath=rule.xpath,
+                    suggested_fix="Inspect the XML for the element this rule reads; see the Error Log",
+                )
+            )
 
         return issues
 

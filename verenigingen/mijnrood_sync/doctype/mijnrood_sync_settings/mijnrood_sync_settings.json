@@ -281,7 +281,7 @@
    "fieldname": "last_sync_status",
    "fieldtype": "Select",
    "label": "Last Sync Status",
-   "options": "\nSuccess\nFailed\nRunning",
+   "options": "\nSuccess\nPartial\nFailed\nRunning",
    "read_only": 1
   },
   {

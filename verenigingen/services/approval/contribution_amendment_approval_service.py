@@ -21,6 +21,7 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
@@ -593,16 +594,10 @@ class ContributionAmendmentApprovalService(StatefulService):
                 )
                 return template.billing_frequency or "Monthly"
             else:
-                billing_period_map = {
-                    "Daily": "Daily",
-                    "Monthly": "Monthly",
-                    "Quarterly": "Quarterly",
-                    "Biannual": "Semi-Annual",
-                    "Annual": "Annual",
-                    "Custom": "Custom",
-                }
                 billing_period = getattr(membership_type_doc, "billing_period", None)
-                return billing_period_map.get(billing_period, "Monthly") if billing_period else "Monthly"
+                if not billing_period:
+                    return "Monthly"
+                return BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Monthly")
         except Exception:
             return "Monthly"
 

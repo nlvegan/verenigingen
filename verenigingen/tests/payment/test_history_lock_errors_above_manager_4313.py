@@ -12,17 +12,12 @@ is gone, so its rollback hits 1305). A whole-transaction ROLLBACK would also tak
 1205 rolls back nothing. Every site has an ordinary-error control (code 1264) at the same frame.
 """
 
-import re
-import sys
-from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import frappe
-import MySQLdb
-import MySQLdb.cursors
 from frappe.utils import now, today
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.financial_history_batch_processor import (
     FinancialHistoryBatchProcessor as BP,
@@ -32,34 +27,9 @@ from verenigingen.utils.financial_history_batch_processor import (
 LOCK_FAULTS_4313 = ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError))
 ORDINARY_CODE_4313 = 1264
 SAVEPOINT_4313 = "sp_4313_fixtures"
-_WRITE_4313 = re.compile(r"^\s*(insert|update|delete|replace)\b", re.I)
-
-
-@contextmanager
-def driver_fault_in_frames_4313(frame_names, code, write_only=False, only_text=None):
-    """Raise MariaDB ``code`` from the first statement issued under any of ``frame_names``.
-
-    Yields (fired, seen): the statement that fired, and every statement executed while it ran."""
-    fired, seen = [], []
-    real = MySQLdb.cursors.BaseCursor.execute
-
-    def execute(self, query, args=None):
-        text = query.decode() if isinstance(query, bytes) else str(query)
-        seen.append(f"{text} {args!r}")
-        if not fired and "information_schema" not in text.lower() and (not write_only or _WRITE_4313.match(text)) and (only_text is None or only_text in text):
-            frame = sys._getframe(1)
-            while frame:
-                if frame.f_code.co_name in frame_names:
-                    fired.append(text[:160])
-                    if code == 1213:
-                        real(self, f"ROLLBACK TO SAVEPOINT {SAVEPOINT_4313}")
-                    msg = {1213: "Deadlock found when trying to get lock", 1205: "Lock wait timeout exceeded"}
-                    raise MySQLdb.OperationalError(code, msg.get(code, "Out of range value"))
-                frame = frame.f_back
-        return real(self, query, args)
-
-    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
-        yield fired, seen
+# a 1213 rolls back to the savepoint the test took after its fixtures (see the module doc); `seen` is every
+# statement run while the fault was installed
+_FAULT_4313 = {"rollback_sql": f"ROLLBACK TO SAVEPOINT {SAVEPOINT_4313}", "record_seen": True}
 
 
 class _Base4313(EnhancedTestCase):
@@ -112,12 +82,12 @@ class TestBatchLoopsReraise4313(_Base4313):
         for code, exc in LOCK_FAULTS_4313:
             with self.subTest(code=code):
                 first, second = self._two_payment_members_4313()
-                with driver_fault_in_frames_4313({"add_or_update_entry"}, code) as (fired, seen):
+                with driver_fault(code, frames={"add_or_update_entry"}, **_FAULT_4313) as fired:
                     with self.assertRaises(exc):
                         BP._process_payment_batches()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
                 self.assertFalse(
-                    any(second.name in s for s in seen),
+                    any(second.name in s for s in fired.seen),
                     "the loop went on to the next member after a non-resumable error",
                 )
                 BP.reset_queues()
@@ -125,13 +95,11 @@ class TestBatchLoopsReraise4313(_Base4313):
     def test_payment_loop_control_ordinary_error_is_logged_and_the_loop_continues(self):
         self.expectErrorLog("Financial History Batch Error")
         first, second = self._two_payment_members_4313()
-        with self.assertErrorLog("Financial History Batch Error"), driver_fault_in_frames_4313(
-            {"_process_member_payment_batch"}, ORDINARY_CODE_4313
-        ) as (fired, seen):
+        with self.assertErrorLog("Financial History Batch Error"), driver_fault(ORDINARY_CODE_4313, frames={"_process_member_payment_batch"}, **_FAULT_4313) as fired:
             BP._process_payment_batches()
         self.assertTrue(fired)
         self.assertTrue(
-            any(second.name in s for s in seen), "the second member was never reached: control has no teeth"
+            any(second.name in s for s in fired.seen), "the second member was never reached: control has no teeth"
         )
 
     def _expense_op_4313(self, member, name, operation="remove"):
@@ -147,7 +115,7 @@ class TestBatchLoopsReraise4313(_Base4313):
                 member.save()
                 self._expense_op_4313(member, "EXP-4313-GONE")
                 self._fixtures_done_4313()
-                with driver_fault_in_frames_4313({"remove_entry"}, code, write_only=True) as (fired, _):
+                with driver_fault(code, frames={"remove_entry"}, **_FAULT_4313, write_only=True) as fired:
                     with self.assertRaises(exc):
                         BP._process_expense_batches()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -158,9 +126,7 @@ class TestBatchLoopsReraise4313(_Base4313):
         member = self._member_4313("ExpC")
         self._expense_op_4313(member, "EXP-4313-GONE")
         self._fixtures_done_4313()
-        with self.assertErrorLog("Financial History Batch Error"), driver_fault_in_frames_4313(
-            {"_process_member_expense_batch"}, ORDINARY_CODE_4313
-        ) as (fired, _):
+        with self.assertErrorLog("Financial History Batch Error"), driver_fault(ORDINARY_CODE_4313, frames={"_process_member_expense_batch"}, **_FAULT_4313) as fired:
             BP._process_expense_batches()
         self.assertTrue(fired)
 
@@ -171,7 +137,7 @@ class TestBatchLoopsReraise4313(_Base4313):
                 member = self._member_4313("ExpB")
                 self._expense_op_4313(member, "EXP-4313-NOPE", "add_update")
                 self._fixtures_done_4313()
-                with driver_fault_in_frames_4313({"build_expense_entry"}, code, only_text="tabExpense Claim") as (fired, _):
+                with driver_fault(code, frames={"build_expense_entry"}, **_FAULT_4313, match="tabExpense Claim") as fired:
                     with self.assertRaises(exc):
                         BP._process_expense_batches()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -181,7 +147,7 @@ class TestBatchLoopsReraise4313(_Base4313):
         member = self._member_4313("ExpBC")
         self._expense_op_4313(member, "EXP-4313-NOPE", "add_update")
         self._fixtures_done_4313()
-        with driver_fault_in_frames_4313({"build_expense_entry"}, ORDINARY_CODE_4313, only_text="tabExpense Claim") as (fired, _):
+        with driver_fault(ORDINARY_CODE_4313, frames={"build_expense_entry"}, **_FAULT_4313, match="tabExpense Claim") as fired:
             BP._process_expense_batches()  # must not raise
         self.assertTrue(fired)
 
@@ -195,7 +161,7 @@ class TestBatchLoopsReraise4313(_Base4313):
                     "data": {},
                 }
                 self._fixtures_done_4313()
-                with driver_fault_in_frames_4313({"add_or_update_entry"}, code) as (fired, _):
+                with driver_fault(code, frames={"add_or_update_entry"}, **_FAULT_4313) as fired:
                     with self.assertRaises(exc):
                         schedule_financial_history_processing()
                 self.assertTrue(fired)
@@ -219,7 +185,7 @@ class TestPaymentHistoryJobReraises4313(_Base4313):
         for code, exc in LOCK_FAULTS_4313:
             with self.subTest(code=code):
                 member, invoice = self._invoice_4313()
-                with driver_fault_in_frames_4313({"add_or_update_entry"}, code) as (fired, _):
+                with driver_fault(code, frames={"add_or_update_entry"}, **_FAULT_4313) as fired:
                     with self.assertRaises(exc):
                         update_payment_history_for_invoice(member.name, invoice.name)
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -229,10 +195,7 @@ class TestPaymentHistoryJobReraises4313(_Base4313):
 
         self.expectErrorLog("Payment History Update Error")
         member, invoice = self._invoice_4313()
-        with driver_fault_in_frames_4313({"update_payment_history_for_invoice"}, ORDINARY_CODE_4313) as (
-            fired,
-            _,
-        ):
+        with driver_fault(ORDINARY_CODE_4313, frames={"update_payment_history_for_invoice"}, **_FAULT_4313) as fired:
             update_payment_history_for_invoice(member.name, invoice.name)
         self.assertTrue(fired)
         self.assertTrue(
@@ -259,7 +222,7 @@ class TestWebhookDonorRecordReraises4313(_Base4313):
         for code, exc in LOCK_FAULTS_4313:
             with self.subTest(code=code):
                 call = self._call_4313()
-                with driver_fault_in_frames_4313({"add_or_update_entry"}, code) as (fired, _):
+                with driver_fault(code, frames={"add_or_update_entry"}, **_FAULT_4313) as fired:
                     with self.assertRaises(exc):
                         call()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
@@ -268,6 +231,6 @@ class TestWebhookDonorRecordReraises4313(_Base4313):
         call = self._call_4313()
         # At the donor layer's own first read, so the manager (which swallows ordinary errors itself)
         # cannot absorb it: only this layer's handler decides what happens.
-        with driver_fault_in_frames_4313({"_update_donor_record"}, ORDINARY_CODE_4313) as (fired, _):
+        with driver_fault(ORDINARY_CODE_4313, frames={"_update_donor_record"}, **_FAULT_4313) as fired:
             self.assertIs(call(), False)
         self.assertTrue(fired)

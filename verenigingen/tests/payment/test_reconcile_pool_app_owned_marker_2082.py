@@ -6,7 +6,9 @@ ERPNext owns ``status`` (erpnext version-16 7526af9b2: every save of a DRAFT res
 save, after which the pool picked the row up again.
 
 Maintainer ruling (2026-11-05): follow ERPNext's model. The app does not write ``status``; the
-pool's outcome lives in ``custom_processing_status``, and the pool takes in drafts only.
+pool's outcome lives in ``custom_processing_status``, and the pool took in drafts only.
+(That last half was superseded by the 2026-12-17 ruling on #4003: submitted unreconciled rows
+are taken in too; see test_4369_4003_submitted_bank_transactions.py.)
 """
 
 import frappe
@@ -110,21 +112,6 @@ class TestReconcilePoolAppOwnedMarker(BTRBase):
         self.assertEqual(len(self._comments(bt, "Auto-reconciled")), 1, "a retry-labelled draft was skipped")
         it["invoice"].reload()
         self.assertEqual(flt(it["invoice"].outstanding_amount), 0.0)
-
-    def test_a_submitted_unreconciled_row_is_not_taken_in(self):
-        """Ruling: drafts only. A submitted row ERPNext calls "Unreconciled" belongs to
-        ERPNext's Bank Reconciliation Tool, not to this pool."""
-        it = self._make_member_with_invoice(first_name="P2082Sub", grand_total=30.0)
-        bt = self._make_bank_transaction(
-            deposit=30.0, description=f"INVOICE {it['invoice'].name}", submit=True
-        )
-        self.assertEqual(bt.status, "Unreconciled")
-
-        self._run_pool()
-
-        self.assertEqual(self._comments(bt, "Auto-reconciled"), [])
-        it["invoice"].reload()
-        self.assertEqual(flt(it["invoice"].outstanding_amount), 30.0)
 
     def test_a_failed_sepa_batch_reconcile_leaves_the_draft_in_the_pool(self):
         """"Fully Reconciled" is terminal now, so the SEPA dashboard may only write it when
