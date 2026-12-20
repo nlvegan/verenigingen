@@ -22,12 +22,12 @@ from frappe.utils import get_url, now_datetime
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.single_check_defaults import apply_safe_default, ponto_has_live_credentials
 from verenigingen.utils.single_writer_fields import keep_stored_single_fields, stored_child_rows
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import (
     IMPORT_REFUSED,
     PontoConfigurationService,
 )
 from verenigingen.verenigingen_payments.ponto.utils.bank_account_creator import (
-    _normalise_iban,
     mapping_pause_reason,
     resolve_bank_account_for_ponto_account,
 )
@@ -318,8 +318,8 @@ class PontoSettings(Document):
             (r.ponto_iban, r.ponto_account_id) for r in mappings
         ]
         for iban, account_id in pairs:
-            if _normalise_iban(iban):
-                holders.setdefault(_normalise_iban(iban), set()).add(account_id)
+            if normalize_iban(iban):
+                holders.setdefault(normalize_iban(iban), set()).add(account_id)
         return holders
 
     @staticmethod
@@ -442,7 +442,7 @@ class PontoSettings(Document):
                     outcome = resolve_bank_account_for_ponto_account(
                         account,
                         company,
-                        shared_iban=len(iban_holders.get(_normalise_iban(account.iban), ())) > 1,
+                        shared_iban=len(iban_holders.get(normalize_iban(account.iban), ())) > 1,
                         claimed=claimed,
                     )
                     if outcome.get("bank_account"):

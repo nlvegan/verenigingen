@@ -45,6 +45,7 @@
   "stuck_schedule_notification_emails",
   "sepa_strict_mandate_validation",
   "sepa_mandate_consent_text",
+  "reconcile_pool_submitted_from",
   "column_break_ybid",
   "payment_history_failure_threshold",
   "max_payment_history_entries",
@@ -522,6 +523,12 @@
    "fieldname": "sepa_mandate_consent_text",
    "fieldtype": "Text",
    "label": "SEPA Mandate Consent Text"
+  },
+  {
+   "description": "The daily bank reconciliation takes submitted Bank Transactions dated on or after this date. Leave empty for no limit (every submitted, unreconciled row is worked on). Draft Bank Transactions are not affected.",
+   "fieldname": "reconcile_pool_submitted_from",
+   "fieldtype": "Date",
+   "label": "Reconciliation pool takes submitted rows from"
   },
   {
    "default": "10",

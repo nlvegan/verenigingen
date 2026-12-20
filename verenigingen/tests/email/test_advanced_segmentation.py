@@ -31,7 +31,7 @@ loud "unexpected success" the moment the product is fixed.
 import unittest
 
 import frappe
-from frappe.utils import add_days, add_years
+from frappe.utils import add_days, add_years, getdate
 
 from verenigingen.email.advanced_segmentation import AdvancedSegmentationManager
 from verenigingen.tests.fixtures.enhanced_test_factory import (
@@ -57,11 +57,11 @@ class SegmentationCohortMixin:
     def _db_today(self):
         """The date MariaDB's CURDATE() returns, NOT frappe.utils.today().
 
-        advanced_segmentation builds its age and board-term predicates from
+        advanced_segmentation builds its board-term predicate from
         CURDATE()/NOW(), i.e. the DATABASE session clock, while the rest of the
         app works in the site time zone via frappe.utils.today(). Those two can
-        differ by a day around midnight, which silently shifts every "exactly N
-        years old today" / "term ends today" boundary. Boundary fixtures below
+        differ by a day around midnight, which silently shifts every
+        "term ends today" boundary (ages are the owner's, on the site clock, #4408). Boundary fixtures below
         are therefore anchored to the clock the query actually uses.
         """
         return frappe.db.sql("SELECT CURDATE()")[0][0]
@@ -386,10 +386,10 @@ class TestSegmentMembershipRules(SegmentationCohortMixin, EnhancedTestCase):
 
     def test_young_members_age_boundary_is_exclusive_at_35(self):
         """'Under 35' includes a 34-year-old, excludes someone who turned 35 today."""
-        db_today = self._db_today()
-        younger = self._member("age34", birth_date=add_days(add_years(db_today, -34), -1))
-        exactly_35 = self._member("age35", birth_date=add_years(db_today, -35))
-        older = self._member("age40", birth_date=add_years(db_today, -40))
+        site_today = getdate()  # the age owner reads the site clock (#4408)
+        younger = self._member("age34", birth_date=add_days(add_years(site_today, -34), -1))
+        exactly_35 = self._member("age35", birth_date=add_years(site_today, -35))
+        older = self._member("age40", birth_date=add_years(site_today, -40))
 
         result = self.manager.get_segment_recipients("young_members")
         mine = self._mine(result)
@@ -400,10 +400,10 @@ class TestSegmentMembershipRules(SegmentationCohortMixin, EnhancedTestCase):
 
     def test_senior_members_age_boundary_is_inclusive_at_55(self):
         """'55+' includes someone who turned 55 today, excludes a 54-year-old."""
-        db_today = self._db_today()
-        exactly_55 = self._member("age55", birth_date=add_years(db_today, -55))
-        older = self._member("age60", birth_date=add_years(db_today, -60))
-        younger = self._member("age54", birth_date=add_days(add_years(db_today, -54), 1))
+        site_today = getdate()  # the age owner reads the site clock (#4408)
+        exactly_55 = self._member("age55", birth_date=add_years(site_today, -55))
+        older = self._member("age60", birth_date=add_years(site_today, -60))
+        younger = self._member("age54", birth_date=add_days(add_years(site_today, -54), 1))
 
         result = self.manager.get_segment_recipients("senior_members")
         mine = self._mine(result)
@@ -418,7 +418,7 @@ class TestSegmentMembershipRules(SegmentationCohortMixin, EnhancedTestCase):
         # member whose age is genuinely unknown.
         no_dob = self._member("agenone")
         frappe.db.set_value("Member", no_dob.name, "birth_date", None, update_modified=False)
-        known = self._member("ageknown", birth_date=add_years(self._db_today(), -60))
+        known = self._member("ageknown", birth_date=add_years(getdate(), -60))
 
         result = self.manager.get_segment_recipients("senior_members")
 

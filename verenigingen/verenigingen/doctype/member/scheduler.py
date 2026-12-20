@@ -29,7 +29,9 @@ def refresh_all_member_financial_histories():
     current_hour = current_time.hour
 
     # Get the last run time from settings
-    last_run_str = frappe.db.get_single_value("Verenigingen Settings", "last_member_history_refresh")
+    # get_cached_value, not get_single_value: the latter returns a truthy datetime(1, 1, 1) for an
+    # EMPTY Datetime Single, so the "First run" branch below never fired (#4468).
+    last_run_str = frappe.get_cached_value("Verenigingen Settings", None, "last_member_history_refresh")
 
     should_run = False
     run_reason = ""

@@ -108,8 +108,8 @@ def get_active_sepa_mandate(member: str, iban: str = None):
 @critical_api(operation_type=OperationType.FINANCIAL)
 def create_and_link_mandate_enhanced(
     member: str,
-    mandate_id,
-    iban: str,
+    mandate_id="",
+    iban: str = "",
     bic="",
     account_holder_name: str = "",
     mandate_type="Recurring",
@@ -130,7 +130,10 @@ def create_and_link_mandate_enhanced(
     """
     import warnings
 
-    from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
+    from verenigingen.services.payment.sepa_mandate_manager import (
+        client_mandate_id_refusal,
+        get_sepa_mandate_manager,
+    )
 
     warnings.warn(
         "create_and_link_mandate_enhanced() is deprecated. Use SEPAMandateManager.create_mandate() instead.",
@@ -138,10 +141,12 @@ def create_and_link_mandate_enhanced(
         stacklevel=2,
     )
 
+    # An empty id is the normal case (the desk dialog sends none, #4505): the service then takes
+    # the id from the one #4031 allocator. A supplied id is refused (#4563), not ignored.
+    refusal = client_mandate_id_refusal(mandate_id)
+    if refusal:
+        return {"success": False, "valid": False, "error": refusal}
     # Validate mandatory fields for backward compatibility
-    # (Legacy API required these; service auto-generates mandate_id if empty)
-    if not mandate_id or not str(mandate_id).strip():
-        return {"success": False, "valid": False, "error": _("Mandate ID is required")}
     if not iban or not str(iban).strip():
         return {"success": False, "valid": False, "error": _("IBAN is required for SEPA mandate creation")}
     if not account_holder_name or not str(account_holder_name).strip():
@@ -164,7 +169,6 @@ def create_and_link_mandate_enhanced(
         iban=iban,
         bic=bic or None,
         account_holder_name=account_holder_name or None,
-        mandate_id=mandate_id,
         sign_date=sign_date,
         used_for_memberships=cbool(used_for_memberships),
         used_for_donations=cbool(used_for_donations),

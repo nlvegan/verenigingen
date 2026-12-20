@@ -33,7 +33,6 @@ from datetime import datetime, timedelta
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 
 
 class ChapterBoardTestFactory:
@@ -557,21 +556,23 @@ class TestChapterBoardPermissionsComprehensive(VereningingenTestCase):
             try:
                 retrieved_request = frappe.get_doc("Membership Termination Request", termination_request.name)
 
-                # Control: Approved is a proof state owned by the approval flow
-                # (#3997), so the same board member's unmarked write is refused.
-                unowned = frappe.get_doc("Membership Termination Request", termination_request.name)
-                unowned.status = "Approved"
+                # Control: the premise of the change below. A plain save by this
+                # same board member is refused, so the service call is what grants it.
+                plain_edit = frappe.get_doc("Membership Termination Request", termination_request.name)
+                plain_edit.status = "Approved"
                 with self.assertRaises(frappe.PermissionError):
-                    unowned.save()
+                    plain_edit.save()
 
-                # Process the termination through the owning approval flow, as
-                # TerminationApprovalService does, so the board permission is still
-                # what this test exercises.
-                mark_doc_in_status_flow(retrieved_request, "termination_approval")
-                retrieved_request.status = "Approved"
-                retrieved_request.processed_by = self.treasurer_a["user"].email
-                retrieved_request.processed_on = frappe.utils.now()
-                retrieved_request.save()
+                # Process the termination through the approval service. A plain save
+                # may not change `status` (maintainer ruling on #3286); the service
+                # checks the approver's role and chapter scope, then saves.
+                from verenigingen.services.approval.termination_approval_service import (
+                    TerminationApprovalService,
+                )
+
+                TerminationApprovalService(retrieved_request).approve_request(
+                    "approved", "Test termination workflow"
+                )
 
                 # Verify processing was successful
                 retrieved_request.reload()

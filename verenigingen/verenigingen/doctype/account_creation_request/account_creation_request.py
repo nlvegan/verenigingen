@@ -30,6 +30,7 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 ACCOUNT_JOB = "verenigingen.services.member.account.account_creation_api.process_account_creation_request"
 # The job of a request queued by an authorised approval (#1930): not whitelisted, and it proves the approval
@@ -446,6 +447,9 @@ class AccountCreationRequest(Document):
                 f"Account creation request marked as processing: {self.name} (stage: {stage or 'unknown'})"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 reaches the caller unchanged, not as a ValidationError it cannot tell apart (#4437, #3002).
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to mark request as processing: {str(e)}")
             frappe.throw(_("Failed to mark request as processing: {0}").format(str(e)))
@@ -467,6 +471,9 @@ class AccountCreationRequest(Document):
                 "status": "Completed",
                 "pipeline_stage": "Completed",
                 "completed_at": now(),
+                # A retried request completes with the failed attempt's error still set (#4490), as
+                # retry_processing clears it. The pipeline writes its PARTIAL SUCCESS marker AFTER this call.
+                "failure_reason": None,
             }
             if user:
                 updates["created_user"] = user
@@ -487,6 +494,9 @@ class AccountCreationRequest(Document):
             frappe.logger().info(f"Account creation request completed: {self.name}")
             return True
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 reaches the caller unchanged, not as a ValidationError it cannot tell apart (#4437, #3002).
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to mark request as completed: {str(e)}")
             frappe.throw(_("Failed to mark request as completed: {0}").format(str(e)))

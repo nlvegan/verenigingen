@@ -116,9 +116,9 @@ def find_bank_account_by_iban(iban: Optional[str]) -> Optional[str]:
     hand in the compact form, so a raw ``=`` misses and the duplicate-guard creates a second account.
     Same rule as #3919: spaces and case do not make a different IBAN. Returns None for an empty IBAN.
     """
-    from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import _normalise_iban
+    from verenigingen.utils.validation.iban_validator import normalize_iban
 
-    compact = _normalise_iban(iban)
+    compact = normalize_iban(iban)
     if not compact:
         return None
     rows = frappe.db.sql(

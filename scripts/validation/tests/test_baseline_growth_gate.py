@@ -276,6 +276,50 @@ class GateCliTests(unittest.TestCase):
              "--baseline", "scripts/validation/never_existed.txt", "--validator", self.repo.validator],
             cwd=self.repo.dir, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("No baseline on the base branch yet", done.stdout)
+
+    # #4431: only "the path is absent at a VALID base" may read as no baseline yet.
+    def _run_gate_at(self, base_sha):
+        return subprocess.run(
+            [sys.executable, "scripts/validation/baseline_growth_gate.py", "--base-sha", base_sha,
+             "--baseline", self.repo.baseline, "--validator", self.repo.validator],
+            cwd=self.repo.dir, capture_output=True, text=True)
+
+    def test_a_base_sha_that_does_not_exist_fails_closed_not_as_no_baseline(self):
+        done = self._run_gate_at("0" * 40)
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
+        self.assertNotIn("No baseline on the base branch yet", done.stdout)
+
+    def test_a_base_ref_that_is_not_a_commit_fails_closed(self):
+        tree_sha = _toy_git(self.repo.dir, "rev-parse", f"{self.base}^{{tree}}")
+        done = self._run_gate_at(tree_sha)
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
+
+    def test_control_a_valid_base_with_an_unchanged_baseline_passes_and_compares(self):
+        done = self._run_gate_at(self.base)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Baseline did not grow.", done.stdout)
+
+    def test_a_baseline_whose_blob_is_missing_at_the_base_fails_closed(self):
+        blob = _toy_git(self.repo.dir, "rev-parse", f"{self.base}:{self.repo.baseline}")
+        loose = self.repo.dir / ".git" / "objects" / blob[:2] / blob[2:]
+        self.assertTrue(loose.exists(), "toy repo blob is expected to be loose")
+        loose.chmod(0o644)
+        loose.unlink()
+        done = self._run_gate_at(self.base)
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
+        self.assertNotIn("No baseline on the base branch yet", done.stdout)
+
+    def test_a_repo_argument_that_is_not_a_git_repository_fails_closed(self):
+        # Outside the toy repo, or git would discover it as the parent repository.
+        broken = Path(tempfile.mkdtemp(prefix="growth4431-notrepo-"))
+        self.addCleanup(shutil.rmtree, broken, True)
+        done = subprocess.run(
+            [sys.executable, str(self.repo.dir / "scripts/validation/baseline_growth_gate.py"),
+             "--base-sha", self.base, "--baseline", self.repo.baseline,
+             "--validator", self.repo.validator, "--repo", str(broken)],
+            capture_output=True, text=True)
+        self.assertEqual(done.returncode, gate.EXIT_FAILED_CLOSED, done.stdout + done.stderr)
 
 
 # ---------------------------------------------------------------------------------------

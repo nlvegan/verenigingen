@@ -27,6 +27,7 @@ import json
 from datetime import datetime
 
 import frappe
+from frappe import _
 from frappe.utils import add_days, flt, getdate, now, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
@@ -145,7 +146,10 @@ class EBoekhoudenImportManager:
         from verenigingen.utils.nuke_financial_data import nuke_all_financial_data
 
         # Call the nuke function with proper confirmation
-        result = nuke_all_financial_data(confirm="YES_DELETE_ALL_FINANCIAL_DATA")
+        if not self.company or not frappe.db.exists("Company", self.company):
+            frappe.throw(_("Set E-Boekhouden Settings > Default Company to an existing company first."))
+        # The clean import re-imports into this manager's company, so that is the company it clears.
+        result = nuke_all_financial_data(company=self.company, confirm="YES_DELETE_ALL_FINANCIAL_DATA")
 
         if result.get("success"):
             total_deleted = sum(result.get("deleted", {}).values())

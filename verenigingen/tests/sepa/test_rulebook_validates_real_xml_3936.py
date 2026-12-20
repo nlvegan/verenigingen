@@ -90,7 +90,12 @@ class TestRulebookValidatesTheRealXml3936(_SEPASeqBase):
         """
         batch = self._batch_with_mandate_signed(str(add_months(getdate(), -2)), invoice_count=2)
         bad_row, good_row = batch.invoices[0].name, batch.invoices[1].name
+        # Since #3942 the IBAN sent is the Active mandate's, so the bad IBAN lives on the mandate
+        # (db.set_value, as for the row: the doctype validation would refuse it).
         frappe.db.set_value("Direct Debit Batch Invoice", bad_row, "iban", "NL00INVALID")
+        bad_mandate = batch.invoices[0].mandate_reference
+        self.assertNotEqual(bad_mandate, batch.invoices[1].mandate_reference)
+        frappe.db.set_value("SEPA Mandate", {"mandate_id": bad_mandate, "status": "Active"}, "iban", "NL00INVALID")
         batch_fields = ["status", "sepa_file", "sepa_file_generated", "sepa_message_id", "entry_count"]
         batch_fields += ["total_amount", "batch_log"]
         before = frappe.db.get_value("Direct Debit Batch", batch.name, batch_fields, as_dict=True)

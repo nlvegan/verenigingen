@@ -10,7 +10,7 @@ Key Features:
 - Grace period for recent entries (prevents race conditions)
 - Smart duplicate detection with amount validation
 - Comprehensive error handling and audit logging
-- Sorted output (newest first)
+- Sorted output (oldest first, #3973)
 
 Author: Claude Code
 Created: 2025-10-03
@@ -247,14 +247,14 @@ class HistoryIntegrityManager:
                     {"reference": ref_value, "reason": reason, "idx": entry.idx, "history_type": history_type}
                 )
 
-            # Sort remaining entries by date (newest first). Normalize through
+            # Sort remaining entries by date (oldest first, #3973). Normalize through
             # getdate() so a row with a populated date (returned as datetime.date)
             # and a row falling back to the "1900-01-01" string never get compared
             # directly — date < str raises TypeError in Python 3.
             if child_table:
-                child_table.sort(
-                    key=lambda x: getdate(getattr(x, sort_field, None) or "1900-01-01"), reverse=True
-                )
+                child_table.sort(key=lambda x: getdate(getattr(x, sort_field, None) or "1900-01-01"))
+                for position, row in enumerate(child_table, start=1):
+                    row.idx = position
 
             # AUDIT TRAIL: Create audit log if entries were removed
             if removed:
@@ -375,13 +375,13 @@ class HistoryIntegrityManager:
                     {"reference": ref_value, "reason": reason, "idx": entry.idx, "history_type": "payment"}
                 )
 
-            # Sort remaining entries by date (newest first). Normalize through
+            # Sort remaining entries by date (oldest first, #3973). Normalize through
             # getdate() so populated dates (datetime.date) and the "1900-01-01"
             # string fallback are never compared directly (date < str raises).
             if child_table:
-                child_table.sort(
-                    key=lambda x: getdate(getattr(x, "posting_date", None) or "1900-01-01"), reverse=True
-                )
+                child_table.sort(key=lambda x: getdate(getattr(x, "posting_date", None) or "1900-01-01"))
+                for position, row in enumerate(child_table, start=1):
+                    row.idx = position
 
             # AUDIT TRAIL: Create audit log if entries were removed
             if removed:

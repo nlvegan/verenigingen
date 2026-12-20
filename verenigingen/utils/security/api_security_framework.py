@@ -512,8 +512,12 @@ class APISecurityFramework:
 
         return True
 
-    def validate_request_size(self, profile: SecurityProfile) -> bool:
-        """Validate request size limits"""
+    def validate_request_size(self, profile: SecurityProfile, operation_key: str = None) -> bool:
+        """Validate request size limits
+
+        An oversize request is fed to the SecurityMonitor as a validation error before it is
+        refused (#4433), under `operation_key` (the endpoint) or the request path.
+        """
         if not frappe.request:
             return True
 
@@ -522,6 +526,15 @@ class APISecurityFramework:
             try:
                 size = int(content_length)
                 if size > profile.max_request_size:
+                    _feed_security_monitor(
+                        "VALIDATION_ERRORS",
+                        operation_key or getattr(frappe.request, "path", None) or "unknown",
+                        {
+                            "reason": "request_too_large",
+                            "content_length": size,
+                            "max_request_size": profile.max_request_size,
+                        },
+                    )
                     raise VValidationError(
                         _("Request too large. Maximum size: {0} bytes").format(profile.max_request_size)
                     )
@@ -969,7 +982,9 @@ def _feed_security_monitor(
         _log_monitor_feed_failure_once(metric_name, operation_key)
 
 
-def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None:
+def _log_monitor_feed_failure_once(
+    metric_name: str, operation_key: str, title: str = "Security monitor feed failed"
+) -> None:
     """Error Log row for a failed monitor feed, at most once per window per exception type.
 
     A monitor that is down fails on every refused request, and a flood of refusals is exactly
@@ -977,7 +992,10 @@ def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None
     Never raises: a cache or log failure must not replace the refusal being raised.
     """
     exc_type = type(sys.exc_info()[1]).__name__
+    # A non-default title gets its own dedup key, so it cannot mask the default one.
     key = f"security_monitor_feed_failure_logged:{exc_type}"
+    if title != "Security monitor feed failed":
+        key = f"security_monitor_feed_failure_logged:{title}:{exc_type}"
     try:
         if frappe.cache().get_value(key):
             return
@@ -986,12 +1004,12 @@ def _log_monitor_feed_failure_once(metric_name: str, operation_key: str) -> None
         pass  # Dedup only: the Error Log row below is the record that matters.
     try:
         frappe.log_error(
-            title="Security monitor feed failed",
+            title=title,
             message=f"metric={metric_name} operation={operation_key}\n\n{frappe.get_traceback()}",
         )
     except Exception:
         frappe.logger("verenigingen.api_security").error(
-            f"Security monitor feed failed ({metric_name}, {operation_key}) and could not be logged"
+            f"{title} ({metric_name}, {operation_key}) and could not be logged"
         )
 
 
@@ -1198,12 +1216,12 @@ def api_security_framework(
                 # Security validations
                 framework.validate_authentication(profile)
                 framework.validate_request_method(profile)
-                framework.validate_request_size(profile)
+                operation_key = f"{func.__module__}.{func.__name__}"
+                framework.validate_request_size(profile, operation_key)
                 framework.validate_ip_restrictions(profile)
                 # NOTE: CSRF validation handled natively by Frappe (auth.py)
 
                 # Rate limiting
-                operation_key = f"{func.__module__}.{func.__name__}"
                 framework.validate_rate_limits(profile, operation_key)
 
                 # Self-service validation (if enabled)

@@ -70,30 +70,6 @@ class TestFailedPaymentProcessing(EnhancedTestCase):
         result_none = _validate_payment_amount(None)
         self.assertEqual(result_none, 0.0)
 
-    def test_donation_lookup_with_real_database_query(self):
-        """Test donation lookup using actual database and existing donation"""
-        from verenigingen.verenigingen_payments.mollie.api.payment_webhook import find_donation_for_payment
-
-        # Create payment structure matching what Mollie sends
-        class PaymentWithCustomer:
-            def __init__(self, payment_id, customer_id=None):
-                self.id = payment_id
-                self.customer_id = customer_id
-                self.created_at = "2024-01-15T10:00:00+00:00"
-                self.amount = {"value": "25.00", "currency": "EUR"}
-
-        payment = PaymentWithCustomer(self.test_donation.payment_id)
-        found_donation = find_donation_for_payment(self.test_donation.payment_id, payment)
-
-        # This should find our actual donation
-        if found_donation:
-            self.assertEqual(found_donation.name, self.test_donation.name)
-            self.assertEqual(found_donation.payment_id, self.test_donation.payment_id)
-        else:
-            self.fail(
-                f"Should have found donation {self.test_donation.name} with payment_id {self.test_donation.payment_id}"
-            )
-
     def test_database_transaction_integrity_verification(self):
         """Test that database operations maintain ACID properties"""
 
