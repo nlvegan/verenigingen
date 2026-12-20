@@ -644,7 +644,7 @@ class TestEmailNewsletterSystemBusinessLogic(EnhancedTestCase):
             subject="Test Email"
         )
         
-        if tracking_id:
+        if tracking_id:  # 4202-ok: unreachable, the test is @unittest.skip'd until EmailAnalyticsTracker is built
             # Simulate some engagement
             self.analytics_tracker.track_email_opened(
                 tracking_id, "new@test.invalid"
