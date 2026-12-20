@@ -19,6 +19,12 @@ Selection (union, de-duplicated, sorted):
              AST invariants, ...). A census entry that no longer exists or has no test
              class is an ERROR, never silently dropped: a shrinking census must be loud.
 
+  d. GUARDS  PATH_GUARDS below: a changed NON-.py file (patches.txt, a shipped fixture JSON,
+             hooks/) whose only guard is a bench test that reads it. (a)-(b) cannot see these:
+             they key on .py names, so #3732 appended to patches.txt, read green, and reddened
+             four merge groups on test_patch_fragments_2407 (#3960). A guard entry that no
+             longer resolves is an ERROR, like a census entry.
+
 Exit codes: 0 selection printed; 2 the selection is unusable (empty, bad census, git failed).
 It never prints an empty selection with exit 0: an empty set would let the job pass having
 run nothing.
@@ -64,6 +70,29 @@ _TEST_FILE = re.compile(r"(^|/)test_[^/]*\.py$")
 # quotes, `$(...)`, hyphens, leading digits) is refused rather than escaped.
 _SAFE_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*\.py$")
 _SAFE_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$")
+
+
+# Path rule -> the test modules that guard those paths. A rule is a path prefix when it ends in
+# "/", else an exact path. Only add a pair when the module READS that file (grep the test).
+PATH_GUARDS = [
+    ("verenigingen/patches.txt", ["verenigingen.tests.patches.test_patch_fragments_2407"]),
+    ("verenigingen/patches.d/", ["verenigingen.tests.patches.test_patch_fragments_2407"]),
+    ("verenigingen/hooks/", ["verenigingen.tests.test_hooks_modules", "verenigingen.tests.test_fixture_export"]),
+    ("verenigingen/fixtures/role_profile.json", ["verenigingen.tests.test_fixture_export"]),
+    ("verenigingen/fixtures/expense_claim_custom_fields.json", ["verenigingen.tests.test_fixture_export"]),
+    ("verenigingen/fixtures/custom_field.json", [
+        "verenigingen.tests.test_fixture_export",
+        "verenigingen.tests.test_unique_custom_field_single_index_1355",
+    ]),
+    ("verenigingen/fixtures/email_template.json", [
+        "verenigingen.tests.email.test_email_template_xss_protection",
+        "verenigingen.tests.test_payment_reminder_message_escaped_once_2425",
+    ]),
+    ("verenigingen/fixtures/critical_operation_rule.json", [
+        "verenigingen.tests.patches.test_remove_dead_critical_rules_matching_no_function_2306",
+    ]),
+    ("verenigingen/fixtures/custom_html_block.json", ["verenigingen.tests.backend.portal.test_shipped_links_resolve"]),
+]
 
 
 class SelectionError(Exception):
@@ -209,6 +238,26 @@ def derived_modules(root: Path, changed: dict, own: set, cap: int, log) -> list:
     return out[:cap]
 
 
+def guard_modules(root: Path, changed: dict, own: set, guards=None) -> list:
+    """Modules guarding a changed non-test path (any status: deleting a fixture can break its guard).
+    An unresolvable guard module is an error, never a silent drop."""
+    guards = PATH_GUARDS if guards is None else guards
+    out = []
+    for rule, modules in guards:
+        hit = any(p.startswith(rule) if rule.endswith("/") else p == rule for p in changed)
+        if not hit:
+            continue
+        for m in modules:
+            if not _SAFE_MODULE.fullmatch(m) or not runnable(root, module_to_path(m)):
+                raise SelectionError(
+                    f"path guard {m!r} (for {rule}) does not exist or has no test class; "
+                    "fix PATH_GUARDS in scripts/testing/select_pr_test_modules.py"
+                )
+            if m not in own and m not in out:
+                out.append(m)
+    return out
+
+
 def load_timings(path: Path = TIMINGS_FILE) -> dict:
     try:
         raw = json.loads(path.read_text())
@@ -258,7 +307,7 @@ def census_modules(root: Path, census_file: Path = CENSUS_FILE) -> list:
 
 def select(root: Path, changed: dict, derived_cap=DEFAULT_DERIVED_CAP, own_cap=DEFAULT_OWN_CAP,
            census_file: Path = CENSUS_FILE, log=lambda _m: None, timings=None,
-           budget=DEFAULT_BUDGET_SECONDS) -> list:
+           budget=DEFAULT_BUDGET_SECONDS, guards=None) -> list:
     timings = load_timings() if timings is None else timings
     census = census_modules(root, census_file)
     own = own_modules(root, changed, log)
@@ -267,7 +316,8 @@ def select(root: Path, changed: dict, derived_cap=DEFAULT_DERIVED_CAP, own_cap=D
             log(f"::warning::{m} NOT run on the PR (own-module cap {own_cap}); the merge queue runs it")
         own = own[:own_cap]
     derived = derived_modules(root, changed, set(own) | set(census), derived_cap, log)
-    extras = within_budget(own + derived, timings, budget, log)
+    guards = [m for m in guard_modules(root, changed, set(own), guards=guards) if m not in census]
+    extras = within_budget(own + guards + derived, timings, budget, log)
     ordered = list(dict.fromkeys(census + extras))
     if not ordered:
         raise SelectionError("empty selection")

@@ -317,44 +317,6 @@ def get_client_info():
         frappe.throw(_("Failed to get client information"))
 
 
-@frappe.whitelist()
-@standard_api(operation_type=OperationType.UTILITY)
-def test_webhook_processing():
-    """
-    Test endpoint for webhook processing (development only).
-
-    Expected form data:
-    - payment_id: Test payment ID
-
-    Returns:
-        Dict with test results
-    """
-    try:
-        if not frappe.conf.developer_mode:
-            frappe.throw(_("Test endpoint only available in developer mode"))
-
-        payment_id = frappe.form_dict.get("payment_id")
-        if not payment_id:
-            frappe.throw(_("Payment ID is required"))
-
-        frappe.logger().info(f"🧪 Testing webhook processing for: {payment_id}")
-
-        # Test webhook processing
-        service = CompletePaymentService()
-        result = service.process_webhook(payment_id)
-
-        return {
-            "status": "test_success",
-            "payment_id": payment_id,
-            "result": result,
-            "message": "Test webhook processing completed",
-        }
-
-    except Exception as e:
-        frappe.log_error(f"Test webhook error: {e}", "Test Webhook Error")
-        return {"status": "test_error", "message": str(e)}
-
-
 def _mollie_amount_remaining(client, payment_id):
     """Mollie's own amountRemaining for the payment; refuses when it cannot be read (fail closed).
 

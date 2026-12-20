@@ -25,6 +25,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     get_nominal_period_days,
 )
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.member_scalar_reads import get_member_values
 
 # Business rule constants
 # NOTE: the gap-reset threshold is no longer a flat constant here - it scales to
@@ -152,7 +153,7 @@ class DuplicateInvoiceDetector(StatelessService):
                 can_generate=True, reason="No member - skipping duplicate check"
             )
 
-        member_doc = frappe.get_doc("Member", self.member)
+        member_doc = get_member_values(self.member, ["customer"])  # #1748
         if not member_doc.customer:
             return DuplicateInvoiceDetectionResult(
                 can_generate=True, reason="No customer - skipping duplicate check"
@@ -166,8 +167,7 @@ class DuplicateInvoiceDetector(StatelessService):
         Returns:
             Customer name string
         """
-        member_doc = frappe.get_doc("Member", self.member)
-        return member_doc.customer
+        return get_member_values(self.member, ["customer"]).customer  # #1748
 
     def _find_overlapping_invoices(
         self, customer: str, proposed_start: date, proposed_end: date

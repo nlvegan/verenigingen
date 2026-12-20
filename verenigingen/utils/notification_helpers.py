@@ -483,9 +483,26 @@ def create_system_notification(
             notification.insert(ignore_permissions=True)
             notifications_created += 1
 
+        except frappe.QueryDeadlockError:
+            # 1213 RE-RAISES (#3002; maintainer ruling on #4329, revised): MariaDB has already rolled
+            # back the caller's WHOLE transaction, so swallowing it here lets the caller commit its
+            # later writes without its earlier ones (reproduced with a real two-connection deadlock).
+            raise
         except Exception as e:
+            # Best-effort BY RULING (#4329, maintainer, revised 2026-12-17): an alert write must not
+            # block the business write that raised it, so a 1205 lock wait timeout (only this statement
+            # is undone; the caller's transaction is intact) is swallowed HERE, deliberately, and
+            # recorded in the Error Log. This 1205 swallow is the ONLY exception to #3002. Ordinary
+            # errors keep their old handling.
             error_msg = f"Failed to create notification for {recipient}: {str(e)}"
-            frappe.log_error(error_msg, "Notification Creation Error")
+            frappe.log_error(
+                title=(
+                    "Notification Creation Error (lock error, alert dropped, best-effort)"
+                    if isinstance(e, frappe.QueryTimeoutError)
+                    else "Notification Creation Error"
+                ),
+                message=f"{error_msg}\n\n{frappe.get_traceback()}",
+            )
             if len(errors) < MAX_ERRORS_TO_COLLECT:
                 errors.append(error_msg)
 

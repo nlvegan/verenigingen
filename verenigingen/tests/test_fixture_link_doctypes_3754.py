@@ -7,7 +7,8 @@ uses `doc.insert()` and raises LinkValidationError on a site missing the row.
 
 Probe shortcut, stated: the first test deletes the stock row inside the test
 transaction to stand in for "a site that does not hold the row yet", then runs the
-real `_load_fixture_file`. EnhancedTestCase rolls the deletion back afterwards. (The factory's setUp already loads
+real `_load_fixture_file`. The row is restored from the fixture afterwards (a cleanup; the
+class's drain commits, so a rollback alone would leave it deleted). (The factory's setUp already loads
 these fixtures through the same `_load_fixture_file`; the test calls it again explicitly
 because setUp skips rows that exist and this test removes one first.)
 
@@ -19,10 +20,12 @@ The ratchet scans the Link-typed values: `reference_doctype`, `ref_doctype`, `do
 import glob
 import json
 import os
+import unittest
 
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.stock_email_templates import _cleanup_stock_email_templates, _load_fixture_rows
 
 ROW = "membership_application_confirmation"
 LINK_KEYS = (
@@ -77,6 +80,11 @@ def _dangling_fixture_links_3754():
 
 class TestFixtureLinkDoctypes3754(EnhancedTestCase):
     def test_factory_loads_the_stock_row_on_a_site_missing_it(self):
+        # The class's inserts are drained (and the drain commits), so the stock row this test deletes
+        # and re-loads would be left DELETED for every later class in the shard: the setup install then
+        # recreates it from a different body (`member.first_name`) and the notification tests render
+        # it without a `member` (#3286 merge-group red). Put it back from the fixture.
+        self.addCleanup(_cleanup_stock_email_templates, [ROW])
         frappe.delete_doc("Email Template", ROW, force=True, ignore_permissions=True)
         self.assertFalse(frappe.db.exists("Email Template", ROW))
 
@@ -92,3 +100,20 @@ class TestFixtureLinkDoctypes3754(EnhancedTestCase):
         """Control: the known-bad rows are real, so the sweep is not vacuous."""
         for _file, _name, _key, doctype in KNOWN_DANGLING:
             self.assertFalse(frappe.db.exists("DocType", doctype))
+
+
+class TestStockRowSurvivesTheLoadTest3754(EnhancedTestCase):
+    """The test above must not leave the stock Email Template row deleted behind it."""
+
+    def test_the_stock_row_is_still_there_after_the_load_test_ran(self):
+        self.addCleanup(_cleanup_stock_email_templates, [ROW])
+        outer_db_state = frappe.db.exists("Email Template", ROW)
+        self.assertTrue(outer_db_state, "precondition: the site holds the stock row")
+
+        result = unittest.TestResult()
+        TestFixtureLinkDoctypes3754("test_factory_loads_the_stock_row_on_a_site_missing_it").run(result)
+        self.assertEqual((result.failures, result.errors), ([], []))
+
+        self.assertTrue(frappe.db.exists("Email Template", ROW), "the load test left the stock row deleted")
+        stock = _load_fixture_rows()[ROW]
+        self.assertEqual(frappe.db.get_value("Email Template", ROW, "response_html"), stock["response_html"])

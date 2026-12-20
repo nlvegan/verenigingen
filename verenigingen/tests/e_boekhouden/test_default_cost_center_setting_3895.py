@@ -7,25 +7,9 @@ Real Company / Cost Center rows throughout; no frappe mocking.
 import frappe
 
 from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import get_default_cost_center
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
-
-_OWN = ("TEST EBkh CC3895 Own Co", "T95O")
-_OTHER = ("TEST EBkh CC3895 Other Co", "T95X")
-
-
-def _ensure_company_3895(name, abbr):
-    # Built under suspend_insert_capture: shared master data must survive the drain.
-    if frappe.db.exists("Company", name):
-        return name
-    with suspend_insert_capture():
-        doc = frappe.new_doc("Company")
-        doc.company_name = name
-        doc.abbr = abbr
-        doc.default_currency = "EUR"
-        doc.country = "Netherlands"
-        doc.insert()
-    return name
-
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import get_second_eur_test_company
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 def _new_cost_center_3895(company, cost_center_name, is_group=0):
     parent = frappe.db.get_value(
@@ -52,8 +36,8 @@ class TestDefaultCostCenterSetting3895(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.company = _ensure_company_3895(*_OWN)
-        cls.other_company = _ensure_company_3895(*_OTHER)
+        cls.company = get_eur_test_company()
+        cls.other_company = get_second_eur_test_company()
 
     def setUp(self):
         super().setUp()
@@ -103,5 +87,7 @@ class TestDefaultCostCenterSetting3895(EnhancedTestCase):
     def test_setting_naming_a_missing_cost_center_is_not_used(self):
         # Link validation is skipped by set_single_value, so a dangling value is reachable
         # (the cost center can be deleted after the setting was saved).
-        self._set_setting_3895("No Such Cost Center - T95O")
+        abbr = frappe.db.get_value("Company", self.company, "abbr")
+        self._set_setting_3895(f"No Such Cost Center - {abbr}")
+        self.assertFalse(frappe.db.exists("Cost Center", frappe.db.get_single_value("E-Boekhouden Settings", "default_cost_center")))
         self.assertEqual(_resolve_3895(self.company), self.heuristic_cc)

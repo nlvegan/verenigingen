@@ -205,11 +205,6 @@ def apply_sepa_test_configuration() -> str:
     # defaults (e.g. SEPA Batch Upload Log.batch_status) and breaks inserts.
     frappe.clear_document_cache(SETTINGS, SETTINGS)
     frappe.clear_document_cache(PAYMENTS_SETTINGS, PAYMENTS_SETTINGS)
-    from verenigingen.verenigingen_payments.services.sepa_configuration_service import (
-        sepa_config_service,
-    )
-
-    sepa_config_service.refresh_settings_cache()
 
     verify_sepa_configuration(company)
     return company

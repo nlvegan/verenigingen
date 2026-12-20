@@ -45,3 +45,21 @@ def purge_ledger_rows(doctype, name):
             frappe.db.delete(ledger, {"name": row})
             removed += 1
     return removed
+
+
+def assert_gl_entries_balance(case, voucher_type, name):
+    """Assert a submitted voucher really posted: live GL rows exist and debit == credit (#382).
+
+    ``docstatus == 1`` only proves ``db_update()`` ran; ``on_submit`` writes the ledger after it, so
+    a submit that raised leaves ``docstatus = 1`` behind a missing or one-sided ledger. Returns the rows.
+    """
+    rows = frappe.get_all(
+        "GL Entry",
+        filters={"voucher_type": voucher_type, "voucher_no": name, "is_cancelled": 0},
+        fields=["debit", "credit"],
+    )
+    case.assertTrue(rows, f"{voucher_type} {name} is submitted but posted no GL Entry")
+    case.assertAlmostEqual(
+        sum(r.debit for r in rows), sum(r.credit for r in rows), places=2, msg=f"{voucher_type} {name}"
+    )
+    return rows

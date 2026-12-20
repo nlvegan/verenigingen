@@ -245,6 +245,34 @@ class TestRegion(EnhancedTestCase):
         self.assertTrue(region.matches_postal_code("25001"))
         self.assertFalse(region.matches_postal_code("2600"))
 
+    def test_matches_postal_code_wildcard_range(self):
+        """#3933: '1*-2*' saved fine but never matched (treated as prefix '1-2')."""
+        region = self._make_region(postal_code_patterns="1*-2*")
+        self.assertTrue(region.matches_postal_code("1500"))
+        self.assertTrue(region.matches_postal_code("1500AB"))
+        self.assertTrue(region.matches_postal_code("1000"))
+        self.assertTrue(region.matches_postal_code("2999"))
+        self.assertFalse(region.matches_postal_code("3000"))
+        self.assertFalse(region.matches_postal_code("0999"))
+
+    def test_matches_postal_code_wildcard_range_two_digit_bases(self):
+        region = self._make_region(postal_code_patterns="10*-19*")
+        self.assertTrue(region.matches_postal_code("1500"))
+        self.assertTrue(region.matches_postal_code("1000"))
+        self.assertTrue(region.matches_postal_code("1999"))
+        self.assertFalse(region.matches_postal_code("2000"))
+        self.assertFalse(region.matches_postal_code("0999"))
+
+    def test_wildcard_range_does_not_swallow_plain_range_or_wildcard(self):
+        """Controls: the neighbouring shapes keep their meaning, and a
+        wildcard range in a multi-pattern list does not disturb the others."""
+        region = self._make_region(postal_code_patterns="1*-2*, 5000-5999, 7*, 9100")
+        self.assertTrue(region.matches_postal_code("5500"))
+        self.assertTrue(region.matches_postal_code("7123"))
+        self.assertTrue(region.matches_postal_code("91001"))
+        self.assertFalse(region.matches_postal_code("4000"))
+        self.assertFalse(region.matches_postal_code("8000"))
+
     def test_matches_postal_code_normalises_spaces(self):
         """Dutch postal codes like '1000 AB' are normalised before matching."""
         region = self._make_region(postal_code_patterns="1000-1999")

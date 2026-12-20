@@ -45,6 +45,31 @@ def get_member_contact_email() -> str:
     return get_placeholder_email("support")
 
 
+def get_association_name(settings=None) -> str:
+    """
+    Get the association name for notice and email headers and signatures: the ONE
+    resolver for "who is this mail from" (#4130, #4150). Not for SEPA creditor names:
+    the SEPA file takes Company.company_name of Settings.company (sepa_config_service).
+
+    Source order:
+      1. Verenigingen Settings.company_name
+      2. Company.company_name of Settings.company, else of the global default company
+      3. "" (never None, so a template prints nothing instead of "None", and a
+         caller that needs a name can test for it)
+
+    Args:
+        settings: an already-loaded Verenigingen Settings document (or any object
+            exposing company_name / company); read from the database when omitted.
+    """
+    if settings is None:
+        settings = frappe.get_cached_doc("Verenigingen Settings")
+    name = getattr(settings, "company_name", None)
+    if not name:
+        company = getattr(settings, "company", None) or frappe.defaults.get_global_default("company")
+        name = frappe.db.get_value("Company", company, "company_name") if company else None
+    return name or ""
+
+
 def get_support_contact_email(allow_placeholder: bool = True) -> str:
     """
     Get the support contact email: the ONE resolver for "who do members write to".

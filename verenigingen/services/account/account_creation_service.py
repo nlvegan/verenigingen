@@ -35,7 +35,10 @@ from frappe import _
 from frappe.model.document import Document
 
 from verenigingen.services.infrastructure.base_service import StatelessService
-from verenigingen.utils.employee_user_link import find_reusable_employee_of_user
+from verenigingen.utils.employee_user_link import (
+    find_employee_of_user_for_account_request,
+    find_reusable_employee_of_user,
+)
 
 
 class AccountCreationService(StatelessService):
@@ -101,27 +104,10 @@ class AccountCreationService(StatelessService):
             # Verify the linked user actually exists
             if frappe.db.exists("User", member.user):
                 # User exists - check if all requested artifacts are also present
-                missing_artifacts = []
-
-                # Check if volunteer record is required and missing
-                if create_employee and roles and "Verenigingen Volunteer" in [r.get("role") for r in roles]:
-                    if not frappe.db.exists("Volunteer", {"member": member.name}):
-                        missing_artifacts.append("Volunteer record")
-
-                # Only an Active Employee counts as present (#2972 ruling): a retired one is
-                # reused and reactivated by the request this queues
-                if create_employee:
-                    user_has_employee = find_reusable_employee_of_user(member.user)
-                    if not user_has_employee:
-                        missing_artifacts.append("Employee record")
-
-                # Check if required roles are assigned
-                if roles:
-                    user_doc = frappe.get_doc("User", member.user)
-                    current_roles = [r.role for r in user_doc.roles]
-                    missing_roles = [r.get("role") for r in roles if r.get("role") not in current_roles]
-                    if missing_roles:
-                        missing_artifacts.append(f"Roles: {', '.join(missing_roles)}")
+                role_names = [r.get("role") for r in roles] if roles else []
+                _, missing_artifacts = self._check_missing_artifacts(
+                    member.user, member.name, role_names, create_employee
+                )
 
                 # If artifacts are missing, allow ACR creation to complete the setup
                 if missing_artifacts:
@@ -294,13 +280,53 @@ class AccountCreationService(StatelessService):
             invalidate_volunteer_lookup_memo()
 
             self.logger.info(f"Linked existing user {user_name} ({user_data.email}) to member {member.name}")
-            return True, None
 
         except Exception as e:
             frappe.db.rollback()
             error_msg = f"Failed to link user {user_name} to member {member.name}: {str(e)}"
             self.logger.error(error_msg)
             return False, error_msg
+
+        self._add_member_access_to_linked_user(member.name, user_name)
+        return True, None
+
+    @staticmethod
+    def _add_member_access_to_linked_user(member_name: str, user_name: str) -> None:
+        """Give the linked, already existing User the member profile ON TOP of what it holds (#3826).
+
+        Maintainer ruling 2026-12-04 (#1294/#3822): never replace roles or profiles; a disabled account
+        stays disabled and staff are told. The link stands even when the profile cannot be added: the
+        shared helper tells staff then, so a refusal is never silent. It runs after the link's commit
+        and outside its try, so a failure here cannot roll the link back.
+        """
+        from verenigingen.services.member.account.member_user_account_service import MemberUserAccountService
+
+        MemberUserAccountService._add_member_roles_or_tell_staff(user_name, linked_existing=True)
+        MemberUserAccountService._warn_linked_user_disabled(user_name)
+        AccountCreationService._link_volunteer_inline(member_name, user_name)
+        # Pattern 1: the bulk loop has no final commit, and a later member's rollback (this method's own
+        # except, or create_account_request's ACR-insert except) would otherwise drop this grant while the
+        # Member stays linked and counted.
+        frappe.db.commit()
+
+    @staticmethod
+    def _link_volunteer_inline(member_name: str, user_name: str) -> None:
+        """Link the member's Volunteer to the pre-existing user and recalculate its role profile (#3826).
+
+        Done here, not through a queued ACR: the ACR pipeline attaches a profile and saves, and that save
+        re-derives roles from profiles (#1293), which strips a pre-existing user's DIRECT roles and breaks
+        the 2026-12-04 additive ruling. ``auto_sync_on_role_change`` keeps directly held roles (#3269).
+        Blank-only (volunteer_user_sync's rule); a populated Volunteer.user is never repointed.
+        """
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            auto_sync_on_role_change,
+        )
+        from verenigingen.services.volunteer.volunteer_user_sync import fill_blank_volunteer_user
+        from verenigingen.utils.project_permissions import invalidate_volunteer_lookup_memo
+
+        if fill_blank_volunteer_user(member_name, user_name):
+            invalidate_volunteer_lookup_memo()
+            auto_sync_on_role_change(user_name)
 
     def create_account_request(
         self,
@@ -407,13 +433,9 @@ class AccountCreationService(StatelessService):
                     # Fall through to request creation
 
         # No existing user or linking failed - create account creation request
-        # Check if request already exists
-        existing_request = frappe.db.exists(
-            "Account Creation Request", {"source_record": member.name, "request_type": "Member"}
-        )
-
-        if existing_request:
-            return False, f"Account creation request already exists: {existing_request}", None
+        refusal = self._refuse_new_request(member.name, create_employee)
+        if refusal:
+            return False, refusal, None
 
         # Create the request
         try:
@@ -444,6 +466,72 @@ class AccountCreationService(StatelessService):
             error_msg = f"Failed to create account request for {member.name}: {str(e)}"
             self.logger.error(error_msg)
             return False, error_msg, None
+
+    def _refuse_new_request(self, member_name: str, create_employee: bool) -> Optional[str]:
+        """Why a new Member request must not be queued now, or None (#3737).
+
+        Same blocking rule as the API layer (#1614): an open request, or a Failed one that can
+        still be retried, blocks; a Completed, Cancelled or retry-spent one does not. A Completed
+        request used to block too, so a returning volunteer whose Employee had been retired
+        (#2972) was never re-queued.
+        """
+        from verenigingen.services.member.account.account_creation_api import _find_blocking_request
+
+        blocking = _find_blocking_request(member_name)
+        if blocking:
+            return f"Account creation request already exists: {blocking}"
+        stalled = self._completed_request_that_got_no_employee(member_name) if create_employee else None
+        if stalled:
+            tried = (
+                f"Account creation request {stalled.name} already tried to provide the Employee and "
+                f"did not ({stalled.failure_reason or 'no reason recorded'}). "
+            )
+            override = (
+                "queue_account_creation_for_member, which a user who may create Users can call, "
+                "overrides this."
+            )
+            if not stalled.employee:
+                return (
+                    f"{tried}No Employee exists for this member, so there is nothing to edit: once the "
+                    f"cause is fixed, only {override}"
+                )
+            return (
+                f"{tried}Edit the Employee {stalled.employee} to fix that (any save of it lets one new "
+                f"request through), or use {override}"
+            )
+        return None
+
+    @staticmethod
+    def _completed_request_that_got_no_employee(member_name: str):
+        """The member's latest Completed request if it asked for an Employee, linked none, and the
+        Employee has not been touched since.
+
+        Phase 1 records a failed Employee step (e.g. reactivating a retired record that no longer
+        validates) and carries on, so such a request ends Completed with the Employee still
+        retired. Re-queueing on that alone would repeat the failure on every run: this is the
+        bound on the re-queue. Any later edit of the Employee (a data fix, a reactivation, a new
+        retirement) supersedes the stall and lets exactly one more request through; if that one
+        fails too it becomes the new latest stalled request (#3737).
+        """
+        latest = frappe.get_all(
+            "Account Creation Request",
+            filters={"source_record": member_name, "request_type": "Member", "status": "Completed"},
+            fields=["name", "create_employee_record", "created_employee", "failure_reason", "modified"],
+            order_by="creation desc, name desc",
+            limit=1,
+        )
+        if not (latest and latest[0].create_employee_record and not latest[0].created_employee):
+            return None
+        request = latest[0]
+        request.employee = find_employee_of_user_for_account_request(
+            frappe.db.get_value("Member", member_name, "user")
+        )
+        if (
+            request.employee
+            and frappe.db.get_value("Employee", request.employee, "modified") > request.modified
+        ):
+            return None
+        return request
 
     def queue_bulk_requests(
         self,

@@ -28,6 +28,7 @@ from verenigingen.tests.payment.test_provider_webhook_urls_guest_reachable impor
     _dotted_method,
     _GuestDispatchMixin,
 )
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 
 UNBOOKABLE_KEY = "mollie_invoice_payment_unbookable"
 UNBOOKABLE_TITLE = "Mollie Invoice Payment Not Booked"
@@ -213,6 +214,7 @@ class TestSalesInvoiceWebhookBooking2244(_GuestDispatchMixin, EnhancedTestCase):
 
         pes = self._books()["pes"]
         self.assertEqual([p["docstatus"] for p in pes], [1], result)
+        assert_gl_entries_balance(self, "Payment Entry", pes[0]["name"])  # #382
         self.assertEqual(
             frappe.db.get_value("Payment Entry", pes[0]["name"], "custom_mollie_payment_id"),
             self.payment_id,

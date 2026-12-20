@@ -1,0 +1,41 @@
+
+
+======================================================================
+[41m FAIL [0m test_memory_cleanup (verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization.test_memory_cleanup)
+Test memory cleanup functionality
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/runner/work/verenigingen/verenigingen/apps/verenigingen/verenigingen/tests/sepa/test_sepa_week4_monitoring.py", line 648, in test_memory_cleanup
+    self.assertGreater(before_snapshot.process_memory_mb, 0)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    after_snapshot = MemoryUsageSnapshot(timestamp=datetime.datetime(2026, 12, 1, 7, 51, 9, 28913), process_memory_mb=0.0, system_memory_percent=0.0, available_memory_mb=0.0, allocated_objects=0, query_cache_size=0, frappe_cache_size=0)
+    before_snapshot = MemoryUsageSnapshot(timestamp=datetime.datetime(2026, 12, 1, 7, 51, 8, 883060), process_memory_mb=0.0, system_memory_percent=0.0, available_memory_mb=0.0, allocated_objects=0, query_cache_size=0, frappe_cache_size=0)
+    self = <verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization testMethod=test_memory_cleanup>
+AssertionError: 0.0 not greater than 0
+
+======================================================================
+[41m FAIL [0m test_memory_monitoring_context (verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization.test_memory_monitoring_context)
+Test memory monitoring context manager
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/runner/work/verenigingen/verenigingen/apps/verenigingen/verenigingen/tests/sepa/test_sepa_week4_monitoring.py", line 631, in test_memory_monitoring_context
+    self.assertGreater(start_snapshot.process_memory_mb, 0)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    self = <verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization testMethod=test_memory_monitoring_context>
+    start_snapshot = MemoryUsageSnapshot(timestamp=datetime.datetime(2026, 12, 1, 7, 51, 9, 190299), process_memory_mb=0.0, system_memory_percent=0.0, available_memory_mb=0.0, allocated_objects=0, query_cache_size=0, frappe_cache_size=0)
+    test_data = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 7
+AssertionError: 0.0 not greater than 0
+
+======================================================================
+[41m FAIL [0m test_memory_snapshot (verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization.test_memory_snapshot)
+Test memory snapshot functionality
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/runner/work/verenigingen/verenigingen/apps/verenigingen/verenigingen/tests/sepa/test_sepa_week4_monitoring.py", line 596, in test_memory_snapshot
+    self.assertGreater(snapshot.process_memory_mb, 0)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    self = <verenigingen.tests.sepa.test_sepa_week4_monitoring.TestSEPAMemoryOptimization testMethod=test_memory_snapshot>
+    snapshot = MemoryUsageSnapshot(timestamp=datetime.datetime(2026, 12, 1, 7, 51, 9, 488005), process_memory_mb=0.0, system_memory_percent=0.0, available_memory_mb=0.0, allocated_objects=0, query_cache_size=0, frappe_cache_size=0)
+AssertionError: 0.0 not greater than 0
+
+Tests: 2639, Failing: 3, Errors: 0

@@ -98,32 +98,6 @@ class MolliePaymentService:
         """Get payment using new service layer."""
         return self._complete_service.client.get_payment(payment_id)
 
-    def process_webhook(self, webhook_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process webhook using new service layer.
-
-        Args:
-            webhook_data: Webhook payload from Mollie. Should contain 'id' field
-                with the payment ID.
-
-        Returns:
-            Webhook processing result
-        """
-        # Extract payment ID from webhook data
-        payment_id = webhook_data.get("id") or webhook_data.get("payment_id")
-
-        if not payment_id:
-            frappe.log_error(
-                f"Webhook data missing payment ID: {webhook_data}",
-                "Mollie Webhook Processing",
-            )
-            return {
-                "status": "error",
-                "message": _("Missing payment ID in webhook data"),
-            }
-
-        return self._complete_service.process_webhook(payment_id, webhook_data)
-
     def create_refund(
         self, payment_id: str, amount: float, description: str = "", idempotency_key: Optional[str] = None
     ) -> Dict[str, Any]:

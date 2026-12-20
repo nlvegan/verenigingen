@@ -10,6 +10,11 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
 
+def _escape_like_4543(value: str) -> str:
+    """Escape LIKE wildcards so a company name such as "My_Co" matches only itself."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _find_erpnext_account_by_code(ledger_code: str, company: str = None) -> str | None:
     """
     Find ERPNext Account by matching account_number to ledger_code.
@@ -258,16 +263,25 @@ def quick_create_mapping_from_logs():
     """Quick create mapping from error logs to fix immediate issue"""
 
     try:
+        from verenigingen.e_boekhouden.utils.eboekhouden_migration_config import (
+            get_eboekhouden_default_company,
+        )
+
+        # The mapper logs "... not found in company <name>" with ITS company; scrape
+        # the rows of the company E-Boekhouden Settings points at.
+        company = get_eboekhouden_default_company()
+
         # Get unique ledger IDs from error logs
         ledger_ids = frappe.db.sql(
             """
             SELECT DISTINCT
                 SUBSTRING_INDEX(SUBSTRING_INDEX(error, 'Account code ', -1), ' not found', 1) as ledger_id
             FROM `tabError Log`
-            WHERE error LIKE 'Account code % not found in company Ned Ver Vegan'
+            WHERE error LIKE %s
             AND creation > '2025-01-01'
             LIMIT 100
         """,
+            f"Account code % not found in company {_escape_like_4543(company)}",
             as_dict=True,
         )
 
