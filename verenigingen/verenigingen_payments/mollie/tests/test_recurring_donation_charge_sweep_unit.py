@@ -462,15 +462,14 @@ class TestSweepRetriesMollieReads(_SweepTestBase):
     """
 
     def _run_sweep_over_sdk(self, sdk):
+        from verenigingen.tests.utils.scoped_sleep import thread_sleep_mock
         from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 
         self.expectErrorLog("Mollie Client")
         self.expectErrorLog("Recurring Donation Charge Sweep")
         with patch.object(MollieClient, "_get_api_key", return_value="test_dummy"), patch.object(
             MollieClient, "_get_mollie_client", return_value=sdk
-        ), patch(
-            "verenigingen.verenigingen_payments.core.resilience.retry_policy.time.sleep"
-        ) as sleep, patch(
+        ), thread_sleep_mock() as sleep, patch(
             f"{_MODULE}._active_donation_subscriptions", return_value=self.origins
         ), patch(
             f"{_MODULE}.resolve_journal_entry_by_reference", return_value=None

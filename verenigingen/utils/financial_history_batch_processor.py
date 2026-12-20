@@ -178,6 +178,10 @@ class FinancialHistoryBatchProcessor:
                 cls._process_member_payment_batch(member_name, operations)
                 processed_count += len(operations)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205: carrying on to the next member would write into a transaction
+                # MariaDB has discarded (1213) or half-applied (1205) (#4313).
+                raise
             except Exception as e:
                 error_count += len(operations)
                 frappe.log_error(
@@ -208,6 +212,10 @@ class FinancialHistoryBatchProcessor:
                 cls._process_member_expense_batch(member_name, operations)
                 processed_count += len(operations)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205: carrying on to the next member would write into a transaction
+                # MariaDB has discarded (1213) or half-applied (1205) (#4313).
+                raise
             except Exception as e:
                 error_count += len(operations)
                 frappe.log_error(
@@ -335,6 +343,8 @@ class FinancialHistoryBatchProcessor:
 
                             expense_doc = frappe.get_doc("Expense Claim", expense_name)
                             return ExpenseHistoryEntryBuilder.build_from_expense_doc(expense_doc, member_name)
+                        except NON_RESUMABLE_DB_ERRORS:
+                            raise  # a 1213/1205 from the reads is not "no entry" (#4313)
                         except Exception:
                             return None
 
@@ -463,6 +473,8 @@ def schedule_financial_history_processing():
     """
     try:
         FinancialHistoryBatchProcessor.force_process_all()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # the scheduler owns the transaction; do not log over a discarded one (#4313)
     except Exception as e:
         frappe.log_error(f"Scheduled financial history processing failed: {e}")
 

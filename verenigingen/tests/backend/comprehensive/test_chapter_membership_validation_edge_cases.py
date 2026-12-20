@@ -9,6 +9,8 @@ import unittest
 import frappe
 from frappe.utils import today
 
+from verenigingen.tests.utils.force_delete import vacate_board_rows_naming_3480
+
 
 @contextlib.contextmanager
 def _as_session_user(email: str):
@@ -673,6 +675,12 @@ class TestChapterMembershipValidationEdgeCases(unittest.TestCase):
         _safe(lambda: frappe.db.delete(
             "Volunteer Expense", {"volunteer": ["Edge Case Volunteer 1", "Edge Case Volunteer 2"]}
         ))
+
+        # A seated Volunteer cannot be deleted, force included (#3250), and a Chapter delete may be
+        # refused while a Volunteer still links to it, so the seats go before either.
+        for vol_name in frappe.get_all("Volunteer", filters={"email": ["in", [
+            "edge1@example.com", "edge2@example.com", "edge3@example.com", "empty@example.com"]]}, pluck="name"):
+            _safe(lambda n=vol_name: vacate_board_rows_naming_3480("Volunteer", n))
 
         for doc_type, names in [
             ("Chapter", ["EDGE-CHAPTER-1", "EDGE-CHAPTER-2", "EDGE-CHAPTER-DISABLED"]),

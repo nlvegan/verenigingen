@@ -96,6 +96,20 @@ class TestSepaSinglePathTemplates4129(EnhancedTestCase):
         self.create_test_sepa_mandate(member=member.name, status="Active")
         self.assertEqual(len(_mails_to_4129(self, member.email, "Mandate Activated")), 1)
 
+    def test_inserting_a_cancelled_mandate_sends_no_cancelled_mail_4259(self):
+        # Ruling 2026-12-16 (#4259): a mandate that never existed was never cancelled.
+        member = self.create_test_member()
+        self.create_test_sepa_mandate(member=member.name, status="Cancelled")
+        self.assertEqual(len(_mails_to_4129(self, member.email, "Mandate Cancelled")), 0)
+
+    def test_control_cancelling_an_active_mandate_still_mails_once_4259(self):
+        def cancel():
+            self.mandate.status = "Cancelled"
+            self.mandate.cancellation_reason = "Member request"
+            self.mandate.save()
+
+        self._new_body_4129("Mandate Cancelled", cancel)
+
     def test_control_reactivating_a_suspended_mandate_still_mails_once_4257(self):
         self.mandate.status = "Suspended"
         self.mandate.save()

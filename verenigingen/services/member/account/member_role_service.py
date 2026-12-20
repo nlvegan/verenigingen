@@ -30,6 +30,7 @@ from frappe import _
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions, secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
 
@@ -376,6 +377,10 @@ class MemberRoleService(StatelessService):
             user.save(ignore_permissions=True)
             self.logger.info(f"Set module restrictions for user {user_name}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 is not "module restriction failed, carry on": the unit of work is gone (1213) or
+            # half-applied (1205), and the caller owns the retry (#4535, #4485).
+            raise
         except Exception as e:
             self.logger.error(
                 f"Error setting module restrictions for user {user_name}: {str(e)}\n\nTraceback: {frappe.get_traceback()}"

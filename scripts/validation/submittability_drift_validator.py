@@ -92,6 +92,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ast_dotted_name import dotted_name as _dotted_name  # noqa: E402  (#1557)
+from ast_parse_unscannable import parse_or_record  # noqa: E402  (#1094)
 from bench_resolution import find_bench_root  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -236,18 +237,6 @@ def _find_bench_apps(start: Path) -> Path | None:
 # ---------------------------------------------------------------------------
 
 
-def _parse(path: Path, unscannable: list | None = None):
-    """Parse `path`, or return None. A file that cannot be read or parsed is
-    appended to `unscannable` so the gate can fail on it (#2815): returning None
-    alone makes a file the scan never examined count as clean."""
-    try:
-        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (SyntaxError, UnicodeDecodeError, OSError):
-        if unscannable is not None:
-            unscannable.append(path)
-        return None
-
-
 def _iter_python_files(root: Path):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_PARTS and not d.startswith(".")]
@@ -304,7 +293,7 @@ def scan_hooks(hooks_file: Path, submittable: dict, unscannable: list | None = N
     with submit/cancel-family hooks that this run could not resolve at all
     (not in `submittable` -- e.g. an app not on this bench)."""
     violations, unresolved = [], []
-    tree = _parse(hooks_file, unscannable)
+    tree = parse_or_record(hooks_file, unscannable)
     if tree is None:
         return violations, unresolved
     outer = _extract_doc_events_dict(tree)
@@ -729,7 +718,7 @@ SELF_TEST_FIXTURE_FILES = {Path("verenigingen/tests/test_donation_docstatus_filt
 def scan_file(path: Path, rel_path: Path, submittable: dict, child_tables: set, unscannable: list | None = None):
     if rel_path in SELF_TEST_FIXTURE_FILES:
         return ScopeFindings()
-    tree = _parse(path, unscannable)
+    tree = parse_or_record(path, unscannable)
     if tree is None:
         return ScopeFindings()
     in_test = _is_test_path(rel_path)

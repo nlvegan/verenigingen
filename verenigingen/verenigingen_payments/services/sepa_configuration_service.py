@@ -16,30 +16,26 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import SEPAUtilitie
 # literals at both the point of read and every downstream `.get(key, <literal>)`
 # fallback (#535).
 DEFAULT_BATCH_SIZE_LIMIT = 1000
-DEFAULT_GRACE_PERIOD_DAYS = 5
-DEFAULT_COLLECTION_DATE_OFFSET = 5
 
 
 class SEPAConfigurationService:
     """Service for managing SEPA configuration and settings"""
 
-    def __init__(self):
-        self._settings_cache = None
-
-    def get_sepa_settings(self, force_refresh: bool = False) -> Dict[str, Any]:
+    def get_sepa_settings(self) -> Dict[str, Any]:
         """
-        Get SEPA settings with caching.
+        Get the current SEPA settings, built fresh from the stored settings on every call.
 
-        Args:
-            force_refresh: Force refresh of cached settings
+        Deliberately NOT cached on this module-level singleton (#4305): per-process state
+        is never invalidated when Verenigingen (Payments) Settings are saved, and no hook
+        can reach another worker's copy. The Company is read through
+        ``frappe.get_cached_doc`` (Redis-invalidated on save, shared across workers); the
+        two Singles are read directly because a batch validates once, not per invoice.
+        The returned dict is a new object per call, so callers may mutate it freely.
 
         Returns:
             Dictionary containing SEPA settings
         """
-        if self._settings_cache is None or force_refresh:
-            self._settings_cache = self._load_sepa_settings()
-
-        return self._settings_cache
+        return self._load_sepa_settings()
 
     def _load_sepa_settings(self) -> Dict[str, Any]:
         """
@@ -84,24 +80,6 @@ class SEPAConfigurationService:
             # batch_validation_service.py and raises TypeError, not just "wrong
             # number".
             "batch_size_limit": payment_settings.get("sepa_batch_size_limit") or DEFAULT_BATCH_SIZE_LIMIT,
-            # grace_period_days / collection_date_offset: #535 also named these two,
-            # but neither gets a real field here. Both keys are consumed only inside
-            # get_collection_date_settings() below, which -- confirmed by grepping
-            # every caller -- never reads them back out: `minimum_notice_days` and
-            # `maximum_notice_days` are the only keys anything downstream uses, and
-            # both are fixed SEPA-scheme constants, not derived from these two.
-            # Declaring real fields would make them look configurable while
-            # remaining just as inert, and "grace_period_days" would additionally
-            # collide in name and intent with the real, working
-            # `Verenigingen Settings.default_grace_period_days` (a different
-            # default, a different meaning -- membership termination grace, not
-            # SEPA mandate/collection grace). Kept as named constants rather than
-            # `getattr`/`.get()` reads of a field that does not exist, so this is no
-            # longer #535's silent-default shape: it is a documented, intentional
-            # constant, not a bug hiding behind a default parameter. #830 tracks
-            # whether either should become a real, wired setting.
-            "grace_period_days": DEFAULT_GRACE_PERIOD_DAYS,
-            "collection_date_offset": DEFAULT_COLLECTION_DATE_OFFSET,
             # Validation settings
             # Note: an "enable_strict_validation" key used to live here, read from a
             # nonexistent "enable_strict_sepa_validation" field (#535). It had zero
@@ -209,26 +187,13 @@ class SEPAConfigurationService:
         Get collection date calculation settings.
 
         Returns:
-            Dictionary with date offset settings
+            Dictionary with the SEPA notice window. Both bounds are fixed scheme
+            constants, not configurable (maintainer ruling on #830).
         """
-        settings = self.get_sepa_settings()
-
         return {
-            "offset_days": settings.get("collection_date_offset", DEFAULT_COLLECTION_DATE_OFFSET),
-            "grace_period_days": settings.get("grace_period_days", DEFAULT_GRACE_PERIOD_DAYS),
             "minimum_notice_days": 1,  # SEPA minimum
             "maximum_notice_days": 35,  # SEPA maximum
         }
-
-    def is_test_mode(self) -> bool:
-        """
-        Check if SEPA processing is in test mode.
-
-        Returns:
-            True if in test mode
-        """
-        settings = self.get_sepa_settings()
-        return settings.get("test_mode", False)
 
     def get_batch_processing_limits(self) -> Dict[str, int]:
         """
@@ -245,10 +210,6 @@ class SEPAConfigurationService:
             "max_total_batch_amount": 999999999.99,  # Practical limit
             "min_amount_per_transaction": 0.01 if not settings.get("allow_zero_amounts") else 0.00,
         }
-
-    def refresh_settings_cache(self) -> None:
-        """Force refresh of settings cache"""
-        self._settings_cache = None
 
 
 # Singleton instance for global use

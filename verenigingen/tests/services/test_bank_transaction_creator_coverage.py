@@ -25,6 +25,7 @@ Run:
 import frappe
 from frappe.utils import flt, getdate, today
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
     BankTransactionCreator,
@@ -544,6 +545,37 @@ class TestBankTransactionLinkPaymentEntry(_BankTxnFixtureMixin, EnhancedTestCase
         bt.reload()
         again = [pe for pe in bt.payment_entries if pe.payment_entry == pe_name]
         self.assertEqual(len(again), 1, "PE link must not be duplicated")
+
+    def _link_fault_fixture_4535(self):
+        bt_name = self.creator.create(
+            date=today(), bank_account=self.bank_account, company=COMPANY,
+            deposit=30.0, withdrawal=0.0, currency="EUR", reference_number=self._ref("lockfault"),
+            description="bt for the lock-fault link tests",
+        )
+        return bt_name, self._make_received_pe(30.0)
+
+    def test_link_payment_entry_lets_a_lock_error_escape_unretried_4535(self):
+        """1213/1205 reach the caller (#4535, #3013): no in-place retry, no False return.
+
+        The fault fires once; an in-place retry would then succeed and return True, a swallow would return False.
+        """
+        for code, exc in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
+            with self.subTest(code=code):
+                bt_name, pe_name = self._link_fault_fixture_4535()
+                with driver_fault(
+                    code, frames={"perform_link"}, write_only=True, match="`tabBank Transaction"
+                ) as fired:
+                    with self.assertRaises(exc):
+                        self.creator.link_payment_entry(bt_name, pe_name)
+                self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+                self.assertEqual(len(fired), 1, "fired more than once: an in-place retry re-ran the link")
+
+    def test_link_payment_entry_still_returns_false_on_an_ordinary_error_4535(self):
+        self.expectErrorLog("BT-PE Link Error")
+        bt_name, pe_name = self._link_fault_fixture_4535()
+        with driver_fault(1264, frames={"perform_link"}, write_only=True, match="`tabBank Transaction") as fired:
+            self.assertFalse(self.creator.link_payment_entry(bt_name, pe_name))
+        self.assertTrue(fired, "the control fault never fired")
 
     def _make_received_pe(self, amount):
         """Submitted 'Receive' Payment Entry crediting a customer into the Mollie

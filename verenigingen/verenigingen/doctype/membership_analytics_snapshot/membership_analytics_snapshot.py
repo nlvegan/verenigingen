@@ -9,6 +9,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, add_months, flt, getdate, today
 
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
 
@@ -174,6 +175,18 @@ def calculate_financial_metrics(snapshot, period):
     snapshot.projected_annual_revenue = snapshot.total_revenue
 
 
+def _snapshot_age_band(age):
+    """Snapshot band label for an age; the age itself is the owner's (#3832)."""
+    if age is None:
+        return "Unknown"
+    if age < 25:
+        return "Under 25"
+    if age >= 65:
+        return "65+"
+    lower = 25 + (age - 25) // 10 * 10
+    return f"{lower}-{lower + 9}"
+
+
 def calculate_segmentation_data(snapshot, period):
     """Calculate segmentation breakdowns"""
     # By Chapter - join to Chapter Member child table since current_chapter_display is HTML field
@@ -255,26 +268,14 @@ def calculate_segmentation_data(snapshot, period):
 
     snapshot.by_payment_method = json.dumps(payment_data)
 
-    # By Age Group
-    age_data = frappe.db.sql(
-        """
-        SELECT
-            CASE
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) < 25 THEN 'Under 25'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 25 AND 34 THEN '25-34'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 35 AND 44 THEN '35-44'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 45 AND 54 THEN '45-54'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 55 AND 64 THEN '55-64'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) >= 65 THEN '65+'
-                ELSE 'Unknown'
-            END as age_group,
-            COUNT(*) as member_count
-        FROM `tabMember`
-        WHERE status = 'Active' AND birth_date IS NOT NULL
-        GROUP BY age_group
-    """,
-        as_dict=True,
-    )
+    # By Age Group: the age comes from the age owner (site clock), not MariaDB's CURDATE() (#3832)
+    snapshot_age_counts = {}
+    for birth_date in frappe.get_all(
+        "Member", filters={"status": "Active", "birth_date": ["is", "set"]}, pluck="birth_date"
+    ):
+        band = _snapshot_age_band(calculate_member_age(birth_date))
+        snapshot_age_counts[band] = snapshot_age_counts.get(band, 0) + 1
+    age_data = [{"age_group": band, "member_count": count} for band, count in snapshot_age_counts.items()]
 
     snapshot.by_age_group = json.dumps(age_data)
 

@@ -241,15 +241,20 @@ def generate_item_mapping_suggestions():
             response.append("No ledger mapping found. Please run get_chart_of_accounts_mapping first.")
             return "\n".join(response)
 
+        from verenigingen.e_boekhouden.utils.eboekhouden_migration_config import (
+            get_eboekhouden_default_company,
+        )
+
         # Analyze existing ERPNext accounts to understand current structure
         existing_accounts = frappe.db.sql(
             """
             SELECT name, account_name, account_type, root_type, eboekhouden_grootboek_nummer
             FROM `tabAccount`
-            WHERE company = 'Ned Ver Vegan'
+            WHERE company = %s
             AND eboekhouden_grootboek_nummer IS NOT NULL
             ORDER BY eboekhouden_grootboek_nummer
         """,
+            get_eboekhouden_default_company(),
             as_dict=True,
         )
 

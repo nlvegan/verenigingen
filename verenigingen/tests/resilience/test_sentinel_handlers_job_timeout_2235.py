@@ -22,6 +22,20 @@ from frappe.utils import add_days, getdate, today
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.scoped_sleep import stray_thread_sleeping, thread_sleep_mock
+
+_STRAY_SLEEPER = None
+
+
+def setUpModule():
+    """A real thread sleeping all module long: the sleep counts below must ignore it (#4387)."""
+    global _STRAY_SLEEPER
+    _STRAY_SLEEPER = stray_thread_sleeping()
+    _STRAY_SLEEPER.__enter__()
+
+
+def tearDownModule():
+    _STRAY_SLEEPER.__exit__(None, None, None)
 
 
 class TestSecureDocumentOperation(EnhancedTestCase):
@@ -69,7 +83,7 @@ class TestBankTransactionCreatorSentinel(EnhancedTestCase):
                 raise error
             return original(doc, *a, **k)
 
-        with patch.object(Document, "insert", insert), patch("time.sleep"):
+        with patch.object(Document, "insert", insert), thread_sleep_mock():
             return BankTransactionCreator()._create_bank_transaction(
                 date=today(),
                 bank_account="NO-SUCH-BANK-ACCOUNT-2235",
@@ -114,7 +128,7 @@ class TestEBoekhoudenPaymentEntrySentinel(EnhancedTestCase):
         )
 
         handler = PaymentEntryHandler("NO-SUCH-COMPANY-2235", "NO-SUCH-CC")
-        with patch("time.sleep"):
+        with thread_sleep_mock():
             return handler.process_payment_mutation(_MutationFailingOnType(error))
 
     def test_job_timeout_propagates(self):
@@ -150,7 +164,7 @@ class TestFinancialHistoryManagerSentinels(EnhancedTestCase):
             with patch.object(m, "_save_with_retry", side_effect=error):
                 return m.add_or_update_entry("INV-2235-NEW", lambda: {"invoice": "INV-2235-NEW"})
         if name == "save":
-            with patch.object(self.member, "update_child_table", side_effect=error), patch("time.sleep"):
+            with patch.object(self.member, "update_child_table", side_effect=error), thread_sleep_mock():
                 return m._save_with_retry()
         if name == "remove":
             with patch.object(m, "_save_with_retry", side_effect=error):
@@ -343,9 +357,9 @@ class TestSaveWithRetryAttemptCount(EnhancedTestCase):
 
         member = self.create_test_member(first_name="Retry2235", last_name="Probe")
         manager = MemberFinancialHistoryManager(member, "payment_history")
-        with patch.object(member, "update_child_table", side_effect=error) as update, patch(
-            "time.sleep"
-        ) as sleep:
+        with patch.object(
+            member, "update_child_table", side_effect=error
+        ) as update, thread_sleep_mock() as sleep:
             try:
                 result, raised = manager._save_with_retry(), None
             except Exception as e:

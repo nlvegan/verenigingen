@@ -214,6 +214,53 @@ class TestApproveStandaloneVolunteer4245(approval_base.ApprovalCase):
             self.assertEqual(can_approve_volunteer_application(pending), NOTHING, "no gate: never offered")
         self.assertIn(can_approve_volunteer_application, frappe.whitelisted)
 
+    def _system_manager_without_profile_4263(self):
+        """The #4263 viewer: User-create permission (so the form's pre-check passes) but no role profile,
+        so the HIGH security tier refused the read-only button check."""
+        user = frappe.new_doc("User")
+        user.email = f"sysmgr.{frappe.generate_hash(length=8).lower()}@example.com"
+        user.first_name = "SysMgr"
+        user.send_welcome_email = 0
+        user.append("roles", {"role": "System Manager"})
+        user.insert()
+        self.track_doc("User", user.name)
+        return user.name
+
+    def _dispatch_button_check_4263(self, volunteer):
+        """The real request path (frappe.handler.execute_cmd): whitelist and HTTP-method checks included."""
+        from frappe.handler import execute_cmd
+
+        self._request_from_fresh_ip("POST")
+        previous = frappe.local.form_dict
+        frappe.local.form_dict = frappe._dict(volunteer=volunteer)
+        try:
+            return execute_cmd(
+                "verenigingen.services.volunteer.volunteer_approval_service.can_approve_volunteer_application"
+            )
+        finally:
+            frappe.local.form_dict = previous
+
+    def test_a_viewer_without_a_role_profile_gets_the_answer_not_a_tier_refusal_4263(self):
+        """The check is a read-only boolean its own User-create test already decides; the tier decorator
+        made the Volunteer form pop a 'Not permitted' dialog for such a viewer. Real dispatch."""
+        name, _email = self._apply_as_guest()
+        viewer = self._system_manager_without_profile_4263()
+        with self.as_user(viewer):
+            self.assertTrue(frappe.has_permission("User", "create"), "fixture: the form's pre-check passes")
+            self.assertEqual(
+                self._dispatch_button_check_4263(name), {"can_approve": True, "email_has_user": False}
+            )
+            self.assertEqual(self._dispatch_button_check_4263("VOL-DOES-NOT-EXIST"), NOTHING)
+        with self.as_user(self._restricted_user()):
+            self.assertEqual(self._dispatch_button_check_4263(name), NOTHING, "no gate: False, not an error")
+
+    def test_the_button_check_stays_reachable_by_dispatch_4263(self):
+        frappe.is_whitelisted(can_approve_volunteer_application)  # raises PermissionError when refused
+        self.assertIn(can_approve_volunteer_application, frappe.whitelisted)
+        self.assertEqual(
+            frappe.allowed_http_methods_for_whitelisted_func[can_approve_volunteer_application], ("POST",)
+        )
+
     def test_the_validated_extra_roles_reach_the_request(self):
         name, _email = self._apply_as_guest()
         with self.as_user("Administrator"):

@@ -11,6 +11,7 @@ import json
 import frappe
 from frappe.utils.fixtures import sync_fixtures
 
+from verenigingen.tests.setup import restore_harness_system_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.paths import APP_ROOT
 from verenigingen.tests.utils.stock_email_templates import _cleanup_stock_email_templates
@@ -24,6 +25,7 @@ MANAGED = (
     "donation_payment_confirmation",
     "termination_overdue_notification",
 )
+SYSTEM_USER = "verenigingen-test-system@example.invalid"
 EDITED = "STAFF EDITED SUBJECT {{ expense.name|e }}"
 
 
@@ -37,6 +39,13 @@ def _run_migrate_steps():
 
 
 class TestStockEmailTemplatesSurviveMigrate1984(VereningingenTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # The full fixture sync below strips the harness system user's roles (#4434); a class
+        # cleanup runs even if tearDownClass raises before reaching it.
+        cls.addClassCleanup(restore_harness_system_user)
+
     @classmethod
     def tearDownClass(cls):
         _cleanup_stock_email_templates(MANAGED)
@@ -79,3 +88,19 @@ class TestStockEmailTemplatesSurviveMigrate1984(VereningingenTestCase):
     def test_a_migrate_hook_creates_the_managed_templates(self):
         hooks = [h for h in frappe.get_hooks("after_migrate", app_name="verenigingen") if "email_template" in h]
         self.assertTrue(hooks, "no after_migrate hook seeds the stock Email Templates")
+
+
+class TestSystemUserSurvivesMigrateSteps4434(VereningingenTestCase):
+    """Runs AFTER TestStockEmailTemplatesSurviveMigrate1984 (unittest orders classes by name).
+
+    That class runs the full fixture sync; the harness system user (Verenigingen Settings.creation_user)
+    must still be able to insert a Donation afterwards, as the public donation flow requires.
+    """
+
+    def test_system_user_can_still_create_donations_after_the_fixture_sync_class(self):
+        self.assertTrue(
+            frappe.has_permission("Donation", "create", user=SYSTEM_USER),
+            "the fixture sync stripped the harness system user's roles and nothing restored them",
+        )
+        # Control: the grant is real (a role), not an Administrator-style blanket pass.
+        self.assertIn("Verenigingen Administrator", frappe.get_roles(SYSTEM_USER))

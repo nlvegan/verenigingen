@@ -68,3 +68,20 @@ def resync_volunteer_user_on_member_update(doc, method=None):
         return
 
     frappe.db.set_value("Volunteer", volunteer_name, "user", doc.user, update_modified=False)
+
+
+def fill_blank_volunteer_user(member_name: str, user: str) -> bool:
+    """Link the Member's Volunteer to ``user`` ONLY if its ``user`` is blank (#3826).
+
+    The blank-only rule of the module docstring, for a caller that links a Member to an already existing
+    User with a raw ``db.set_value`` (no ``on_update``, so ``resync_volunteer_user_on_member_update`` never
+    runs): an already populated ``Volunteer.user`` is an independent account and is never repointed.
+    Status is deliberately not consulted: this is an identity link, like the ACR pipeline's Link 4 & 5.
+    Returns True when a link was written.
+    """
+    volunteer_name = frappe.db.get_value("Volunteer", {"member": member_name}, "name")
+    if not volunteer_name or frappe.db.get_value("Volunteer", volunteer_name, "user"):
+        return False
+
+    frappe.db.set_value("Volunteer", volunteer_name, "user", user, update_modified=False)
+    return True

@@ -27,7 +27,6 @@ Run with:
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import today
 from frappe.utils.password import set_encrypted_password
 
 from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration import (
@@ -39,6 +38,11 @@ from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migra
     update_account_type_mapping,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_test_group_account,
+    make_draft_journal_entry_with_mutation_nr,
+)
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 SETTINGS = "E-Boekhouden Settings"
 
@@ -57,7 +61,7 @@ class _MigrationGuardBase(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = frappe.db.get_value("Company", {}, "name")
+        self.company = get_eur_test_company()
         # Raw stored value of the Password field (NULL/masked-or-empty); restored
         # verbatim in tearDown so emptying it here never leaks to other suites.
         self._orig_api_token = frappe.db.get_value(SETTINGS, SETTINGS, "api_token")
@@ -158,37 +162,14 @@ class TestImportSingleMutationCascade(_MigrationGuardBase):
         The import_single_mutation cascade looks up existing docs with NO
         docstatus filter (e_boekhouden_migration.py ~1292) and deletes whatever
         it finds, so a draft exercises the delete-cascade just as a submitted doc
-        would. We deliberately keep it a DRAFT: submitting would call
-        make_gl_entries -> get_fiscal_years, which requires a Fiscal Year
-        covering today() for THIS company. On the shared CI DB the company is
-        whatever ``get_value("Company", {})`` returns -- often a sibling test's
-        leftover company that lacks a current FY -- so submitting here is
-        order-dependent and flaky. A draft needs no Fiscal Year (validate() does
-        no FY check; only submit/make_gl_entries does).
-
-        Cash (debit) vs an Income account (credit) avoids the party requirement
-        that Receivable/Payable accounts impose.
+        would. It is kept a DRAFT on purpose: only submit/make_gl_entries needs a
+        Fiscal Year covering today() for the company; validate() does not. The
+        company is the owned ``get_eur_test_company()``, not whichever Company a
+        sibling test happened to leave first. Built by
+        ``make_draft_journal_entry_with_mutation_nr`` (Cash debit vs Income credit,
+        which avoids the party requirement of Receivable/Payable accounts).
         """
-        company = self.company
-        cost_center = frappe.db.get_value("Cost Center", {"company": company, "is_group": 0}, "name")
-        cash = frappe.db.get_value(
-            "Account", {"company": company, "is_group": 0, "account_type": "Cash"}, "name"
-        )
-        income = frappe.db.get_value(
-            "Account", {"company": company, "is_group": 0, "root_type": "Income"}, "name"
-        )
-        if not (cost_center and cash and income):
-            self.skipTest("Company lacks the Cash/Income/cost-center accounts the JE needs")
-
-        je = frappe.new_doc("Journal Entry")
-        je.company = company
-        je.posting_date = today()
-        je.voucher_type = "Journal Entry"
-        je.append("accounts", {"account": cash, "debit_in_account_currency": 10, "cost_center": cost_center})
-        je.append("accounts", {"account": income, "credit_in_account_currency": 10, "cost_center": cost_center})
-        je.insert()
-        frappe.db.set_value("Journal Entry", je.name, "eboekhouden_mutation_nr", str(mutation_nr))
-        return je
+        return make_draft_journal_entry_with_mutation_nr(self.company, mutation_nr)
 
     def test_overwrite_cascade_deletes_existing_then_reports_api_error(self):
         """overwrite_existing=True deletes the existing doc (the cascade), THEN --
@@ -366,17 +347,13 @@ class TestUpdateAccountTypeAmbiguous(_MigrationGuardBase):
     (other branches are covered in test_migration_controller_endpoints.py)."""
 
     def _parent_account(self):
-        return frappe.db.get_value(
-            "Account", {"company": self.company, "is_group": 1, "root_type": "Asset"}, "name"
-        ) or frappe.db.get_value("Account", {"company": self.company, "is_group": 1}, "name")
+        return get_test_group_account(self.company)
 
     def test_ambiguous_account_name_rejected(self):
         """Two leaf accounts share the same account_name in one company (their
         doc-names differ by account_number). A lookup by the shared display
         name finds >1 match -> AMBIGUOUS_ACCOUNT."""
         parent = self._parent_account()
-        if not parent:
-            self.skipTest("No group account to parent the duplicate-name accounts")
 
         shared_name = f"EB Ambiguous {frappe.generate_hash()[:6]}"
         for i in range(2):

@@ -148,7 +148,6 @@ class TestAPurposelessMandateDoesNotCancelTheMemberSMandates(MandatePairFixture)
         try:
             return create_and_link_mandate_enhanced(
                 member=self.member.name,
-                mandate_id=f"EMPT-NEW-{frappe.generate_hash(length=8)}",
                 iban="NL02ABNA0123456789",
                 account_holder_name=self.member.full_name,
                 used_for_memberships=0,
@@ -209,7 +208,6 @@ class TestAPurposelessMandateDoesNotCancelTheMemberSMandates(MandatePairFixture)
 
         result = create_and_link_mandate_enhanced(
             member=self.member.name,
-            mandate_id=f"EMPT-NEW-{frappe.generate_hash(length=8)}",
             iban="NL02ABNA0123456789",
             account_holder_name=self.member.full_name,
             used_for_memberships=1,

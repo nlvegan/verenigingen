@@ -201,6 +201,30 @@ class DuesScheduleRepository:
             frappe.logger().error(f"Error retrieving active schedule for {member_name}: {str(e)}")
             return None
 
+    def get_live_schedule(
+        self, member_name: str, fields: Optional[List[str]] = None
+    ) -> Optional[ScheduleInfo]:
+        """Get the member's schedule in ANY live status (see LIVE_SCHEDULE_STATUSES; #4015).
+
+        Use this for "does the member already have a schedule" checks. ``get_active_schedule``
+        answers a different question (which schedule is billing right now).
+        """
+        if not member_name:
+            return None
+
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
+
+        # No try/except: unlike the other readers this one gates CREATION, and a swallowed DB
+        # error would read as "no schedule" and create a duplicate.
+        data = frappe.db.get_value(
+            self.doctype,
+            {"member": member_name, "status": ["in", list(LIVE_SCHEDULE_STATUSES)], "is_template": 0},
+            fields or self.FINANCIAL_FIELDS,
+            as_dict=True,
+            order_by="creation desc",
+        )
+        return ScheduleInfo.from_dict(data) if data else None
+
     def get_active_or_paused_schedule(
         self, member_name: str, fields: Optional[List[str]] = None
     ) -> Optional[ScheduleInfo]:
