@@ -15,6 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, now_datetime
 
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     high_security_api,
@@ -312,16 +313,12 @@ class AdvancedSegmentationManager:
             age_operator = criteria["age"]["operator"]
             age_value = criteria["age"]["value"]
 
-            # Calculate birth date range
-            if age_operator == "<":
-                base_conditions.append(f"m.birth_date > DATE_SUB(CURDATE(), INTERVAL {age_value} YEAR)")
-            elif age_operator == ">=":
-                base_conditions.append(f"m.birth_date <= DATE_SUB(CURDATE(), INTERVAL {age_value} YEAR)")
-
-            recipients = frappe.db.sql(
+            # The age is the age owner's, on the site clock (#4408, ruling #672). The SQL used
+            # MariaDB's CURDATE() and days/365.25, which is a day off around midnight and dips a
+            # year low on the birthday itself.
+            candidates = frappe.db.sql(
                 f"""
-                SELECT DISTINCT m.email, m.name, m.first_name, m.last_name, m.birth_date,
-                       FLOOR(DATEDIFF(CURDATE(), m.birth_date) / 365.25) as age
+                SELECT DISTINCT m.email, m.name, m.first_name, m.last_name, m.birth_date
                 FROM `tabMember` m
                 WHERE {" AND ".join(base_conditions)}
                     AND m.birth_date IS NOT NULL
@@ -330,6 +327,14 @@ class AdvancedSegmentationManager:
                 values,
                 as_dict=True,
             )
+            recipients = []
+            for candidate in candidates:
+                candidate["age"] = calculate_member_age(candidate.birth_date)
+                if age_operator == "<" and not candidate["age"] < age_value:
+                    continue
+                if age_operator == ">=" and not candidate["age"] >= age_value:
+                    continue
+                recipients.append(candidate)
 
         else:
             # Default fallback - all active members
@@ -537,6 +542,36 @@ class AdvancedSegmentationManager:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def _count_young_members(self, chapter_name: str = None) -> int:
+        """Members under 35 among the suggestion population, aged by the owner on the site clock (#4408).
+
+        Same population as the other suggestion counts; the threshold is read from the segment
+        definition so the count and the young_members recipient list use one rule.
+        """
+        threshold = self.built_in_segments["young_members"]["criteria"]["age"]["value"]
+        if chapter_name:
+            birth_dates = frappe.db.sql(
+                """
+                SELECT m.birth_date FROM `tabMember` m
+                INNER JOIN `tabChapter Member` cm ON cm.member = m.name
+                WHERE cm.parent = %(chapter)s AND cm.enabled = 1 AND cm.status != 'Pending'
+                    AND m.status = 'Active' AND m.accepts_optional_communications = 1
+                    AND m.birth_date IS NOT NULL
+                """,
+                {"chapter": chapter_name},
+                pluck=True,
+            )
+        else:
+            birth_dates = frappe.db.sql(
+                """
+                SELECT m.birth_date FROM `tabMember` m
+                WHERE m.status = 'Active' AND m.accepts_optional_communications = 1
+                    AND m.birth_date IS NOT NULL
+                """,
+                pluck=True,
+            )
+        return sum(1 for birth_date in birth_dates if calculate_member_age(birth_date) < threshold)
+
     def get_segment_suggestions(self, chapter_name: str = None) -> Dict:
         """
         Get segment suggestions based on chapter data
@@ -558,7 +593,6 @@ class AdvancedSegmentationManager:
                         COUNT(*) as total_members,
                         COUNT(CASE WHEN m.creation >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) as new_members,
                         COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabVolunteer` v WHERE v.member = m.name AND v.status = 'Active') THEN 1 END) as volunteers,
-                        COUNT(CASE WHEN m.birth_date IS NOT NULL AND m.birth_date > DATE_SUB(CURDATE(), INTERVAL 35 YEAR) THEN 1 END) as young_members,
                         COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabDonation` d INNER JOIN `tabDonor` dn ON d.donor = dn.name WHERE dn.member = m.name AND d.docstatus < 2 AND d.paid = 1) THEN 1 END) as donors
                     FROM `tabMember` m
                     INNER JOIN `tabChapter Member` cm ON cm.member = m.name
@@ -578,7 +612,6 @@ class AdvancedSegmentationManager:
                         COUNT(*) as total_members,
                         COUNT(CASE WHEN m.creation >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) as new_members,
                         COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabVolunteer` v WHERE v.member = m.name AND v.status = 'Active') THEN 1 END) as volunteers,
-                        COUNT(CASE WHEN m.birth_date IS NOT NULL AND m.birth_date > DATE_SUB(CURDATE(), INTERVAL 35 YEAR) THEN 1 END) as young_members,
                         COUNT(CASE WHEN EXISTS (SELECT 1 FROM `tabDonation` d INNER JOIN `tabDonor` dn ON d.donor = dn.name WHERE dn.member = m.name AND d.docstatus < 2 AND d.paid = 1) THEN 1 END) as donors
                     FROM `tabMember` m
                     WHERE m.status = 'Active'
@@ -587,6 +620,7 @@ class AdvancedSegmentationManager:
                     as_dict=True,
                 )[0]
 
+            chapter_stats["young_members"] = self._count_young_members(chapter_name)
             total = chapter_stats["total_members"] or 0
 
             # Suggest segments based on significant populations

@@ -49,8 +49,9 @@ class ChapterRole(Document):
 
         on_update covers inserts as well (run_post_save_methods runs it for a new
         draft), so this must NOT also be registered on after_insert — has_value_changed
-        returns True for a new doc, so a dual registration would run the full
-        update_chapters_with_role() path twice per newly created chair role.
+        returns True for a new doc. The body returns early on insert (``flags.in_insert``):
+        a brand-new role sits on no board, so update_chapters_with_role() would have nothing
+        to propagate, and a bare-role writer would get a false "NOT updated" warning (#4259).
 
         NOTE: this used to live in an `after_save()` method, which Frappe never calls
         server-side — Document.run_method() is never invoked with that name — so
@@ -95,6 +96,12 @@ class ChapterRole(Document):
         """
         # Check if this is a chair role and was modified
         if not (self.is_chair and self.is_active and self.has_value_changed("is_chair")):
+            return
+
+        # An insert reads as a change, but a brand-new role sits on no board yet, so there is
+        # nothing to propagate; without this a bare-role writer got a false "NOT updated"
+        # warning and an Error Log row on every chair-role insert (#4259).
+        if self.flags.in_insert:
             return
 
         from verenigingen.utils.security.api_security_framework import can_clear_security_level

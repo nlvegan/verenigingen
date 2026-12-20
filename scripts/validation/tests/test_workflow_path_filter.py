@@ -132,6 +132,8 @@ _TESTS_DIR = wpf.REPO_ROOT / "verenigingen" / "tests"
 _KNOWN_SCRIPTS_FILES_IMPORTED_UNDER_TESTS = {
     "scripts/migration/member_import_cleanup.py",
     "scripts/migration/create_period_closing_vouchers.py",
+    # #4543: tests/financial/test_nuke_financial_data_safeguards.py (required-company refusal)
+    "scripts/cleanup/nuke_financial_data_fast.py",
     "scripts/migration/migrate_fee_overrides_to_dues_schedules.py",
     "scripts/validation/non_resumable_ast.py",
     "scripts/validation/ast_dotted_name.py",  # #1557: tests/security/test_log_security_event_valid_types.py

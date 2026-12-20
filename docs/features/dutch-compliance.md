@@ -118,7 +118,6 @@ The eBoekhouden module (`/app/e-boekhouden-settings`) provides:
 
 **Party Management:**
 - Party (customer/supplier) extraction from eBoekhouden transactions
-- Party enrichment queue for batch processing
 - Reconciliation of eBoekhouden relations with ERPNext customers/suppliers
 
 ### Migration Workflow

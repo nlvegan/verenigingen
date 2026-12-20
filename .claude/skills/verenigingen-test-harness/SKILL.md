@@ -98,6 +98,24 @@ touched. Worse, a company another suite partially drained can **never** be repai
 `Company.on_update` skips `create_default_accounts()` while any account for it survives
 (#390).
 
+## Injecting a DB lock fault: one fixture, never a copy (#4445)
+
+To prove a handler re-raises (or deliberately swallows) a 1213 / 1205, raise a REAL driver error below
+`frappe.db.sql` with `verenigingen/tests/fixtures/driver_lock_fault.py`; do not write another
+`patch.object(MySQLdb.cursors.BaseCursor, "execute", ...)`. Seven copies of that patch (#3758, #4303, #4313,
+#4314, #4378 x2, #4398) had drifted apart (`match` in the SQL only vs also the args, ROLLBACK or not, once or
+persistent) and the duplicate-helper ratchet could not see them: they had different names.
+
+- `driver_fault(code, frames={...}, predicate=fn(text, args), match="...", write_only=, skip=N, persistent=,
+  rollback_sql="ROLLBACK" | "ROLLBACK TO SAVEPOINT x", error_class=, message=, record_seen=)`. Frame keyed or
+  predicate keyed, once (+ `skip`) or persistent. `rollback_sql` runs only for a 1213 (a 1205 undoes just the
+  statement). `information_schema` never fires unless `include_information_schema=True`.
+- Presets: `db_fault_below(frames, code, write_only=True, skip, match)` (first write under a frame),
+  `persistent_select_fault(frames, table, code, rollback_sql)`.
+- It yields a `Firings` list (`.matched`, `.seen`, `.after`). ALWAYS `assertTrue(fired, ...)`: a fault that never
+  fires turns "the error propagates" into a test that also passes on the unfixed code.
+- Its own tests: `tests/fixtures/test_driver_lock_fault.py`. Extend the fixture there; do not fork it.
+
 ## Proving a fix
 
 - **Reproduce by damaging the fixture first.** A run with the fixture intact proves

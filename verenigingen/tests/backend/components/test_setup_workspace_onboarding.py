@@ -482,6 +482,10 @@ class TestWorkspaceSetupSurvivesTheFixturesSync(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        # The full fixture sync strips the harness system user's roles (#4434).
+        from verenigingen.tests.setup import restore_harness_system_user
+
+        cls.addClassCleanup(restore_harness_system_user)
         # Start from what a migrate leaves, not from whatever an earlier test or an old
         # setup_workspace() left on the site (one sync: it takes over a minute).
         cls._quietly(cls._sync_once)
@@ -613,3 +617,13 @@ class TestWorkspaceSetupSurvivesTheFixturesSync(FrappeTestCase):
         after = self._state()
         self.assertNotIn(self.CARD, after["labels"])
         self.assertFalse(self.SHORTCUTS & after["shortcuts"])
+
+
+class TestWorkspaceSyncKeepsHarnessSystemUser4434(FrappeTestCase):
+    """Sorts after TestWorkspaceSetupSurvivesTheFixturesSync: the full fixture sync it ran must not
+    leave the harness system user unable to create a Donation."""
+
+    def test_system_user_can_still_create_donations_and_holds_the_role(self):
+        user = "verenigingen-test-system@example.invalid"
+        self.assertTrue(frappe.has_permission("Donation", "create", user=user))
+        self.assertIn("Verenigingen Administrator", frappe.get_roles(user))

@@ -12,9 +12,15 @@ Run with:
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.utils import nowdate, now_datetime
+from frappe.utils import now_datetime, nowdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    get_test_group_account,
+    get_test_leaf_account,
+)
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 def _insert_test_doc(doc):
@@ -36,7 +42,7 @@ class TestEBoekhoudenMigration(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = frappe.db.get_value("Company", {}, "name")
+        self.company = get_eur_test_company()
 
     def _make_migration(self, **kwargs):
         """Create a migration doc with sensible defaults."""
@@ -270,8 +276,8 @@ class TestEBoekhoudenMigration(EnhancedTestCase):
         elif temporary:
             self.assertEqual(result, temporary)
         else:
-            if not liability:
-                self.skipTest("No leaf liability account for company")
+            # Fail loudly: a chart without a leaf Liability is a broken fixture, not a reason to skip.
+            self.assertTrue(liability, f"{self.company} has no leaf Liability account")
             # Last-resort fallback: a leaf Liability account.
             self.assertEqual(result, liability)
             self.assertEqual(frappe.db.get_value("Account", result, "root_type"), "Liability")
@@ -678,19 +684,10 @@ class TestEBoekhoudenItemMapping(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        # Derive the company from a real group account so we are guaranteed a
-        # company that actually has a chart of accounts. Picking an arbitrary
-        # Company (frappe.db.get_value("Company", {})) can land on one with no
-        # CoA, leaving parent_account=None -> "root account must be a group".
-        self._parent_account = frappe.db.get_value(
-            "Account",
-            {"is_group": 1, "root_type": "Expense"},
-            ["name", "company"],
-            as_dict=True,
-        ) or frappe.db.get_value("Account", {"is_group": 1}, ["name", "company"], as_dict=True)
-        if not self._parent_account:
-            self.skipTest("No group account available to parent a test account")
-        self.company = self._parent_account.company
+        # Own the company (it has a chart of accounts by construction) instead of
+        # scanning for whichever one happens to hold a group account (#4500).
+        self.company = get_eur_test_company()
+        self._parent_account = frappe._dict(name=get_test_group_account(self.company), company=self.company)
         # Ensure a test account with account_number exists
         self.test_account = self._ensure_test_account()
         # Ensure a test item exists
@@ -784,15 +781,9 @@ class TestEBoekhoudenPaymentMapping(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        # Derive the company from a real leaf account so the company is
-        # guaranteed to have a chart of accounts; an arbitrary Company may have
-        # none, leaving test_account=None -> "Account None does not belong to
-        # company".
-        self.test_account = frappe.db.get_value("Account", {"is_group": 0}, "name")
-        if not self.test_account:
-            self.skipTest("No leaf account available")
-        self.company = frappe.db.get_value("Account", self.test_account, "company")
-        self.mode_of_payment = frappe.db.get_value("Mode of Payment", {}, "name")
+        self.company = get_eur_test_company()
+        self.test_account = get_test_leaf_account(self.company)
+        self.mode_of_payment = self.ensure_mode_of_payment("EB Test Payment Mode")
 
     def _make_payment_mapping(self, **kwargs):
         doc = frappe.new_doc("E-Boekhouden Payment Mapping")
@@ -827,14 +818,9 @@ class TestEBoekhoudenPaymentMapping(EnhancedTestCase):
 
     def test_validate_account_wrong_company(self):
         """Validation fails if erpnext_account belongs to a different company."""
-        # Find an account from a different company
-        other_account = frappe.db.get_value(
-            "Account",
-            {"company": ["!=", self.company], "is_group": 0},
-            "name",
-        )
-        if not other_account:
-            self.skipTest("No account from a different company available")
+        # A real leaf account of a second company that owns its own chart.
+        other_account = get_test_leaf_account(get_second_eur_test_company())
+        self.assertNotEqual(frappe.db.get_value("Account", other_account, "company"), self.company)
 
         doc = self._make_payment_mapping(erpnext_account=other_account)
         with self.assertRaises(frappe.exceptions.ValidationError):
@@ -857,7 +843,7 @@ class TestEBoekhoudenImportLog(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         # Create a migration to link logs to
-        company = frappe.db.get_value("Company", {}, "name")
+        company = get_eur_test_company()
         self.migration = frappe.new_doc("E-Boekhouden Migration")
         self.migration.naming_series = "EBMIG-.YYYY.-"
         self.migration.migration_name = f"Log Test Migration {frappe.generate_hash()[:8]}"

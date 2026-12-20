@@ -28,6 +28,37 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 _STD_ROW_FIELDS = frozenset(default_fields) | frozenset(child_table_fields) | frozenset(optional_fields)
 
 
+DEFAULT_MAX_PAYMENT_HISTORY_ENTRIES = 20  # the field's own default in Verenigingen Settings
+
+
+def get_max_payment_history_entries() -> int:
+    """The ONE cap on a member's payment_history (#4547).
+
+    Read by the rebuild (`PaymentHistoryService.load_payment_history_batched`) and by the
+    incremental trim (`get_payment_history_manager`), which used to keep a hardcoded 30
+    against the rebuild's setting. An unset or non-positive value falls back to the default:
+    a cap of 0 would make the trim delete the whole history.
+    """
+    value = frappe.db.get_single_value("Verenigingen Settings", "max_payment_history_entries")
+    return int(value) if value and int(value) > 0 else DEFAULT_MAX_PAYMENT_HISTORY_ENTRIES
+
+
+def payment_history_rank_date(coverage_end_date, posting_date):
+    """The ONE ranking date of a payment-history row (#4547, #4454).
+
+    Coverage end (the running-period ledger), the posting date when there is no coverage.
+    `PaymentHistoryService._fetch_invoices` ranks the Sales Invoices by the SQL form of this
+    (`COALESCE(custom_coverage_end_date, posting_date)`); the trim ranks stored rows by this.
+    """
+    return coverage_end_date or posting_date
+
+
+def _payment_history_row_rank_date(entry):
+    return payment_history_rank_date(
+        getattr(entry, "coverage_end_date", None), getattr(entry, "posting_date", None)
+    )
+
+
 class MemberFinancialHistoryManager:
     """
     Consolidated manager for member financial history updates.
@@ -35,7 +66,7 @@ class MemberFinancialHistoryManager:
     Handles both payment history and volunteer expense history with:
     - Atomic updates only (no dangerous full-rebuilds)
     - Consistent concurrency protection
-    - Proper sorting (newest first)
+    - Oldest-first append order (#3973); payment_history is re-sorted by date on every trim (#3240)
     - Configurable entry limits
     - Standardized error handling
     """
@@ -47,7 +78,8 @@ class MemberFinancialHistoryManager:
         max_entries: int = 30,
         date_field: Optional[str] = None,
         id_field: str = "invoice",
-        sort_newest_first: bool = False,
+        sort_by_date: bool = False,
+        rank_date_of=None,
     ):
         """
         Initialize the financial history manager.
@@ -61,18 +93,22 @@ class MemberFinancialHistoryManager:
             max_entries: Maximum entries to maintain (default 30)
             date_field: Date column of the child row. When set, an over-cap trim
                 keeps the newest `max_entries` rows by this date (#3240); when
-                None the trim keeps the first `max_entries` rows of the list.
+                None the trim keeps the last `max_entries` rows of the list.
             id_field: Column that names the row (tie-break for equal dates).
-            sort_newest_first: With a date_field, also rewrite the table newest
-                first on every trim (payment_history, #3240). When False the trim
-                only drops the oldest rows and the survivors keep their order.
+            sort_by_date: With a date_field, also rewrite the table oldest first
+                (by date, then id) on every trim (payment_history, #3240/#3973). When
+                False the trim only drops the oldest rows and survivors keep their order.
+            rank_date_of: Optional callable(row) -> the date the trim ranks by, when that is
+                not the plain `date_field` (payment_history: coverage end, else posting date,
+                #4547). `date_field` then only breaks ties.
         """
         self.doc = doc
         self.history_field = history_field_name
         self.max_entries = max_entries
         self.date_field = date_field
         self.id_field = id_field
-        self.sort_newest_first = sort_newest_first
+        self.sort_by_date = sort_by_date
+        self.rank_date_of = rank_date_of
 
     def add_or_update_entry(
         self, entry_id: str, entry_builder: Callable, id_field_name: str = "invoice"
@@ -167,16 +203,11 @@ class MemberFinancialHistoryManager:
                         )
                         return True
                 else:
-                    # Add new entry at the beginning (newest first)
+                    # History tables are oldest first and entries are appended (#3973,
+                    # maintainer ruling 2026-12-17); readers take the last row as the latest.
                     self.doc.append(self.history_field, entry_data)
 
-                    # Move new entry to the front for proper chronological order
-                    history_list = getattr(self.doc, self.history_field)
-                    if len(history_list) > 1:
-                        new_entry = history_list.pop()  # Remove from end
-                        history_list.insert(0, new_entry)  # Insert at beginning
-
-                # Trim to max entries (remove oldest from the end)
+                # Trim to max entries (drops the oldest rows)
                 self._trim_history()
 
                 # Save with concurrency protection
@@ -412,14 +443,14 @@ class MemberFinancialHistoryManager:
     def _trim_history(self):
         """Trim history to max entries, keeping newest entries.
 
-        With a date_field and sort_newest_first the persisted order is also made
-        deterministic: newest first by (date, id), whatever order rows were
-        drained in (#3240). Without sort_newest_first rows are left in place
+        With a date_field and sort_by_date the persisted order is also made
+        deterministic: oldest first by (date, id), whatever order rows were
+        drained in (#3240, #3973). Without sort_by_date rows are left in place
         until the cap is exceeded, and then only the oldest are dropped (#3437).
         """
         history_list = getattr(self.doc, self.history_field, [])
 
-        if (self.date_field and self.sort_newest_first) or len(history_list) > self.max_entries:
+        if (self.date_field and self.sort_by_date) or len(history_list) > self.max_entries:
             kept = self._newest_entries(history_list)
 
             # Clear and rebuild. Appending an existing child keeps its old idx
@@ -432,24 +463,27 @@ class MemberFinancialHistoryManager:
     def _newest_entries(self, history_list):
         """The `max_entries` rows to keep.
 
-        Without a date_field the list order is trusted (newest first). Rows are
-        inserted at index 0 and updated in place, so that order follows drain
-        order, not row date, and the "first N" it yields is not the newest N (#3240).
+        Without a date_field the list order is trusted (oldest first, rows are appended,
+        #3973), so the newest N are the LAST N. Drain order is not row date, which is why
+        the factories all pass a date_field (#3240).
         With one, rows are ranked by date (missing = oldest) and then by the id
         column, so a date tie never depends on which row was drained first.
         """
         if not self.date_field:
-            return list(history_list[: self.max_entries])
+            return list(history_list[-self.max_entries :])
 
         def rank(entry):
+            own_date = getattr(entry, self.date_field, None)
+            ranked_date = self.rank_date_of(entry) if self.rank_date_of else own_date
             return (
-                getdate(getattr(entry, self.date_field, None) or "1900-01-01"),
+                getdate(ranked_date or "1900-01-01"),
+                getdate(own_date or "1900-01-01"),
                 str(getattr(entry, self.id_field, None) or ""),
             )
 
         newest = sorted(history_list, key=rank, reverse=True)[: self.max_entries]
-        if self.sort_newest_first:
-            return newest
+        if self.sort_by_date:
+            return list(reversed(newest))  # the newest N, oldest first (#3973)
         # Drop only the oldest rows; survivors keep the order their writer gave
         # them. fee_change_history is appended oldest-first and read as
         # history[-1] = latest, so re-sorting it broke those readers (#3437).
@@ -576,7 +610,12 @@ class MemberFinancialHistoryManager:
 def get_payment_history_manager(member_doc) -> MemberFinancialHistoryManager:
     """Factory function for payment history manager."""
     return MemberFinancialHistoryManager(
-        member_doc, "payment_history", max_entries=30, date_field="posting_date", sort_newest_first=True
+        member_doc,
+        "payment_history",
+        max_entries=get_max_payment_history_entries(),
+        date_field="posting_date",
+        sort_by_date=True,
+        rank_date_of=_payment_history_row_rank_date,
     )
 
 

@@ -543,7 +543,18 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/error_swallow_baseline.txt
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
+        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
+        # path (empty output) from a real error (non-zero exit).
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
+          exit 1
+        fi
+        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
+          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
+          exit 1
+        fi
+        if [ -z "$base_entry" ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
         fi
@@ -806,7 +817,18 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/log_error_arg_order_baseline.txt
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
+        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
+        # path (empty output) from a real error (non-zero exit).
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
+          exit 1
+        fi
+        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
+          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
+          exit 1
+        fi
+        if [ -z "$base_entry" ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
         fi
@@ -1007,7 +1029,18 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/db_clock_date_window_baseline.txt
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
+        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
+        # path (empty output) from a real error (non-zero exit).
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
+          exit 1
+        fi
+        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
+          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
+          exit 1
+        fi
+        if [ -z "$base_entry" ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
         fi
@@ -1656,10 +1689,21 @@ jobs:
     # Stdlib-only (ast, json, argparse, pathlib) by design: no bench, no site,
     # no dependency install.
     - name: Unit-test the validator itself
-      run: python -m unittest discover -s scripts/validation/tests -p 'test_critical_operation_rule_orphan_validator.py' -v
+      run: |
+        python -m unittest discover -s scripts/validation/tests -p 'test_critical_operation_rule_orphan_validator.py' -v
+        python -m unittest discover -s scripts/validation/tests -p 'test_cor_removal_gate_4523.py' -v
 
     - name: Ratchet check (whole tree)
       run: python scripts/validation/critical_operation_rule_orphan_validator.py
+
+    # #4523: a fixture row dropped since the base must be named by a remove_*critical_operation_rule*
+    # patch (the doctype is outside the `fixtures` hook, so the row would linger on old sites).
+    # Exit 1 = removal without a patch; exit 2 = the base could not be read (failed closed).
+    - name: Removed COR rows need a removal patch
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: python scripts/validation/critical_operation_rule_orphan_validator.py --base-sha "$BASE_SHA"
 
     # baseline_shrink_gate.py distinguishes growth (a new orphan, or one that grew
     # -- impossible here since operation_name is the doctype's own unique/autoname
