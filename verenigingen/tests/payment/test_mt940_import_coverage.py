@@ -126,6 +126,19 @@ class TestMT940ExtractSepaEnhanced(EnhancedTestCase):
         self.assertEqual(sd["counterparty_iban"], "")
         self.assertEqual(sd["counterparty_account_ref"], "L96981341")
 
+    def test_counterparty_iban_is_upper_cased_like_every_other_iban_3941(self):
+        """#3941: this site stripped whitespace but kept case, so a lower-case IBAN from a
+        statement was handed on un-normalised and missed the (upper-cased) lookups."""
+        sd = M.extract_sepa_data_enhanced(_txn({"counterparty_account": "nl44 rabo 0123 4567 89"}))
+        self.assertEqual(sd["counterparty_iban"], "NL44RABO0123456789")
+
+    def test_non_iban_account_ref_keeps_its_case_3941(self):
+        """Control: a non-IBAN account reference is not an IBAN, so the one IBAN rule must
+        not rewrite it (only whitespace is dropped, as before)."""
+        sd = M.extract_sepa_data_enhanced(_txn({"counterparty_account": "l 96981341"}))
+        self.assertEqual(sd["counterparty_iban"], "")
+        self.assertEqual(sd["counterparty_account_ref"], "l96981341")
+
     def test_sepa_attribute_used_as_fallback(self):
         """When the mt940 library exposes a .sepa dict, its EREF/SVWZ are used
         if no structured tags / data fields override them."""

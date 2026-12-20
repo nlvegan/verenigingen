@@ -3,7 +3,7 @@ Mollie Settlements API Client
 Client for managing settlement operations and reconciliation
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional
 
@@ -574,7 +574,11 @@ class SettlementsClient(MollieBaseClient):
             # Calculate days pending
             if settlement.created_at:
                 created = datetime.fromisoformat(settlement.created_at.replace("Z", "+00:00"))
-                days_pending = (datetime.now() - created).days
+                # Mollie sends an offset (Z / +00:00); a naive value is assumed UTC
+                # (project convention, #2378) so both sides are aware (#4377).
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                days_pending = (datetime.now(timezone.utc) - created).days
 
                 status_info["days_pending"] = days_pending
 

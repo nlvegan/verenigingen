@@ -22,6 +22,7 @@ from frappe.utils import flt, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.ponto.services.payment_entry_service import (
     create_ponto_payment_entry,
 )
@@ -359,6 +360,7 @@ class TestCreatePontoPaymentEntry(EnhancedTestCase):
             pluck="name",
         )
         self.assertEqual(len(entries), 1, f"the payment was posted more than once: {entries}")
+        assert_gl_entries_balance(self, "Payment Entry", entries[0])
 
     def test_process_payment_received_actually_creates_and_links(self):
         """The DocType's own entry point must produce a Payment Entry, not swallow a failure.
@@ -446,6 +448,7 @@ class TestCreatePontoPaymentEntry(EnhancedTestCase):
             pluck="name",
         )
         self.assertEqual(len(entries), 1, f"the payment was posted more than once: {entries}")
+        assert_gl_entries_balance(self, "Payment Entry", entries[0])
 
     def test_executed_webhook_puts_the_payment_on_the_ledger(self):
         """End-to-end: webhook handler -> enqueue -> job -> money on the ledger.

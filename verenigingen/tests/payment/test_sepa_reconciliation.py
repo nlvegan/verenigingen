@@ -13,14 +13,8 @@ Tests run as Administrator, which satisfies the @critical_api /
 
 PRODUCT BUGS exposed (xfailed / documented below and in the orchestrator report):
 
-  * process_sepa_transaction_conservative (line ~286): calls
-    validate_batch_mandates({"invoices": sepa_batch.invoices}) but
-    validate_batch_mandates reads item.get("customer") from each row, while the
-    Direct Debit Batch Invoice child table has NO "customer" field (only member,
-    mandate_reference, ...). Every row is therefore flagged "No customer
-    specified", so the endpoint ALWAYS returns
-    {"success": False, "error": "Batch contains items without valid SEPA mandates"}
-    for a perfectly valid batch. See test_conservative_*_mandate_validation_bug.
+  * process_sepa_transaction_conservative used to refuse every batch (validate_batch_mandates
+    read a "customer" field the batch rows lack). Fixed in 20ea387f5; the endpoint works now.
 
   * handle_partial_sepa_batch / _process_..._internal set
     bank_transaction.custom_manual_review_task, a field that does NOT exist on

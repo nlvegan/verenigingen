@@ -199,7 +199,7 @@ from verenigingen.verenigingen_payments.mollie.exceptions import (
 )
 
 try:
-    service.process_webhook(payment_id)
+    webhook_service.process_payment_webhook(payment_id, webhook_data)
 except MollieWebhookError as e:
     logger.error(f"Webhook failed: {e}")
 except MolliePaymentError as e:

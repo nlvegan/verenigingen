@@ -40,4 +40,4 @@ class TestRetentionScheduler(VereningingenTestCase):
         self.assertFalse(result.get("skipped"))
         self.assertTrue(result["dry_run"])
         self.assertTrue(frappe.db.exists("Member", member.name))
-        self.assertIsNotNone(frappe.db.get_single_value("Data Retention Settings", "last_run"))
+        self.assertIsNotNone(frappe.get_single("Data Retention Settings").last_run)

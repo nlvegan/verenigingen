@@ -31,13 +31,22 @@ Run with::
         --module verenigingen.tests.e_boekhouden.test_payment_processor_sweep
 """
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import flt, nowdate
 
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.e_boekhouden.utils.processors.payment_processor import PaymentProcessor
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
+
+
+def _stub_iterator_init_4483(self, *args, **kwargs):
+    self.base_url = "https://api.e-boekhouden.nl"
+
 
 ABBR = "EBPS"
 COMPANY = "TEST-EB-PayProc-Sweep-Company"
@@ -371,8 +380,16 @@ class TestProcessMoneyTransfer(_PayProcBase):
             "description": "unmapped",
             "rows": [{"amount": 10.0, "ledgerId": INCOME_LEDGER}],
         }
-        with self.assertRaises(Exception) as ctx:
-            p.process(mut)
+        # #4483: with no credentials the auto-create fetch is an OUTAGE and now raises
+        # IncompleteMutationFetchError; "ledger does not exist" is a 404 from e-Boekhouden,
+        # so stub that answer (the HTTP layer only) to reach the not-mapped message.
+        with (
+            patch.object(EBoekhoudenRESTIterator, "_get_session_token", return_value="tok"),
+            patch("requests.get", return_value=SimpleNamespace(status_code=404)),
+            patch.object(EBoekhoudenRESTIterator, "__init__", _stub_iterator_init_4483),
+        ):
+            with self.assertRaises(Exception) as ctx:
+                p.process(mut)
         self.assertIn("No ERPNext account mapped", str(ctx.exception))
 
 

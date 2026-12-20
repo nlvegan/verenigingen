@@ -44,6 +44,20 @@ from verenigingen.tests.utils.force_delete import delete_role_and_grants
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, BusinessRuleError
 
 
+def _assert_job_dispatched_4261(test, enqueue, request_name, job_name):
+    """The enqueue contract of queue_processing()/schedule_retry(): one standard job on the long queue."""
+    from verenigingen.verenigingen.doctype.account_creation_request.account_creation_request import (
+        ACCOUNT_JOB,
+    )
+
+    enqueue.assert_called_once()
+    test.assertEqual(enqueue.call_args.args, (ACCOUNT_JOB,))
+    test.assertEqual(
+        enqueue.call_args.kwargs,
+        {"request_name": request_name, "queue": "long", "timeout": 600, "job_name": job_name},
+    )
+
+
 class TestAccountCreationManagerSecurity(EnhancedTestCase):
     """Security-focused tests for AccountCreationManager"""
 
@@ -853,9 +867,14 @@ class TestAccountCreationManagerErrorHandling(EnhancedTestCase):
         # Mark as failed using the proper method (simulates a processing failure)
         request.mark_failed("timeout error", "Test Stage")
 
-        # Test retry
-        result = request.retry_processing()
+        # Test retry. mark_failed() above commits the row, so a real job would let this
+        # bench's RQ worker write to it concurrently with the teardown drain (#4261); CI has
+        # no worker. Mock justified: the queue transport -- the job's own pipeline has its
+        # own tests, here we assert the retry dispatches it for THIS request.
+        with patch("frappe.enqueue") as enqueue:
+            result = request.retry_processing()
         self.assertTrue(result.get("success"))
+        _assert_job_dispatched_4261(self, enqueue, request.name, f"account_creation_{request.name}")
 
         # Verify retry count increment
         request.reload()
@@ -1010,8 +1029,11 @@ class TestAccountCreationManagerBackgroundProcessing(EnhancedTestCase):
         )
         request.insert()
 
-        # Test real business logic - no mocking of frappe.enqueue
-        result = request.queue_processing()
+        # Business logic is real; only the queue transport is stubbed, so this bench's RQ worker
+        # does not pick the job up (CI has none; #4261).
+        with patch("frappe.enqueue") as enqueue:
+            result = request.queue_processing()
+        _assert_job_dispatched_4261(self, enqueue, request.name, f"account_creation_{request.name}")
 
         # Verify real business logic results
         self.assertIsNotNone(result)
@@ -1095,8 +1117,13 @@ class TestAccountCreationManagerBackgroundProcessing(EnhancedTestCase):
             manager.load_request()
 
             # Test real retry business logic - no mocking
-            with patch.object(manager, "is_retryable_error", return_value=True):
+            # schedule_retry() commits the row; stub the queue so no worker picks the job up
+            # and writes to it during the teardown drain (#4261). Mock justified: transport.
+            with patch.object(manager, "is_retryable_error", return_value=True), patch(
+                "frappe.enqueue"
+            ) as enqueue:
                 manager.schedule_retry()
+            _assert_job_dispatched_4261(self, enqueue, request.name, f"account_creation_retry_{request.name}")
 
             # Verify real business logic results
             request.reload()

@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     names_listing_customer_id,
     split_mollie_customer_ids,
@@ -302,6 +303,8 @@ def _alert_staff_once(payment_id: str, field_name, field_value, names) -> None:
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as exc:
         # The refusal holds and the Error Log row exists; the webhook must still answer.
         frappe.log_error(

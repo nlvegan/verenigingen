@@ -167,16 +167,27 @@ frappe.query_reports['Members Without Dues Schedule'] = {
 						callback(r) {
 							if (r.message && r.message.success) {
 								const result = r.message;
+								// Members deliberately given no schedule (Lifetime): say which and why.
+								const skipped = (result.results || []).filter((entry) => entry.skipped);
+								const skipped_html = skipped.length
+									? `<p><strong>Skipped:</strong> ${skipped.length}</p><ul>${skipped
+											.map((entry) => `<li>${frappe.utils.escape_html(entry.message)}</li>`)
+											.join('')}</ul>`
+									: '';
 								frappe.msgprint({
 									title: __('Batch Fix Results'),
 									message: `
 										<div>
 											<p><strong>Processed:</strong> ${result.total_processed} members</p>
 											<p><strong>Fixed:</strong> <span style="color: green;">${result.success_count}</span></p>
-											<p><strong>Failed:</strong> <span style="color: red;">${result.total_processed - result.success_count}</span></p>
+											<p><strong>Failed:</strong> <span style="color: red;">${result.total_processed - result.success_count - (result.skipped_count || 0)}</span></p>
+											${skipped_html}
 										</div>
 									`,
-									indicator: result.success_count === result.total_processed ? 'green' : 'orange'
+									indicator:
+										result.success_count + (result.skipped_count || 0) === result.total_processed
+											? 'green'
+											: 'orange'
 								});
 
 								// Refresh the report

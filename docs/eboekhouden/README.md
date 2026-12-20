@@ -130,7 +130,6 @@ verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.get_cache_statis
 - **E-Boekhouden Item Mapping**: Maps eBoekhouden items to ERPNext items
 - **E-Boekhouden Import Log**: Detailed logging of all import operations
 - **E-Boekhouden Payment Mapping**: Payment reconciliation mapping between systems
-- **Party Enrichment Queue**: Queue for enriching customer/supplier data from eBoekhouden
 
 ### Services
 

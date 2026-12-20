@@ -21,23 +21,21 @@ DEFAULT_BATCH_SIZE_LIMIT = 1000
 class SEPAConfigurationService:
     """Service for managing SEPA configuration and settings"""
 
-    def __init__(self):
-        self._settings_cache = None
-
-    def get_sepa_settings(self, force_refresh: bool = False) -> Dict[str, Any]:
+    def get_sepa_settings(self) -> Dict[str, Any]:
         """
-        Get SEPA settings with caching.
+        Get the current SEPA settings, built fresh from the stored settings on every call.
 
-        Args:
-            force_refresh: Force refresh of cached settings
+        Deliberately NOT cached on this module-level singleton (#4305): per-process state
+        is never invalidated when Verenigingen (Payments) Settings are saved, and no hook
+        can reach another worker's copy. The Company is read through
+        ``frappe.get_cached_doc`` (Redis-invalidated on save, shared across workers); the
+        two Singles are read directly because a batch validates once, not per invoice.
+        The returned dict is a new object per call, so callers may mutate it freely.
 
         Returns:
             Dictionary containing SEPA settings
         """
-        if self._settings_cache is None or force_refresh:
-            self._settings_cache = self._load_sepa_settings()
-
-        return self._settings_cache
+        return self._load_sepa_settings()
 
     def _load_sepa_settings(self) -> Dict[str, Any]:
         """
@@ -212,10 +210,6 @@ class SEPAConfigurationService:
             "max_total_batch_amount": 999999999.99,  # Practical limit
             "min_amount_per_transaction": 0.01 if not settings.get("allow_zero_amounts") else 0.00,
         }
-
-    def refresh_settings_cache(self) -> None:
-        """Force refresh of settings cache"""
-        self._settings_cache = None
 
 
 # Singleton instance for global use

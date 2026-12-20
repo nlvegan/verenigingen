@@ -4,7 +4,7 @@ Integration tests for Mollie Invoices API Client
 
 import json
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
@@ -238,42 +238,68 @@ class TestInvoicesClient(FrappeTestCase):
             self.assertEqual(len(result["settlements"]), 2)
             self.assertTrue(result["reconciled"])
 
-    def test_track_payment_status(self):
-        """Test tracking invoice payment status"""
-        invoice_id = "inv_test123"
-        due_date = (datetime.now() - timedelta(days=5)).isoformat()
-        
+    def _overdue_status_for(self, due_at):
+        """Run track_payment_status for an overdue invoice due at `due_at`.
+
+        Only the client's HTTP `get` and the realtime publish are stubbed.
+        """
         mock_invoice = {
             "resource": "invoice",
-            "id": invoice_id,
+            "id": "inv_test123",
             "reference": "2024-001",
             # is_overdue()/days_overdue are driven by the "overdue" status, not a
             # date comparison, so model an overdue invoice with that status.
             "status": "overdue",
             "issuedAt": "2024-01-01T10:00:00Z",
-            "dueAt": due_date,
+            "dueAt": due_at,
             "netAmount": {"value": "100.00", "currency": "EUR"},
             "vatAmount": {"value": "21.00", "currency": "EUR"},
-            "grossAmount": {"value": "121.00", "currency": "EUR"}
+            "grossAmount": {"value": "121.00", "currency": "EUR"},
         }
-        
-        with patch.object(self.client, 'get', return_value=mock_invoice):
+        with patch.object(self.client, "get", return_value=mock_invoice):
             # Mock justified: Infrastructure - background task / realtime channel
-            with patch('frappe.publish_realtime') as mock_publish:
-                status = self.client.track_payment_status(invoice_id)
-                
-                # Verify status tracking
-                self.assertEqual(status["invoice_id"], invoice_id)
-                self.assertEqual(status["status"], "overdue")
-                self.assertFalse(status["is_paid"])
-                self.assertTrue(status["is_overdue"])
-                self.assertEqual(status["days_overdue"], 5)
-                
-                # Verify overdue alert sent
-                mock_publish.assert_called_once()
-                call_args = mock_publish.call_args
-                self.assertEqual(call_args[0][0], "invoice_overdue")
-                self.assertIn("days_overdue", call_args[0][1])
+            with patch("frappe.publish_realtime") as mock_publish:
+                status = self.client.track_payment_status("inv_test123")
+        return status, mock_publish
+
+    def _five_days_ago_utc(self):
+        # 5 days + 1 hour so .days is 5 regardless of when in the hour we run
+        return datetime.now(timezone.utc) - timedelta(days=5, hours=1)
+
+    def _assert_overdue_five_days(self, status, mock_publish):
+        self.assertEqual(status["invoice_id"], "inv_test123")
+        self.assertEqual(status["status"], "overdue")
+        self.assertFalse(status["is_paid"])
+        self.assertTrue(status["is_overdue"])
+        self.assertEqual(status["days_overdue"], 5)
+
+        mock_publish.assert_called_once()
+        call_args = mock_publish.call_args
+        self.assertEqual(call_args[0][0], "invoice_overdue")
+        self.assertIn("days_overdue", call_args[0][1])
+
+    def test_track_payment_status_z_suffix(self):
+        """Mollie sends 'Z'-suffixed timestamps; this used to raise TypeError (#4377)"""
+        due = self._five_days_ago_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._assert_overdue_five_days(*self._overdue_status_for(due))
+
+    def test_track_payment_status_utc_offset(self):
+        """'+00:00' offset form of the same Mollie timestamp (#4377)"""
+        due = self._five_days_ago_utc().isoformat()
+        self._assert_overdue_five_days(*self._overdue_status_for(due))
+
+    def test_track_payment_status_non_utc_offset_is_converted_not_stripped(self):
+        """An offset is honoured: wall time +14:00 must not be read as UTC.
+
+        Stripping the tzinfo and comparing to a naive now gives 4, not 5.
+        """
+        due = self._five_days_ago_utc().astimezone(timezone(timedelta(hours=14))).isoformat()
+        self._assert_overdue_five_days(*self._overdue_status_for(due))
+
+    def test_track_payment_status_naive_input_assumed_utc(self):
+        """Control: an offset-less timestamp is assumed UTC (project convention, #2378)"""
+        due = self._five_days_ago_utc().replace(tzinfo=None).isoformat()
+        self._assert_overdue_five_days(*self._overdue_status_for(due))
 
     def test_export_invoices_for_accounting(self):
         """Test exporting invoices for accounting systems"""
