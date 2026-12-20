@@ -908,6 +908,78 @@ class TestPollTable(EnhancedTestCase):
         message = settings.db_set.call_args.args[0]["last_sync_message"]
         self.assertIn("1 rows skipped", message)
 
+    def _run_locked_recording_outcome_4346(self, run_id, tables, division_client_or_none):
+        """Real _run_sync_locked and real Sync Log; only the remote DB client is stubbed.
+
+        Returns (settings_mock, saved Sync Log values). Settings is a MagicMock (as in the
+        #3890 test above), so last_sync_* are read from the db_set call, not a stored row.
+        """
+        from verenigingen.mijnrood_sync.services import polling_service as ps
+
+        settings = MagicMock(tables_to_sync=json.dumps(tables), last_division_contacts_hash=None)
+        client = division_client_or_none
+        self.addCleanup(lambda: frappe.db.delete("MijnRood Sync Log", {"name": run_id}))
+        with patch.object(ps, "MijnRoodDatabaseClient", return_value=client), patch.object(
+            type(client), "__enter__", lambda s: s
+        ), patch.object(type(client), "__exit__", lambda s, *a: False), patch.object(
+            ps.ApplicationApprovalCorrelator, "correlate", return_value=0
+        ), patch.object(
+            ps.frappe.db, "commit"
+        ):
+            self.service._run_sync_locked(settings, run_id, ps.now_datetime())
+        log = frappe.db.get_value("MijnRood Sync Log", run_id, ["status", "error_message"], as_dict=True)
+        return settings.db_set.call_args.args[0], log
+
+    def _clean_division_client_4346(self):
+        client = MagicMock()
+        client.fetch_division_contacts.return_value = {}
+        return client
+
+    def test_run_with_a_skipped_row_is_partial_in_log_and_settings_4346(self):
+        run_id, row_id = "polltest-4346-skip", 710046
+        title = "MijnRood division email lookup failed: admin_division"
+        self._event_run_id = run_id
+        self._state_keys.append(f"admin_division-{row_id}")
+        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": title}))
+        client = self._division_client_with_failing_email_join_3430(row_id)
+        client.fetch_division_contacts = MagicMock(return_value={})
+        written, log = self._run_locked_recording_outcome_4346(run_id, ["admin_division"], client)
+        self.assertEqual(log.status, "Partial")
+        self.assertIn("1 rows skipped", log.error_message)
+        self.assertEqual(written["last_sync_status"], "Partial")
+        self.assertIn("1 rows skipped", written["last_sync_message"])
+
+    def test_run_with_a_failed_division_member_fetch_is_partial_and_names_it_4347(self):
+        run_id = "polltest-4347-fetch"
+        title = "MijnRood table fetch failed: division_member"
+        self.addCleanup(lambda: frappe.db.delete("Error Log", {"method": title}))
+        client = MagicMock()
+        client.fetch_division_contacts.side_effect = pymysql.err.OperationalError(1142, "denied")
+        written, log = self._run_locked_recording_outcome_4346(run_id, [], client)
+        self.assertEqual(log.status, "Partial")
+        self.assertIn("division_member", log.error_message)
+        self.assertEqual(written["last_sync_status"], "Partial")
+        self.assertIn("division_member", written["last_sync_message"])
+
+    def test_settings_status_select_offers_partial_4346(self):
+        options = frappe.get_meta("MijnRood Sync Settings").get_field("last_sync_status").options
+        self.assertIn("Partial", options.split("\n"))
+
+    def test_control_clean_run_stays_success_with_no_message_line_4346(self):
+        run_id = "polltest-4346-clean"
+        written, log = self._run_locked_recording_outcome_4346(run_id, [], self._clean_division_client_4346())
+        self.assertEqual(log.status, "Success")
+        self.assertFalse(log.error_message)
+        self.assertEqual(written["last_sync_status"], "Success")
+
+    def test_control_missing_division_member_table_is_not_a_failure_4347(self):
+        run_id = "polltest-4347-missing"
+        client = MagicMock()
+        client.fetch_division_contacts.side_effect = pymysql.err.ProgrammingError(1146, "no table")
+        written, log = self._run_locked_recording_outcome_4346(run_id, [], client)
+        self.assertEqual(log.status, "Success")
+        self.assertEqual(written["last_sync_status"], "Success")
+
     def test_new_row_deleted_before_fetch_is_skipped(self):
         run_id, row_id = "polltest-3391-new", 710031
         self._event_run_id = run_id

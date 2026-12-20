@@ -15,16 +15,14 @@ Run: scripts/testing/run_without_credentials.sh test_site_2 verenigingen.tests.p
 """
 
 import re
-from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
-import MySQLdb
-import MySQLdb.cursors
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
     AuditEventType,
@@ -47,25 +45,16 @@ def _count_flush_error_logs_4378():
 _AUDIT_INSERT_4378 = re.compile(r"^\s*insert\s+into\s+`tabMollie Audit Log`", re.I)
 
 
-@contextmanager
-def _driver_error_on_nth_audit_insert_4378(nth, code):
-    """DRIVER-LEVEL FAULT: raise MariaDB error ``code`` from MySQLdb's Cursor.execute on the ``nth``
-    INSERT into `tabMollie Audit Log`, once, and do NOT roll anything back: a 1205 undoes only the
-    failing statement, so the rows inserted earlier in the same transaction stay live. Injected below
-    frappe.db.sql, which maps 1205/1213 to QueryTimeoutError/QueryDeadlockError itself."""
-    seen = []
-    real = MySQLdb.cursors.BaseCursor.execute
+def _is_audit_insert_4378(text, args):
+    return bool(_AUDIT_INSERT_4378.match(text))
 
-    def execute(self, query, args=None):
-        text = query.decode() if isinstance(query, bytes) else str(query)
-        if _AUDIT_INSERT_4378.match(text):
-            seen.append(text)
-            if len(seen) == nth:
-                raise MySQLdb.OperationalError(code, "Lock wait timeout exceeded")
-        return real(self, query, args)
 
-    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
-        yield seen
+def _is_truncated_tombstone_insert_4378(text, args):
+    return bool(_AUDIT_INSERT_4378.match(text)) and "truncated_fields" in f"{text} {args}"
+
+
+def _is_column_limits_read_4378(text, args):
+    return "information_schema" in text and "tabMollie Audit Log" in text
 
 
 class TestAuditTrailFlush4378(VereningingenTestCase):
@@ -328,12 +317,15 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         trail = ImmutableAuditTrail()
         hashes = [self._log_4378(trail, f"timeout {i} 4378") for i in range(4)]
 
-        with _driver_error_on_nth_audit_insert_4378(3, 1205) as inserts:
+        # DRIVER-LEVEL FAULT, once, on the 3rd INSERT into `tabMollie Audit Log`; no rollback, because a 1205
+        # undoes only the failing statement, so the rows inserted earlier in the transaction stay live.
+        with driver_fault(1205, predicate=_is_audit_insert_4378, skip=2) as fired:
             try:
                 trail._flush_buffer()
             except Exception:  # noqa: BLE001 - the caller under test swallows it
                 pass
-        self.assertEqual(len(inserts), 3, "the fault did not fire on the 3rd insert")
+        self.assertEqual(len(fired.matched), 3, "the fault did not fire on the 3rd insert")
+        self.assertEqual(len(fired), 1)
         trail._flush_buffer()
 
         rows = self._rows_for_4378(*hashes)
@@ -343,6 +335,204 @@ class TestAuditTrailFlush4378(VereningingenTestCase):
         valid, errors = trail.verify_integrity(start_date=self._started_4378)
         self.assertEqual(errors, [])
         self.assertTrue(valid)
+
+    # ---- part C: a tombstone the column refuses is retried truncated (maintainer ruling 2026-12-17)
+
+    # `description` is a Small Text column (MariaDB TEXT, 65535 bytes). A longer one is refused FOR REAL
+    # (error 1406), by the entry and by its bare tombstone alike: both keep the hashed description.
+    _TEXT_COLUMN_BYTES_4378 = 65535
+
+    def _log_overlong_4378(self, trail, tag):
+        return self._log_4378(trail, f"{tag} " + "x" * (self._TEXT_COLUMN_BYTES_4378 + 5000))
+
+    def _flush_until_stable_4378(self, trail, times=None):
+        for _ in range(times or ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS + 1):
+            trail._flush_buffer()
+
+    def test_a_tombstone_the_column_refuses_is_stored_truncated_and_the_chain_verifies(self):
+        """REAL REFUSAL, no injection: an over-long description fails the insert 3 times and its bare
+        tombstone once more (same column). The truncated retry lands, the entry behind it flushes."""
+        trail = ImmutableAuditTrail()
+        before = self._log_4378(trail, "before overlong 4378")
+        stuck = self._log_overlong_4378(trail, "overlong")
+        after = self._log_4378(trail, "after overlong 4378")
+
+        self._flush_until_stable_4378(trail)
+
+        self.assertEqual(trail.buffer, [])
+        for entry_hash in (before, stuck, after):
+            self.assertEqual(len(self._rows_for_4378(entry_hash)), 1, entry_hash)
+        row = frappe.get_doc("Mollie Audit Log", self._rows_for_4378(stuck)[0].name)
+        self.assertLessEqual(len(row.description.encode()), self._TEXT_COLUMN_BYTES_4378)
+        data = frappe.parse_json(row.event_data)
+        self.assertIs(data["details"]["tombstone"], True)
+        self.assertEqual(data["details"]["truncated_fields"]["description"].split()[0], "overlong")
+        valid, errors, tombstones = trail.verify_integrity_with_tombstones(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
+        self.assertEqual([t["name"] for t in tombstones], [row.name])
+        self.assertEqual(self._new_flush_error_logs_4378(), ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS + 1)
+
+    def test_the_truncated_tombstone_keeps_the_identifying_and_chain_fields(self):
+        trail = ImmutableAuditTrail()
+        stuck = self._log_overlong_4378(trail, "identity")
+        entry = dict(trail.buffer[0])
+
+        self._flush_until_stable_4378(trail)
+
+        row = frappe.get_doc("Mollie Audit Log", self._rows_for_4378(stuck)[0].name)
+        data = frappe.parse_json(row.event_data)
+        self.assertEqual(row.integrity_hash, stuck)
+        self.assertEqual(row.event_type, entry["event_type"])
+        self.assertEqual(row.severity, entry["severity"])
+        self.assertEqual(row.user, entry["user"])
+        self.assertEqual(data["sequence"], entry["sequence"])
+        self.assertEqual(data["previous_hash"], entry["previous_hash"])
+        self.assertEqual(data["details"]["payload_digest"], trail._payload_digest(entry))
+        self.assertTrue(entry["description"].startswith(row.description))
+
+    def test_a_truncated_tombstone_cannot_be_given_another_description(self):
+        """The full description is hashed: rewriting what the tombstone claims it was is detected."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_overlong_4378(trail, "tamper")
+        self._flush_until_stable_4378(trail)
+        name = self._rows_for_4378(stuck)[0].name
+        data = frappe.parse_json(frappe.db.get_value("Mollie Audit Log", name, "event_data"))
+        data["details"]["truncated_fields"]["description"] = "something else entirely"
+        frappe.db.set_value("Mollie Audit Log", name, "event_data", frappe.as_json(data))
+
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+
+        self.assertFalse(valid)
+        self.assertTrue(any(name in e for e in errors), errors)
+
+    def test_a_truncated_tombstone_whose_column_was_rewritten_is_detected(self):
+        """Probe A: the column of a genuine truncated tombstone is replaced by other text."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_overlong_4378(trail, "probe-a")
+        self._flush_until_stable_4378(trail)
+        name = self._rows_for_4378(stuck)[0].name
+        frappe.db.set_value("Mollie Audit Log", name, "description", "forged text")
+
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+
+        self.assertFalse(valid)
+        self.assertTrue(any(name in e for e in errors), errors)
+
+    def test_a_lock_error_on_the_column_limits_read_puts_the_written_prefix_back(self):
+        """A 1213 raised on the failure path (the column-limits read) must re-raise AND put back the
+        rows this flush already wrote: a real 1213 rolls them back, so dropping them from the buffer
+        would lose them from both buffer and database (#3002)."""
+        trail = ImmutableAuditTrail()
+        good = self._log_4378(trail, "lock good")
+        stuck = self._log_overlong_4378(trail, "lock")
+        trail.buffer[1]["_flush_failures"] = ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS - 1
+        with driver_fault(
+            1213, predicate=_is_column_limits_read_4378, persistent=True, include_information_schema=True
+        ) as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                trail._flush_buffer()
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+        self.assertEqual([e["hash"] for e in trail.buffer], [good, stuck])
+
+    def test_an_ordinary_row_turned_into_a_truncated_tombstone_is_detected(self):
+        """Probe B: a row that never overflowed is rewritten as a tombstone whose `truncated_fields`
+        holds its originals, with the description column changed. (Caught by the column-equals-cut
+        half of the check; the overflow half is harmless to drop for a value that never overflowed.)"""
+        trail = ImmutableAuditTrail()
+        entry_hash = self._log_4378(trail, "probe-b original 4378")
+        entry = dict(trail.buffer[0])
+        trail._flush_buffer()
+        row = self._rows_for_4378(entry_hash)[0]
+        data = frappe.parse_json(row.event_data)
+        data["details"] = {
+            "tombstone": True,
+            "reason": "x",
+            "payload_digest": trail._payload_digest(entry),
+            "truncated_fields": {"description": entry["description"]},
+        }
+        data.update({"entity_type": None, "entity_id": None, "context": {}})
+        frappe.db.set_value(
+            "Mollie Audit Log",
+            row.name,
+            {"event_data": frappe.as_json(data), "description": "forged text"},
+        )
+
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+
+        self.assertFalse(valid)
+        self.assertTrue(any(row.name in e for e in errors), errors)
+
+    def test_a_lost_connection_while_reading_the_column_limits_leaves_the_entry_at_the_head(self):
+        """FAULT INJECTED at the MySQLdb driver: the failure path's information_schema read raises a
+        2006 (server gone). The flush must still log and leave the entry at the head, not raise."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_overlong_4378(trail, "gone")
+        with driver_fault(
+            2006,
+            predicate=_is_column_limits_read_4378,
+            persistent=True,
+            include_information_schema=True,
+            message="injected 4378 server gone",
+        ) as fired:
+            self._flush_until_stable_4378(trail)
+        self.assertTrue(fired, "the fault never fired: the test would prove nothing")
+
+        self.assertEqual([e["hash"] for e in trail.buffer], [stuck])
+        self.assertEqual(self._rows_for_4378(stuck), [])
+
+    def test_when_the_truncated_tombstone_also_fails_the_entry_stays_at_the_head(self):
+        """FAULT INJECTED at the MySQLdb driver: every truncated-tombstone insert raises."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_overlong_4378(trail, "doomed")
+        later = self._log_4378(trail, "behind doomed 4378")
+
+        with driver_fault(1406, predicate=_is_truncated_tombstone_insert_4378, persistent=True) as fired:
+            self._flush_until_stable_4378(trail, 6)
+
+        self.assertTrue(fired, "the truncated tombstone was never attempted")
+        self.assertEqual([e["hash"] for e in trail.buffer], [stuck, later])
+        self.assertEqual(self._rows_for_4378(stuck, later), [])
+        self.assertGreaterEqual(self._new_flush_error_logs_4378(), ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS + 1)
+        trail._flush_buffer()  # the fault is gone
+        self.assertEqual(trail.buffer, [])
+        valid, errors = trail.verify_integrity(start_date=self._started_4378)
+        self.assertEqual(errors, [])
+        self.assertTrue(valid)
+
+    def test_a_deadlock_on_the_truncated_tombstone_is_reraised_not_counted(self):
+        trail = ImmutableAuditTrail()
+        stuck = self._log_overlong_4378(trail, "deadlock-trunc")
+        self._flush_until_stable_4378(trail, ImmutableAuditTrail.MAX_FLUSH_ATTEMPTS - 1)
+
+        with driver_fault(1213, predicate=_is_truncated_tombstone_insert_4378, persistent=True) as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                trail._flush_buffer()
+                trail._flush_buffer()
+        self.assertTrue(fired, "the truncated tombstone was never attempted")
+
+        self.assertEqual([e["hash"] for e in trail.buffer], [stuck])
+        self.assertEqual(self._rows_for_4378(stuck), [])
+
+    def test_a_tombstone_failing_for_a_reason_other_than_length_is_not_retried_truncated(self):
+        """CONTROL: nothing in this entry exceeds a column, so there is nothing to cut and no second
+        stage (a truncated retry would be the identical insert)."""
+        trail = ImmutableAuditTrail()
+        stuck = self._log_4378(trail, "short but doomed 4378")
+
+        def always_fail(doc, *args, **kwargs):
+            if doc.doctype == "Mollie Audit Log" and doc.integrity_hash == stuck:
+                attempts.append("tombstone" in (doc.event_data or ""))
+                raise frappe.ValidationError("injected 4378")
+            return original(doc, *args, **kwargs)
+
+        original, attempts = Document.insert, []
+        with patch.object(Document, "insert", always_fail):
+            self._flush_until_stable_4378(trail, 3)
+
+        self.assertEqual(attempts, [False] * 3 + [True])
+        self.assertEqual([e["hash"] for e in trail.buffer], [stuck])
+        self.assertNotIn("_truncated", trail.buffer[0])
 
 
 class SimpleNamespaceRepr:

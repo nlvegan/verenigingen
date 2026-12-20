@@ -16,7 +16,6 @@ Covered:
     - validate_sepa_mandates: missing reference, missing mandate, inactive mandate,
       member-mismatch, all-valid
     - validate_bank_details: missing IBAN, invalid IBAN, IBAN/mandate mismatch
-    - normalize_iban
     - can_user_approve_batch (System Manager branch)
     - approve_batch / reject_batch / get_batch_approval_history
     - trigger_sepa_generation (not-approved guard)
@@ -28,15 +27,6 @@ from frappe.utils import add_days, getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.api import dd_batch_workflow_controller as ctrl
-
-
-class TestDDBatchWorkflowHelpers(EnhancedTestCase):
-    """Pure helper functions - no permission decorators involved."""
-
-    def test_normalize_iban(self):
-        self.assertEqual(ctrl.normalize_iban("nl39 rabo 0300 0652 64"), "NL39RABO0300065264")
-        self.assertEqual(ctrl.normalize_iban(None), "")
-        self.assertEqual(ctrl.normalize_iban(""), "")
 
 
 class TestDDBatchMandateValidation(EnhancedTestCase):
@@ -127,6 +117,28 @@ class TestDDBatchBankValidation(EnhancedTestCase):
     def test_matching_iban_no_warnings(self):
         batch, _ = self._batch_with_one_invoice()
         self.assertEqual(ctrl.validate_bank_details(batch), [])
+
+    def test_mandate_comparison_ignores_every_whitespace_kind_3941(self):
+        """#3941: the mandate comparison used the spaces-only normaliser, so an invoice
+        IBAN carrying a tab / NBSP / newline (pasted from a statement) read as a
+        different account than the mandate's and raised "IBAN mismatch"."""
+        batch, mandate = self._batch_with_one_invoice()
+        grouped = "\t".join([mandate.iban[:8], mandate.iban[8:]])
+        batch.invoices[0].iban = grouped.lower().replace("\t", "\u00a0\n", 1)
+        warnings = ctrl.validate_bank_details(batch)
+        self.assertFalse([w for w in warnings if "mismatch" in w], warnings)
+
+    def test_mandate_comparison_still_flags_a_different_iban_3941(self):
+        """Control: a genuinely different IBAN is still a mismatch (a normaliser that
+        returned a constant would pass the test above)."""
+        from verenigingen.utils.validation.iban_validator import generate_test_iban
+
+        batch, mandate = self._batch_with_one_invoice()
+        other = generate_test_iban("RABO", "0123456789")
+        self.assertNotEqual(other, mandate.iban)
+        batch.invoices[0].iban = other
+        warnings = ctrl.validate_bank_details(batch)
+        self.assertTrue([w for w in warnings if "IBAN mismatch" in w], warnings)
 
     def test_missing_iban_warning(self):
         batch, _ = self._batch_with_one_invoice()

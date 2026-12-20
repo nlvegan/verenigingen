@@ -11,9 +11,13 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
-from verenigingen.utils.validation.iban_validator import derive_bic_from_iban, format_iban, validate_iban
+from verenigingen.utils.validation.iban_validator import (
+    derive_bic_from_iban,
+    format_iban,
+    normalize_iban,
+    validate_iban,
+)
 from verenigingen.utils.validation_utilities import DateRangeValidator
-from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import _normalise_iban
 
 
 class SEPAMandateValidationService:
@@ -239,7 +243,7 @@ class SEPAMandateValidationService:
                         AND status = 'Active'
                         AND name != %s
                 """,
-                    (mandate_doc.member, _normalise_iban(mandate_doc.iban), mandate_doc.name or ""),
+                    (mandate_doc.member, normalize_iban(mandate_doc.iban), mandate_doc.name or ""),
                 )
 
                 if conflicting_mandates:

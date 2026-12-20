@@ -44,7 +44,9 @@ def tearDownModule():
         frappe.db.delete("SEPA Mandate", {"mandate_id": reference})
 
 
-def seed_mandate(reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status="Active"):
+def seed_mandate(
+    reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status="Active", iban="NL91ABNA0417164300"
+):
     """Insert a real SEPA Mandate row for `reference`.
 
     Since #3486 (ruling #3048) the adapter takes DtOfSgntr and the debtor BIC from the
@@ -63,7 +65,7 @@ def seed_mandate(reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status=
             "status": status,
             "sign_date": sign_date,
             "bic": bic,
-            "iban": "NL91ABNA0417164300",
+            "iban": iban,
         }
     )
     mandate.db_insert()
@@ -519,7 +521,8 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
         inv.bic = "ABNANL2A"
         inv.mandate_reference = f"MAND-{invoice_id}"
         inv.mandate_sign_date = date(2024, 6, 15)
-        seed_mandate(inv.mandate_reference, sign_date=date(2024, 6, 15))
+        # The mandate carries the row's IBAN: since #3942 the IBAN sent is the mandate's.
+        seed_mandate(inv.mandate_reference, sign_date=date(2024, 6, 15), iban=iban)
         inv.member = None
         inv.sequence_type = "RCUR"
         return inv

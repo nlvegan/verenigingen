@@ -211,6 +211,8 @@ class PaymentReconciliationManager:
         self._processed_mollie_payments = set()  # Track processed payment IDs
         # (window) -> settlements, for the length of this run. See _settlements_in_window.
         self._settlement_window_cache = {}
+        # settlement id -> Mollie payment ids it was processed with (#4552 staff notice).
+        self._settlement_payment_ids = {}
 
     def _validate_mollie_accounts(self):
         """
@@ -283,8 +285,9 @@ class PaymentReconciliationManager:
     def reconcile_bank_transactions(self, bank_account=None, from_date=None, to_date=None):
         """Reconcile imported bank transactions with SEPA batches"""
 
-        # Drafts with nothing allocated and no terminal outcome from an earlier run. Keyed on
-        # the app-owned marker, not on status, which ERPNext owns (#2082).
+        # Drafts and submitted rows (what the importers produce, #4003) with nothing allocated
+        # and no terminal outcome from an earlier run. Keyed on the app-owned marker, not on
+        # status, which ERPNext owns (#2082).
         filters = bank_transaction_status.pool_filters()
 
         if bank_account:
@@ -303,6 +306,7 @@ class PaymentReconciliationManager:
         transactions = frappe.get_all(
             "Bank Transaction",
             filters=filters,
+            or_filters=bank_transaction_status.pool_or_filters(),
             fields=[
                 "name",
                 "date",
@@ -1425,6 +1429,7 @@ class PaymentReconciliationManager:
                             "(submit permission missing) - transaction left unreconciled "
                             "for manual review.",
                         )
+                        self._fail_invoice_match_draft(transaction, bank_trans, payment_entry)
                         return False
 
                     # Update bank transaction. #521: ERPNext derives allocated_amount from
@@ -1609,8 +1614,85 @@ class PaymentReconciliationManager:
 
         if self._settlement_has_posted_accounting(settlement_id):
             self._mark_transaction_unreconciled(transaction, reason)
+            self._tell_staff_posted_vouchers_unlinked(transaction, settlement_id, reason)
         else:
             self._comment_transaction_failure(transaction, reason)
+
+    def _tell_staff_posted_vouchers_unlinked(self, transaction, settlement_id, reason):
+        """Comment the posted vouchers on the Bank Transaction and alert staff once (#4552).
+
+        Maintainer ruling 2026-12-19: no automatic retry. The row is terminal ("Reconciliation
+        Failed") and a re-run would need #4567's lock and cross-Bank-Transaction check first, so
+        staff link the vouchers by hand; this tells them which. Runs once per failure because the
+        terminal row leaves the pool. Never lets the notice change the outcome: both writers swallow
+        their own non-DB failures.
+        """
+        vouchers = self._posted_settlement_vouchers(settlement_id)
+        listed = ", ".join(f"{doctype} {name}" for doctype, name in vouchers) or (
+            "none could be listed (see Error Log)"
+        )
+        notice = (
+            f"Mollie settlement {settlement_id}: vouchers posted but NOT linked to this Bank "
+            f"Transaction ({reason}). Posted: {listed}. Staff must link them to this Bank Transaction "
+            "in the bank reconciliation tool. Do NOT re-queue it: the vouchers are already on the ledger"
+        )
+        if settlement_id not in self._settlement_payment_ids:
+            # Without the payment ids only stamped vouchers can be found (#4552).
+            notice += ". " + _(
+                "The settlement's payment list could not be read; Payment Entries booked earlier by the "
+                "webhook may also need linking."
+            )
+        bank_trans = frappe.get_doc("Bank Transaction", transaction["name"])
+        self._add_comment_without_failing(bank_trans, notice)
+        # _mark_transaction_unreconciled swallows its own non-DB failures; only claim "terminal" if it stuck.
+        if frappe.db.get_value("Bank Transaction", bank_trans.name, bank_transaction_status.FIELD) != (
+            bank_transaction_status.FAILED
+        ):
+            notice += (
+                ". WARNING: the row could NOT be marked Reconciliation Failed (see Error Log), so the "
+                "next run will retry it"
+            )
+        from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
+
+        PaymentAlertService().send_reconciliation_alert(
+            source="Mollie settlement reconciliation",
+            transaction_id=bank_trans.name,
+            issue_type="Posted vouchers not linked to the Bank Transaction",
+            details=notice,
+        )
+
+    def _posted_settlement_vouchers(self, settlement_id):
+        """``[(doctype, name)]`` of the settlement's submitted vouchers: stamped with *settlement_id*, or
+        (Payment Entries) booked for one of its payment ids, e.g. by the webhook."""
+        try:
+            payment_entries = set(
+                frappe.get_all(
+                    "Payment Entry",
+                    filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1},
+                    pluck="name",
+                )
+            )
+            for payment_id in self._settlement_payment_ids.get(settlement_id, []):
+                booked = self._submitted_payment_entry_for_payment(payment_id, ["name"])
+                if booked:
+                    payment_entries.add(booked.name)
+            vouchers = [("Payment Entry", name) for name in sorted(payment_entries)]
+            for name in frappe.get_all(
+                "Journal Entry",
+                filters={"custom_mollie_settlement_id": settlement_id, "docstatus": 1},
+                pluck="name",
+                order_by="name",
+            ):
+                vouchers.append(("Journal Entry", name))
+            return vouchers
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:  # swallow-ok: best-effort; the notice then says the list is unavailable
+            _log_error_with_traceback(
+                "Mollie Settlement Reconciliation",
+                f"Cannot list the vouchers of settlement {settlement_id}: {str(e)}",
+            )
+            return []
 
     def _settlement_has_posted_accounting(self, settlement_id):
         """Return True if this settlement has already written to the ledger.
@@ -1888,6 +1970,41 @@ class PaymentReconciliationManager:
                 "Bank Transaction Comment",
                 f"Could not comment on {bank_trans.name}: {str(e)}. Content was: {content}",
             )
+
+    def _fail_invoice_match_draft(self, transaction, bank_trans, payment_entry):
+        """Terminal "Reconciliation Failed" plus a staff alert for an invoice match left as DRAFT (#4341).
+
+        Maintainer ruling 2026-12-17: the reconciling user cannot submit Payment Entries, so a
+        retry would only stack another draft per daily run. The row leaves the pool. Staff must
+        NOT re-queue it: once the draft is submitted the invoice is paid, so a re-run would refuse
+        (deposit exceeds outstanding) and never link the entry. They reconcile by hand instead.
+        """
+        reason = (
+            f"Payment Entry {payment_entry.name} left as DRAFT (the reconciling user cannot submit "
+            "Payment Entries); submit the draft Payment Entry, then reconcile this Bank Transaction to "
+            "it manually in the bank reconciliation tool. Do NOT re-queue it: the invoice is already "
+            "paid by then"
+        )
+        self._mark_transaction_unreconciled(transaction, reason)
+        # _mark_transaction_unreconciled swallows its own non-DB failures; only claim "terminal" if it stuck.
+        marked = (
+            frappe.db.get_value("Bank Transaction", bank_trans.name, bank_transaction_status.FIELD)
+            == bank_transaction_status.FAILED
+        )
+        details = (
+            reason
+            if marked
+            else f"{reason}. WARNING: the row could NOT be marked Reconciliation Failed (see Error Log), "
+            "so the next run will retry it and may stack another draft"
+        )
+        from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
+
+        PaymentAlertService().send_reconciliation_alert(
+            source="Bank Transaction reconciliation",
+            transaction_id=bank_trans.name,
+            issue_type="Payment Entry left as draft",
+            details=details,
+        )
 
     def _mark_transaction_unreconciled(self, transaction, reason):
         """Mark transaction as unreconciled with reason for failure"""
@@ -2171,6 +2288,9 @@ class PaymentReconciliationManager:
             # Get payments for this settlement from Mollie API
             settlements_client = SettlementsClient()
             payments = settlements_client.get_payments_for_settlement(settlement_id)
+            # Kept for the staff notice of a failed save (#4552): a payment booked earlier by the
+            # webhook has no settlement stamp, so only its payment id finds its Payment Entry.
+            self._settlement_payment_ids[settlement_id] = [p["id"] for p in payments if p.get("id")]
 
             processed_payments = []
             total_reconciled = Decimal("0")
@@ -2409,6 +2529,9 @@ class PaymentReconciliationManager:
 
             if bookable and abs(mollie_fees) > Decimal("0.01"):
                 self._create_mollie_fee_entry(bank_trans, mollie_fees, settlement_data)
+
+            if fully_reconciled:
+                self._allocate_single_account_settlement(bank_trans, settlement_id, payments)
 
             return {
                 "type": "mollie_settlement",
@@ -2835,6 +2958,117 @@ class PaymentReconciliationManager:
         self._ensure_deposit_allocated(bank_trans, journal_entry.name, leg)
 
         return journal_entry
+
+    def _allocate_single_account_settlement(self, bank_trans, settlement_id, payments):
+        """Link the settlement's vouchers to the deposit when clearing == bank (#4460).
+
+        With one account on both sides there is no payout leg (`_book_settlement_payout`
+        returns early, correctly), so nothing was ever linked and a SUBMITTED deposit kept
+        ERPNext's ``Unreconciled`` / ``allocated_amount = 0``, which the summary reads as
+        unmatched forever. No single voucher equals the deposit: the gross Payment Entries
+        debit the account and the fee Journal Entry credits it, and only together do they
+        net to what the bank received. So every voucher is linked with its SIGNED effect on
+        the account (maintainer ruling 2026-12-19, option A): the fee entry as a negative
+        allocation.
+
+        All or nothing. An explicit non-zero ``allocated_amount`` bypasses ERPNext's own
+        over-allocation check, so this guards itself: it links only when every payment of the
+        settlement resolves to a submitted Payment Entry that lands in the account (booked by
+        this run OR earlier by the webhook, hence resolved by payment id), no voucher is
+        already held by another Bank Transaction, and the signed total equals the deposit.
+        Otherwise nothing is linked and the row stays Unreconciled for manual review.
+
+        Two-account configurations are untouched: their payout leg is the link.
+        """
+        if not settlement_id or not payments:
+            return
+        try:
+            clearing_account = self.config.get_clearing_account()
+            bank_account = self.config.get_bank_account_gl()
+        except frappe.ValidationError:
+            return
+        if clearing_account != bank_account:
+            return
+
+        vouchers = self._single_account_settlement_vouchers(settlement_id, payments, bank_account)
+        if vouchers is None:
+            reason = "a payment of the settlement has no submitted Payment Entry in the bank account"
+        elif flt(sum(amount for _doctype, _name, amount in vouchers), 2) != flt(bank_trans.deposit, 2):
+            reason = "the settlement's vouchers do not net to the deposit"
+        elif self._vouchers_held_by_another_bank_transaction(bank_trans, vouchers):
+            reason = "a voucher is already allocated to another Bank Transaction"
+        else:
+            for doctype, name, amount in vouchers:
+                self._ensure_deposit_allocated(bank_trans, name, amount, doctype)
+            return
+        # Not linking is silent otherwise: the row is marked processed yet stays Unreconciled.
+        self._add_comment_without_failing(
+            bank_trans,
+            f"Mollie settlement {settlement_id}: vouchers not linked to this Bank Transaction "
+            f"({reason}); needs manual review.",
+        )
+
+    @staticmethod
+    def _submitted_payment_entry_for_payment(payment_id, fields, paid_to=None):
+        """The submitted Receive Payment Entry booked for a Mollie payment id (booked by this run OR
+        earlier by the webhook, so resolved by payment id, not by settlement id), or None.
+
+        The one resolution shared by the single-account linker (#4460, with ``paid_to``) and the
+        staff notice for a failed settlement save (#4552, any account)."""
+        filters = {"custom_mollie_payment_id": payment_id, "docstatus": 1, "payment_type": "Receive"}
+        if paid_to:
+            filters["paid_to"] = paid_to
+        return frappe.db.get_value("Payment Entry", filters, fields, as_dict=True)
+
+    def _single_account_settlement_vouchers(self, settlement_id, payments, bank_account):
+        """``[(doctype, name, signed effect on bank_account)]`` or None if any payment is unresolved."""
+        vouchers = []
+        seen = set()
+        for payment in payments:
+            payment_entry = self._submitted_payment_entry_for_payment(
+                payment.get("id"), ["name", "received_amount"], paid_to=bank_account
+            )
+            if not payment_entry:
+                return None
+            if payment_entry.name not in seen:
+                seen.add(payment_entry.name)
+                vouchers.append(("Payment Entry", payment_entry.name, flt(payment_entry.received_amount)))
+
+        for name in frappe.get_all(
+            "Journal Entry",
+            filters={
+                "custom_mollie_settlement_id": settlement_id,
+                "voucher_type": self.SETTLEMENT_FEE_VOUCHER_TYPE,
+                "docstatus": 1,
+            },
+            pluck="name",
+            order_by="name",
+        ):
+            rows = frappe.get_all(
+                "Journal Entry Account",
+                filters={"parent": name, "account": bank_account},
+                fields=["debit", "credit"],
+            )
+            vouchers.append(("Journal Entry", name, sum(flt(r.debit) - flt(r.credit) for r in rows)))
+        return vouchers
+
+    @staticmethod
+    def _vouchers_held_by_another_bank_transaction(bank_trans, vouchers):
+        """True when a submitted OTHER Bank Transaction already holds any of the vouchers."""
+        for doctype, name, _amount in vouchers:
+            held = frappe.db.sql(
+                """
+                SELECT bt.name FROM `tabBank Transaction Payments` btp
+                JOIN `tabBank Transaction` bt ON bt.name = btp.parent
+                WHERE btp.payment_document = %s AND btp.payment_entry = %s
+                    AND bt.docstatus = 1 AND bt.name != %s
+                LIMIT 1
+                """,
+                (doctype, name, bank_trans.name),
+            )
+            if held:
+                return True
+        return False
 
     def _allocate_submitted_payment_entries(self, bank_trans, payment_entries):
         """Link each SUBMITTED Payment Entry into ``bank_trans.payment_entries`` (#521).

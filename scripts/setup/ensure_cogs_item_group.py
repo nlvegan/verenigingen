@@ -86,19 +86,24 @@ def check_inkoop_accounts():
     """Check accounts that contain inkoop/materiaal keywords"""
 
     try:
+        from verenigingen.e_boekhouden.utils.eboekhouden_migration_config import (
+            get_eboekhouden_default_company,
+        )
+
         accounts = frappe.db.sql(
             """
             SELECT name, account_name, account_type, account_number
             FROM `tabAccount`
-            WHERE company = 'Ned Ver Vegan'
+            WHERE company = %s
             AND (
-                LOWER(account_name) LIKE '%inkoop%'
-                OR LOWER(account_name) LIKE '%materiaal%'
-                OR LOWER(account_name) LIKE '%grondstoffen%'
-                OR LOWER(account_name) LIKE '%kostprijs%'
+                LOWER(account_name) LIKE '%%inkoop%%'
+                OR LOWER(account_name) LIKE '%%materiaal%%'
+                OR LOWER(account_name) LIKE '%%grondstoffen%%'
+                OR LOWER(account_name) LIKE '%%kostprijs%%'
             )
             ORDER BY account_number
         """,
+            get_eboekhouden_default_company(),
             as_dict=True,
         )
 

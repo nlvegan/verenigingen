@@ -44,7 +44,6 @@ import frappe
 from frappe.utils import flt, getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.ledger_failure_accounts import make_balance_restricted_account
 from verenigingen.tests.services.test_donation_refund_journal_entry_creator_coverage import (
     COMPANY,
     _RefundFixtureMixin,
@@ -690,23 +689,9 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
         rejects in ``GLEntry.on_update`` -- after the GL row is inserted, which is
         exactly why this state arises at all.
         """
-        group_income = frappe.get_value(
-            "Account", {"company": COMPANY, "root_type": "Income", "is_group": 1}, "name"
-        )
-        self.assertTrue(group_income, "need a group income account to make the posting fail")
-
-        previous = frappe.db.get_single_value("Verenigingen Settings", "unrestricted_donation_account")
-        frappe.db.set_single_value("Verenigingen Settings", "unrestricted_donation_account", group_income)
-        frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
-        self.addCleanup(frappe.clear_document_cache, "Verenigingen Settings", "Verenigingen Settings")
-        self.addCleanup(
-            frappe.db.set_single_value,
-            "Verenigingen Settings",
-            "unrestricted_donation_account",
-            previous,
-        )
-
         self._make_forward_journal_entry()
+        # #4465: the refund mirrors the forward entry's accounts; settings can no longer inject the failure.
+        frappe.db.set_value("Account", self.income_account, "disabled", 1)
         refund_id = f"re_unposted_{frappe.generate_hash(length=8)}"
         key = f"{self.payment_id}_refund_{refund_id}"
 
@@ -751,14 +736,9 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
         Journal Entry with no bank line.
         """
         self._make_forward_journal_entry()
-        restricted = make_balance_restricted_account(COMPANY, "Income", "Credit")
-        previous = frappe.db.get_single_value("Verenigingen Settings", "unrestricted_donation_account")
-        frappe.db.set_single_value("Verenigingen Settings", "unrestricted_donation_account", restricted)
-        frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
-        self.addCleanup(frappe.clear_document_cache, "Verenigingen Settings", "Verenigingen Settings")
-        self.addCleanup(
-            frappe.db.set_single_value, "Verenigingen Settings", "unrestricted_donation_account", previous
-        )
+        # #4465: the refund mirrors the FORWARD entry's accounts, so the posting failure is injected
+        # on the forward entry's income account (disabled after the forward booking), not via settings.
+        frappe.db.set_value("Account", self.income_account, "disabled", 1)
         refund_id = f"re_live_{frappe.generate_hash(length=8)}"
         key = f"{self.payment_id}_refund_{refund_id}"
 
@@ -821,14 +801,9 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
         not known to be complete.
         """
         self._make_forward_journal_entry()
-        restricted = make_balance_restricted_account(COMPANY, "Income", "Credit")
-        previous = frappe.db.get_single_value("Verenigingen Settings", "unrestricted_donation_account")
-        frappe.db.set_single_value("Verenigingen Settings", "unrestricted_donation_account", restricted)
-        frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
-        self.addCleanup(frappe.clear_document_cache, "Verenigingen Settings", "Verenigingen Settings")
-        self.addCleanup(
-            frappe.db.set_single_value, "Verenigingen Settings", "unrestricted_donation_account", previous
-        )
+        # #4465: the refund mirrors the FORWARD entry's accounts, so the posting failure is injected
+        # on the forward entry's income account (disabled after the forward booking), not via settings.
+        frappe.db.set_value("Account", self.income_account, "disabled", 1)
         refund_id = f"re_live_{frappe.generate_hash(length=8)}"
         key = f"{self.payment_id}_refund_{refund_id}"
         locks = []

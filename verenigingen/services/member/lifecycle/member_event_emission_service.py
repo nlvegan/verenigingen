@@ -67,6 +67,14 @@ class MemberEventEmissionService(StatelessService):
                 result["skipped"] = True
                 return result
 
+            # An INSERT is not a status change (#4481, maintainer ruling 2026-12-18: no status
+            # mail/event on insert). Say so explicitly: before this, a Member inserted with a
+            # preset Customer, or whose Customer creation failed, read old_status=None and queued
+            # "updated from None to X". Frappe loads the before-save doc on every update; None = insert.
+            if member_doc.get_doc_before_save() is None:
+                result["skipped"] = True
+                return result
+
             # Handle application status changes
             if member_doc.has_value_changed("application_status"):
                 self._emit_application_status_event(member_doc)
