@@ -11,7 +11,6 @@ remaining whitelisted operations:
   - cancel_subscription
   - get_payment_status
   - get_client_info
-  - test_webhook_processing
   - initiate_refund
 
 What is real vs. stubbed:
@@ -218,28 +217,6 @@ class TestGetPaymentStatusAndClientInfo(_ApiTestBase):
             with patch(SERVICE_PATH, _fake_service(get_client_info=boom)):
                 with self.assertRaises(frappe.ValidationError):
                     unified_payment_api.get_client_info()
-
-
-class TestTestWebhookProcessing(_ApiTestBase):
-    def test_success_in_developer_mode(self):
-        # developer_mode is on for the test bench; exercise the happy path.
-        if not frappe.conf.developer_mode:
-            self.skipTest("developer_mode disabled on this bench")
-        with self._admin_with_form(payment_id="tr_1"):
-            with patch(SERVICE_PATH, _fake_service(process_webhook=lambda pid: {"status": "ok"})):
-                result = unified_payment_api.test_webhook_processing()
-        self.assertEqual(result["status"], "test_success")
-        self.assertEqual(result["payment_id"], "tr_1")
-
-    def test_missing_payment_id_returns_test_error(self):
-        # With developer_mode on, a missing payment_id throws inside the body;
-        # the endpoint's own broad except catches it and returns a test_error
-        # dict (it never re-raises).
-        if not frappe.conf.developer_mode:
-            self.skipTest("developer_mode disabled on this bench")
-        with self._admin_with_form():
-            result = unified_payment_api.test_webhook_processing()
-        self.assertEqual(result["status"], "test_error")
 
 
 class TestInitiateRefund(_ApiTestBase):

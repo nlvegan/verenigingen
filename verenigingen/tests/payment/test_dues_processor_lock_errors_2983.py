@@ -160,17 +160,19 @@ class TestDuesProcessorLockErrors2983(DuesCreationTestBase):
                     proc.process_dues_payment(payment.id, payment, creation_mode="Bank Transaction")
                 self.assertEqual(len(hits), 1, "the injection must have fired")
 
-    def test_control_a_lock_timeout_on_the_bank_transaction_write_is_an_error_result(self):
-        """1205 is not raised by the creator (it keeps its generic handler): error dict, as on develop."""
+    def test_a_lock_timeout_on_the_bank_transaction_insert_or_submit_is_raised_not_reported(self):
+        """1205 on the first INSERT / first UPDATE of the Bank Transaction: the creator re-raises it
+        like a 1213 (ruling #3308, #4343) instead of returning None / an error dict."""
         for verb, writes in (("insert", ("INSERT",)), ("update", ("UPDATE",))):
             with self.subTest(write=verb):
                 payment = self._paid_dues_payment_2983()
                 proc = self._processor_for(payment)
-                inject, hits = self._driver_raising(1205, "`tabBank Transaction`", startswith=writes)
-                with inject:
-                    result = proc.process_dues_payment(payment.id, payment, creation_mode="Bank Transaction")
-                self.assertTrue(hits)
-                self.assertEqual(result["status"], "error", result)
+                inject, hits = self._driver_raising(
+                    1205, "`tabBank Transaction`", times=1, startswith=writes
+                )
+                with inject, self.assertRaises(frappe.QueryTimeoutError):
+                    proc.process_dues_payment(payment.id, payment, creation_mode="Bank Transaction")
+                self.assertEqual(len(hits), 1, "the injection must have fired")
 
     # -- other swallowing layers inside the same try (rule 17) ---------------------------------
 

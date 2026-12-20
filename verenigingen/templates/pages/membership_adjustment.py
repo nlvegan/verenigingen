@@ -16,6 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
 )
 from verenigingen.utils.settings_utils import populate_income_calculator_context
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # Default fallback fee amount in EUR
 DEFAULT_STANDARD_FEE = 15.0
@@ -965,5 +966,7 @@ def send_membership_type_change_notification(member, old_type, new_type, reason)
                 document_name=member.name,
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(f"Error sending membership type change notification: {str(e)}", "Notification Error")

@@ -117,19 +117,42 @@ class TestAgeValidator(EnhancedTestCase):
         self.assertTrue(result.is_valid)
 
     def test_parental_consent_handling(self):
-        """Test parental consent for under-age members"""
+        """The minimum always refuses (#4032); parental consent only describes ages it admits."""
         birth_date = self.today - relativedelta(years=16, months=6)
 
-        # Should require parental consent for youth membership
-        result = AgeValidator.validate_age(
+        # 16.5 < the 18 minimum: refused even though parental consent is allowed
+        refused = AgeValidator.validate_age(
             birth_date,
             context="membership",
-            custom_min_age=18,  # Require 18 for regular membership
+            custom_min_age=18,
+            allow_parental_consent=True,
+            throw_on_error=False,
+        )
+        self.assertFalse(refused.is_valid)
+
+        # at/above the minimum but below the consent band (default 16 -> 17 > 16: use 15.5 vs min 14)
+        young = self.today - relativedelta(years=15, months=6)
+        import frappe
+
+        # set every band explicitly; warn == consent so the warn-band message (which also says
+        # "parental consent") cannot fire and mask a dead consent branch
+        for field, value in (("parental_consent_below_age", 16), ("warn_below_age", 16)):
+            self.addCleanup(
+                frappe.db.set_single_value,
+                "Verenigingen Settings",
+                field,
+                frappe.db.get_single_value("Verenigingen Settings", field),
+            )
+            frappe.db.set_single_value("Verenigingen Settings", field, value)
+        result = AgeValidator.validate_age(
+            young,
+            context="membership",
+            custom_min_age=14,
             allow_parental_consent=True,
             throw_on_error=False,
         )
         self.assertTrue(result.is_valid)
-        self.assertIn("parental consent", result.warning.lower())
+        self.assertEqual(result.warning, "Parental consent required for members under 16")
 
     def test_configurable_settings_integration(self):
         """Minimum age is read solely from Verenigingen Settings (no fallback arg)."""

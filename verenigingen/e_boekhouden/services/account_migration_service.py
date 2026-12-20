@@ -461,6 +461,7 @@ class AccountMigrationService:
                 get_or_create_bank,
                 is_potential_bank_account,
             )
+            from verenigingen.utils.bank_account_creation import find_bank_account_by_iban
 
             # First check if this looks like a bank account
             account_code = getattr(account_doc, "account_number", None)
@@ -476,7 +477,7 @@ class AccountMigrationService:
                 # Check if Bank Account already exists
                 existing_bank_account = None
                 if bank_info.get("iban"):
-                    existing_bank_account = frappe.db.exists("Bank Account", {"iban": bank_info["iban"]})
+                    existing_bank_account = find_bank_account_by_iban(bank_info["iban"])
 
                 if not existing_bank_account and bank_info.get("account_number"):
                     existing_bank_account = frappe.db.exists(

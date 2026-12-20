@@ -42,7 +42,7 @@ jobs:
     # The setup action builds the site, so it needs the suite's database and Redis services.
     services:
       mariadb:
-        image: mariadb:10.6
+        image: mirror.gcr.io/library/mariadb:10.6
         env:
           MYSQL_ROOT_PASSWORD: db_root
         ports:
@@ -53,7 +53,7 @@ jobs:
           --health-timeout=5s
           --health-retries=5
       redis-cache:
-        image: redis:alpine
+        image: mirror.gcr.io/library/redis:alpine
         ports:
           - 13000:6379
         options: >-
@@ -62,7 +62,7 @@ jobs:
           --health-timeout=3s
           --health-retries=5
       redis-queue:
-        image: redis:alpine
+        image: mirror.gcr.io/library/redis:alpine
         ports:
           - 11000:6379
         options: >-

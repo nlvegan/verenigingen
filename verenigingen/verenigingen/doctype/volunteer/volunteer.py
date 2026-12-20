@@ -84,9 +84,11 @@ from verenigingen.services.volunteer.volunteer_creation_service import (  # noqa
     create_volunteer_for_member,
 )
 from verenigingen.services.volunteer.volunteer_link_guard_service import guard_employee_and_member_links
+from verenigingen.services.volunteer.volunteer_trash_service import cleanup_on_trash
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import AgeValidator, DocumentExistenceValidator
 
 
@@ -437,39 +439,23 @@ class Volunteer(Document):
             )
             raise
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 (#4443, #3002): the save's own transaction is gone or half-applied, so the save
+            # fails (maintainer ruling 2026-12-18) instead of reporting success for work that was lost.
+            raise
+
         except Exception as e:
-            # Log unexpected errors but don't fail the save
+            # Log other unexpected errors but don't fail the save
             frappe.log_error(
                 title="Volunteer Auto-Activation Error",
                 message=f"Unexpected error auto-activating volunteer {self.name}: {str(e)}",
             )
 
     def on_trash(self):
-        """Clean up child table records before deletion to prevent orphaned data"""
+        """End board seats, then clean up child table records (#2471)"""
+        # Refuse first (#3480) so a refused delete keeps Member.volunteer_record (#868)
+        cleanup_on_trash(self.name)
         release_member_back_link_on_trash(self)  # #868
-
-        # Clean up volunteer assignment history child table
-        # SECURITY: Whitelist of valid child tables to prevent SQL injection
-        VALID_CHILD_TABLES = {
-            "tabVolunteer Assignment",
-        }
-
-        for table_name in VALID_CHILD_TABLES:
-            try:
-                # Verify table exists before attempting deletion
-                if not frappe.db.table_exists(table_name):
-                    continue
-
-                frappe.db.sql(
-                    f"""
-                    DELETE FROM `{table_name}`
-                    WHERE parent = %s
-                    """,
-                    self.name,
-                )
-                frappe.logger().info(f"Cleaned up {table_name} records for {self.name}")
-            except Exception as e:
-                frappe.logger().debug(f"Could not clean up {table_name}: {str(e)}")
 
     def get_contact_link_doctype(self):
         """Override to link contacts to member if available"""
@@ -694,8 +680,12 @@ class Volunteer(Document):
                     user=frappe.session.user,
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 (#4443, #3002): the Volunteer insert shares this transaction and is gone (1213) or
+            # half-applied (1205), so the save fails (maintainer ruling 2026-12-18).
+            raise
         except Exception as e:
-            # Don't fail volunteer creation if account creation queueing fails
+            # Don't fail volunteer creation if account creation queueing fails (any error but 1213/1205)
             frappe.logger().error(f"Failed to queue account creation for volunteer {self.name}: {str(e)}")
             safe_log_error(
                 f"Account creation queueing failed for volunteer {self.name}: {str(e)}",
@@ -802,6 +792,10 @@ def create_volunteer_from_member(
         return {"success": False, "error": f"Permission denied: {str(e)}"}
     except frappe.ValidationError as e:
         return {"success": False, "error": f"Validation failed: {str(e)}"}
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3758 (#3002): a 1213/1205 is not a "Failed to create volunteer" result. Returning one lets the
+        # caller (e.g. MijnRood _ensure_volunteer) carry on against a transaction MariaDB has discarded.
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error creating volunteer from member {member_name}: {str(e)}", "Volunteer Creation Error"
@@ -869,6 +863,10 @@ def _queue_volunteer_account_creation(member_name, volunteer_name, roles=None, r
         request_name, reason, expected_skip = _read_acr_queue_result(result)
         if reason is None:
             return request_name, None
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4443 (#3002, #4398): a 1213/1205 is not a "reason" for the endpoint to report next to a created
+        # volunteer; the transaction is gone or half-applied. create_volunteer_from_member re-raises it too.
+        raise
     except Exception as e:
         reason, expected_skip = str(e), False
 

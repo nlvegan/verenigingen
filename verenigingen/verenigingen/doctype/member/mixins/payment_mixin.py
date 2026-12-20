@@ -11,11 +11,8 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.settings_utils import is_chapter_management_enabled
-
-
-def _normalise_iban(iban):
-    """Spaces and case do not make a different IBAN."""
-    return (iban or "").replace(" ", "").upper()
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.validation.iban_validator import normalize_iban
 
 
 class PaymentMixin:
@@ -54,6 +51,10 @@ class PaymentMixin:
                 frappe.log_error(f"Optimized payment history failed for {self.name}, using fallback")
                 return self._load_payment_history_original()
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: the fallback would
+            # repeat the work on that state and save the member with an emptied history (#4303).
+            raise
         except Exception as e:
             frappe.log_error(f"Optimized payment history failed for {self.name}: {e}, using fallback")
             return self._load_payment_history_original()
@@ -185,6 +186,9 @@ class PaymentMixin:
                     "Payment History Service Error",
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # Not an error to log and fall back from (#4303).
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Critical error in batched payment history loading: {str(e)}",
@@ -352,10 +356,10 @@ class PaymentMixin:
         """
         if not self.iban:
             return
-        current = _normalise_iban(self.iban)
+        current = normalize_iban(self.iban)
         holder = (self.bank_account_name or "").strip()
         for row in self.iban_history:
-            if row.is_active and _normalise_iban(row.iban) == current:
+            if row.is_active and normalize_iban(row.iban) == current:
                 if holder and row.bank_account_name != self.bank_account_name:
                     row.bank_account_name = self.bank_account_name
                 return
@@ -394,7 +398,7 @@ class PaymentMixin:
         old_iban = frappe.db.get_value("Member", self.name, "iban")
         # validate_iban_format has already re-spaced self.iban, so a legacy unspaced
         # stored value differs textually from an untouched IBAN: compare normalised.
-        iban_changed = bool(old_iban) and _normalise_iban(old_iban) != _normalise_iban(self.iban)
+        iban_changed = bool(old_iban) and normalize_iban(old_iban) != normalize_iban(self.iban)
         if iban_changed and not (self.bank_account_name or "").strip():
             frappe.throw(
                 _("Please fill in the account holder (Account Holder Name) before changing the IBAN."),
@@ -408,7 +412,7 @@ class PaymentMixin:
                 for row in self.iban_history:
                     # Normalised: a legacy unspaced/lowercase stored IBAN must still close
                     # the spaced history row for the same IBAN (#4230).
-                    if row.is_active and _normalise_iban(row.iban) == _normalise_iban(old_iban):
+                    if row.is_active and normalize_iban(row.iban) == normalize_iban(old_iban):
                         row.is_active = 0
                         row.to_date = today()
 

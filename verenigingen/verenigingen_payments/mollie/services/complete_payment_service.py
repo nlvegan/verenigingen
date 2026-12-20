@@ -886,19 +886,6 @@ class CompletePaymentService:
             "message": message,
         }
 
-    def process_webhook(self, payment_id: str, payment_data: Optional[Any] = None) -> Dict[str, Any]:
-        """
-        Process a webhook notification from Mollie.
-
-        Args:
-            payment_id: The Mollie payment ID
-            payment_data: Optional payment object from webhook
-
-        Returns:
-            Dict with processing results
-        """
-        return self.webhook_service.process_webhook(payment_id, payment_data)
-
     def cancel_subscription(
         self,
         customer_id: str,

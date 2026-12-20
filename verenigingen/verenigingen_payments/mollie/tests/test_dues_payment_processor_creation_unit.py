@@ -40,6 +40,7 @@ from frappe.utils import add_days, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import own_mollie_clearing_account
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 
 
@@ -644,6 +645,7 @@ class TestCreatePaymentEntryForDues(DuesCreationTestBase):
         self.assertEqual(second, first)
         count = frappe.db.count("Payment Entry", {"reference_no": ref, "docstatus": 1})
         self.assertEqual(count, 1)
+        assert_gl_entries_balance(self, "Payment Entry", first)
 
     def test_unallocated_pe_created_when_no_invoice_and_creation_disallowed(self):
         # allow_invoice_creation=False and no invoice -> unallocated receive PE

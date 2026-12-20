@@ -32,10 +32,6 @@ class TestPreviewShowsStoredMessageId4079(EnhancedTestCase):
         return factory.create_test_direct_debit_batch(invoice_count=2)
 
     def _generate_4079(self, batch):
-        config = sepa_xml_service.config_service
-        original_cache = config._settings_cache
-        config._settings_cache = None
-        self.addCleanup(setattr, config, "_settings_cache", original_cache)
         valid = {
             "company_iban": "NL91ABNA0417164300",
             "company_bic": "ABNANL2A",

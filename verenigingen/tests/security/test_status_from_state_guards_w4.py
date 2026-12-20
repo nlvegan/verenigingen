@@ -475,7 +475,7 @@ class TestStatusFromStateGuardsW4(MemberOwnershipProbeMixin, EnhancedTestCase):
         previous_request = getattr(frappe.local, "request", None)
         previous_response = frappe.local.response
         frappe.local.request = request  # Mock justified: Infrastructure
-        frappe.local.response = frappe._dict(docs=[])
+        frappe.local.response = frappe._dict(docs=[])  # Mock justified: Infrastructure
         self.addCleanup(setattr, frappe.local, "request", previous_request)
         self.addCleanup(setattr, frappe.local, "response", previous_response)
         with self.set_user(user):

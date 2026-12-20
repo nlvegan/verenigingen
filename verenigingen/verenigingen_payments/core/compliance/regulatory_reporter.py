@@ -10,9 +10,7 @@ Features:
 - Automated report generation and submission
 """
 
-import csv
 import hashlib
-import io
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -42,7 +40,6 @@ class ReportFormat(Enum):
     """Output formats for reports"""
 
     JSON = "json"
-    CSV = "csv"
     XML = "xml"
     PDF = "pdf"
 
@@ -517,29 +514,11 @@ class RegulatoryReporter:
         if format == ReportFormat.JSON:
             return data
 
-        elif format == ReportFormat.CSV:
-            return self._format_as_csv(data)
-
         elif format == ReportFormat.XML:
             return self._format_as_xml(data)
 
         else:
             frappe.throw(f"Unsupported format: {format}")
-
-    def _format_as_csv(self, data: Dict[str, Any]) -> str:
-        """Convert report data to CSV format"""
-        output = io.StringIO()
-
-        # Flatten nested structure for CSV
-        flattened = self._flatten_dict(data)
-
-        writer = csv.writer(output)
-        writer.writerow(["Field", "Value"])
-
-        for key, value in flattened.items():
-            writer.writerow([key, value])
-
-        return output.getvalue()
 
     def _format_as_xml(self, data: Dict[str, Any]) -> str:
         """Convert report data to XML format"""
@@ -576,19 +555,6 @@ class RegulatoryReporter:
         xml_parts.append("</report>")
 
         return "\n".join(xml_parts)
-
-    def _flatten_dict(self, d: Dict[str, Any], parent_key: str = "", sep: str = ".") -> Dict[str, Any]:
-        """Flatten nested dictionary"""
-        items = []
-        for k, v in d.items():
-            new_key = f"{parent_key}{sep}{k}" if parent_key else k
-            if isinstance(v, dict):
-                items.extend(self._flatten_dict(v, new_key, sep=sep).items())
-            elif isinstance(v, list):
-                items.append((new_key, json.dumps(v)))
-            else:
-                items.append((new_key, v))
-        return dict(items)
 
     def _validate_pci_compliance(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Validate PCI compliance report"""

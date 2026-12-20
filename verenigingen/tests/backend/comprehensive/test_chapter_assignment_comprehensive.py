@@ -10,6 +10,7 @@ from frappe.utils import today
 
 from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.tests.utils.force_delete import vacate_board_seats_of_chapters
 from verenigingen.verenigingen.doctype.chapter.chapter import assign_member_to_chapter_with_cleanup
 
 
@@ -76,6 +77,11 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
                     frappe.delete_doc(doctype, name, force=1)
             except Exception as exc:
                 failures.append(f"{doctype} {name}: {exc!r}")
+
+        # A Volunteer delete is refused, force included, while a board seat names it (#3250), so the
+        # seats of these chapters and of these members' Volunteers go first.
+        volunteers = frappe.get_all("Volunteer", {"member": ["in", list(member_names)]}, pluck="name")
+        vacate_board_seats_of_chapters(chapter_names, volunteers)
 
         # Volunteers, then members, then chapters: each linked to the next blocks its deletion.
         for member_name in member_names:

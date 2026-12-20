@@ -16,7 +16,13 @@ function, nested defs included). A unit is a finding when ALL hold:
 1. it asserts ``docstatus == 1``: ``assertEqual/assertEquals/assertIs/
    assertTrue`` or ``assert`` over a comparison of 1 with ``<x>.docstatus``,
    ``<x>["docstatus"]``, or a ``get_value/get_cached_value/get`` call naming
-   the string "docstatus" (either operand order);
+   the string "docstatus" (either operand order). For ``get_value``/
+   ``get_cached_value`` a CONSTANT first argument is the doctype and must be
+   Journal Entry or Payment Entry (a Bank Transaction has no ledger); a
+   non-constant or missing doctype stays in scope; ``.get("docstatus")`` keys on
+   the field name (its first argument is the key, not a doctype). Attribute
+   forms such as ``bt.docstatus`` cannot know their doctype, so they stay
+   unit-scoped (rule 2) -- an asymmetry, not an oversight;
 2. the same unit contains the string constant "Journal Entry" or
    "Payment Entry" (that is how "on a JE/PE" is established; a JE reached only
    through a helper that never names the doctype in this unit is NOT seen);
@@ -46,16 +52,29 @@ import os
 import sys
 from ast import (
     Assert,
+    Assign,
     AsyncFunctionDef,
     Attribute,
     Call,
     ClassDef,
     Compare,
     Constant,
+    Dict,
     Eq,
     FunctionDef,
+    Gt,
+    GtE,
+    List,
+    ListComp,
+    Lt,
+    LtE,
     Name,
+    NotEq,
+    Set,
+    SetComp,
+    Store,
     Subscript,
+    Tuple,
     parse,
     walk,
 )
@@ -68,6 +87,18 @@ DEFAULT_BASELINE = REPO_ROOT / "scripts" / "validation" / "docstatus_without_gl_
 
 LEDGER_DOCTYPES = {"Journal Entry", "Payment Entry"}
 ASSERT_CALLS = {"assertEqual", "assertEquals", "assertIs", "assertTrue"}
+# Two-operand inequality asserts, as the comparison they stand for (``assertGreater(a, b)`` is ``a > b``).
+ORDER_ASSERTS = {
+    "assertGreater": Gt,
+    "assertGreaterEqual": GtE,
+    "assertLess": Lt,
+    "assertLessEqual": LtE,
+    "assertNotEqual": NotEq,
+}
+# A name bound to one of these calls (with a docstatus 1 filter) stands for "the submitted rows".
+QUERY_CALLS = {"count", "get_all", "get_list"}
+_FLIP = {Gt: Lt, GtE: LtE, Lt: Gt, LtE: GtE, Eq: Eq, NotEq: NotEq}
+_MAX_RESOLVE_DEPTH = 2
 VALUE_GETTERS = {"get_value", "get_cached_value", "get"}
 SKIP_DIRS = {"node_modules", "__pycache__", ".git"}
 
@@ -93,26 +124,159 @@ def _is_docstatus_expr(node) -> bool:
     if isinstance(node, Call):
         func = node.func
         name = func.attr if isinstance(func, Attribute) else getattr(func, "id", None)
-        return name in VALUE_GETTERS and any(
-            isinstance(a, Constant) and a.value == "docstatus" for a in node.args
+        return (
+            name in VALUE_GETTERS
+            and any(isinstance(a, Constant) and a.value == "docstatus" for a in node.args)
+            and (name == "get" or _getter_doctype_is_ledger(node))
         )
     return False
+
+
+def _getter_doctype_is_ledger(call) -> bool:
+    """A ``get_value("<DocType>", ...)`` assertion is about that doctype: a Bank Transaction's
+    docstatus has no ledger. A non-constant or absent doctype stays in scope (unit rule)."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, Constant) and isinstance(first.value, str):
+        return first.value in LEDGER_DOCTYPES
+    return True
 
 
 def _is_one(node) -> bool:
     return isinstance(node, Constant) and node.value == 1 and not isinstance(node.value, bool)
 
 
-def _pair_is_docstatus_one(left, right) -> bool:
-    return (_is_docstatus_expr(left) and _is_one(right)) or (_is_docstatus_expr(right) and _is_one(left))
+def _is_all_ones_list(node) -> bool:
+    return isinstance(node, List) and bool(node.elts) and all(_is_one(e) for e in node.elts)
 
 
-def _compare_is_docstatus_one(node) -> bool:
+def _is_all_ones_set(node) -> bool:
+    return isinstance(node, Set) and bool(node.elts) and all(_is_one(e) for e in node.elts)
+
+
+def _is_docstatus_listcomp(node) -> bool:
+    """``[p.docstatus for p in pes]`` -- the docstatus of every row."""
+    return isinstance(node, ListComp) and _is_docstatus_expr(node.elt)
+
+
+def _is_docstatus_setcomp(node) -> bool:
+    """``{p.docstatus for p in pes}`` -- the distinct docstatuses."""
+    return isinstance(node, SetComp) and _is_docstatus_expr(node.elt)
+
+
+def _is_int_const(node) -> bool:
+    return isinstance(node, Constant) and isinstance(node.value, int) and not isinstance(node.value, bool)
+
+
+def _operand_has_one(node) -> bool:
+    """``1``, or a literal list/tuple/set that contains 1 (the operand of an ``in`` filter)."""
+    if isinstance(node, (List, Tuple, Set)):
+        return any(_is_one(e) for e in node.elts)
+    return _is_one(node)
+
+
+def _filter_value_has_one(node) -> bool:
+    """The value of a ``"docstatus"`` filter key: ``1``, ``["=", 1]`` or ``["in", [1, 2]]``."""
+    if isinstance(node, (List, Tuple)) and len(node.elts) == 2:
+        op, operand = node.elts
+        return isinstance(op, Constant) and op.value in ("=", "in") and _operand_has_one(operand)
+    return _is_one(node)
+
+
+def _list_form_filter_has_one(node) -> bool:
+    """``["docstatus", "=", 1]`` / ``["docstatus", 1]`` / ``["Payment Entry", "docstatus", "in", [1]]``."""
+    if not isinstance(node, (List, Tuple)):
+        return False
+    for i, e in enumerate(node.elts):
+        if isinstance(e, Constant) and e.value == "docstatus":
+            rest = node.elts[i + 1 :]
+            if len(rest) == 1:
+                return _is_one(rest[0])
+            return len(rest) == 2 and _filter_value_has_one(List(elts=rest))
+    return False
+
+
+def _docstatus_one_filter(node, env, depth=_MAX_RESOLVE_DEPTH) -> bool:
+    """Does this expression, used as a filter, select docstatus 1 rows? A dict, ``dict(docstatus=1)``,
+    a list of ``[field, op, value]`` triples, or a name bound once to one of those."""
+    if isinstance(node, Name):
+        bound = env.get(node.id)
+        return depth > 0 and bound is not None and _docstatus_one_filter(bound, env, depth - 1)
+    if isinstance(node, Dict):
+        return any(
+            isinstance(k, Constant) and k.value == "docstatus" and _filter_value_has_one(v)
+            for k, v in zip(node.keys, node.values)
+        )
+    if isinstance(node, Call) and _call_name_dsgl(node) == "dict":
+        return any(k.arg == "docstatus" and _filter_value_has_one(k.value) for k in node.keywords)
+    if isinstance(node, List):
+        return any(_list_form_filter_has_one(e) for e in node.elts)
+    return False
+
+
+def _is_docstatus_filter_call(node, env) -> bool:
+    """``frappe.db.count("Payment Entry", {..., "docstatus": 1})`` (or ``filters=``). As for
+    ``get_value``, a constant first argument is the doctype and must be a ledger one."""
+    if not isinstance(node, Call):
+        return False
+    values = list(node.args) + [k.value for k in node.keywords]
+    return any(_docstatus_one_filter(v, env) for v in values) and _getter_doctype_is_ledger(node)
+
+
+def _counts_docstatus_one_rows(node, env) -> bool:
+    if any(_is_docstatus_filter_call(n, env) for n in walk(node)):
+        return True
+    return _held_docstatus_one_rows(node, env)
+
+
+def _held_docstatus_one_rows(node, env) -> bool:
+    """The simple variable case: the operand is a name, or ``len(name)``, and that name was
+    assigned ONCE in this unit from a count/get_all/get_list call with a docstatus 1 filter.
+    Anything further (attributes of the rows, helpers, reassignment) is deliberately not followed."""
+    if isinstance(node, Call) and _call_name_dsgl(node) == "len" and len(node.args) == 1:
+        node = node.args[0]
+    bound = env.get(node.id) if isinstance(node, Name) else None
+    return bound is not None and any(
+        isinstance(n, Call) and _call_name_dsgl(n) in QUERY_CALLS and _is_docstatus_filter_call(n, env)
+        for n in walk(bound)
+    )
+
+
+def _implies_rows_exist(op, const) -> bool:
+    """With the count on the left: ``count <op> const`` can only hold if some row exists."""
+    if not _is_int_const(const):
+        return False
+    c = const.value
+    return (
+        (op is Eq and c > 0) or (op is Gt and c >= 0) or (op is GtE and c >= 1) or (op is NotEq and c == 0)
+    )
+
+
+def _pair_is_docstatus_one(left, right, op=Eq, env=None) -> bool:
+    env = env or {}
+    if op is Eq and (
+        (_is_docstatus_expr(left) and _is_one(right))
+        or (_is_docstatus_expr(right) and _is_one(left))
+        or (_is_docstatus_listcomp(left) and _is_all_ones_list(right))
+        or (_is_docstatus_listcomp(right) and _is_all_ones_list(left))
+        or (_is_docstatus_setcomp(left) and _is_all_ones_set(right))
+        or (_is_docstatus_setcomp(right) and _is_all_ones_set(left))
+    ):
+        return True
+    # "N rows exist with docstatus 1": a count of 0 (or an upper bound) asserts NO submitted entry.
+    return (_counts_docstatus_one_rows(left, env) and _implies_rows_exist(op, right)) or (
+        _counts_docstatus_one_rows(right, env) and _implies_rows_exist(_FLIP[op], left)
+    )
+
+
+_COMPARE_OPS = {Eq, NotEq, Gt, GtE, Lt, LtE}
+
+
+def _compare_is_docstatus_one(node, env) -> bool:
     return (
         isinstance(node, Compare)
         and len(node.ops) == 1
-        and isinstance(node.ops[0], Eq)
-        and _pair_is_docstatus_one(node.left, node.comparators[0])
+        and type(node.ops[0]) in _COMPARE_OPS
+        and _pair_is_docstatus_one(node.left, node.comparators[0], type(node.ops[0]), env)
     )
 
 
@@ -121,17 +285,36 @@ def _call_name_dsgl(node: Call):
     return func.attr if isinstance(func, Attribute) else getattr(func, "id", None)
 
 
+def _single_assignments(unit) -> dict:
+    """Names bound exactly once in the unit, by a plain ``name = <value>``: name -> value node."""
+    stores: dict = {}
+    for n in walk(unit):
+        if isinstance(n, Name) and isinstance(n.ctx, Store):
+            stores[n.id] = stores.get(n.id, 0) + 1
+    return {
+        n.targets[0].id: n.value
+        for n in walk(unit)
+        if isinstance(n, Assign)
+        and len(n.targets) == 1
+        and isinstance(n.targets[0], Name)
+        and stores.get(n.targets[0].id) == 1
+    }
+
+
 def _asserts_docstatus_one(unit) -> list:
     """Line numbers of every docstatus == 1 assertion in the unit."""
     lines = []
+    env = _single_assignments(unit)
     for node in walk(unit):
         if isinstance(node, Assert):
-            if any(_compare_is_docstatus_one(n) for n in walk(node.test)):
+            if any(_compare_is_docstatus_one(n, env) for n in walk(node.test)):
                 lines.append(node.lineno)
-        elif isinstance(node, Call) and _call_name_dsgl(node) in ASSERT_CALLS:
-            if len(node.args) >= 2 and _pair_is_docstatus_one(node.args[0], node.args[1]):
+        elif isinstance(node, Call) and _call_name_dsgl(node) in ASSERT_CALLS | set(ORDER_ASSERTS):
+            name = _call_name_dsgl(node)
+            op = ORDER_ASSERTS.get(name, Eq)
+            if len(node.args) >= 2 and _pair_is_docstatus_one(node.args[0], node.args[1], op, env):
                 lines.append(node.lineno)
-            elif any(_compare_is_docstatus_one(a) for a in node.args[:1]):
+            elif name in ASSERT_CALLS and any(_compare_is_docstatus_one(a, env) for a in node.args[:1]):
                 lines.append(node.lineno)
     return lines
 

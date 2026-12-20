@@ -223,6 +223,7 @@ class MijnRoodPollingService(StatefulService):
             "errors": 0,
         }
 
+        failed_tables: list[str] = []
         try:
             client = MijnRoodDatabaseClient(settings=settings)
             with client:
@@ -236,7 +237,9 @@ class MijnRoodPollingService(StatefulService):
                     totals["errors"] += table_stats.get("errors", 0)
 
                 # Poll division_member junction table for role changes
-                dc_events = self._poll_division_contacts(client, settings, sync_run_id)
+                dc_events = self._poll_division_contacts(
+                    client, settings, sync_run_id, failed_tables=failed_tables
+                )
                 totals["changed"] += dc_events
 
                 # Correlate application→member approvals emitted in this run
@@ -247,7 +250,10 @@ class MijnRoodPollingService(StatefulService):
             completed_at = now_datetime()
             duration = (completed_at - started_at).total_seconds()
             log_doc.reload()
-            log_doc.status = "Success"
+            partial_note = self._partial_note(totals["errors"], failed_tables)
+            run_status = "Partial" if partial_note else "Success"
+            log_doc.status = run_status
+            log_doc.error_message = partial_note or None
             log_doc.completed_at = completed_at
             log_doc.duration_seconds = duration
             log_doc.tables_polled = json.dumps(tables)
@@ -268,14 +274,11 @@ class MijnRoodPollingService(StatefulService):
                 totals["deleted"],
                 totals["approved"],
             )
-            if totals["errors"]:
-                msg = f"{base_msg} ({totals['errors']} rows skipped, see logs)"
-            else:
-                msg = base_msg
+            msg = f"{base_msg} ({partial_note}, see logs)" if partial_note else base_msg
             settings.db_set(
                 {
                     "last_sync_time": completed_at,
-                    "last_sync_status": "Success",
+                    "last_sync_status": run_status,
                     "last_sync_message": msg,
                     "total_events_pending": pending_count,
                 },
@@ -316,6 +319,16 @@ class MijnRoodPollingService(StatefulService):
                 pass
 
             raise
+
+    @staticmethod
+    def _partial_note(rows_skipped: int, failed_tables: list[str]) -> str:
+        """What a run skipped or could not fetch (#4346, #4347); empty for a clean run."""
+        parts = []
+        if rows_skipped:
+            parts.append(f"{rows_skipped} rows skipped")
+        if failed_tables:
+            parts.append("fetch failed: " + ", ".join(failed_tables))
+        return "; ".join(parts)
 
     def _poll_table(self, client: MijnRoodDatabaseClient, table: str, sync_run_id: str) -> dict:
         """Poll a single MijnRood table for changes.
@@ -370,6 +383,9 @@ class MijnRoodPollingService(StatefulService):
             rows = client.fetch_rows_by_ids(table, ids_needing_data)
             pk = TABLE_PRIMARY_KEY.get(table, "id")
             row_data_by_id = {row[pk]: row for row in rows}
+            # Rows the client withheld on purpose (#3430) write no event, so count them here or
+            # the run summary reads "Success" with nothing skipped (#3890).
+            stats["errors"] += len(client.skipped_row_ids)
 
         now = now_datetime()
 
@@ -492,12 +508,16 @@ class MijnRoodPollingService(StatefulService):
         client: MijnRoodDatabaseClient,
         settings,
         sync_run_id: str,
+        failed_tables: Optional[list] = None,
     ) -> int:
         """Poll the division_member junction table for ROLE_DIVISION_CONTACT changes.
 
         Fetches the full table (~50 rows), compares against last-seen state stored
         in settings.last_division_contacts_hash, and creates synthetic Changed events
         on admin_member for any members whose managed divisions changed.
+
+        A failed fetch (other than a missing table) appends "division_member" to
+        ``failed_tables`` so the run can be reported Partial (#4347).
 
         Returns:
             Number of events created.
@@ -510,6 +530,8 @@ class MijnRoodPollingService(StatefulService):
             # is a real fault (#3391), logged once per day for this table.
             if not _is_missing_table_error(e):
                 self._log_once_per_day("MijnRood table fetch failed: division_member")
+                if failed_tables is not None:
+                    failed_tables.append("division_member")
             return 0
 
         # Load previous state

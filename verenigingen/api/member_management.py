@@ -26,9 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.enhanced_validation import validate_with_schema
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
-from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import (  # one IBAN normaliser
-    _normalise_iban,
-)
+from verenigingen.utils.validation.iban_validator import normalize_iban
 
 
 @frappe.whitelist()
@@ -646,7 +644,7 @@ def extract_iban_from_mt940_content(mt940_content):
 
 def find_bank_account_by_iban_improved(iban, company=None):
     """Find bank account by IBAN (stored spacing and case do not matter, #3919)"""
-    iban = _normalise_iban(iban)
+    iban = normalize_iban(iban)
     if not iban:
         return None
     # First try with company filter if provided

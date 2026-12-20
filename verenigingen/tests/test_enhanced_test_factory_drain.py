@@ -872,8 +872,24 @@ class TestDrainRemovesAChapterThatIsStillReferenced2745(EnhancedTestCase):
         reaches them (the way production code that commits leaves it).
         """
         old = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
-        self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "national_board_chapter", old)
-        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", chapter_name)
+        self.addCleanup(self._cleanup_drain2745_settings_pointer, old)
+        self._create_drain2745_committed_settings_pointer(chapter_name)
+
+    @staticmethod
+    def _cleanup_drain2745_settings_pointer(old):
+        """Put the pointer back AND commit it: the setter committed, so an uncommitted restore
+        is discarded by the next rollback and the pointer then outlives the class (#4381).
+
+        It used to survive only because a later class cleanup (``own_settings_company._write``)
+        committed the restore as a side effect; rolling back first in that cleanup exposed it,
+        and every later class's ``get_termination_permission_query`` then saw a national chapter.
+        """
+        TestDrainRemovesAChapterThatIsStillReferenced2745._create_drain2745_committed_settings_pointer(old)
+
+    @staticmethod
+    def _create_drain2745_committed_settings_pointer(value):
+        """The one place the pointer is written AND committed (setter and restore share it)."""
+        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", value)
         frappe.db.commit()
 
     def _create_drain2745_member_enrolled_in_a_later_chapter(self):
@@ -939,6 +955,25 @@ class TestDrainRemovesAChapterThatIsStillReferenced2745(EnhancedTestCase):
 
         self.assertEqual(self.leaked_records, [])
         self.assertFalse(frappe.db.exists("Chapter", chapter.name))
+
+    def test_the_settings_pointer_helper_restore_survives_a_rollback_4381(self):
+        """The helper commits the pointer, so its restore must be durable too: a restore that a
+        following rollback discards leaves the pointer set for every later class in the shard
+        (test_permissions_coverage then saw a national chapter for a non-board user)."""
+        before = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+        chapter = self.factory.create_chapter()
+        self._create_drain2745_settings_pointer_at(chapter.name)
+        self.assertEqual(
+            frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter"), chapter.name
+        )
+
+        self._cleanup_drain2745_settings_pointer(before)
+        frappe.db.rollback()  # what the next class cleanup / framework rollback does
+
+        self.assertEqual(
+            frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter") or None,
+            before or None,
+        )
 
     def test_the_drain_leaves_the_national_board_chapter_alone_when_it_names_another_chapter(self):
         """Control: only a pointer AT the drained Chapter is released."""

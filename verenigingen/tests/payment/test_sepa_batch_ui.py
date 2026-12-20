@@ -572,7 +572,7 @@ class TestGetInvoiceMandateInfo(SepaBatchUITestBase):
         this is a naming/structural check, not a behavioural one: the function was
         self-consistent under either alias, which is exactly why the bug produced no
         observable symptom on its own (see the behavioural control below)."""
-        source = inspect.getsource(ui.get_invoice_mandate_info)
+        source = inspect.getsource(ui.resolve_invoice_mandate_info)
         self.assertNotIn("as membership", source)
         self.assertIn("as dues_schedule", source)
 

@@ -62,15 +62,13 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
             self.assertTrue(ok, "fee change write failed; nothing below is meaningful")
 
     def test_fee_change_history_keeps_the_newest_rows_drained_oldest_first(self):
-        # NOTE: the exact newest-first order asserted below comes from #3973's front-insert
-        # mechanics, not from a promise of the trim (#3437 keeps survivors' order). Fixing #3973 may
-        # change it; what this test protects is WHICH rows survive.
+        # Order is oldest first (appended, #3973 ruling); the point here is WHICH rows survive.
         member = self._member_3437("fee")
         # Hours ago; all within ONE calendar day is not guaranteed, so use whole days too.
         rows = self._fee_change_rows_3437([24 * d for d in (9, 7, 5, 3, 1)])  # oldest -> newest
         self._drain_fee_changes_3437(member, rows)
         kept = self._persisted_3437("Member Fee Change History", member.name, ["reason"])
-        self.assertEqual([r.reason for r in kept], ["row 4", "row 3", "row 2"], "newest 3, newest first")
+        self.assertEqual([r.reason for r in kept], ["row 2", "row 3", "row 4"], "newest 3, oldest first")
         self.assertEqual([r.idx for r in kept], [1, 2, 3])
 
     def test_fee_change_same_day_rows_rank_by_full_timestamp_not_drain_order(self):
@@ -84,8 +82,8 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
         random.Random(3437).shuffle(shuffled)
         self._drain_fee_changes_3437(member, shuffled)
         kept = self._persisted_3437("Member Fee Change History", member.name, ["reason"])
-        # WHICH rows survive is the point. On this path the stored order is undefined until #3973
-        # (add_or_update_entry front-inserts without renumbering idx), so it is not asserted.
+        # WHICH rows survive is the point; with shuffled drain order the stored order is drain
+        # order (append, #3973), so it is not asserted.
         self.assertEqual(sorted(r.reason for r in kept), ["row 2", "row 3", "row 4"])
 
     def test_the_factories_keep_their_real_caps(self):
@@ -96,9 +94,7 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
 
     # --- donor_history ------------------------------------------------------
     def test_donor_history_keeps_the_newest_donations_drained_oldest_first(self):
-        # NOTE: the exact newest-first order asserted below comes from #3973's front-insert
-        # mechanics, not from a promise of the trim (#3437 keeps survivors' order). Fixing #3973 may
-        # change it; what this test protects is WHICH rows survive.
+        # Order is oldest first (appended, #3973 ruling); the point here is WHICH rows survive.
         donor = self.create_test_donor(donor_name="Trim3437 Donor")
         days_ago = [9, 7, 5, 3, 1]  # oldest -> newest, also the drain order
         # Created NEWEST first so the newest donation has the LOWEST name: a fix that
@@ -131,8 +127,8 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
         kept = self._persisted_3437("Donation History", donor.name, ["donation_reference"])
         self.assertEqual(
             [r.donation_reference for r in kept],
-            [d.name for d in reversed(donations)][:CAP_3437],
-            "newest 3 donations by donation_date, newest first",
+            [d.name for d in donations][-CAP_3437:],
+            "newest 3 donations by donation_date, oldest first",
         )
         self.assertEqual([r.idx for r in kept], [1, 2, 3])
 
@@ -171,9 +167,7 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
         return claim
 
     def test_volunteer_expenses_keep_the_newest_claims_drained_oldest_first(self):
-        # NOTE: the exact newest-first order asserted below comes from #3973's front-insert
-        # mechanics, not from a promise of the trim (#3437 keeps survivors' order). Fixing #3973 may
-        # change it; what this test protects is WHICH rows survive.
+        # Order is oldest first (appended, #3973 ruling); the point here is WHICH rows survive.
         from verenigingen.services.volunteer.expense_history_entry_builder import ExpenseHistoryEntryBuilder
 
         company = get_eur_test_company()
@@ -210,8 +204,8 @@ class TestHistoryTrimKeepsNewest3437(EnhancedTestCase):
         kept = self._persisted_3437("Member Volunteer Expenses", member.name, ["expense_claim"])
         self.assertEqual(
             [r.expense_claim for r in kept],
-            [c.name for c in reversed(claims)][:CAP_3437],
-            "newest 3 claims by posting_date, newest first",
+            [c.name for c in claims][-CAP_3437:],
+            "newest 3 claims by posting_date, oldest first",
         )
 
 

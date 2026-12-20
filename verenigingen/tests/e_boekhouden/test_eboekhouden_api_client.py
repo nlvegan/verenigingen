@@ -32,6 +32,8 @@ from verenigingen.e_boekhouden.utils.eboekhouden_api import (
     get_mutation_type_name_for_analysis,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import get_test_group_account
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 class _FakeSettings:
@@ -425,12 +427,8 @@ class TestFixAccountTypes(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company = frappe.db.get_value("Company", {}, "name")
-        self.parent = frappe.db.get_value(
-            "Account", {"company": self.company, "is_group": 1, "root_type": "Asset"}, "name"
-        ) or frappe.db.get_value("Account", {"company": self.company, "is_group": 1}, "name")
-        if not self.parent:
-            self.skipTest("No group account to parent a test account")
+        self.company = get_eur_test_company()
+        self.parent = get_test_group_account(self.company)
 
     def test_receivable_account_message_interpolated(self):
         """A Receivable account with an account_number is remapped and listed by name."""

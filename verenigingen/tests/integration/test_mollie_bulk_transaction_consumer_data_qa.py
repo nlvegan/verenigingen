@@ -26,6 +26,7 @@ Architecture:
 import unittest
 from datetime import datetime, timezone, timedelta
 import time
+import uuid
 
 import frappe
 from frappe.utils import getdate, random_string
@@ -443,6 +444,28 @@ class TestMollieBulkTransactionConsumerDataQA(EnhancedTestCase):
         
         self.assertEqual(matched_member, test_member.name, "Should match member by exact IBAN")
     
+    def test_iban_match_ignores_a_stale_mandate_with_the_factory_sequence_iban(self):
+        """#4381: a mandate an earlier class left behind must not win the lookup.
+
+        The stale member holds an Active mandate on the IBAN a fresh factory hands out first
+        (what TestPerformanceEdgeCases' leaked scenario carried). The lookup has no ORDER BY, so
+        before the fix this member's IBAN equalled the stale one and the OLDER row was returned.
+        """
+        stale_iban = type(self.factory)().create_test_iban()
+        stale_member = self.create_test_member(
+            first_name="Stale",
+            last_name="Leftover",
+            email=self.factory.generate_test_email("stale_leftover"),
+        )
+        self._create_test_sepa_mandate(stale_member.name, iban=stale_iban)
+        for test_member in self.test_members:
+            test_sepa = self._get_member_sepa_mandate(test_member.name)
+            self.assertNotEqual(test_sepa.iban, stale_iban)
+            matched_member = self.bulk_importer._find_member_by_payment_details(
+                consumer_name=None, consumer_iban=test_sepa.iban
+            )
+            self.assertEqual(matched_member, test_member.name)
+
     def test_member_matching_by_iban_case_insensitive(self):
         """Test case-insensitive IBAN matching"""
         test_member = self.test_members[0]
@@ -1349,14 +1372,28 @@ class TestMollieBulkTransactionConsumerDataQA(EnhancedTestCase):
             members.append(member)
 
             # Create SEPA mandate with a unique, factory-generated IBAN
-            sepa = self._create_test_sepa_mandate(member.name, iban=self.factory.create_test_iban())
+            sepa = self._create_test_sepa_mandate(member.name, iban=self._run_unique_test_iban())
         
         return members
     
+    def _run_unique_test_iban(self):
+        """A MOD-97-valid test IBAN that no other class's mandate can share (#4381).
+
+        ``self.factory.create_test_iban()`` restarts at account 0000000001 in every fresh
+        factory, so its first IBANs are the same in every class of the shard. Any earlier class
+        that leaves an Active mandate behind (one did: TestPerformanceEdgeCases) is then found
+        first by ``_find_member_by_payment_details`` (``LIMIT 1``, no ORDER BY), which returns
+        the OLD member. Making the account number random makes the lookup independent of
+        whatever else the shard left in the table.
+        """
+        from verenigingen.utils.validation.iban_validator import generate_test_iban
+
+        return generate_test_iban("MOCK", account_number=f"{uuid.uuid4().int % 10**10:010d}")
+
     def _create_test_sepa_mandate(self, member_name, iban=None, status="Active"):
         """Create test SEPA mandate for member"""
         if not iban:
-            iban = self.factory.create_test_iban()
+            iban = self._run_unique_test_iban()
 
         # account_holder_name is a reqd field on SEPA Mandate
         member = frappe.get_doc("Member", member_name)

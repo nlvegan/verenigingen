@@ -24,6 +24,7 @@ from mollie.api.objects.subscription import Subscription
 from verenigingen.templates.pages import mollie_bulk_payment_creation as bulk_page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
+from verenigingen.tests.support.mollie_sdk_pages import SdkPage
 from verenigingen.utils.admin_utilities.mandate_sync_utility import MandateSyncUtility
 from verenigingen.utils.constants import Roles
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
@@ -46,13 +47,6 @@ def _mollie_429_2778():
     return RequestError("429 Too Many Requests")
 
 
-class _Page2778(list):
-    """A one-page SDK list: the real ObjectList has get_next() (None on the last page, #3917)."""
-
-    def get_next(self):
-        return None
-
-
 class _FlakyList2778:
     """`<resource>.list(**kw)`: raises a 429 for the first `failures` calls, then returns `items`."""
 
@@ -63,7 +57,7 @@ class _FlakyList2778:
         self.calls += 1
         if self.calls <= self.failures:
             raise _mollie_429_2778()
-        return _Page2778(self.items)
+        return SdkPage(self.items)
 
 
 class _SdkWithCustomerList2778:
