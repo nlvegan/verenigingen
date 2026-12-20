@@ -9,10 +9,13 @@ Tests cover:
 """
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, nowdate
 
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 from verenigingen.e_boekhouden.utils.payment_processing import PaymentEntryHandler
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
@@ -213,8 +216,19 @@ class TestPaymentEntryHandler(EnhancedTestCase):
         and no description pattern to fall back on, rather than guessing an account
         (which would post payments to the wrong ledger). Verify that contract.
         """
-        with self.assertRaises(frappe.ValidationError):
-            self.handler._determine_bank_account(self.UNMAPPED_LEDGER_ID, "Receive")
+        # #4483: with no credentials the auto-create fetch is an OUTAGE and raises
+        # IncompleteMutationFetchError; "ledger does not exist" is e-Boekhouden's 404, so
+        # stub that answer (HTTP layer only) to keep testing the unmapped-ledger refusal.
+        def init_stub(inner_self, *args, **kwargs):
+            inner_self.base_url = "https://api.e-boekhouden.nl"
+
+        with (
+            patch.object(EBoekhoudenRESTIterator, "__init__", init_stub),
+            patch.object(EBoekhoudenRESTIterator, "_get_session_token", return_value="tok"),
+            patch("requests.get", return_value=SimpleNamespace(status_code=404)),
+        ):
+            with self.assertRaises(frappe.ValidationError):
+                self.handler._determine_bank_account(self.UNMAPPED_LEDGER_ID, "Receive")
     
     def test_single_invoice_payment(self):
         """Test payment creation for single invoice."""

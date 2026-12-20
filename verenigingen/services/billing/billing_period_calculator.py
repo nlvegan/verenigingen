@@ -27,6 +27,21 @@ NOMINAL_PERIOD_DAYS = {
 }
 
 
+# Membership Type.billing_period has its own vocabulary ("Biannual", "Lifetime")
+# while Membership Dues Schedule.billing_frequency uses "Semi-Annual" and has no
+# Lifetime. This is the ONE translation (#4022, #495). "Lifetime" is deliberately
+# absent: a Lifetime membership has no schedule (maintainer ruling, 2026-12-17), so
+# each caller decides what to do with it instead of inheriting a made-up frequency.
+BILLING_PERIOD_TO_FREQUENCY = {
+    "Daily": "Daily",
+    "Monthly": "Monthly",
+    "Quarterly": "Quarterly",
+    "Biannual": "Semi-Annual",
+    "Annual": "Annual",
+    "Custom": "Custom",
+}
+
+
 def get_nominal_period_days(billing_frequency: str) -> int:
     """
     Approximate length, in days, of one billing period for the given frequency.

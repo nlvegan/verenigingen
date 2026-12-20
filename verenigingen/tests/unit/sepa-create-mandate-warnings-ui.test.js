@@ -50,7 +50,7 @@ function loadCreateMandateWithValues() {
 	);
 }
 
-const VALUES = { iban: 'NL91ABNA0417164300', mandate_id: 'M-3100', used_for_memberships: 1, used_for_donations: 0 };
+const VALUES = { iban: 'NL91ABNA0417164300', used_for_memberships: 1, used_for_donations: 0 };
 
 function run(createResponse) {
 	const alerts = [];

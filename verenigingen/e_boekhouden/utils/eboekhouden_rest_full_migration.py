@@ -349,7 +349,7 @@ def _check_if_invoice_number_exists(invoice_number, doctype):
 
 
 def create_invoice_line_for_tegenrekening(
-    tegenrekening_code=None, amount=0, description="", transaction_type="purchase"
+    tegenrekening_code=None, amount=0, description="", transaction_type="purchase", company=None
 ):
     """
     Enhanced invoice line creation with smart tegenrekening account mapping
@@ -360,7 +360,7 @@ def create_invoice_line_for_tegenrekening(
     )
 
     # Delegate to the smart mapper
-    return smart_create_line(tegenrekening_code, amount, description, transaction_type)
+    return smart_create_line(tegenrekening_code, amount, description, transaction_type, company=company)
 
 
 @frappe.whitelist()
@@ -2626,6 +2626,7 @@ def _resolve_journal_row_account(row_ledger_id, row_amount, row_description, mut
         amount=abs(row_amount),
         description=row_description,
         transaction_type="purchase",
+        company=company,
     )
     row_account = line_dict.get("expense_account")
     if not row_account:
@@ -2900,6 +2901,7 @@ def _create_journal_entry(mutation, company, cost_center, debug_info):
                 amount=abs(amount),
                 description=description,
                 transaction_type="purchase",
+                company=company,
             )
             main_account = line_dict.get("expense_account")
             if not main_account:

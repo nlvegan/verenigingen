@@ -43,6 +43,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import (
     suspend_insert_capture,
 )
 from verenigingen.tests.harness_logger import LOGGER_NAME, get_harness_logger
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.utils.company_orphans import (
     COMPANY_ORPHAN_DOCTYPES,
     purge_company_orphans,
@@ -974,16 +975,12 @@ class TestProbeResidueDetector(unittest.TestCase):
     cannot themselves leak what they exist to detect.
     """
 
-    # Named, not "whatever get_all returns first". An arbitrary pick is
-    # order-dependent by construction -- which row it lands on depends on what
-    # else the shard created -- and the order-dependence ratchet flags it as
-    # REUSE. `_Test Company` is erpnext's own test fixture and is present in CI.
-    CONTROL_COMPANY = "_Test Company"
-
+    # OWNED, not borrowed. An arbitrary `get_all` pick is order-dependent by
+    # construction, and the previous `_Test Company` (erpnext's own test fixture)
+    # made these tests skip on any site that lacks it (#4515). `get_eur_test_company`
+    # builds the harness-owned company, with its chart of accounts, when absent.
     def _control_company(self):
-        if not frappe.db.exists("Company", self.CONTROL_COMPANY):
-            self.skipTest(f"no {self.CONTROL_COMPANY!r} on this site to probe against")
-        return self.CONTROL_COMPANY
+        return get_eur_test_company()
 
     def test_reports_a_company_that_still_exists(self):
         existing = [self._control_company()]

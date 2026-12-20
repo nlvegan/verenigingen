@@ -28,6 +28,7 @@ from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # `button_account_request` marks the job of a Member-form button request (#3544): only that request transfers
 # the Member record's ownership to the new account, as the direct path did; an approval leaves it alone.
@@ -247,6 +248,10 @@ def _run_account_creation_job(request_name: str) -> OperationResult[Dict[str, An
             context={"operation": "process_account_creation", "params": {"request_name": request_name}},
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is gone or half-applied (#3002, #4398). Do not turn it into a failure
+        # result the caller branches on and keeps writing after; it belongs to whoever owns the transaction.
+        raise
     except Exception as e:
         frappe.logger().error(f"Account creation job failed for {request_name}: {str(e)}")
         frappe.log_error(
@@ -540,6 +545,10 @@ def _queue_member_account_request(
             message=queue_result.get("message", "Account creation queued"),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is gone or half-applied (#3002, #4398). Do not turn it into a failure
+        # result the caller branches on and keeps writing after; it belongs to whoever owns the transaction.
+        raise
     except Exception as e:
         frappe.logger().error(f"Error queueing account creation for member {member_name}: {str(e)}")
         frappe.log_error(
@@ -669,6 +678,10 @@ def queue_account_creation_for_volunteer(
             message=queue_result.get("message", "Account creation queued"),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is gone or half-applied (#3002, #4398). Do not turn it into a failure
+        # result the caller branches on and keeps writing after; it belongs to whoever owns the transaction.
+        raise
     except Exception as e:
         frappe.logger().error(f"Error queueing account creation for volunteer {volunteer_name}: {str(e)}")
         frappe.log_error(
@@ -913,6 +926,10 @@ def queue_bulk_account_creation_for_members(
             message=f"Queued {len(created_requests)} account creation requests in {len(batch_results)} batches",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is gone or half-applied (#3002, #4398). Do not turn it into a failure
+        # result the caller branches on and keeps writing after; it belongs to whoever owns the transaction.
+        raise
     except Exception as e:
         frappe.logger().error(f"Error in bulk account creation queueing: {str(e)}")
         frappe.log_error(
@@ -1406,6 +1423,10 @@ def retry_failed_request(request_name: str) -> OperationResult[Dict[str, Any]]:
             message="Account creation request queued for retry",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205: the transaction is gone or half-applied (#3002, #4398). Do not turn it into a failure
+        # result the caller branches on and keeps writing after; it belongs to whoever owns the transaction.
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrying request {request_name}: {str(e)}")
         frappe.log_error(
@@ -1607,6 +1628,9 @@ def retry_all_failed_requests(failure_type=None) -> OperationResult[Dict[str, An
                     {"name": req_data.name, "email": req_data.email, "full_name": req_data.full_name}
                 )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # Abort the loop (#3002, #4398): items already retried were committed one by one.
+                raise
             except Exception as e:
                 error_msg = str(e)
                 errors.append({"name": req_data.name, "email": req_data.email, "error": error_msg})
@@ -1627,6 +1651,8 @@ def retry_all_failed_requests(failure_type=None) -> OperationResult[Dict[str, An
             message=f"Successfully queued {len(retried)} requests for retry. {len(errors)} errors encountered.",
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.logger().error(f"Error retrying all failed requests: {str(e)}")
         frappe.log_error(
