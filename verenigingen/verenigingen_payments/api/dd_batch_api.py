@@ -78,7 +78,7 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
-from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import normalize_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_financial_admin_emails
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,

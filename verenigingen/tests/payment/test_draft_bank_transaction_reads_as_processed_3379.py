@@ -31,6 +31,7 @@ from verenigingen.tests.support.mollie_settings import (
     pin_payments_settings,
     pin_verenigingen_settings,
 )
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.mollie.services.bulk_payment_checker import BulkPaymentChecker
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
@@ -180,7 +181,10 @@ class TestDraftBankTransactionReadsAsProcessed3379(OrchestratorBase):
             1,
             f"the draft stayed a draft behind {result.to_dict()}",
         )
-        self.assertEqual(frappe.db.count("Payment Entry", {"reference_no": self.pid, "docstatus": 1}), 1)
+        submitted = {"reference_no": self.pid, "docstatus": 1}
+        self.assertEqual(frappe.db.count("Payment Entry", submitted), 1)
+        (pe_name,) = frappe.get_all("Payment Entry", filters=submitted, pluck="name")
+        assert_gl_entries_balance(self, "Payment Entry", pe_name)  # #382: docstatus alone is not posted
 
     def test_a_complete_pair_with_a_submitted_bank_transaction_is_still_complete(self):
         """Control: the fix must not demote a genuinely complete payment."""

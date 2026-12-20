@@ -390,6 +390,18 @@ class SharedFixturesAreNotCapturedTest(unittest.TestCase):
             "ensure_test_exchange_rates creates shared master data and must be @shared_fixture",
         )
 
+    def test_the_second_eur_test_company_builder_is_declared_shared(self):
+        """`_create_second_eur_test_company` builds a Company and ~90 Accounts lazily from
+        inside a test body (#4500); undeclared, the captured-insert drain deletes them at
+        that test's teardown and every later company-mismatch control loses its second
+        company. Same identity check as `ensure_test_region`: SOME wrapper is not enough."""
+        from verenigingen.tests.fixtures import enhanced_test_factory as factory_module
+        from verenigingen.tests.support import eboekhouden_test_accounts
+
+        builder = eboekhouden_test_accounts._create_second_eur_test_company
+        self.assertTrue(hasattr(builder, "__wrapped__"))
+        self.assertIs(builder.__code__, factory_module.shared_fixture(lambda: None).__code__)
+
     def test_the_shared_mollie_account_helper_is_declared_shared(self):
         """`ensure_mollie_gl_accounts` creates Accounts and a Bank Account.
 

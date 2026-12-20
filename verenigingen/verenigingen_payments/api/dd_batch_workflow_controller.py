@@ -20,6 +20,7 @@ from verenigingen.utils.security.authorization import (
     require_sepa_permission,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.validation.iban_validator import normalize_iban
 
 
 @high_security_api(operation_type=OperationType.FINANCIAL)
@@ -173,13 +174,6 @@ def validate_bank_details(batch):
                 warnings.append(f"IBAN mismatch with mandate for invoice {invoice_item.invoice}")
 
     return warnings
-
-
-def normalize_iban(iban):
-    """Normalize IBAN for comparison"""
-    if not iban:
-        return ""
-    return iban.replace(" ", "").upper()
 
 
 @critical_api(operation_type=OperationType.FINANCIAL)

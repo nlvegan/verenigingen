@@ -391,7 +391,7 @@ class TestAdminToolsContext(VereningingenTestCase):
     
     def test_get_context_permission_check(self):
         """Test that get_context checks permissions"""
-        frappe.session.user = "unauthorized@example.com"
+        frappe.session.user = "unauthorized@example.com"  # Mock justified: Infrastructure - act as an unauthorized user
         
         # Mock justified: Infrastructure - external dependency, not the boundary under test
         with patch('frappe.get_roles', return_value=['Guest']):

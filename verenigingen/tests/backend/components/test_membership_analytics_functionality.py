@@ -515,8 +515,16 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         # SQL injection (the SQL-injection-prevention refactor). Inspect the SQL.
         conditions_sql, params = build_filter_conditions(filters)
         self.assertIn("membership_type", conditions_sql)
-        self.assertIn("25 AND 34", conditions_sql)  # Age range condition
+        self.assertIn("m.name IN", conditions_sql)  # Age range condition (#3832: aged by the owner)
         self.assertIn("TEST_Standard", params)  # value is parameterized, not inlined
+        from verenigingen.services.member.utils.member_age_service import calculate_member_age
+
+        expected_in_band = {
+            row.name
+            for row in frappe.get_all("Member", filters={"birth_date": ["is", "set"]}, fields=["name", "birth_date"])
+            if 25 <= calculate_member_age(row.birth_date) <= 34
+        }
+        self.assertEqual(set(params) - {"TEST_Standard"}, expected_in_band)
         
         # Test dashboard data with filters
         current_year = datetime.now().year

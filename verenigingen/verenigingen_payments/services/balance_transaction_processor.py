@@ -22,7 +22,6 @@ Audit: Full logging of all processing activities
 """
 
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional
 
 import frappe
@@ -33,6 +32,8 @@ from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.verenigingen_payments.clients.balances_client import BalancesClient
 from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import build_reversal_key
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
+from verenigingen.verenigingen_payments.utils.shared.invalid_amount_log import log_invalid_amount_once
+from verenigingen.verenigingen_payments.utils.shared.money import strict_amount_value
 
 #: Balance transaction types that reverse a payment, with the context field carrying the
 #: reversal's own id and the id suffix the webhook path appends (``{id}_reversed`` for the
@@ -318,8 +319,8 @@ class BalanceTransactionProcessor:
 
             # Balance transactions need BOTH result_amount (net) and initial_amount (gross)
             # For now, extract manually since extractor doesn't support dual extraction yet
-            strict_result = self._strict_amount(transaction.result_amount)
-            strict_initial = self._strict_amount(transaction.initial_amount)
+            strict_result = strict_amount_value(transaction.result_amount)
+            strict_initial = strict_amount_value(transaction.initial_amount)
             booked_name, booked = (
                 ("resultAmount", strict_result) if is_settlement else ("initialAmount", strict_initial)
             )
@@ -481,35 +482,13 @@ class BalanceTransactionProcessor:
 
     @staticmethod
     def _log_invalid_amount_once(transaction_id: str, error: str, transaction_type) -> None:
-        """One Error Log row per balance transaction id, however many runs retry it.
-
-        Read from the table itself (MyISAM, so it survives a rollback) as
-        ``payment_classification._log_once`` does, so "once" holds across a cache expiry. The
-        trailing space in the pattern keeps ``baltr_1`` from matching ``baltr_10``. The id comes
-        from the authenticated Mollie API, not from a caller, so it is a safe dedupe key.
-        """
-        title = "Balance Transaction Amount Invalid"
-        if frappe.db.exists(
-            "Error Log", {"method": title, "error": ["like", f"%transaction {transaction_id} %"]}
-        ):
-            return
-        frappe.log_error(title=title, message=f"{error} (type {transaction_type}); nothing was booked.")
-
-    @staticmethod
-    def _strict_amount(amount) -> Optional[float]:
-        """The amount as a float, or None when it is absent, unparseable or not finite.
-
-        Reads the raw ``value``: ``Amount.decimal_value`` is 0 for both a missing and a garbled
-        value, which cannot be told apart from a genuine 0.00.
-        """
-        raw = getattr(amount, "value", None)
-        if not isinstance(raw, str):
-            return None
-        try:
-            parsed = Decimal(raw)
-        except InvalidOperation:
-            return None
-        return float(parsed) if parsed.is_finite() else None
+        """One Error Log row per balance transaction id, however many runs retry it."""
+        log_invalid_amount_once(
+            "Balance Transaction Amount Invalid",
+            f"transaction {transaction_id}",
+            error,
+            f"(type {transaction_type}); nothing was booked.",
+        )
 
     @classmethod
     def _reversal_reference(

@@ -163,6 +163,10 @@ def ensure_account_type_is_correct(account_name, expected_type, debug_info=None,
 
         return True
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         debug_info.append(f"ERROR: Failed to ensure account type for {account_name}: {str(e)}")
         frappe.logger().error(f"Failed to ensure account type for {account_name}: {str(e)}")
@@ -345,7 +349,7 @@ def _check_if_invoice_number_exists(invoice_number, doctype):
 
 
 def create_invoice_line_for_tegenrekening(
-    tegenrekening_code=None, amount=0, description="", transaction_type="purchase"
+    tegenrekening_code=None, amount=0, description="", transaction_type="purchase", company=None
 ):
     """
     Enhanced invoice line creation with smart tegenrekening account mapping
@@ -356,7 +360,7 @@ def create_invoice_line_for_tegenrekening(
     )
 
     # Delegate to the smart mapper
-    return smart_create_line(tegenrekening_code, amount, description, transaction_type)
+    return smart_create_line(tegenrekening_code, amount, description, transaction_type, company=company)
 
 
 @frappe.whitelist()
@@ -1738,6 +1742,9 @@ def _setup_invoice_common(doc, mutation_detail, company, debug_info):
             if payment_terms:
                 doc.payment_terms_template = payment_terms
             doc.due_date = add_days(doc.posting_date, payment_days)
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
+            raise
         except Exception as e:
             debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
             doc.due_date = add_days(doc.posting_date, payment_days)
@@ -2455,6 +2462,10 @@ Row Details:"""
         # Return the Error Log document directly so it has .doctype and .name attributes
         return error_log
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+        # log it and carry on against a transaction the server has discarded or half-applied.
+        raise
     except Exception as e:
         debug_info.append(f"Failed to create log entry: {str(e)}")
         # Fallback to simple comment
@@ -2468,6 +2479,10 @@ Row Details:"""
 
             debug_info.append(f"Created fallback comment {comment.name} for mutation {mutation_id}")
             return comment
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
+            # log it and carry on against a transaction the server has discarded or half-applied.
+            raise
         except Exception as e2:
             debug_info.append(f"Both log entry and comment creation failed: {str(e2)}")
             # Return None to indicate failure
@@ -2606,6 +2621,7 @@ def _resolve_journal_row_account(row_ledger_id, row_amount, row_description, mut
         amount=abs(row_amount),
         description=row_description,
         transaction_type="purchase",
+        company=company,
     )
     row_account = line_dict.get("expense_account")
     if not row_account:
@@ -2880,6 +2896,7 @@ def _create_journal_entry(mutation, company, cost_center, debug_info):
                 amount=abs(amount),
                 description=description,
                 transaction_type="purchase",
+                company=company,
             )
             main_account = line_dict.get("expense_account")
             if not main_account:

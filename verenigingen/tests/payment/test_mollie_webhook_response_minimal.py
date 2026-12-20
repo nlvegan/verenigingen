@@ -25,6 +25,7 @@ import frappe
 from mollie.api.error import NotFoundError
 
 from verenigingen.tests.payment import test_provider_webhook_urls_guest_reachable as guest_reachable
+from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 from verenigingen.verenigingen_payments.mollie.services.payment_type_router import PaymentTypeRouter
 
@@ -41,6 +42,13 @@ class TestMollieWebhookBodyIsAnAcknowledgement(
 ):
     # The parent's one test is not repeated here (None is not collected by unittest).
     test_anonymous_subscription_notification_books_a_bank_transaction_for_the_member = None
+
+    def setUp(self):
+        super().setUp()
+        # Booking a dues payment sends the member a payment-success mail. Without a default
+        # outgoing Email Account that send fails and writes an Error Log row (#1879), which
+        # these tests count. Own the account instead of inheriting whatever the site has.
+        ensure_outgoing_email_account(self)
 
     def _dues_payment(self, payment_id):
         paid = round(float(self.invoice_total) + 1.37, 2)

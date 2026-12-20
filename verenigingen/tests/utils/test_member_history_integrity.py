@@ -189,14 +189,15 @@ class TestMemberHistoryIntegrity(EnhancedTestCase):
         self.assertEqual(len(member.payment_history), 0)
         self.assertIn("missing posting_date or amount", stats["details"][0]["reason"])
 
-    def test_payment_history_sorts_remaining_newest_first(self):
-        """After cleanup, valid rows are sorted newest-first by posting_date."""
+    def test_payment_history_sorts_remaining_oldest_first(self):
+        """After cleanup, valid rows are sorted oldest-first by posting_date (#3973)."""
         member = self._make_member("PaySort")
         inv1 = self._make_invoice(member)
         inv2 = self._make_invoice(member)
-        # Append older first, newer second
-        self._append_payment_invoice_row(member, inv1, amount=10, posting_date=add_days(today(), -10))
+        # Seed NEWEST first, so the cleanup must reorder (an oldest-first seed would make the
+        # sort a no-op and the test vacuous).
         self._append_payment_invoice_row(member, inv2, amount=20, posting_date=today())
+        self._append_payment_invoice_row(member, inv1, amount=10, posting_date=add_days(today(), -10))
         # plus a broken row that forces removal/sort path
         member.append("payment_history", {"transaction_type": "Regular Invoice", "amount": 1})
 
@@ -204,13 +205,14 @@ class TestMemberHistoryIntegrity(EnhancedTestCase):
         manager.cleanup_payment_history()
 
         self.assertEqual(len(member.payment_history), 2)
-        # newest first
-        self.assertEqual(member.payment_history[0].invoice, inv2)
-        self.assertEqual(member.payment_history[1].invoice, inv1)
+        # oldest first, with idx renumbered to match
+        self.assertEqual(member.payment_history[0].invoice, inv1)
+        self.assertEqual(member.payment_history[1].invoice, inv2)
+        self.assertEqual([r.idx for r in member.payment_history], [1, 2])
 
     def test_fee_history_sort_tolerates_missing_change_date(self):
         """Regression: a KEPT fee row whose change_date is None must not break the
-        newest-first sort. change_date is the sort field but not a required-to-keep
+        oldest-first sort. change_date is the sort field but not a required-to-keep
         field, so a row with a populated date (datetime.date, as DB-loaded rows
         are) and a row with None coexist. The sort key normalizes through
         getdate() because a raw ``date < str`` comparison (date vs the
@@ -235,11 +237,11 @@ class TestMemberHistoryIntegrity(EnhancedTestCase):
         # Pre-fix this raised TypeError (date < '1900-01-01'); must not now.
         manager.cleanup_fee_history()
 
-        # Both rows are kept and the dated row sorts ahead of the undated
-        # (1900 fallback) one.
+        # Both rows are kept and the undated (1900 fallback) row sorts BEFORE the
+        # dated one (oldest first, #3973).
         self.assertEqual(len(member.fee_change_history), 2)
-        self.assertEqual(member.fee_change_history[0].new_dues_rate, 25.0)
-        self.assertIsNone(member.fee_change_history[1].change_date)
+        self.assertIsNone(member.fee_change_history[0].change_date)
+        self.assertEqual(member.fee_change_history[1].new_dues_rate, 25.0)
 
     # ------------------------------------------------------------------ #
     # cleanup_fee_history (generic _cleanup_history)
@@ -563,6 +565,94 @@ class TestMemberHistoryIntegrity(EnhancedTestCase):
                     with self.assertRaises(exc_type):
                         cleanup_member_history(member)
                 self.assertEqual([r.invoice for r in member.payment_history], [invoice])
+
+    # ------------------------------------------------------------------ #
+    # #4274: an unreadable row date must never read as "old, removable"
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _unreadable_date_4274():
+        """A date that survives ``getdate()`` but cannot be compared to the cutoff.
+
+        Fault injection: a Date field cannot hold garbage through a real save, so
+        the value is planted in memory on the child row. It is a ``date`` subclass
+        so the end-of-cleanup sort (which only calls ``getdate``) still works and
+        only the grace-period comparison fails.
+        """
+        import datetime
+
+        class _Unreadable(datetime.date):
+            def __ge__(self, other):
+                raise TypeError("unreadable date")
+
+            __le__ = __gt__ = __lt__ = __ge__
+
+        old = getdate(add_days(today(), -30))
+        return _Unreadable(old.year, old.month, old.day)
+
+    def test_grace_helper_raises_on_unreadable_date_4274(self):
+        """The helper must not answer False ("old") for a date it cannot read."""
+        manager = HistoryIntegrityManager(self._make_member("GraceRaise"))
+        entry = frappe._dict({"posting_date": self._unreadable_date_4274()})
+        with self.assertRaises(TypeError):
+            manager._is_within_grace_period(entry, "posting_date", grace_days=7)
+
+    def test_grace_helper_raises_on_garbage_date_string_4274(self):
+        """A string getdate() cannot parse (ValueError) must raise too, not read as "old"."""
+        manager = HistoryIntegrityManager(self._make_member("GraceGarbage"))
+        entry = frappe._dict({"posting_date": "not-a-date"})
+        with self.assertRaises(Exception):
+            manager._is_within_grace_period(entry, "posting_date", grace_days=7)
+
+    def test_unreadable_date_payment_row_with_missing_invoice_survives_4274(self):
+        """Row with a missing invoice and an unreadable date is kept and reported."""
+        member = self._make_member("UnreadPay")
+        row = self._append_payment_invoice_row(member, "SINV-MISSING-4274", amount=20)
+        row.posting_date = self._unreadable_date_4274()
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(stats["errors"], 1)
+        self.assertEqual([r.invoice for r in member.payment_history], ["SINV-MISSING-4274"])
+
+    def test_unreadable_date_payment_entry_row_survives_4274(self):
+        """Same for the payment_entry branch of the custom payment cleanup."""
+        member = self._make_member("UnreadPE")
+        member.append(
+            "payment_history",
+            {"payment_entry": "ACC-PAY-4274-0001", "amount": 10, "transaction_type": "Regular Invoice"},
+        )
+        member.payment_history[-1].posting_date = self._unreadable_date_4274()
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(stats["errors"], 1)
+        self.assertEqual(len(member.payment_history), 1)
+
+    def test_unreadable_date_fee_row_with_missing_schedule_survives_4274(self):
+        """The generic _cleanup_history path (fee history) fails closed too."""
+        member = self._make_member("UnreadFee")
+        row = self._append_fee_row(member, "MDS-MISSING-4274", new_rate=25.0)
+        row.change_date = self._unreadable_date_4274()
+
+        stats = HistoryIntegrityManager(member).cleanup_fee_history()
+
+        self.assertEqual(stats["removed"], 0)
+        self.assertEqual(stats["errors"], 1)
+        self.assertEqual(len(member.fee_change_history), 1)
+
+    def test_readable_old_date_with_missing_invoice_is_still_removed_4274(self):
+        """Control: a readable old date with the same missing reference IS removed."""
+        member = self._make_member("ReadablePay")
+        self._append_payment_invoice_row(
+            member, "SINV-MISSING-4274-B", amount=20, posting_date=add_days(today(), -30)
+        )
+
+        stats = HistoryIntegrityManager(member).cleanup_payment_history()
+
+        self.assertEqual(stats["removed"], 1)
+        self.assertEqual(stats["errors"], 0)
 
     def test_healthy_lookup_still_removes_deleted_invoice_row_3986(self):
         """Control: with no fault the same-aged row for a genuinely missing invoice IS removed."""

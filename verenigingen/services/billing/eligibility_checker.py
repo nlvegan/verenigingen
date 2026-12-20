@@ -18,6 +18,20 @@ import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+
+
+def _reraise_if_not_a_refusal(exc: Exception) -> None:
+    """Call first in every ``except Exception`` below: these are not "ineligible" results (#3615).
+
+    An RQ job timeout (#2235) must end the job, and a 1213/1205 means the transaction is gone
+    or half-applied (#3002/#4074), as in the bulk service's per-schedule handlers. Turned into
+    a refusal, either lets the generation run carry on.
+    """
+    reraise_if_job_timeout(exc)
+    if isinstance(exc, NON_RESUMABLE_DB_ERRORS):
+        raise exc
 
 
 class EligibilityResult:
@@ -357,6 +371,7 @@ class EligibilityChecker(StatelessService):
             return EligibilityResult(True, "Rate validation passed", "valid")
 
         except Exception as e:
+            _reraise_if_not_a_refusal(e)
             # Fail closed on rate validation errors - better to block than generate invalid invoices
             self.logger.error(f"Rate validation error for {self.schedule_name}: {str(e)}")
             return EligibilityResult(False, f"Rate validation system error: {str(e)}", "system")
@@ -383,6 +398,7 @@ class EligibilityChecker(StatelessService):
             return EligibilityResult(True, "Membership type consistent", "valid")
 
         except Exception as e:
+            _reraise_if_not_a_refusal(e)
             # Fail closed on type validation errors - better to block than bill at wrong rate
             self.logger.error(f"Type validation error for {self.schedule_name}: {str(e)}")
             return EligibilityResult(False, f"Type validation system error: {str(e)}", "system")
@@ -421,6 +437,7 @@ class EligibilityChecker(StatelessService):
             return EligibilityResult(True, "No concurrent generation detected", "valid")
 
         except Exception as e:
+            _reraise_if_not_a_refusal(e)
             # Fail closed on Redis errors - if Redis is down, instance has bigger problems
             # Pre-generation safety checks (missing invoice checks) provide additional safety
             self.logger.error(f"Redis lock check error for {self.schedule_name}: {str(e)}")
@@ -459,6 +476,7 @@ class EligibilityChecker(StatelessService):
         try:
             coverage_start = getdate(self._schedule_doc.calculate_next_coverage_period()[0])
         except Exception as e:
+            _reraise_if_not_a_refusal(e)
             # Fail closed like check_for_duplicates: better to block than bill past a cancellation
             self.logger.error(f"Coverage calculation error for {self.schedule_name}: {str(e)}")
             return EligibilityResult(False, f"Coverage calculation error: {str(e)}", "system")
@@ -504,6 +522,7 @@ class EligibilityChecker(StatelessService):
             )
 
         except Exception as e:
+            _reraise_if_not_a_refusal(e)
             # Fail closed on duplicate detection errors
             # Better to block generation than create duplicates
             self.logger.error(f"Duplicate check error for {self.schedule_name}: {str(e)}")

@@ -17,9 +17,9 @@ This mirrors the sibling ``test_http_client_mixin.py`` pattern: subclass the cli
 inject a fake settings object, and drive responses through the transport seam.
 
 OUT OF SCOPE (genuinely API-required / thin wrappers):
-  * The whitelisted endpoints estimate_mutation_range / fetch_mutations_batch /
-    fix_crediteuren_accounts -- they only instantiate the iterator (needs a live
-    token) and forward to the methods covered here, or mutate live Accounts.
+  * The whitelisted endpoints estimate_mutation_range / fix_crediteuren_accounts --
+    they only instantiate the iterator (needs a live token) and forward to the methods
+    covered here, or mutate live Accounts.
 
 Run with:
     bench --site test_site_1 run-tests --app verenigingen \
@@ -63,44 +63,6 @@ def _iterator(transport):
     return it
 
 
-class TestFetchMutationById(unittest.TestCase):
-    def test_unwraps_first_item_from_wrapped_response(self):
-        captured = {}
-
-        def transport(method, url, params=None, **kw):
-            captured["url"] = url
-            captured["params"] = params
-            return FakeResponse(200, {"items": [{"id": 42, "amount": 10}]})
-
-        it = _iterator(transport)
-        result = it.fetch_mutation_by_id(42)
-
-        self.assertEqual(result, {"id": 42, "amount": 10})
-        # Correct endpoint + id filter were used.
-        self.assertTrue(captured["url"].endswith("/v1/mutation"))
-        self.assertEqual(captured["params"], {"id": 42})
-
-    def test_empty_items_returns_none(self):
-        it = _iterator(lambda *a, **k: FakeResponse(200, {"items": []}))
-        self.assertIsNone(it.fetch_mutation_by_id(7))
-
-    def test_non_dict_payload_returns_none(self):
-        it = _iterator(lambda *a, **k: FakeResponse(200, [{"id": 1}]))
-        self.assertIsNone(it.fetch_mutation_by_id(1))
-
-    def test_404_returns_none_without_raising(self):
-        it = _iterator(lambda *a, **k: FakeResponse(404, None))
-        self.assertIsNone(it.fetch_mutation_by_id(999))
-
-    def test_transport_exception_is_swallowed_to_none(self):
-        def boom(*a, **k):
-            raise RuntimeError("network down")
-
-        it = _iterator(boom)
-        # The method catches and logs, returning None (resilient bulk iteration).
-        self.assertIsNone(it.fetch_mutation_by_id(5))
-
-
 class TestFetchMutationDetail(unittest.TestCase):
     def test_returns_json_on_200(self):
         captured = {}
@@ -114,15 +76,87 @@ class TestFetchMutationDetail(unittest.TestCase):
         # Detail uses the /v1/mutation/<id> path.
         self.assertTrue(captured["url"].endswith("/v1/mutation/3"))
 
-    def test_non_200_returns_none(self):
-        it = _iterator(lambda *a, **k: FakeResponse(500, None))
+    def test_404_returns_none(self):
+        # A detail id that no longer exists is the one "not found" answer (#3923).
+        it = _iterator(lambda *a, **k: FakeResponse(404, None))
         self.assertIsNone(it.fetch_mutation_detail(3))
 
-    def test_exception_returns_none(self):
+    def test_non_200_non_404_raises_instead_of_returning_none(self):
+        # Red before #3923: returned None, indistinguishable from "not found".
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
+        for status in (500, 503, 403, 400):
+            it = _iterator(lambda *a, _s=status, **k: FakeResponse(_s, None))
+            with self.assertRaises(IncompleteMutationFetchError) as ctx:
+                it.fetch_mutation_detail(3)
+            self.assertIn(str(status), str(ctx.exception))
+            self.assertIn("3", str(ctx.exception))
+
+    def test_exception_raises_and_chains_cause(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
         def boom(*a, **k):
             raise ValueError("bad")
 
-        self.assertIsNone(_iterator(boom).fetch_mutation_detail(3))
+        with self.assertRaises(IncompleteMutationFetchError) as ctx:
+            _iterator(boom).fetch_mutation_detail(3)
+        self.assertIsInstance(ctx.exception.__cause__, ValueError)
+
+
+class TestDetailFailureDuringTypeFetch3923(unittest.TestCase):
+    """Through fetch_mutations_by_type, stubbing only the HTTP transport.
+
+    The list endpoint returns ids 1..3; the detail endpoint answers per ``detail_status``.
+    """
+
+    def _it_for_3923(self, detail_status):
+        def transport(method, url, params=None, **kw):
+            if url.endswith("/v1/mutation"):
+                return FakeResponse(200, {"items": [{"id": 1}, {"id": 2}, {"id": 3}]})
+            mutation_id = int(url.rsplit("/", 1)[1])
+            status = detail_status.get(mutation_id, 200)
+            if status == 200:
+                return FakeResponse(200, {"id": mutation_id, "type": 5})
+            return FakeResponse(status, None)
+
+        return _iterator(transport)
+
+    def test_a_500_on_one_detail_raises_instead_of_returning_a_subset(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+
+        it = self._it_for_3923({2: 500})
+        with self.assertRaises(IncompleteMutationFetchError) as ctx:
+            it.fetch_mutations_by_type(mutation_type=5, limit=500)
+        self.assertIn("500", str(ctx.exception))
+        self.assertIn("2", str(ctx.exception))
+
+    def test_a_404_on_one_detail_is_skipped_and_logged(self):
+        from unittest.mock import patch
+
+        it = self._it_for_3923({2: 404})
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator.frappe.log_error"
+        ) as log_error:
+            result = it.fetch_mutations_by_type(mutation_type=5, limit=500)
+
+        self.assertEqual([m["id"] for m in result], [1, 3])
+        log_error.assert_called_once()
+        kwargs = log_error.call_args.kwargs
+        self.assertIn("2", kwargs["message"])
+        self.assertIn("404", kwargs["message"])
+        self.assertTrue(kwargs["title"])
+
+    def test_all_details_200_returns_everything_and_logs_nothing(self):
+        from unittest.mock import patch
+
+        it = self._it_for_3923({})
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator.frappe.log_error"
+        ) as log_error:
+            result = it.fetch_mutations_by_type(mutation_type=5, limit=500)
+
+        self.assertEqual([m["id"] for m in result], [1, 2, 3])
+        log_error.assert_not_called()
 
 
 class TestFetchMutationsByType(unittest.TestCase):
@@ -312,45 +346,6 @@ class TestFetchMutationsByType(unittest.TestCase):
         self.assertTrue(seen)
         self.assertEqual(seen[0]["mutation_type"], 3)
         self.assertEqual(seen[0]["total_fetched"], 1)
-
-
-class TestFetchAllMutationsByRange(unittest.TestCase):
-    def test_collects_details_over_range(self):
-        # For each id, list-endpoint returns a matching summary, detail returns full.
-        it = _iterator(lambda *a, **k: FakeResponse(200, {"items": []}))
-        store = {1: {"id": 1, "amount": 5}, 2: {"id": 2, "amount": 6}, 3: {"id": 3, "amount": 7}}
-        it.fetch_mutation_by_id = lambda mid: store.get(mid)
-        it.fetch_mutation_detail = lambda mid: store.get(mid)
-
-        result = it.fetch_all_mutations_by_range(1, 3)
-        self.assertEqual(sorted(m["id"] for m in result), [1, 2, 3])
-
-    def test_amount_backfilled_from_summary_when_detail_missing_it(self):
-        it = _iterator(lambda *a, **k: FakeResponse(200, {"items": []}))
-        # Summary carries amount; detail (same id) lacks it -> backfill.
-        it.fetch_mutation_by_id = lambda mid: {"id": mid, "amount": 42.0}
-        it.fetch_mutation_detail = lambda mid: {"id": mid}  # no amount
-
-        result = it.fetch_all_mutations_by_range(1, 1)
-        self.assertEqual(result[0]["amount"], 42.0)
-
-    def test_consecutive_not_found_stops_early(self):
-        # Everything is "not found"; the range is large but the loop must abort
-        # after max_consecutive_not_found (100) probes, not walk the whole span.
-        calls = {"n": 0}
-
-        def fetch_by_id(mid):
-            calls["n"] += 1
-            return None
-
-        it = _iterator(lambda *a, **k: FakeResponse(200, {"items": []}))
-        it.fetch_mutation_by_id = fetch_by_id
-        it.fetch_mutation_detail = lambda mid: None
-
-        result = it.fetch_all_mutations_by_range(1, 100000)
-        self.assertEqual(result, [])
-        # Must have stopped at the 100-consecutive-miss cutoff, far short of 100k.
-        self.assertLessEqual(calls["n"], 101)
 
 
 class TestEstimateIdRange(unittest.TestCase):

@@ -29,6 +29,7 @@ def create_unified_payment_entry(
     reference_suffix: str = "",
     refund_date: Optional[str] = None,
     description: str = "",
+    forward_payment_entry: Optional[str] = None,
 ) -> Optional[Any]:
     """
     Create a Payment Entry using unified logic for both payments and refunds.
@@ -41,6 +42,8 @@ def create_unified_payment_entry(
         reference_suffix: Suffix for reference_no (e.g., "_refund_re_xxxxx")
         refund_date: Date for refunds (if None, uses today)
         description: Additional description for remarks
+        forward_payment_entry: For a reversal ("Pay"): the forward Payment Entry being reversed.
+            Its own accounts and company are used instead of today's settings (#4353).
 
     Returns:
         Payment Entry document or None if failed
@@ -105,29 +108,22 @@ def create_unified_payment_entry(
             frappe.logger().info(f"⚠️ Payment Entry already exists: {existing_pe}")
             return frappe.get_doc("Payment Entry", existing_pe)
 
-        # Get company and accounts (reuse logic from main payment processing)
-        settings = frappe.get_single("Verenigingen Settings")
-        company = settings.company or frappe.defaults.get_global_default("company")
-
-        # Get donation receivable account
-        donation_account = settings.donation_receivable_account
-        if not donation_account:
-            donation_account = frappe.get_value("Company", company, "default_receivable_account")
-
-        # Get bank account (Mollie) from the canonical config source, then fall
-        # back to a "Mollie" named account, then the company default.
-        # mollie_bank_account was migrated off Verenigingen Settings (patch v2_1)
-        # to Mollie Settings, so reading it from `settings` here always returned
-        # None and silently ignored a configured account.
-        from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
-            get_mollie_config,
-        )
-
-        bank_account = get_mollie_config().get_settings().get("mollie_bank_account")
-        if not bank_account:
-            bank_account = frappe.get_value("Account", {"company": company, "account_name": "Mollie"}, "name")
-        if not bank_account:
-            bank_account = frappe.get_value("Company", company, "default_bank_account")
+        if forward_payment_entry:
+            company, donation_account, bank_account = _accounts_of_forward_payment_entry(
+                forward_payment_entry
+            )
+            if not (company and donation_account and bank_account):
+                # Refuse rather than fall back to settings (#4353). The webhook then reports an error
+                # (Mollie redelivers); the sweep records an error result for the refund.
+                frappe.log_error(
+                    title="Mollie Reversal Forward Payment Entry Unreadable",
+                    message=f"Reversal {reference_no} of payment {mollie_payment_id} not booked: forward "
+                    f"Payment Entry {forward_payment_entry} is missing or has no company, paid_from or "
+                    f"paid_to.",
+                )
+                return None
+        else:
+            company, donation_account, bank_account = _accounts_from_current_settings()
 
         # Validate required accounts
         if not donation_account or not bank_account:
@@ -237,6 +233,49 @@ def create_unified_payment_entry(
             message=f"Unified Payment Entry creation failed for {donation_doc.name}: {str(e)}",
         )
         return None
+
+
+def _accounts_from_current_settings():
+    """(company, donation receivable, Mollie bank) resolved from the configuration as it is NOW."""
+    # Get company and accounts (reuse logic from main payment processing)
+    settings = frappe.get_single("Verenigingen Settings")
+    company = settings.company or frappe.defaults.get_global_default("company")
+
+    # Get donation receivable account
+    donation_account = settings.donation_receivable_account
+    if not donation_account:
+        donation_account = frappe.get_value("Company", company, "default_receivable_account")
+
+    # Get bank account (Mollie) from the canonical config source, then fall
+    # back to a "Mollie" named account, then the company default.
+    # mollie_bank_account was migrated off Verenigingen Settings (patch v2_1)
+    # to Mollie Settings, so reading it from `settings` here always returned
+    # None and silently ignored a configured account.
+    from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+
+    bank_account = get_mollie_config().get_settings().get("mollie_bank_account")
+    if not bank_account:
+        bank_account = frappe.get_value("Account", {"company": company, "account_name": "Mollie"}, "name")
+    if not bank_account:
+        bank_account = frappe.get_value("Company", company, "default_bank_account")
+    return company, donation_account, bank_account
+
+
+def _accounts_of_forward_payment_entry(forward_payment_entry: str):
+    """(company, receivable, bank) the forward "Receive" entry itself posted to (#4353).
+
+    A "Receive" entry debits ``paid_to`` (the bank) and credits ``paid_from`` (the receivable), so a
+    reversal must credit ``paid_to`` and debit ``paid_from``. Re-resolving them from settings would
+    credit a different bank account than the forward payment debited if the configuration moved in
+    between (maintainer ruling 2026-12-17). Missing entry -> all None: the caller's account guard
+    refuses the booking rather than falling back to settings.
+    """
+    forward = frappe.db.get_value(
+        "Payment Entry", forward_payment_entry, ["company", "paid_from", "paid_to"], as_dict=True
+    )
+    if not forward:
+        return None, None, None
+    return forward.company, forward.paid_from, forward.paid_to
 
 
 def _discard_stranded_reversal_drafts(reference_no: str, customer: str) -> None:

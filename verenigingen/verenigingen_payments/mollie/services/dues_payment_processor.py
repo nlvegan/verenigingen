@@ -21,7 +21,7 @@ from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_e
 from verenigingen.services.billing.coverage_calculator import calculate_coverage_for_payment_date
 from verenigingen.services.billing.coverage_overlap_detector import check_coverage_overlap
 from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
-from verenigingen.utils.bank_account_creation import create_party_bank_account
+from verenigingen.utils.bank_account_creation import create_party_bank_account, find_bank_account_by_iban
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
@@ -250,7 +250,7 @@ class DuesPaymentProcessor:
         """
         try:
             # Check if Bank Account already exists for this IBAN
-            existing = frappe.db.exists("Bank Account", {"iban": iban})
+            existing = find_bank_account_by_iban(iban)
             if existing:
                 # Check if it's linked to the right customer
                 existing_party = frappe.db.get_value(

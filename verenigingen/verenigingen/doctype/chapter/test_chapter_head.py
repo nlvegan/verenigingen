@@ -6,6 +6,7 @@ from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
+from verenigingen.tests.utils.force_delete import vacate_board_rows_naming_3480
 
 
 class TestChapterHead(EnhancedTestCase):
@@ -112,6 +113,12 @@ class TestChapterHead(EnhancedTestCase):
         super().tearDown()
 
     def cleanup_test_data(self):
+        # A Chapter Role or Volunteer a board seat names cannot be deleted, force included (#3250, #3480)
+        for volunteer in frappe.get_all(
+            "Volunteer", filters={"email": ["like", f"%{self.unique_id}@example.org"]}, pluck="name"
+        ):
+            vacate_board_rows_naming_3480("Volunteer", volunteer)
+
         # Delete any test roles
         for role in frappe.get_all("Chapter Role", filters={"role_name": ["like", f"%{self.unique_id}"]}):
             try:

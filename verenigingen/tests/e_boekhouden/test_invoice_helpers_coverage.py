@@ -26,10 +26,13 @@ Run with:
 """
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import frappe
 
 from verenigingen.e_boekhouden.utils import invoice_helpers as ih
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_client import EBoekhoudenRESTClient
 from verenigingen.e_boekhouden.utils.invoice_helpers import (
     add_tax_lines,
     determine_item_group,
@@ -40,6 +43,10 @@ from verenigingen.e_boekhouden.utils.invoice_helpers import (
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+
+
+def _stub_client_init_4483(self, *args, **kwargs):
+    self.base_url = "https://api.e-boekhouden.nl"
 
 
 class _InvoiceStub:
@@ -378,8 +385,16 @@ class TestProcessLineItemsBranches(_TaxFixtureBase):
         regels = [
             {"ledgerId": "99999999", "amount": 10.0, "quantity": 1, "Omschrijving": "Orphan", "BTWCode": ""}
         ]
-        with self.assertRaises(frappe.ValidationError):
-            process_line_items(invoice, regels, "sales", None, [])
+        # #4483: no credentials is an OUTAGE (raises); "ledger does not exist" is a 404, so
+        # stub e-Boekhouden's 404 (HTTP layer + session-token seam only) to reach the throw.
+        with (
+            patch.object(EBoekhoudenRESTClient, "_get_session_token", return_value="tok"),
+            patch("requests.get", return_value=SimpleNamespace(status_code=404)),
+            patch.object(frappe, "get_single", return_value=SimpleNamespace(api_token="tok")),
+            patch.object(EBoekhoudenRESTClient, "__init__", _stub_client_init_4483),
+        ):
+            with self.assertRaises(frappe.ValidationError):
+                process_line_items(invoice, regels, "sales", None, [])
 
     def test_kostenplaats_sets_line_cost_center(self):
         # A regel carrying KostenplaatsId triggers the per-line cost-center branch:

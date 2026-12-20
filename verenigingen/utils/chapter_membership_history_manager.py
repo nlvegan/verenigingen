@@ -65,11 +65,25 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
         if distinguish_by_reason:
             key_parts.append(reason)
         history_key = make_cache_key(*key_parts)
+        # A hit is only honoured while the row it remembers still exists: a rollback (a savepoint
+        # in a request, the test rollback in a test process) removes the row but not this set (#4293).
         if history_key in cache:
-            frappe.logger().debug(
-                f"Skipping duplicate membership history within same request: {member_id} at {chapter_name}"
-            )
-            return True
+            row_filters = {
+                "parent": member_id,
+                "parenttype": ChapterMembershipHistoryManager.PARENT_DOCTYPE,
+                "chapter_name": chapter_name,
+                "assignment_type": assignment_type,
+                "status": status,
+                "start_date": start_date,
+            }
+            if distinguish_by_reason:
+                row_filters["reason"] = reason
+            if frappe.db.exists("Chapter Membership History", row_filters):
+                frappe.logger().debug(
+                    f"Skipping duplicate membership history within same request: {member_id} at {chapter_name}"
+                )
+                return True
+            cache.discard(history_key)
 
         def _callback(member):
             # Check for existing duplicate in database
@@ -239,6 +253,48 @@ class ChapterMembershipHistoryManager(BaseHistoryManager):
             _callback,
             error_title="Chapter Membership End Failed",
         )
+
+    @staticmethod
+    def get_chapters_at_date(member_id: str, reference_date, closed_on=None) -> list:
+        """Chapters the member belonged to (as a member, not a board seat) on `reference_date`.
+
+        Reads Member.chapter_membership_history, which keeps a membership after it ends (a
+        termination closes the entry as Quit with end_date = the leave date; the Chapter Member
+        row is disabled and stops saying where the member was). Pending applicants (not yet
+        members) and Inactive entries (rejected requests, #2500) are not memberships. An entry
+        covers the day it ends on, so a termination dated D belongs to the chapter it closed on D.
+
+        `closed_on` additionally counts a Quit entry that ended on that day whatever its start_date:
+        the termination backup (terminate_chapter_membership) closes an entry with the request's
+        termination_date, which may precede the execution day and even the entry's own start_date.
+        """
+        from frappe.utils import getdate
+
+        day = getdate(reference_date)
+        rows = frappe.get_all(
+            "Chapter Membership History",
+            filters={
+                "parent": member_id,
+                "parenttype": "Member",
+                "assignment_type": "Member",
+                "status": ["in", ["Active", "Quit", "Completed"]],
+            },
+            fields=["chapter_name", "status", "start_date", "end_date"],
+            order_by="start_date asc, idx asc",
+        )
+        chapters = []
+        for row in rows:
+            starts = row.start_date and getdate(row.start_date) > day
+            ended = row.end_date and getdate(row.end_date) < day
+            closed_then = (
+                closed_on
+                and row.status == "Quit"
+                and row.end_date
+                and getdate(row.end_date) == getdate(closed_on)
+            )
+            if (closed_then or (not starts and not ended)) and row.chapter_name not in chapters:
+                chapters.append(row.chapter_name)
+        return chapters
 
     @staticmethod
     def get_active_memberships(member_id: str, assignment_type: str = None, chapter_name: str = None) -> list:

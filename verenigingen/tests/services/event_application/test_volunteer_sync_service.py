@@ -21,7 +21,7 @@ from verenigingen.mijnrood_sync.services.event_application.related_records_orche
 from verenigingen.mijnrood_sync.services.event_application.volunteer_sync_service import (
     get_volunteer_sync_service,
 )
-from verenigingen.tests.utils.force_delete import delete_role_and_grants
+from verenigingen.tests.utils.force_delete import delete_role_and_grants, vacate_board_rows_naming_3480
 from verenigingen.tests.fixtures.enhanced_test_factory import (
     EnhancedTestCase,
     suspend_insert_capture,
@@ -384,7 +384,7 @@ class TestEnsureVolunteer(EnhancedTestCase):
         # When add_to_team is configured and volunteer exists, the service skips
         # individual role assignment and calls
         # related_records._ensure_user_account_for_volunteer
-        mock_acr.assert_called_once_with(member.name)
+        mock_acr.assert_called_once_with(member.name, event=None)
 
     def _create_admin_session(self):
         """Administrator because the queue needs User-create plus the high-security
@@ -728,6 +728,8 @@ class TestEnsureChapterBoardMembership(EnhancedTestCase):
                     frappe.delete_doc("User", user, ignore_permissions=True, force=True)
                 except Exception:
                     pass
+            # A seated Volunteer cannot be deleted, force included (#3250): vacate its seats first.
+            vacate_board_rows_naming_3480("Volunteer", volunteer_name)
             frappe.delete_doc("Volunteer", volunteer_name, ignore_permissions=True, force=True)
         except Exception:
             pass

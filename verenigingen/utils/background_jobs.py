@@ -22,6 +22,7 @@ import frappe
 from frappe.utils import add_days, get_datetime, now
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class BackgroundJobManager:
@@ -519,11 +520,24 @@ def refresh_member_financial_history_optimized(member_doc, payment_entry: str = 
         if cached_result and not payment_entry:  # Skip cache if specific payment triggered update
             return {"status": "cached", "cache_hit": True, "execution_time": 0.001}
 
-        # Clear existing payment history
-        member_doc.payment_history = []
+        # The service clears the table itself and puts the old rows back if the rebuild fails (#4439);
+        # clearing here as well would hand it an already-empty snapshot.
 
         # Batch query approach - eliminate N+1 queries
         result = load_payment_history_batch_optimized(member_doc)
+
+        if not result["success"]:
+            # The service has put the previous rows back; saving or caching here would report a failed
+            # rebuild as "completed" for 30 minutes (#4439).
+            frappe.log_error(
+                title=f"Payment history refresh failed for {member_doc.name}",
+                message=f"Optimized payment history refresh failed for {member_doc.name}: {result['error']}",
+            )
+            return {
+                "status": "failed",
+                "error": result["error"],
+                "execution_time": time.time() - start_time,
+            }
 
         # Save with optimized flags
         # Security: Background job for payment history sync - system operation
@@ -545,6 +559,10 @@ def refresh_member_financial_history_optimized(member_doc, payment_entry: str = 
 
         return cache_result
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A "failed" result lets callers fall back or carry on against a rolled-back/half-applied
+        # transaction (#4303).
+        raise
     except Exception as e:
         execution_time = time.time() - start_time
         frappe.log_error(f"Optimized payment history refresh failed for {member_doc.name}: {e}")
@@ -562,7 +580,11 @@ def load_payment_history_batch_optimized(member_doc) -> Dict[str, Any]:
 
     result = get_payment_history_service().load_payment_history_batched(member_doc)
     count = result.data.get("entries_loaded", 0) if result.success else 0
-    return {"entries_processed": count}
+    return {
+        "entries_processed": count,
+        "success": result.success,
+        "error": None if result.success else result.error_message,
+    }
 
 
 # Synchronous fallback functions
@@ -574,6 +596,8 @@ def execute_member_payment_history_update_sync(member_name: str, payment_entry: 
         member = frappe.get_doc("Member", member_name)
         refresh_member_financial_history_optimized(member, payment_entry)
         return f"sync_fallback_{member_name}_{int(time.time())}"
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(f"Synchronous payment history update failed for {member_name}: {e}")
         return None

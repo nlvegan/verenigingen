@@ -29,6 +29,7 @@ import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.support.sepa_test_configuration import (
     SEPA_TEST_FIELDS,
     apply_sepa_test_configuration,
@@ -110,7 +111,7 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
         # creditor identity against, so using it keeps the invoices and the settings under
         # the same company rather than merely the same currency.
         self._eur_company = self.eur_company
-        self._ensure_active_fiscal_year(self._eur_company)
+        ensure_company_scoped_fiscal_year(self._eur_company)
         # Batch child rows require reqd Links to Member and Membership; create a
         # membership for the test member so rows can be inserted on a fresh site.
         self._membership = self.create_test_membership(member_name=self._invoice_member.name)
@@ -139,27 +140,6 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
             "EUR",
             "validate_invoice_for_sepa rejects a non-EUR invoice",
         )
-
-    def _ensure_active_fiscal_year(self, company):
-        """Ensure an active Fiscal Year covers today and permits `company`.
-
-        Restricted fiscal years (linked to specific companies via the
-        Fiscal Year Company child table) block invoice posting for other
-        companies. Add the company to any active-but-restricted fiscal year.
-        """
-        today_date = frappe.utils.getdate(frappe.utils.today())
-        for fy in frappe.get_all("Fiscal Year", fields=["name", "year_start_date", "year_end_date"]):
-            if not (fy.year_start_date <= today_date <= fy.year_end_date):
-                continue
-            companies = frappe.get_all("Fiscal Year Company", filters={"parent": fy.name}, pluck="company")
-            if not companies:
-                return  # Unrestricted active fiscal year already usable
-            if company in companies:
-                return
-            fy_doc = frappe.get_doc("Fiscal Year", fy.name)
-            fy_doc.append("companies", {"company": company})
-            fy_doc.save(ignore_permissions=True)
-            return
 
     def _real_invoice_name(self, amount=25.00, customer=None):
         """Create and return the name of a real, submitted EUR Sales Invoice.

@@ -25,13 +25,6 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 # per period, and no measurement here shows lost drains clustering later.
 RECONCILIATION_WINDOW_DAYS = 90
 
-# MemberFinancialHistoryManager._trim_history keeps at most this many payment
-# history rows per member (get_payment_history_manager's max_entries), keeping the
-# newest by posting_date (#3240). An invoice older than a full member's 30th-newest
-# row is re-dropped by every drain, so it would read as "missing" every hour: a
-# member already at the cap is skipped rather than repaired (#3190 review).
-PAYMENT_HISTORY_MAX_ROWS = 30
-
 # Upper bound on drain jobs enqueued per hourly run, so a wide window with many
 # gaps cannot flood the short queue. The remainder is picked up by later runs
 # (most recent invoices first); a drained member stops being a gap.
@@ -174,10 +167,14 @@ def validate_and_repair_payment_history():
 def _drop_unplaceable_missing(missing_rows):
     """Drop 'missing' invoices of members already at the history row cap.
 
-    A member at PAYMENT_HISTORY_MAX_ROWS rows has had older rows trimmed away on
-    purpose; draining again only re-trims, so the invoice would be re-reported
-    every hour. One grouped query over the members concerned.
+    A member at the cap (`get_max_payment_history_entries()`, the one cap the trim and
+    the rebuild use, #4547) has had its lowest-ranked rows trimmed away on purpose
+    (ranking: payment_history_rank_date, #3240/#4454); draining again only re-trims,
+    so the invoice would be re-reported every hour. The cap is read per call so it
+    always equals the trim's. One grouped query over the members concerned.
     """
+    from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
+
     members = sorted({row.member_name for row in missing_rows})
     if not members:
         return missing_rows
@@ -189,7 +186,7 @@ def _drop_unplaceable_missing(missing_rows):
             WHERE parenttype = 'Member' AND parent IN %s
             GROUP BY parent HAVING COUNT(*) >= %s
             """,
-            (members, PAYMENT_HISTORY_MAX_ROWS),
+            (members, get_max_payment_history_entries()),
         )
     }
     return [row for row in missing_rows if row.member_name not in at_cap]

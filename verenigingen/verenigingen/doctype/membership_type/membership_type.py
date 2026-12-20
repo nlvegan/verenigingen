@@ -82,18 +82,30 @@ class MembershipType(Document):
             frappe.db.set_value("Membership Type", other, "default_for_new_members", 0)
 
     def update_dues_schedule_template(self):
-        """Update the dues schedule template when membership type changes"""
-        if self.dues_schedule_template:
-            try:
-                template = frappe.get_doc("Membership Dues Schedule", self.dues_schedule_template)
+        """Update the dues schedule template when membership type changes.
 
-                # Update template with default amount (preserve existing if set)
-                if not template.suggested_amount:
-                    template.suggested_amount = 15.0
+        A template the schedule controller refuses to save (e.g. a progressive template saved
+        before #3944 whose lower threshold is not below its reference income, #4314) must fail
+        THIS save with a message naming the template. Swallowing it left the template un-updated
+        and the user with no sign of it.
+        """
+        if not self.dues_schedule_template:
+            return
 
-                template.save()
-            except Exception as e:
-                frappe.log_error(f"Error updating dues schedule template: {str(e)}", "Membership Type Update")
+        template = frappe.get_doc("Membership Dues Schedule", self.dues_schedule_template)
+
+        # Update template with default amount (preserve existing if set)
+        if not template.suggested_amount:
+            template.suggested_amount = 15.0
+
+        try:
+            template.save()
+        except frappe.ValidationError as e:
+            frappe.throw(
+                _("Dues schedule template {0} could not be updated: {1}").format(
+                    template.name, frappe.utils.strip_html_tags(str(e))
+                )
+            )
 
     def validate_billing_period(self):
         # Legacy period fields have been removed
