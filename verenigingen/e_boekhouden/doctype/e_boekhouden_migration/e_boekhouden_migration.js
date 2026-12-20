@@ -125,7 +125,8 @@ function add_migration_guide(frm) {
 				<strong>💡 Tips:</strong>
 				<ul style="margin: 5px 0; padding-left: 20px;">
 					<li>Complete Step 1 first - you need accounts before importing transactions</li>
-					<li>You can run transaction imports multiple times - duplicates are prevented</li>
+					<li>A transaction import that ends as <strong>Partial</strong> or <strong>Failed</strong> can be run again on this same document: nothing already in the books is booked twice (the counts may include re-processed zero-amount and opening-balance items)</li>
+					<li>A <strong>Completed</strong> document cannot import again; create a new migration document</li>
 				</ul>
 			</div>
 
@@ -772,6 +773,13 @@ function set_status_message(frm) {
 				'Account types have been set automatically based on usage. ' +
 				'Use the Review button only if you notice any issues.',
 			'green'
+		);
+	} else if (frm.doc.migration_status === 'Partial') {
+		frm.set_intro(
+			`Migration partly failed: ${frm.doc.failed_records || 0} failure(s) recorded, ` +
+				'the rest was imported. Check the error log below, then run "2. Import Transactions" again; ' +
+				'nothing already in the books is booked twice.',
+			'orange'
 		);
 	} else if (frm.doc.migration_status === 'Failed') {
 		frm.set_intro('Migration failed. Check the error log below for details.', 'red');
