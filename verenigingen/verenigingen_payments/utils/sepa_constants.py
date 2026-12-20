@@ -109,6 +109,19 @@ def row_left_out_of_file(status, result_code) -> bool:
     return status == "Failed" and result_code == ROW_NOT_IN_FILE_CODE
 
 
+# A batch row whose collection the BANK RETURNED after it was booked (#4005). Written by
+# the return flow together with status "Failed" (the Payment Entry is cancelled, the
+# invoice is Unpaid again); the bank's own reason code goes in result_message. Distinct
+# from NOT_IN_FILE (never sent) and from a plain Failed row (failed while being booked,
+# result_code "RJCT"), so a lock predicate can tell the three apart.
+ROW_RETURNED_CODE = "RETURNED"
+
+
+def row_returned_by_bank(status, result_code) -> bool:
+    """True for a batch row whose booked collection the bank later returned."""
+    return status == "Failed" and result_code == ROW_RETURNED_CODE
+
+
 # =============================================================================
 # Currency
 # =============================================================================

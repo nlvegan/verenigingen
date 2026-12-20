@@ -17,12 +17,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import format_datetime, getdate, today
+from frappe.utils import format_datetime, getdate
 
 from verenigingen.utils.error_handling import SEPAError, ValidationError, handle_api_error
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
-from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation.iban_validator import (
     derive_bic_from_iban,
     validate_bic as _canonical_validate_bic,
@@ -726,6 +726,9 @@ def create_sepa_creditor_from_settings() -> SEPACreditor:
     """Create SEPA creditor from Verenigingen Payments Settings"""
     # Get payment settings for SEPA configuration
     payment_settings = get_payments_settings()
+    if not payment_settings:
+        # Never emit a creditor with an empty name/IBAN/creditor id (#4165)
+        frappe.throw(payments_settings_unavailable_message())
     # Get general settings for company reference
     general_settings = frappe.get_single("Verenigingen Settings")
 
@@ -738,152 +741,6 @@ def create_sepa_creditor_from_settings() -> SEPACreditor:
         creditor_id=payment_settings.creditor_id or "",
         country="NL",  # Assuming Dutch organization
     )
-
-
-def create_sepa_transaction_from_invoice(
-    invoice_data: Dict[str, Any], sequence_type: SEPASequenceType
-) -> SEPATransaction:
-    """Create SEPA transaction from invoice data"""
-
-    # Create debtor
-    debtor = SEPADebtor(
-        name=invoice_data.get("member_name", "Unknown"),
-        iban=invoice_data.get("iban", ""),
-        bic=invoice_data.get("bic", ""),
-    )
-
-    # Create mandate
-    mandate = SEPAMandate(
-        mandate_id=invoice_data.get("mandate_reference", ""),
-        date_of_signature=getdate(invoice_data.get("mandate_date", today())),
-    )
-
-    # Create transaction
-    return SEPATransaction(
-        end_to_end_id=f"E2E-{invoice_data.get('invoice', 'UNK')}",
-        amount=Decimal(str(invoice_data.get("amount", 0))),
-        currency=invoice_data.get("currency", "EUR"),
-        debtor=debtor,
-        mandate=mandate,
-        remittance_info=f"Invoice {invoice_data.get('invoice', '')} - {invoice_data.get('member_name', '')}",
-        sequence_type=sequence_type,
-    )
-
-
-# Batch helpers and generation (in-process; not HTTP endpoints, #2897)
-
-
-def _resolve_batch_sequence_type(batch) -> SEPASequenceType:
-    """Resolve a batch's SeqTp from sequence_type, with a legacy batch_type fallback."""
-    valid = {"FRST", "RCUR", "FNAL", "OOFF"}
-    seq = batch.get("sequence_type")
-    if seq in valid:
-        return SEPASequenceType(seq)
-    # Pre-split batches stored the sequence in batch_type.
-    legacy = batch.get("batch_type")
-    if legacy in valid:
-        return SEPASequenceType(legacy)
-    return SEPASequenceType.RCUR
-
-
-def _resolve_batch_local_instrument(batch) -> SEPALocalInstrument:
-    """Resolve a batch's LclInstrm from batch_type (scheme); default CORE."""
-    try:
-        return SEPALocalInstrument(batch.get("batch_type"))
-    except ValueError:
-        # Legacy batch_type holding a sequence value has no scheme meaning.
-        return SEPALocalInstrument.CORE
-
-
-def generate_enhanced_sepa_xml(batch_name: str) -> Dict[str, Any]:
-    """
-    Generate enhanced SEPA XML for a batch
-
-    Args:
-        batch_name: Name of the Direct Debit Batch
-
-    Returns:
-        Generation result with XML content
-    """
-    try:
-        # Get batch document
-        batch = frappe.get_doc("Direct Debit Batch", batch_name)
-
-        # Create generator
-        generator = EnhancedSEPAXMLGenerator()
-
-        # Create creditor from settings
-        creditor = create_sepa_creditor_from_settings()
-
-        # Determine sequence type (SeqTp) and local instrument (LclInstrm).
-        # SeqTp comes from the dedicated sequence_type field; pre-split batches
-        # stored the sequence in batch_type, so honour that as a legacy fallback.
-        # LclInstrm (the scheme) comes from batch_type (CORE/B2B/COR1). Passing a
-        # scheme value into SEPASequenceType() would raise ValueError, so resolve
-        # each independently.
-        sequence_type = _resolve_batch_sequence_type(batch)
-        local_instrument = _resolve_batch_local_instrument(batch)
-
-        # Create transactions
-        transactions = []
-        for invoice_data in batch.invoices:
-            transaction = create_sepa_transaction_from_invoice(
-                {
-                    "invoice": invoice_data.invoice,
-                    "amount": invoice_data.amount,
-                    # No "or 'EUR'" fallback (#1464): a blank/missing currency
-                    # must reach _validate_transaction (currency != "EUR") as
-                    # itself, so it is refused rather than treated as EUR-safe.
-                    # The "currency" KEY is still always present here, so
-                    # create_sepa_transaction_from_invoice's own
-                    # `.get("currency", "EUR")` default (for callers that omit
-                    # the key entirely) never fires on this path.
-                    "currency": invoice_data.currency,
-                    "member_name": invoice_data.member_name,
-                    "iban": invoice_data.iban,
-                    "bic": invoice_data.bic,
-                    "mandate_reference": invoice_data.mandate_reference,
-                },
-                sequence_type,
-            )
-            transactions.append(transaction)
-
-        # Create payment info
-        payment_info = SEPAPaymentInfo(
-            payment_info_id=f"PMT-{batch.name}",
-            payment_method="DD",
-            batch_booking=True,
-            requested_collection_date=getdate(batch.batch_date),
-            creditor=creditor,
-            local_instrument=local_instrument,
-            sequence_type=sequence_type,
-            transactions=transactions,
-        )
-
-        # Generate XML
-        xml_content = generator.generate_sepa_xml(
-            message_id=f"MSG-{batch.name}",
-            creation_datetime=datetime.now(),
-            payment_infos=[payment_info],
-            initiating_party_name=creditor.name,
-        )
-
-        # Get validation results
-        validation_results = generator.get_validation_results()
-
-        return {
-            "success": True,
-            "xml_content": xml_content,
-            "validation_results": validation_results,
-            "statistics": {
-                "payment_infos": 1,
-                "transactions": len(transactions),
-                "total_amount": float(sum(tx.amount for tx in transactions)),
-            },
-        }
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "xml_content": None}
 
 
 @frappe.whitelist()

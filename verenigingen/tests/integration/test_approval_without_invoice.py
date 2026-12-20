@@ -20,6 +20,7 @@ from frappe.utils import add_days, add_months, getdate, now_datetime, today
 
 from verenigingen.services.communication.email_service import EmailService
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
+from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 
 NOTIFICATION_KEY = "member_application_approved"
@@ -29,6 +30,7 @@ APPROVAL_ERRORS = ["Approval Email Exception", "Approval Email Failed", "Approva
 class TestApprovalWithoutInvoice(ApprovalCase):
     def setUp(self):
         super().setUp()
+        hold_account_creation_jobs(self)  # every approval path of the module (#3809)
         # CI's fresh site has no outgoing Email Account, so every approval mail was refused and
         # 12 tests went red in the PR census job (#1879 class).
         ensure_outgoing_email_account(self)
@@ -71,6 +73,30 @@ class TestApprovalWithoutInvoice(ApprovalCase):
         new_errors = [row for row in self._approval_error_rows() if row not in errors_before]
         return response, mine, outcomes, new_errors
 
+    def test_the_approval_hands_its_account_job_to_no_real_queue(self):
+        """#3809: the approval queues the applicant's account job on `long`. This bench's RQ workers (CI has
+        none) run it at once against the test site, where the approval is still uncommitted, so the job
+        refuses ("no approval backs this request") and writes an Approved Account Creation Refused Error Log
+        row from outside the test, at a time of its own. Any test that compares Error Log counts across a
+        window then flips. The transport is stubbed instead, as in CI."""
+        from rq import Queue
+
+        application = self._stage_and_confirm()
+        queued = []
+
+        def record(queue, func, *args, **kwargs):
+            queued.append(kwargs["kwargs"]["job_name"])
+
+        # Mock justified: Infrastructure - the RQ push, observed to see what would reach a worker
+        with patch.object(Queue, "enqueue_call", record):
+            response = self._approve_as(application, create_invoice=False)
+
+        request = frappe.db.get_value(
+            "Account Creation Request", {"source_record": response["member"], "request_type": "Member"}
+        )
+        self.assertTrue(request, "control: the approval did file an account request")
+        self.assertNotIn(f"account_creation_{request}", queued, "its job must not reach a real queue")
+
     def _approval_error_rows(self):
         return frappe.get_all("Error Log", {"method": ["in", APPROVAL_ERRORS]}, pluck="name")
 
@@ -83,6 +109,16 @@ class TestApprovalWithoutInvoice(ApprovalCase):
         for absent in ("/payment/membership/", "Pay Membership Fee", "Payment Required", "href=\"\""):
             self.assertNotIn(absent, text)
         self.assertNotIn("invoice", text.lower(), "no invoice wording when there is no invoice")
+
+    def _assert_invoiced_mail_has_no_payment_link(self, mail):
+        """#2486 (maintainer ruling 2026-12-04): the approval mail of an INVOICED approval carries no payment
+        link (/payment/membership/... 404s; a just-approved member may have no portal account). The rest of
+        the mail still renders, so a mail that is simply empty fails the control."""
+        text = f"{mail['subject']}\n{mail['content']}"
+        self.assertIn("Congratulations", text, "control: the approval body rendered")
+        self.assertIn("Application Details", text, "control: the details block rendered")
+        for absent in ("/payment/membership/", "Pay Membership Fee", "Payment Required", "href=\"\""):
+            self.assertNotIn(absent, text)
 
     def _assert_no_invoice_claim(self, response):
         self.assertTrue(response["success"], response)
@@ -134,9 +170,9 @@ class TestApprovalWithoutInvoice(ApprovalCase):
         self.assertEqual(mails, [], "no approval mail to the applicant until an invoice exists")
         self.assertEqual(errors, [], "the invoice failure is logged where it happens, not as a mail error")
 
-    def test_invoiced_approval_keeps_the_payment_link_and_the_invoice_message(self):
-        """Control: with an invoice the mail carries the link and the response says so. Without it the
-        no-invoice assertions above would pass on a mail that never has a link."""
+    def test_invoiced_approval_mail_has_no_payment_link_but_the_response_reports_the_invoice(self):
+        """Control: with an invoice the response still says the invoice was sent, while the mail carries no
+        payment link (#2486); the member pays from the invoice mail or the portal."""
         application = self._stage_and_confirm()
         response, mails, outcomes, errors = self._approve_capturing_mail(application, create_invoice=True)
 
@@ -144,10 +180,7 @@ class TestApprovalWithoutInvoice(ApprovalCase):
         self.assertFalse(response["invoice_failed"])
         self.assertIn("Invoice sent to applicant", response["message"])
         self.assertEqual(len(mails), 1)
-        text = f"{mails[0]['subject']}\n{mails[0]['content']}"
-        self.assertIn(f"/payment/membership/{response['member']}/{response['invoice']}", text)
-        self.assertIn("Pay Membership Fee", text)
-        self.assertIn("Payment Required", text)
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertEqual(errors, [])
 
 
@@ -155,14 +188,15 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
     """#1900 round 3: staff retry of the invoice of an application approved while invoicing was broken.
 
     The retry creates the invoice through the approval's own helper and only then sends the held approval
-    mail, with the payment link. Driven through the real flow; the one stand-in is how invoicing is broken
+    mail, without a payment link (#2486). Driven through the real flow; the one stand-in is how invoicing is broken
     (Verenigingen Settings names a company that does not exist, as test_approval_invoice_period does)."""
 
     # The parent's tests are not repeated here.
     test_no_invoice_requested_sends_approval_mail_without_payment_link_as_admin = None
     test_no_invoice_requested_as_least_privileged_board_member = None
     test_failed_invoice_sends_no_approval_mail_and_is_not_a_clean_approval = None
-    test_invoiced_approval_keeps_the_payment_link_and_the_invoice_message = None
+    test_invoiced_approval_mail_has_no_payment_link_but_the_response_reports_the_invoice = None
+    test_the_approval_hands_its_account_job_to_no_real_queue = None
 
     def _make_invoicing_fail(self):
         self._company = frappe.db.get_single_value("Verenigingen Settings", "company")
@@ -209,7 +243,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         customer = frappe.db.get_value("Member", member, "customer")
         return frappe.get_all("Sales Invoice", {"customer": customer, "docstatus": ["<", 2]}, pluck="name")
 
-    def test_retry_creates_the_invoice_and_sends_the_held_mail_with_the_link(self):
+    def test_retry_creates_the_invoice_and_sends_the_held_mail_without_a_payment_link(self):
         application, member = self._approved_with_failed_invoice()
         self.assertEqual(self._invoices_of(member), [])
         self._fix_invoicing()
@@ -222,9 +256,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(self._invoices_of(member), [invoice], "exactly one invoice")
         self.assertTrue(response["mail_sent"])
         self.assertEqual(len(mails), 1, "exactly one held approval mail")
-        text = f"{mails[0]['subject']}\n{mails[0]['content']}"
-        self.assertIn(f"/payment/membership/{member}/{invoice}", text)
-        self.assertIn("Pay Membership Fee", text)
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
 
     def test_retry_that_fails_again_is_loud_and_sends_no_mail(self):
         application, member = self._approved_with_failed_invoice()  # invoicing stays broken
@@ -694,8 +726,8 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertNotEqual(response["invoice"], stranded[0].name, "a FRESH invoice, not the stranded one")
         self.assertEqual(self._invoices_of(member), [response["invoice"]])
         self.assertEqual(frappe.db.get_value("Sales Invoice", response["invoice"], "docstatus"), 1)
-        self.assertEqual(len(mails), 1, "the held mail goes out once, with the fresh invoice's link")
-        self.assertIn(f"/payment/membership/{member}/{response['invoice']}", mails[0]["content"])
+        self.assertEqual(len(mails), 1, "the held mail goes out once, without a payment link")
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertFalse(self._marker(application), "success clears the marker")
 
     def test_a_cancel_that_fails_after_its_write_leaves_a_live_ledger_and_the_retry_refuses(self):
@@ -799,7 +831,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(response["invoice"], existing.name)
         self.assertEqual(self._invoices_of(member), [existing.name], "nothing new was created")
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{existing.name}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertFalse(self._marker(application))
 
     def test_a_failed_mail_keeps_the_marker_and_the_next_retry_resends_without_a_new_invoice(self):
@@ -904,7 +936,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
             frappe.db.get_value("Member", member, "current_membership_plan"),
         )
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{new_invoice}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertNotIn(old_invoice, mails[0]["content"])
         # The rejoiner was mailed at the first approval, so this mail may be in the recipient's cooldown and
         # skipped: the marker must then stay. Either way it matches whether the mail went out.
@@ -953,7 +985,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(response["invoice"], unlinked)
         self.assertEqual(self._invoices_of(member), [unlinked], "nothing new was created")
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{unlinked}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
 
     def test_an_invoice_linked_to_this_membership_is_found_whatever_its_coverage_start(self):
         """The link is the key; coverage is only the fallback for an unlinked invoice. A linked invoice whose
@@ -992,19 +1024,19 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertTrue(response["invoice"])
         self.assertNotEqual(response["invoice"], unlinked)
         self.assertEqual(len(mails), 1)
-        self.assertIn(f"/payment/membership/{member}/{response['invoice']}", mails[0]["content"])
+        self._assert_invoiced_mail_has_no_payment_link(mails[0])
         self.assertNotIn(unlinked, mails[0]["content"])
 
     def test_a_skipped_mail_is_not_a_sent_mail_and_keeps_the_marker(self):
         """The mail service answers success with skipped=True when emails are off (or the notification is
         disabled, in cooldown, opted out). The held mail was NOT sent, so the marker stays and the response says why."""
-        from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+        from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
 
         application, member = self._approved_with_failed_invoice()
         self._fix_invoicing()
         # The master switch is a scalar field, which singleton_backup restores (so do the
         # notification_types rows, since #2091).
-        with singleton_backup("Verenigingen Email Configuration"):
+        with singleton_snapshot("Verenigingen Email Configuration"):
             frappe.db.set_single_value("Verenigingen Email Configuration", "master_email_enabled", 0)
             response, mails = self._retry(application)
             self.assertEqual(mails, [], "control: nothing was sent while emails are off")

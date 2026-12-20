@@ -17,9 +17,7 @@ from verenigingen.utils.application_helpers import (
     get_member_field_info,
     get_membership_fee_info as get_membership_fee_info_util,
     get_membership_type_details as get_membership_type_details_util,
-    load_draft_application as load_draft_application_util,
     parse_application_data,
-    save_draft_application as save_draft_application_util,
     suggest_membership_amounts as suggest_membership_amounts_util,
 )
 from verenigingen.utils.application_payments import (
@@ -789,32 +787,6 @@ def get_payment_methods_endpoint() -> OperationResult[Dict[str, Any]]:
 
 @frappe.whitelist(allow_guest=True)
 @public_api(operation_type=OperationType.MEMBER_DATA)
-def save_draft_application_endpoint(data) -> OperationResult[Dict[str, Any]]:
-    """Save application as draft"""
-    return _wrap_success_check(
-        lambda: save_draft_application_util(parse_application_data(data)),
-        success_message="Draft application saved successfully",
-        fail_message="Failed to save draft application",
-        fail_error="save_failed",
-        operation="save_draft_application",
-    )
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def load_draft_application_endpoint(draft_id) -> OperationResult[Dict[str, Any]]:
-    """Load application draft"""
-    return _wrap_success_check(
-        lambda: load_draft_application_util(draft_id),
-        success_message="Draft application loaded successfully",
-        fail_message="Failed to load draft application",
-        fail_error="load_failed",
-        operation="load_draft_application",
-    )
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
 def get_member_field_info_endpoint() -> OperationResult[Dict[str, Any]]:
     """Get information about member fields for form generation"""
     return _wrap_data_fetch(
@@ -846,20 +818,6 @@ def check_application_status_endpoint(application_id) -> OperationResult[Dict[st
 def validate_custom_amount(membership_type: str, amount) -> OperationResult[Dict[str, Any]]:
     """Legacy endpoint - validate custom membership amount"""
     return validate_custom_amount_endpoint(membership_type, amount)
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def save_draft_application(data) -> OperationResult[Dict[str, Any]]:
-    """Legacy endpoint - save application as draft"""
-    return save_draft_application_endpoint(data)
-
-
-@frappe.whitelist(allow_guest=True)
-@public_api(operation_type=OperationType.MEMBER_DATA)
-def load_draft_application(draft_id) -> OperationResult[Dict[str, Any]]:
-    """Legacy endpoint - load application draft"""
-    return load_draft_application_endpoint(draft_id)
 
 
 @frappe.whitelist(allow_guest=True)
@@ -935,7 +893,7 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
     """Suggest chapters based on postal code.
 
     Delegates to private helpers:
-    - _match_chapter_postal_codes: postal range matching
+    - _match_chapter_postal_codes: postal pattern matching (the chapter validator's matcher)
     - _match_chapter_region_heuristic: regional fallback matching
 
     Args:
@@ -966,7 +924,8 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
         )
 
     try:
-        postal_numeric = int(postal_code[:4])
+        postal_digits = postal_code[:4]
+        postal_numeric = int(postal_digits)
 
         chapters = frappe.get_all(
             "Chapter",
@@ -975,13 +934,18 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
         )
 
         suggestions = []
+        from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
+            PostalCodeValidator,
+        )
+
+        validator = PostalCodeValidator()
 
         for chapter in chapters:
             score, match_type = 0, None
 
             if chapter.postal_codes:
                 score, match_type = _match_chapter_postal_codes(
-                    chapter.postal_codes, postal_numeric, postal_code
+                    chapter.postal_codes, postal_digits, validator
                 )
 
             if score == 0:
@@ -1031,34 +995,24 @@ def suggest_chapters_for_postal_code(postal_code) -> OperationResult[Dict[str, A
         )
 
 
-def _match_chapter_postal_codes(chapter_postal_codes, postal_numeric, postal_code):
-    """Parse postal_codes field (comma-separated ranges) and check for match.
+def _match_chapter_postal_codes(chapter_postal_codes, postal_digits, validator=None):
+    """Check a chapter's postal_codes text against the applicant's 4 postcode digits.
 
-    Pure function — no database access, no side effects.
+    Delegates to the chapter validator's matcher (#3591), the same one Chapter matching uses,
+    so ``*``, ``N*`` and ``N*-M*`` work for applicants. Chapter patterns are 4-digit
+    (``PostalCodeValidator`` rejects 6-character NL patterns), so the digits are matched,
+    not the full code: a string compare of ``1099AB`` against ``1000-1099`` would miss.
+
+    Pure function: no database access, no side effects.
 
     Returns (relevance_score, match_type).
     """
-    postal_ranges = chapter_postal_codes.replace(" ", "").split(",")
+    from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
+        chapter_postal_codes_match,
+    )
 
-    for range_str in postal_ranges:
-        if "-" in range_str:
-            try:
-                start, end = range_str.split("-")
-                start_num = int(start)
-                end_num = int(end)
-                if start_num <= postal_numeric <= end_num:
-                    return 100, "postal_range"
-            except ValueError:
-                continue
-        else:
-            try:
-                if range_str == postal_code[:4]:
-                    return 90, "postal_prefix"
-                if range_str == postal_code:
-                    return 100, "postal_exact"
-            except ValueError:
-                continue
-
+    if chapter_postal_codes_match(chapter_postal_codes, postal_digits, validator):
+        return 100, "postal_match"
     return 0, None
 
 

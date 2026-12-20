@@ -64,6 +64,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
@@ -81,6 +82,7 @@ class DirectDebitBatch(Document):
         # All document-modifying logic runs here during save
         self.validate_no_duplicate_invoices()
         self.validate_invoices()
+        self.validate_row_mandates_belong_to_row_members()
         self.validate_sequence_types()
         self.calculate_totals()
 
@@ -231,6 +233,65 @@ class DirectDebitBatch(Document):
                     "Remove or fix them before saving: {1}"
                 ).format(validation_result["invalid_invoice_count"], detail)
             )
+
+    def validate_row_mandates_belong_to_row_members(self):
+        """Each row's Active mandate must be its own member's (#3048).
+
+        `validate_sequence_types` only asks that SOME Active mandate carries the row's
+        `mandate_reference`; the row's IBAN and mandate id end up verbatim in the SEPA
+        XML, so a row naming member A with member B's mandate debits B for A's invoice.
+        Always throws, including under `_automated_processing`: that flag downgrades
+        sequence-type criticals to a recorded status nothing reads, and a debit of the
+        wrong person must never take that route. Runs on every save and so on submit
+        (Frappe runs `validate` inside `submit`).
+
+        The row's IBAN must also equal its mandate's IBAN (spaces and case ignored): a
+        mandate authorises collection from ONE account, the app deactivates mandates when
+        an IBAN changes, and it emits no pain.008 amendment, so a row edited to another
+        IBAN under the old mandate id is a collection without a valid mandate (#3048,
+        maintainer ruling: a row's bank data always comes from its mandate). Same refusal
+        for both, naming the row and invoice only and echoing no other member's data.
+        """
+        for idx, row in enumerate(self.invoices or [], start=1):
+            if not row.mandate_reference:
+                continue  # reported by validate_sequence_types
+            mandate = frappe.db.get_value(
+                "SEPA Mandate",
+                {"mandate_id": row.mandate_reference, "status": "Active"},
+                ["member", "iban"],
+                as_dict=True,
+            )
+            invoice_member = self._invoice_member(row.invoice)
+            owner = mandate and mandate.member
+            if (owner and owner != row.member) or (invoice_member and invoice_member != row.member):
+                frappe.throw(
+                    _(
+                        "Row {0} (invoice {1}): the SEPA mandate on this row does not belong "
+                        "to the row's member. Use the member's own active mandate."
+                    ).format(idx, row.invoice)
+                )
+            if mandate and normalize_iban(row.iban) != normalize_iban(mandate.iban):
+                frappe.throw(
+                    _(
+                        "Row {0} (invoice {1}): the IBAN on this row does not match the IBAN of its "
+                        "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
+                    ).format(idx, row.invoice)
+                )
+
+    @staticmethod
+    def _invoice_member(invoice):
+        """The member an invoice was raised for, or None when it cannot be told.
+
+        `row.member` is a writable field, so the mandate-owner comparison alone passes a
+        row naming member B (with B's mandate) on member A's invoice. The dues schedule
+        is authoritative (the processor writes rows from it); `Sales Invoice.member` is
+        only fetched from the customer, which several members can share, so it is the
+        fallback. Unknown (many invoices have neither) must SKIP, never refuse.
+        """
+        schedule = frappe.db.get_value("Sales Invoice", invoice, "membership_dues_schedule_display")
+        if schedule:
+            return frappe.db.get_value("Membership Dues Schedule", schedule, "member")
+        return frappe.db.get_value("Sales Invoice", invoice, "member")
 
     def validate_sequence_types(self):
         """Validate SEPA sequence types for automated batch processing"""
@@ -437,6 +498,47 @@ class DirectDebitBatch(Document):
         totals = CalculationUtilities.calculate_document_totals_python(self.invoices)
         self.entry_count = totals["entry_count"]
         self.total_amount = totals["total_amount"]
+
+    def before_validate(self):
+        """Fill each draft row's bank/mandate fields from its invoice (#1262).
+
+        The form's `invoice` handler does this on pick; a row added through the API or
+        an import has no such handler and would otherwise reach validation with blank
+        mandate fields. A row is (re)filled when its mandate fields are incomplete OR
+        its invoice differs from the saved one -- the latter so a row re-pointed at
+        another invoice cannot keep the PREVIOUS invoice's IBAN / mandate. A refused or
+        missing mandate clears the mandate fields instead of leaving stale ones, so
+        `validate_sequence_types` reports the row rather than debiting the old account.
+        Rows the loader already filled and nobody re-pointed are left alone.
+        """
+        if self.docstatus != 0:
+            return
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import resolve_invoice_mandate_info
+
+        before_save = self.get_doc_before_save()
+        saved_invoices = {r.name: r.invoice for r in (before_save.invoices if before_save else [])}
+        for row in self.invoices or []:
+            if not row.invoice or not self._row_needs_mandate_fill(row, saved_invoices):
+                continue
+            # Same resolution as the picker, but this path is gated by Direct Debit Batch
+            # write + DocPerm read on SEPA Mandate/Member, not by the endpoint's
+            # @high_security_api(FINANCIAL) Role Profile check.
+            info = resolve_invoice_mandate_info(row.invoice)
+            if info and info.get("valid"):
+                row.iban = info["iban"]
+                row.bic = info["bic"]
+                row.mandate_reference = info["mandate_reference"]
+                row.mandate_sign_date = info["mandate_date"] or None
+            else:
+                row.iban = row.bic = row.mandate_reference = None
+                row.mandate_sign_date = None
+
+    @staticmethod
+    def _row_needs_mandate_fill(row, saved_invoices):
+        if not (row.iban and row.mandate_reference):
+            return True
+        saved_invoice = saved_invoices.get(row.name)
+        return saved_invoice is not None and saved_invoice != row.invoice
 
     def before_update_after_submit(self):
         """#3074: a Rolled Back batch stays Rolled Back. `status` is allow_on_submit, so a plain

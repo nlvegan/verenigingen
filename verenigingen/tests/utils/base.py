@@ -48,6 +48,8 @@ from verenigingen.tests.utils.force_delete import (
     delete_side_rows,
     release_single_links_to_chapter,
     side_rows_of,
+    vacate_board_rows_naming_3480,
+    vacate_board_seats_of_chapters,
 )
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
 from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
@@ -351,6 +353,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         self._track_employees_of_tracked_users()
 
         # Clean up test docs with retry logic for lock timeouts
+        vacate_board_seats_of_chapters([d["name"] for d in self._test_docs if d["doctype"] == "Chapter"])  # #2471
         for doc_info in chapters_last(reversed(self._test_docs)):
             self._cleanup_document_with_retry(doc_info)
 
@@ -587,6 +590,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                     else:
                         if doc_info["doctype"] == "Chapter":
                             release_single_links_to_chapter(doc_info["name"])
+                        vacate_board_rows_naming_3480(doc_info["doctype"], doc_info["name"])
                         side_rows = side_rows_of(doc_info["doctype"], doc_info["name"])
                         frappe.delete_doc(doc_info["doctype"], doc_info["name"], force=True)
                         delete_side_rows(side_rows)  # #2209
@@ -1064,6 +1068,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         the cancel when it says yes, and let the delete fail/report exactly
         as it did before this fix.
         """
+        vacate_board_seats_of_chapters(  # #2471
+            [d["name"] for d in cls._track_created_docs if d["doctype"] == "Chapter"]
+        )
         for doc_info in chapters_last(reversed(cls._track_created_docs)):
             try:
                 doctype, name = doc_info["doctype"], doc_info["name"]
@@ -1312,7 +1319,23 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
+        self._track_membership_type_templates(membership_type)
         return membership_type
+
+    def _track_membership_type_templates(self, membership_type):
+        """Track the dues-schedule template(s) MembershipType.after_insert auto-created.
+
+        Once anything commits (e.g. generate_invoice()) they survive the rollback and
+        nothing else deletes them: one orphan template per use otherwise (#4056).
+        """
+        for template in frappe.get_all(
+            "Membership Dues Schedule",
+            filters={"is_template": 1, "membership_type": membership_type.name},
+            pluck="name",
+        ):
+            self.track_doc(
+                "Membership Dues Schedule", template, depends_on=("Membership Type", membership_type.name)
+            )
 
     def ensure_test_membership_type(self, type_name, **kwargs):
         """Idempotently ensure a Membership Type with a specific `name` exists.
@@ -1343,6 +1366,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             setattr(membership_type, key, value)
         membership_type.insert(ignore_permissions=True)
         self.track_doc("Membership Type", membership_type.name)
+        self._track_membership_type_templates(membership_type)
         return membership_type
 
     def ensure_team_roles(self):

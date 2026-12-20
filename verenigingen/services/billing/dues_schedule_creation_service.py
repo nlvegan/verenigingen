@@ -22,6 +22,7 @@ from frappe.utils import now
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 _module_logger = logging.getLogger(__name__)
 
@@ -520,6 +521,8 @@ class DuesScheduleCreationService(StatelessService):
                 f"[DUES SCHEDULE] Created {result['notifications_created']} failure alerts for {member_name}"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as alert_error:
             self.logger.error(f"[DUES SCHEDULE] Failed to create failure alert: {str(alert_error)}")
 

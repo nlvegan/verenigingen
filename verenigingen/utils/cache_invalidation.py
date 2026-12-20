@@ -31,6 +31,7 @@ from verenigingen.utils.security.api_security_framework import (
     development_only_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class CacheInvalidationManager:
@@ -107,6 +108,9 @@ class CacheInvalidationManager:
             # Track invalidation for monitoring
             cls._track_cache_invalidation(doctype, doc_name, method)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+            raise
         except Exception as e:
             frappe.log_error(f"Cache invalidation failed for {doc.doctype}:{doc.name}: {str(e)}")
 
@@ -123,6 +127,9 @@ class CacheInvalidationManager:
                 elif cache_type == "sepa_mandates":
                     cls._invalidate_sepa_cache(doc.name)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+                raise
             except Exception as e:
                 frappe.log_error(f"Failed to invalidate {cache_type} cache for {doc.name}: {str(e)}")
 
@@ -137,6 +144,9 @@ class CacheInvalidationManager:
                 elif cache_type == "volunteer_assignments":
                     cls._invalidate_related_volunteer_caches(doc)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+                raise
             except Exception as e:
                 frappe.log_error(f"Failed to invalidate related {cache_type} caches for {doc.name}: {str(e)}")
 
@@ -155,6 +165,9 @@ class CacheInvalidationManager:
             # Clear financial summary caches
             cls._clear_financial_summary_caches(affected_members)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to invalidate financial caches for {doc.doctype}:{doc.name}: {str(e)}")
 
@@ -179,6 +192,9 @@ class CacheInvalidationManager:
                 # Invalidate member cache as it may contain SEPA data
                 QueryCache.invalidate_member_cache(member_name)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to invalidate SEPA cache for {mandate_name}: {str(e)}")
 
@@ -201,6 +217,9 @@ class CacheInvalidationManager:
                 for volunteer in volunteers:
                     cls._invalidate_volunteer_assignments_cache(volunteer.name)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to invalidate related volunteer caches for {doc.name}: {str(e)}")
 
@@ -234,6 +253,9 @@ class CacheInvalidationManager:
                 members = frappe.get_all("Member", filters={"customer": doc.name}, fields=["name"])
                 affected_members.extend([m.name for m in members])
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
+            raise
         except Exception as e:
             frappe.log_error(f"Failed to get affected members for {doc.doctype}:{doc.name}: {str(e)}")
 

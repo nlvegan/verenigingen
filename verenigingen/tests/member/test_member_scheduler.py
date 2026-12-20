@@ -157,7 +157,7 @@ class TestMemberScheduler(VereningingenTestCase):
         # A recent last-run (1 hour ago) is < the 10-hour threshold, so the task
         # must skip without processing. This is the only safe branch to exercise:
         # the run branch commits (frappe.db.commit) and processes every member.
-        original = frappe.db.get_single_value("Verenigingen Settings", "last_member_history_refresh")
+        original = frappe.get_cached_value("Verenigingen Settings", None, "last_member_history_refresh")
         try:
             frappe.db.set_single_value(
                 "Verenigingen Settings",

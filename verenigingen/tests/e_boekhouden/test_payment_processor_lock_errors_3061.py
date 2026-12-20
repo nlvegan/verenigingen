@@ -169,10 +169,7 @@ class TestPaymentProcessorLockErrors3061(_PayProcBase):
 
             return act
 
-        # 1213 only: ``bank_transaction_creator`` deliberately lets a 1205 fall through to its own
-        # generic handler and return None (its comment says so, #2983), so a 1205 never reaches
-        # this processor from that insert. Filed separately; not changed here.
-        self._reaches_caller_3061("`tabBank Transaction`", ("INSERT",), call, codes=(1213,))
+        self._reaches_caller_3061("`tabBank Transaction`", ("INSERT",), call, codes=(1213, 1205))
 
     # --- _create_bank_transaction_for_journal_entry -----------------------------------------
     def _overwrite_delete_reaches_caller_3061(self, code):
@@ -221,8 +218,7 @@ class TestPaymentProcessorLockErrors3061(_PayProcBase):
             je = self._draft_je_3061(n)
             return lambda: self._bt_call_3061(n, je, None)
 
-        # 1213 only, see the money-transfer test above for why 1205 cannot reach here.
-        self._reaches_caller_3061("`tabBank Transaction`", ("INSERT",), call, codes=(1213,))
+        self._reaches_caller_3061("`tabBank Transaction`", ("INSERT",), call, codes=(1213, 1205))
 
     # --- _update_bank_transaction_party -----------------------------------------------------
     def test_a_lock_error_updating_the_bank_transaction_party_reaches_the_caller(self):
@@ -284,16 +280,14 @@ class TestPaymentProcessorLockErrors3061(_PayProcBase):
     def test_a_lock_error_creating_the_bank_transaction_reaches_the_caller_through_the_coordinator(self):
         """The coordinator's ``except Exception`` used to log the lock error and return None, so
         ``eboekhouden_rest_full_migration``'s ``except NON_RESUMABLE_DB_ERRORS`` (#572) never saw
-        it and the caller fell back to legacy processing on a dead transaction. 1213 only: a 1205
-        cannot reach the processor from the Bank Transaction insert (see above), so the 1205
-        coordinator case drives the fiscal-year SELECT instead."""
+        it and the caller fell back to legacy processing on a dead transaction."""
         self.expectErrorLog("Money Transfer Journal Entry Error")
 
         def call(n):
             mutation = self._money_mutation(5, self._amount_3061(n), "7300008", n)
             return lambda: self._coordinator_3061().process_mutation(mutation)
 
-        self._reaches_caller_3061("`tabBank Transaction`", ("INSERT",), call, codes=(1213,))
+        self._reaches_caller_3061("`tabBank Transaction`", ("INSERT",), call, codes=(1213, 1205))
 
     def test_a_lock_error_ensuring_the_fiscal_year_reaches_the_caller_through_the_coordinator(self):
         self.expectErrorLog("Fiscal Year Auto-Creation Error", "Money Transfer Journal Entry Error")

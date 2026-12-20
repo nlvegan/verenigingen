@@ -10,6 +10,7 @@ import unittest
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -161,6 +162,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
 
         self.assertTrue(refund_pe, "Refund Payment Entry should be created")
         self.assertEqual(len(refund_pe), 1)
+        assert_gl_entries_balance(self, "Payment Entry", refund_pe[0].name)
 
         pe = refund_pe[0]
         self.assertEqual(pe.paid_amount, 30.0)
@@ -227,6 +229,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
 
         self.assertTrue(chargeback_pe, "Chargeback Payment Entry should be created")
         self.assertEqual(len(chargeback_pe), 1)
+        assert_gl_entries_balance(self, "Payment Entry", chargeback_pe[0].name)
 
         pe = chargeback_pe[0]
         self.assertEqual(pe.paid_amount, 25.0)
@@ -280,6 +283,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
             },
         )
         self.assertEqual(len(refund_entries), 1, "Should only create one Payment Entry")
+        assert_gl_entries_balance(self, "Payment Entry", refund_entries[0].name)
 
         print("✅ Idempotency test passed")
 
@@ -476,6 +480,13 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
             reversal_date="2025-01-15",
         )
 
+    def _assert_one_posted_pe_3419(self, reference_no):
+        """One submitted Payment Entry for the reversal, and it really posted (#382)."""
+        submitted = {"reference_no": reference_no, "docstatus": 1}
+        self.assertEqual(frappe.db.count("Payment Entry", submitted), 1)
+        (pe_name,) = frappe.get_all("Payment Entry", filters=submitted, pluck="name")
+        assert_gl_entries_balance(self, "Payment Entry", pe_name)
+
     def _pe_over_logs_3419(self):
         return frappe.get_all(
             "Error Log",
@@ -492,13 +503,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         second = self._pe_reverse_3419("re_cap_b", 20.0)  # 90 + 20 > 100
 
         self.assertEqual(second["status"], "success", f"an over-reversal must book: {second}")
-        self.assertEqual(
-            frappe.db.count(
-                "Payment Entry",
-                {"reference_no": f"{self.test_payment_id}_refund_re_cap_b", "docstatus": 1},
-            ),
-            1,
-        )
+        self._assert_one_posted_pe_3419(f"{self.test_payment_id}_refund_re_cap_b")
         logs = self._pe_over_logs_3419()
         self.assertEqual(len(logs), 1, logs)
         for expected in (self.test_payment_id, "100.0", "90.0", "20.0"):
@@ -510,13 +515,7 @@ class TestMollieRefundChargebackWebhookProcessing(EnhancedTestCase):
         result = self._pe_reverse_3419("chb_cap_d", 40.0, reversal_type="chargeback")
 
         self.assertEqual(result["status"], "success", result)
-        self.assertEqual(
-            frappe.db.count(
-                "Payment Entry",
-                {"reference_no": f"{self.test_payment_id}_chargeback_chb_cap_d", "docstatus": 1},
-            ),
-            1,
-        )
+        self._assert_one_posted_pe_3419(f"{self.test_payment_id}_chargeback_chb_cap_d")
         self.assertEqual(self._pe_over_logs_3419(), [])
 
 

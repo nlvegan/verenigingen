@@ -29,6 +29,8 @@
   "minimum_student_age",
   "minimum_youth_age",
   "minimum_senior_age",
+  "parental_consent_below_age",
+  "warn_below_age",
   "automation_section",
   "auto_cancel_sepa_mandates",
   "auto_end_board_positions",
@@ -43,6 +45,7 @@
   "stuck_schedule_notification_emails",
   "sepa_strict_mandate_validation",
   "sepa_mandate_consent_text",
+  "reconcile_pool_submitted_from",
   "column_break_ybid",
   "payment_history_failure_threshold",
   "max_payment_history_entries",
@@ -87,10 +90,16 @@
   "column_break_application_form",
   "available_countries",
   "home_country",
+  "landing_page_section",
+  "landing_title",
+  "landing_intro",
   "payment_methods_section",
   "application_payment_methods",
   "volunteer_skills_section",
   "volunteer_skill_categories",
+  "application_retention_section",
+  "application_confirmation_days",
+  "application_purge_days",
   "donation_settings_tab",
   "donations_section",
   "automate_donation_payment_entries",
@@ -516,6 +525,12 @@
    "label": "SEPA Mandate Consent Text"
   },
   {
+   "description": "The daily bank reconciliation takes submitted Bank Transactions dated on or after this date. Leave empty for no limit (every submitted, unreconciled row is worked on). Draft Bank Transactions are not affected.",
+   "fieldname": "reconcile_pool_submitted_from",
+   "fieldtype": "Date",
+   "label": "Reconciliation pool takes submitted rows from"
+  },
+  {
    "default": "10",
    "description": "Minimum number of payment history failures to trigger alert notifications",
    "fieldname": "payment_history_failure_threshold",
@@ -638,6 +653,20 @@
    "label": "Minimum Senior Age"
   },
   {
+   "default": "16",
+   "description": "Applicants younger than this (but at least the minimum membership age) are admitted with a parental-consent warning. Anyone below the minimum membership age is always refused.",
+   "fieldname": "parental_consent_below_age",
+   "fieldtype": "Int",
+   "label": "Parental Consent Below Age"
+  },
+  {
+   "default": "18",
+   "description": "Members younger than this (but at least the minimum age) get a may-require-parental-consent warning. Never overrides the minimum age.",
+   "fieldname": "warn_below_age",
+   "fieldtype": "Int",
+   "label": "Warn Below Age"
+  },
+  {
    "fieldname": "billing_periods_section",
    "fieldtype": "Section Break",
    "label": "Billing Periods & Coverage"
@@ -733,6 +762,24 @@
    "options": "Country"
   },
   {
+   "description": "Heading and introduction on the /word-lid page that lists the membership doors. Leave a field empty to keep the built-in text.",
+   "fieldname": "landing_page_section",
+   "fieldtype": "Section Break",
+   "label": "Application Landing Page"
+  },
+  {
+   "description": "Plain text. Used as the page heading and the browser title. Empty: \"Become a member\".",
+   "fieldname": "landing_title",
+   "fieldtype": "Data",
+   "label": "Landing Title"
+  },
+  {
+   "description": "Shown under the heading. Empty: \"Choose the membership that suits you.\"",
+   "fieldname": "landing_intro",
+   "fieldtype": "Text Editor",
+   "label": "Landing Intro"
+  },
+  {
    "fieldname": "payment_methods_section",
    "fieldtype": "Section Break",
    "label": "Payment Methods",
@@ -755,6 +802,25 @@
    "fieldtype": "Table",
    "label": "Volunteer Skill Categories",
    "options": "Volunteer Skill Category"
+  },
+  {
+   "fieldname": "application_retention_section",
+   "fieldtype": "Section Break",
+   "label": "Application Confirmation and Retention"
+  },
+  {
+   "default": "7",
+   "description": "Days an applicant has to click the confirmation link from the moment it was (re)sent, between 1 and 30. The confirmation email states this number.",
+   "fieldname": "application_confirmation_days",
+   "fieldtype": "Int",
+   "label": "Application Confirmation Window (days)"
+  },
+  {
+   "default": "30",
+   "description": "Days after which unconfirmed, expired, rejected and superseded applications (with the applicant's personal data) are deleted, between 1 and 90. Keep this as short as your retention policy allows.",
+   "fieldname": "application_purge_days",
+   "fieldtype": "Int",
+   "label": "Application Purge Age (days)"
   },
   {
    "fieldname": "donation_settings_tab",
@@ -802,7 +868,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 14:00:00.000000",
+ "modified": "2026-12-07 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Verenigingen Settings",

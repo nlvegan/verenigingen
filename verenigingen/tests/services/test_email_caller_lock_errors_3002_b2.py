@@ -257,12 +257,12 @@ class TestEmailCallerLockErrors3002B2(EmailCallerLockErrorAssertions, Vereningin
         self.assertEqual(result["status"], "failed")
         self.assertIn("ordinary 3002", result["error"])
         # and an ordinary mail error inside the cycle is still swallowed by the notifier: the escalation
-        # action is still recorded (final status not asserted, see #3660:
-        # AuditEventType.MONITORING_CHECK does not exist)
+        # action is still recorded and the cycle itself still succeeds
         with driver_error_on(QUEUE_INSERT_B2, 1064) as state:
             cycle = self._monitoring_cycle_call()()
         self.assertGreaterEqual(state["hits"], 1)
         self.assertEqual([a["type"] for a in cycle["actions_taken"]], ["emergency_escalation"])
+        self.assertEqual(cycle["status"], "success", cycle.get("error"))
 
     def _request_plan_call(self):
         """``request_payment_plan`` as Administrator (skips the member-ownership gate, stated), real
@@ -319,7 +319,7 @@ BATCH_2_SITES_3002 = (
     ("utils/member_performance_optimizer.py", "process_member_post_creation"),
     ("utils/security/audit_logging.py", "_send_security_notification"),
     ("verenigingen/doctype/contribution_amendment_request/contribution_amendment_request.py", "handle_mollie_sync_failure"),
-    ("verenigingen/doctype/critical_operation_rule/critical_operation_rule.py", "send_security_policy_change_digest"),
+    ("verenigingen/doctype/critical_operation_rule/critical_operation_rule.py", "_deliver_security_policy_digest"),
     ("verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py", "notify_governance_team"),
     ("verenigingen/doctype/expulsion_report_entry/expulsion_report_entry.py", "send_reversal_notification"),
     ("verenigingen_payments/mollie/events/amendment_events.py", "notify_administrators_of_sync_issue"),

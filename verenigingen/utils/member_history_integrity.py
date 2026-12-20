@@ -10,7 +10,7 @@ Key Features:
 - Grace period for recent entries (prevents race conditions)
 - Smart duplicate detection with amount validation
 - Comprehensive error handling and audit logging
-- Sorted output (newest first)
+- Sorted output (oldest first, #3973)
 
 Author: Claude Code
 Created: 2025-10-03
@@ -247,14 +247,14 @@ class HistoryIntegrityManager:
                     {"reference": ref_value, "reason": reason, "idx": entry.idx, "history_type": history_type}
                 )
 
-            # Sort remaining entries by date (newest first). Normalize through
+            # Sort remaining entries by date (oldest first, #3973). Normalize through
             # getdate() so a row with a populated date (returned as datetime.date)
             # and a row falling back to the "1900-01-01" string never get compared
             # directly — date < str raises TypeError in Python 3.
             if child_table:
-                child_table.sort(
-                    key=lambda x: getdate(getattr(x, sort_field, None) or "1900-01-01"), reverse=True
-                )
+                child_table.sort(key=lambda x: getdate(getattr(x, sort_field, None) or "1900-01-01"))
+                for position, row in enumerate(child_table, start=1):
+                    row.idx = position
 
             # AUDIT TRAIL: Create audit log if entries were removed
             if removed:
@@ -375,13 +375,13 @@ class HistoryIntegrityManager:
                     {"reference": ref_value, "reason": reason, "idx": entry.idx, "history_type": "payment"}
                 )
 
-            # Sort remaining entries by date (newest first). Normalize through
+            # Sort remaining entries by date (oldest first, #3973). Normalize through
             # getdate() so populated dates (datetime.date) and the "1900-01-01"
             # string fallback are never compared directly (date < str raises).
             if child_table:
-                child_table.sort(
-                    key=lambda x: getdate(getattr(x, "posting_date", None) or "1900-01-01"), reverse=True
-                )
+                child_table.sort(key=lambda x: getdate(getattr(x, "posting_date", None) or "1900-01-01"))
+                for position, row in enumerate(child_table, start=1):
+                    row.idx = position
 
             # AUDIT TRAIL: Create audit log if entries were removed
             if removed:
@@ -422,17 +422,15 @@ class HistoryIntegrityManager:
         if not ref_values:
             return {}
 
-        try:
-            ref_data = frappe.db.get_all(
-                reference_doctype, filters={"name": ["in", ref_values]}, fields=["name", "docstatus"]
-            )
+        # Fail CLOSED (#3986): an empty map means "no reference exists" to the callers, which
+        # then delete history rows. A failed lookup is "unknown", so let it raise (1213/1205
+        # included); both callers log it and re-raise before anything is removed.
+        ref_data = frappe.db.get_all(
+            reference_doctype, filters={"name": ["in", ref_values]}, fields=["name", "docstatus"]
+        )
 
-            # Return dict mapping name -> docstatus (exclude cancelled docs)
-            return {doc["name"]: doc["docstatus"] for doc in ref_data if doc.get("docstatus") != 2}
-
-        except Exception as e:
-            logger.error(f"Error batch validating {reference_doctype} references: {str(e)}")
-            return {}
+        # Return dict mapping name -> docstatus (exclude cancelled docs)
+        return {doc["name"]: doc["docstatus"] for doc in ref_data if doc.get("docstatus") != 2}
 
     def _is_within_grace_period(self, entry, date_field: str, grace_days: int = 7) -> bool:
         """
@@ -448,18 +446,23 @@ class HistoryIntegrityManager:
 
         Returns:
             bool: True if entry is within grace period
+
+        Raises:
+            Exception: if the date cannot be parsed (callers fail closed)
         """
         entry_date = getattr(entry, date_field, None)
         if not entry_date:
             return False
 
-        try:
-            # add_days() returns a date STRING; wrap in getdate() so we compare
-            # date-to-date. Without this the comparison raised TypeError (caught
-            # below) and the grace period silently never applied.
-            return getdate(entry_date) >= getdate(add_days(today(), -grace_days))
-        except Exception:
-            return False
+        # add_days() returns a date STRING; wrap in getdate() so we compare
+        # date-to-date. Without this the comparison raised TypeError and the grace
+        # period silently never applied.
+        #
+        # No try/except (#4274): "False" means "old, removable", so swallowing a
+        # parse error here would delete a row whose age we could not read. Let it
+        # raise; the per-entry handlers in the callers record it as an error and
+        # remove nothing.
+        return getdate(entry_date) >= getdate(add_days(today(), -grace_days))
 
     def _create_audit_log(self, history_type: str, removed: List[Dict]):
         """

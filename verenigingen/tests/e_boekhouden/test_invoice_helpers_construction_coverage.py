@@ -511,14 +511,11 @@ class TestCreateSingleLineFallback(_HelpersBase):
             "amount": 33.0,
             "ledgerId": INCOME_LEDGER,
         }
-        try:
-            ih.create_single_line_fallback(si, mutation_detail, self.cost_center, debug)
-        except frappe.ValidationError:
-            # create_invoice_line_for_tegenrekening delegates to the smart mapper,
-            # which is bound to a hard-coded default company; if the income ledger
-            # is not resolvable there the deprecated path raises. That is asserted
-            # by the REST-invoice suite; skip here rather than assert a fabricated line.
-            self.skipTest("smart tegenrekening mapper could not resolve ledger in its default company")
+        # create_single_line_fallback resolves its company from Verenigingen Settings
+        # (consolidated invoice_line_utils), which EnhancedTestCase pins via
+        # own_settings_company (observed: TEST-Payment-Integration-Company), so a ValidationError here is a real failure, not "no data".
+        # The old `except ValidationError: skipTest` guard named the wrong mapper (#4515).
+        ih.create_single_line_fallback(si, mutation_detail, self.cost_center, debug)
         self.assertEqual(len(si.items), 1)
         line = si.items[0]
         self.assertEqual(flt(line.qty), 1)

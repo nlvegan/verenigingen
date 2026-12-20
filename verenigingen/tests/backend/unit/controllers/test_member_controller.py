@@ -13,6 +13,7 @@ from dateutil.relativedelta import relativedelta
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenUnitTestCase
 from verenigingen.tests.utils.factories import TestDataBuilder
 from verenigingen.tests.utils.setup_helpers import TestEnvironmentSetup
@@ -102,6 +103,8 @@ class TestMemberController(VereningingenUnitTestCase):
         # Customer at creation time. Verify the email on the source Contact.
         customer = frappe.get_doc("Customer", customer_name)
         self.assertEqual(customer.customer_name, member.full_name)
+        self.assertEqual(customer.customer_type, "Individual")
+        self.assertEqual(customer.member, member.name, "Customer must link back to its Member")
         self.assertTrue(customer.customer_primary_contact, "Customer should have a primary contact")
         contact = frappe.get_doc("Contact", customer.customer_primary_contact)
         self.assertIn(member.email, [e.email_id for e in contact.email_ids])
@@ -122,14 +125,17 @@ class TestMemberController(VereningingenUnitTestCase):
 
         # Call create_user method. It delegates to MemberUserAccountService and
         # returns a (username, action) tuple.
-        user_name, action = member.create_user()
+        # The button queues the account (#3544); the Account Creation Request job creates the user.
+        with held_button_account_jobs() as jobs:
+            request_name, action = member.create_user()
+            self.assertEqual(action, "queued")
+            user_name = jobs.run(member.name)
 
         # Reload member
         member.reload()
 
         # Verify user was created and linked
         self.assertTrue(user_name)
-        self.assertEqual(action, "created_new")
         self.assertEqual(member.user, user_name)
 
         # Verify user details

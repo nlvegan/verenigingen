@@ -8,6 +8,7 @@ from frappe.utils import add_months, flt, getdate, today
 from verenigingen.services.billing.billing_period_calculator import add_billing_periods, get_period_length
 from verenigingen.utils.boolean_utils import cbool
 from verenigingen.utils.constants import Limits, Membership, PaymentStatus, Roles
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.error_handling import cache_with_ttl
 from verenigingen.utils.member_utils import get_member_name_for_user
 from verenigingen.utils.operation_result import OperationResult
@@ -17,12 +18,19 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     api_security_framework,
-    high_security_api,
-    standard_api,
+    get_security_framework,
 )
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
 from verenigingen.utils.security.types import SecurityLevel
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
+
+# Security tier of the member's own payment dashboard (#3748, ruling 2026-12-03):
+# api_security_framework(LOW, ...) on every endpoint, so a plain "Verenigingen Member"
+# can call it. Ownership is NOT the tier's job: every endpoint resolves the member from
+# the session, and one that takes a ``member`` argument runs _authorize_member_access
+# (own record, or an ADMIN_ROLES caller). Not self_service_api: its controller refuses
+# ANY explicit foreign member id, which would lock staff out of ?member=<id>.
 
 
 def validate_member_exists(member_id: str | None) -> str:
@@ -63,9 +71,69 @@ def _authorize_member_access(explicit_member_id: str | None, resolved_member: st
     own_member = get_member_from_user()
     if own_member is not None and resolved_member == own_member:
         return
-    if set(frappe.get_roles()) & Roles.ADMIN_ROLES:
+    if _caller_is_staff_with_high_grant():
         return
     frappe.throw(_("You don't have permission to access this member's data"), frappe.PermissionError)
+
+
+def _caller_is_staff_with_high_grant() -> bool:
+    """May this caller read ANOTHER member's dashboard data? An admin ROLE and a HIGH grant.
+
+    The HIGH grant is what the tier decorator demanded on develop: a role PROFILE (a bare role is
+    capped at MEDIUM, PROFILE_ONLY_LEVELS, #2280). The tier is LOW now so members can reach their
+    own data (#3748), which moves this gate into the code. Same engine the decorator uses, so
+    Administrator's break-glass and profile resolution cannot drift from it.
+    """
+    if not set(frappe.get_roles()) & Roles.ADMIN_ROLES:
+        return False
+    return get_security_framework().auth_engine.authorize(frappe.session.user, SecurityLevel.HIGH).granted
+
+
+def _gated_member_read(explicit_member, audited_func, read):
+    """Run ``read()`` for the endpoints that take ``member``, behind the foreign-member gate.
+
+    A non-own id is refused before any lookup unless the caller is staff with a HIGH grant. The id
+    is NOT resolved first, so an unknown id and a forbidden id take the same path and are refused
+    identically (#1314), quietly: a failure envelope, no Error Log row, no message_log entry.
+    Both outcomes write the HIGH audit row the decorator wrote on develop, under ``audited_func``'s
+    name and with the REAL outcome: a refusal is a failed row (it names no member, so it cannot
+    say whether the id exists), a staff read is success or failure as the read ended.
+    """
+    if not explicit_member:
+        return read()
+    own_member = get_member_from_user()
+    if explicit_member in (own_member, frappe.session.user):
+        return read()
+    if not _caller_is_staff_with_high_grant():
+        refusal = OperationResult.fail(_("Access denied. You do not have permission for this operation."))
+        _audit_foreign_member_attempt(audited_func, refusal)
+        return refusal
+    try:
+        result = read()
+    except Exception as error:
+        _audit_foreign_member_attempt(audited_func, None, error=str(error))
+        raise
+    _audit_foreign_member_attempt(audited_func, result)
+    return result
+
+
+def _audit_foreign_member_attempt(audited_func, result, error=None):
+    succeeded = result is not None and bool(
+        result.get("success") if isinstance(result, dict) else result.success
+    )
+    if result is not None and not succeeded:
+        error = (
+            (result.get("error") or {}).get("message") if isinstance(result, dict) else result.error_message
+        )
+    get_audit_emitter().log_api_call(
+        func=audited_func,
+        security_level=SecurityLevel.HIGH,
+        success=succeeded,
+        error=None if succeeded else error,
+        user=frappe.session.user,
+        args_count=0,
+        kwargs_keys=["member"],
+    )
 
 
 def _unwrap_internal_result(result):
@@ -82,10 +150,14 @@ def _unwrap_internal_result(result):
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 @performance_monitor()
 def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get payment dashboard summary data"""
+    return _gated_member_read(member, get_dashboard_data, lambda: _dashboard_data(member))
+
+
+def _dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
     try:
         # Get actual member ID
         # Modernized validation with helper
@@ -150,7 +222,7 @@ def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
 
         # Get next payment info
         # _next_payment returns the raw OperationResult; the dict branch is kept for safety
-        next_payment_result = _next_payment(member, caller_cleared_high=True)
+        next_payment_result = _next_payment(member)
         if isinstance(next_payment_result, dict):
             next_payment = next_payment_result.get("data") if next_payment_result.get("success") else None
         else:
@@ -189,9 +261,13 @@ def get_dashboard_data(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.FINANCIAL)
 def get_payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get active payment method details"""
+    return _gated_member_read(member, get_payment_method, lambda: _payment_method(member))
+
+
+def _payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
     try:
         # Get actual member ID
         # Modernized validation with helper
@@ -238,12 +314,14 @@ def get_payment_method(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def get_payment_history(
     member: str = None, year=None, status=None, **kwargs
 ) -> OperationResult[Dict[str, Any]]:
     """Get payment history for member"""
-    return _payment_history(member, year, status, **kwargs)
+    return _gated_member_read(
+        member, get_payment_history, lambda: _payment_history(member, year, status, **kwargs)
+    )
 
 
 # The _payment_history / _mandate_history / _payment_schedule / _next_payment bodies below are the
@@ -450,10 +528,10 @@ def _payment_history(member: str = None, year=None, status=None, **kwargs) -> Op
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.FINANCIAL)
 def get_mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get SEPA mandate history"""
-    return _mandate_history(member)
+    return _gated_member_read(member, get_mandate_history, lambda: _mandate_history(member))
 
 
 def _mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
@@ -500,10 +578,10 @@ def _mandate_history(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def get_payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get upcoming payment schedule"""
-    return _payment_schedule(member)
+    return _gated_member_read(member, get_payment_schedule, lambda: _payment_schedule(member))
 
 
 def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
@@ -591,13 +669,14 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
 
 
 @frappe.whitelist()
-@standard_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def get_next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
     """Get next scheduled payment"""
-    return _next_payment(member)
+    # Audited under get_payment_schedule: the read the HIGH gate guarded on develop.
+    return _gated_member_read(member, get_payment_schedule, lambda: _next_payment(member))
 
 
-def _next_payment(member: str = None, caller_cleared_high: bool = False) -> OperationResult[Dict[str, Any]]:
+def _next_payment(member: str = None) -> OperationResult[Dict[str, Any]]:
     try:
         # Get actual member ID
         explicit_member = member
@@ -612,13 +691,7 @@ def _next_payment(member: str = None, caller_cleared_high: bool = False) -> Oper
         if not member:
             return OperationResult.ok(None, message=_("No member found for current user"))
 
-        # Own record: MEDIUM is enough. ANOTHER member's schedule needs the HIGH grant that
-        # get_payment_schedule's decorator checks (and audits); calling the endpoint on that path only
-        # keeps develop's gate. get_dashboard_data is HIGH itself and says so (caller_cleared_high).
-        if explicit_member and member != get_member_from_user() and not caller_cleared_high:
-            schedule_result = get_payment_schedule(member)
-        else:
-            schedule_result = _payment_schedule(member)
+        schedule_result = _payment_schedule(member)
 
         # _unwrap_internal_result accepts a serialized dict or a raw OperationResult.
         success, schedule, raw = _unwrap_internal_result(schedule_result)
@@ -760,13 +833,16 @@ def _retry_failed_payment(invoice_id):
     except frappe.DoesNotExistError:
         frappe.log_error(title=_("Invoice Not Found"), message=traceback.format_exc())
         return OperationResult.fail(_("Invoice not found"))
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(title=_("Payment Retry Error"), message=traceback.format_exc())
         return OperationResult.fail(_("Failed to retry payment: {0}").format(str(e)))
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.FINANCIAL)
 def download_payment_receipt(payment_id: str) -> OperationResult[Dict[str, Any]]:
     """Generate payment receipt PDF"""
     try:
@@ -819,8 +895,20 @@ def download_payment_receipt(payment_id: str) -> OperationResult[Dict[str, Any]]
         return OperationResult.fail(_("Failed to generate payment receipt: {0}").format(str(e)))
 
 
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+def _payment_csv_row(payment):
+    """One payment as CSV cells; text is formula-neutralised (#3831), the amount stays numeric."""
+    return [
+        payment["date"],
+        neutralise_csv_cell(payment["description"]),
+        payment["amount"],
+        neutralise_csv_cell(payment["status"]),
+        neutralise_csv_cell(payment["id"]),
+    ]
+
+
+# GET: the page opens this URL as a file download (#3748); listed in GET_OPT_IN.
+@frappe.whitelist(methods=["GET"])
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def export_payment_history_csv(year=None) -> OperationResult[Dict[str, Any]]:
     """Export payment history as CSV"""
     try:
@@ -847,15 +935,16 @@ def export_payment_history_csv(year=None) -> OperationResult[Dict[str, Any]]:
 
         # Write data
         for payment in history:
-            writer.writerow(
-                [payment["date"], payment["description"], payment["amount"], payment["status"], payment["id"]]
-            )
+            writer.writerow(_payment_csv_row(payment))
 
         csv_content = output.getvalue()
 
         frappe.local.response.filename = f"payment_history_{year or 'all'}.csv"
         frappe.local.response.filecontent = csv_content
-        frappe.local.response.type = "csv"
+        # "download" (as_raw), not "csv": frappe's as_csv reads response["doctype"] and
+        # ["result"], which this endpoint never sets, so it crashed (#3748). The page
+        # navigates to the method URL, so the browser saves the file.
+        frappe.local.response.type = "download"
 
         # For file downloads, we still return OperationResult but the actual file is sent via response
         return OperationResult.ok(
@@ -868,8 +957,9 @@ def export_payment_history_csv(year=None) -> OperationResult[Dict[str, Any]]:
         return OperationResult.fail(_("Failed to export payment history: {0}").format(str(e)))
 
 
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+# GET: the page opens this URL as a file download (#3748); listed in GET_OPT_IN.
+@frappe.whitelist(methods=["GET"])
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def export_all_financial_data() -> OperationResult[Dict[str, Any]]:
     """Export the current user's full payment and SEPA mandate history as one CSV.
 
@@ -904,9 +994,7 @@ def export_all_financial_data() -> OperationResult[Dict[str, Any]]:
         writer.writerow(["Payment History"])
         writer.writerow(["Date", "Description", "Amount", "Status", "Reference"])
         for payment in history:
-            writer.writerow(
-                [payment["date"], payment["description"], payment["amount"], payment["status"], payment["id"]]
-            )
+            writer.writerow(_payment_csv_row(payment))
 
         writer.writerow([])
         writer.writerow(["SEPA Mandate History"])
@@ -914,10 +1002,10 @@ def export_all_financial_data() -> OperationResult[Dict[str, Any]]:
         for mandate in mandates:
             writer.writerow(
                 [
-                    mandate["mandate_id"],
-                    mandate["iban_formatted"],
-                    mandate["bank_name"],
-                    mandate["status"],
+                    neutralise_csv_cell(mandate["mandate_id"]),
+                    neutralise_csv_cell(mandate["iban_formatted"]),
+                    neutralise_csv_cell(mandate["bank_name"]),
+                    neutralise_csv_cell(mandate["status"]),
                     mandate["sign_date"],
                     mandate["expiry_date"],
                 ]
@@ -927,7 +1015,10 @@ def export_all_financial_data() -> OperationResult[Dict[str, Any]]:
 
         frappe.local.response.filename = "financial_data_export.csv"
         frappe.local.response.filecontent = csv_content
-        frappe.local.response.type = "csv"
+        # "download" (as_raw), not "csv": frappe's as_csv reads response["doctype"] and
+        # ["result"], which this endpoint never sets, so it crashed (#3748). The page
+        # navigates to the method URL, so the browser saves the file.
+        frappe.local.response.type = "download"
 
         return OperationResult.ok(
             {"filename": "financial_data_export.csv"},
@@ -946,7 +1037,7 @@ _NOTIFICATION_SETTING_KEYS = {"email_notifications", "reminder_notifications", "
 
 
 @frappe.whitelist(methods=["POST"])
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
+@api_security_framework(security_level=SecurityLevel.LOW, operation_type=OperationType.MEMBER_DATA)
 def save_notification_settings(settings) -> OperationResult[Dict[str, Any]]:
     """Persist the payment dashboard's notification-preference toggles.
 
@@ -954,7 +1045,7 @@ def save_notification_settings(settings) -> OperationResult[Dict[str, Any]]:
     ignores any ``member`` argument a caller sends) -- this is a write endpoint, so
     resolving an explicit member id here would let one user edit another's settings.
 
-    @high_security_api, not @critical_api: this is ordinary self-service (any member
+    @api_security_framework(LOW), not @critical_api: this is ordinary self-service (any member
     manages their own toggles), and @critical_api's authorization rules only grant
     access to admin-tier role profiles -- switching to it locked out the plain
     "Verenigingen Member" role this endpoint exists for (measured: a plain-member

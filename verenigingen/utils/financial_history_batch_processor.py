@@ -178,6 +178,10 @@ class FinancialHistoryBatchProcessor:
                 cls._process_member_payment_batch(member_name, operations)
                 processed_count += len(operations)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205: carrying on to the next member would write into a transaction
+                # MariaDB has discarded (1213) or half-applied (1205) (#4313).
+                raise
             except Exception as e:
                 error_count += len(operations)
                 frappe.log_error(
@@ -208,6 +212,10 @@ class FinancialHistoryBatchProcessor:
                 cls._process_member_expense_batch(member_name, operations)
                 processed_count += len(operations)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205: carrying on to the next member would write into a transaction
+                # MariaDB has discarded (1213) or half-applied (1205) (#4313).
+                raise
             except Exception as e:
                 error_count += len(operations)
                 frappe.log_error(
@@ -276,7 +284,8 @@ class FinancialHistoryBatchProcessor:
                     manager.add_or_update_entry(invoice_name, build_invoice_entry, "invoice")
 
                 elif operation == "remove":
-                    manager.remove_entry(invoice_name, "invoice")
+                    if cls._source_still_cancelled_or_gone("Sales Invoice", invoice_name):
+                        manager.remove_entry(invoice_name, "invoice")
 
             # No commit: this queue is drained INLINE from
             # add_invoice_to_payment_history(), i.e. hook context, where durability
@@ -334,13 +343,16 @@ class FinancialHistoryBatchProcessor:
 
                             expense_doc = frappe.get_doc("Expense Claim", expense_name)
                             return ExpenseHistoryEntryBuilder.build_from_expense_doc(expense_doc, member_name)
+                        except NON_RESUMABLE_DB_ERRORS:
+                            raise  # a 1213/1205 from the reads is not "no entry" (#4313)
                         except Exception:
                             return None
 
                     manager.add_or_update_entry(expense_name, build_expense_entry, "expense_claim")
 
                 elif operation == "remove":
-                    manager.remove_entry(expense_name, "expense_claim")
+                    if cls._source_still_cancelled_or_gone("Expense Claim", expense_name):
+                        manager.remove_entry(expense_name, "expense_claim")
 
                 elif operation == "update_payment":
                     # Update payment fields
@@ -353,6 +365,22 @@ class FinancialHistoryBatchProcessor:
         except Exception:
             cls._rollback_to_savepoint(sp, member_name)
             raise
+
+    @staticmethod
+    def _source_still_cancelled_or_gone(doctype: str, name: str) -> bool:
+        """Apply a queued removal only if the document it was queued for is really cancelled (#3426).
+
+        Entries live in a per-process queue and survive a savepoint rollback of the work
+        that queued them (frappe has no savepoint hook, and a rollback to a savepoint
+        fires no callback). Checked at drain time, inside the owning transaction (the drain
+        is a before_commit callback on the same connection), so the read sees that
+        transaction's own rollbacks: a cancel that was rolled back leaves a still-submitted document,
+        and its history row must stay. A deleted document counts as gone. A queued
+        add/update needs no such check: it already skips a document that does not exist
+        (invoice miss -> bounded retry, #829; expense builder returns None).
+        """
+        docstatus = frappe.db.get_value(doctype, name, "docstatus")
+        return docstatus is None or docstatus == 2
 
     @classmethod
     def force_process_all(cls):
@@ -445,6 +473,8 @@ def schedule_financial_history_processing():
     """
     try:
         FinancialHistoryBatchProcessor.force_process_all()
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # the scheduler owns the transaction; do not log over a discarded one (#4313)
     except Exception as e:
         frappe.log_error(f"Scheduled financial history processing failed: {e}")
 

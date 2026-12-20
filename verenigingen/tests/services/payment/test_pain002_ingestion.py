@@ -301,12 +301,25 @@ class TestPain002IngestionService(FrappeTestCase):
 
     # ========== Batch Log Update Tests ==========
 
-    def _create_test_batch_and_log(self, file_name: str):
+    def _create_test_batch_and_log(self, message_id: str):
         """
         Helper to create test Direct Debit Batch and SEPA Batch Upload Log.
 
+        The batch carries ``message_id`` as its ``sepa_message_id`` (what the generator stores and
+        the bank echoes as OrgnlMsgId, #4002); the log keeps the real writer's file_name,
+        ``sepa-<batch>.xml``, which is NOT the MsgId.
+
         Uses frappe.db.sql for direct insertion to bypass validation.
         """
+        # update_batch_status() finds the batch by sepa_message_id. The helper commits
+        # its rows and does not clean them up, so a fixed message id accumulates
+        # across runs and the service would update a STALE prior batch's log instead
+        # of the one created here. Release the id from any earlier batch first.
+        frappe.db.sql(
+            "UPDATE `tabDirect Debit Batch` SET sepa_message_id = NULL WHERE sepa_message_id = %s",
+            (message_id,),
+        )
+
         # Create batch directly in database to bypass validation.
         # Direct Debit Batch has no batch_name/collection_date columns; the real
         # fields are batch_description / batch_date (plus required batch_type).
@@ -314,19 +327,12 @@ class TestPain002IngestionService(FrappeTestCase):
         frappe.db.sql(
             """
             INSERT INTO `tabDirect Debit Batch`
-            (name, batch_description, batch_date, batch_type, status, docstatus,
+            (name, batch_description, batch_date, batch_type, status, sepa_message_id, docstatus,
              creation, modified, owner, modified_by)
-            VALUES (%s, %s, %s, %s, %s, 0, NOW(), NOW(), 'Administrator', 'Administrator')
+            VALUES (%s, %s, %s, %s, %s, %s, 0, NOW(), NOW(), 'Administrator', 'Administrator')
         """,
-            (batch_name, f"Test Batch {batch_name}", frappe.utils.today(), "RCUR", "Generated"),
+            (batch_name, f"Test Batch {batch_name}", frappe.utils.today(), "RCUR", "Generated", message_id),
         )
-
-        # update_batch_status() looks up the log by file_name. The helper commits
-        # its rows and does not clean them up, so a fixed file_name accumulates
-        # across runs and the service would lock/update a STALE prior row instead
-        # of the one created here. Delete any pre-existing rows with this
-        # file_name first so exactly one matches.
-        frappe.db.delete("SEPA Batch Upload Log", {"file_name": file_name})
 
         log_name = frappe.generate_hash(length=10)
         frappe.db.sql(
@@ -335,7 +341,7 @@ class TestPain002IngestionService(FrappeTestCase):
             (name, batch_name, batch_status, file_name, upload_time, uploaded_by, creation, modified, owner, modified_by)
             VALUES (%s, %s, %s, %s, NOW(), %s, NOW(), NOW(), 'Administrator', 'Administrator')
         """,
-            (log_name, batch_name, "Uploaded", file_name, "Administrator"),
+            (log_name, batch_name, "Uploaded", f"sepa-{batch_name}.xml", "Administrator"),
         )
 
         frappe.db.commit()
@@ -346,7 +352,7 @@ class TestPain002IngestionService(FrappeTestCase):
         Test that update_batch_status updates SEPA Batch Upload Log.
 
         Should:
-        - Find the log entry by original_message_id matching file_name
+        - Find the log entry of the batch whose sepa_message_id is original_message_id
         - Update batch_status, bank_status, bank_acknowledgement_time
         - Return success with the updated log name
         """
@@ -468,6 +474,26 @@ class TestPain002IngestionService(FrappeTestCase):
             frappe.db.get_value("SEPA Batch Upload Log", other_log_name, "bank_status"),
             "PROBE_AMBIENT_MARK",
         )
+
+    def test_update_batch_status_does_not_match_a_log_by_file_name(self):
+        """#4002 control: the upload log's file_name is the attachment name, never the MsgId.
+
+        A log whose file_name equals the reported id but whose batch carries a different
+        sepa_message_id must NOT be updated (that was the false format the old lookup and its
+        tests shared).
+        """
+        _, log_name = self._create_test_batch_and_log("BATCH-REAL-MSGID-4002")
+        frappe.db.set_value("SEPA Batch Upload Log", log_name, "file_name", "BATCH-FILENAME-4002")
+        result = self.service.update_batch_status(
+            {
+                "original_message_id": "BATCH-FILENAME-4002",
+                "batch_status": "Acknowledged",
+                "bank_status": "Accepted",
+            }
+        )
+        self.assertFalse(result.success)
+        self.assertEqual(result.error_code, "PAIN002_LOG_NOT_FOUND")
+        self.assertEqual(frappe.db.get_value("SEPA Batch Upload Log", log_name, "batch_status"), "Uploaded")
 
     def test_update_batch_status_no_matching_log(self):
         """Test that update_batch_status handles missing log entry"""

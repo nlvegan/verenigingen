@@ -3,7 +3,6 @@ Helper utilities for membership application processing
 """
 
 import json
-import time
 
 import frappe
 from frappe import _
@@ -1001,6 +1000,8 @@ def create_volunteer_record(member):
                 if volunteer_interests:
                     try:
                         _add_volunteer_interest_areas(volunteer, volunteer_interests)
+                    except NON_RESUMABLE_DB_ERRORS:
+                        raise  # #4344: the server already discarded the Volunteer this "non-fatal" step follows
                     except Exception as e:
                         # Non-fatal: the volunteer already exists and is linked
                         # to the member above, so a malformed interest value
@@ -1016,6 +1017,8 @@ def create_volunteer_record(member):
                         _apply_volunteer_availability_and_experience(
                             volunteer, volunteer_availability, volunteer_experience_level
                         )
+                    except NON_RESUMABLE_DB_ERRORS:
+                        raise  # #4344: as above
                     except Exception as e:
                         # Non-fatal for the same reason as the interest-area append
                         # above: the volunteer already exists and is linked to the
@@ -1037,6 +1040,9 @@ def create_volunteer_record(member):
                 frappe.logger().error(f"Failed to create volunteer for member {member.name}: {error_msg}")
                 return None
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002/#4344: a 1213/1205 is not a "no volunteer" outcome; the caller owns the transaction boundary
+        raise
     except Exception as e:
         safe_log_error(f"Error creating volunteer record: {str(e)}")
         return None
@@ -1314,36 +1320,6 @@ def _get_membership_type_currency(membership_type_doc):
         "Membership Type Currency Configuration",
     )
     return "EUR"
-
-
-def save_draft_application(data):
-    """Save application as draft"""
-    try:
-        draft_id = f"DRAFT-{int(time.time())}"
-
-        # Store in cache for 24 hours
-        frappe.cache().set_value(
-            f"application_draft:{draft_id}", json.dumps(data), expires_in_sec=86400  # 24 hours
-        )
-
-        return {"success": True, "draft_id": draft_id, "message": _("Draft saved successfully")}
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "message": _("Error saving draft")}
-
-
-def load_draft_application(draft_id):
-    """Load application draft"""
-    try:
-        draft_data = frappe.cache().get_value(f"application_draft:{draft_id}")
-
-        if not draft_data:
-            return {"success": False, "message": _("Draft not found or expired")}
-
-        return {"success": True, "data": json.loads(draft_data), "message": _("Draft loaded successfully")}
-
-    except Exception as e:
-        return {"success": False, "error": str(e), "message": _("Error loading draft")}
 
 
 def get_member_field_info():

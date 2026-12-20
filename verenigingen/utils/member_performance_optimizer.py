@@ -25,8 +25,9 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import cint, get_datetime, getdate, now_datetime
 
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     high_security_api,
@@ -112,6 +113,12 @@ class MemberPerformanceOptimizer:
             # would reach full_name; run it explicitly (#3300).
             validate_member_name_fields(member)
             update_member_full_name(member)
+            # ignore_validate also skips validate_bank_details, so this whitelisted path stored any
+            # IBAN as supplied and ignored the SEPA Direct Debit IBAN/holder rules (#4227). Run the
+            # same hook the normal save runs (IBAN format/checksum, spacing, BIC derivation, first
+            # history row #4222, SEPA requirements) rather than drop the flag, which would bring
+            # back the other validations this path deliberately defers.
+            member.validate_bank_details()
             member.insert(ignore_permissions=False)
 
             # 3. Create related records in bulk (optimized)
@@ -159,20 +166,11 @@ class MemberPerformanceOptimizer:
                 """
                 SELECT 'iban_exists' as check_type, COUNT(*) as count
                 FROM `tabSEPA Mandate`
-                WHERE iban = %s AND status = 'Active'
+                WHERE REPLACE(UPPER(iban), ' ', '') = %s AND status = 'Active'
             """
             )
-            params.append(member_data["iban"])
-
-        # Check for required field data validity
-        if member_data.get("birth_date"):
-            validation_checks.append(
-                """
-                SELECT 'age_valid' as check_type,
-                       TIMESTAMPDIFF(YEAR, %s, CURDATE()) as count
-            """
-            )
-            params.append(member_data["birth_date"])
+            # Mandates store the spaced form; spacing and case do not make a different IBAN (#4227).
+            params.append(member_data["iban"].replace(" ", "").upper())
 
         if validation_checks:
             combined_query = " UNION ALL ".join(validation_checks)
@@ -183,8 +181,18 @@ class MemberPerformanceOptimizer:
                     return {"valid": False, "error": "Email address already exists"}
                 elif result["check_type"] == "iban_exists" and result["count"] > 0:
                     return {"valid": False, "error": "IBAN already has active mandate"}
-                elif result["check_type"] == "age_valid" and result["count"] < 0:
-                    return {"valid": False, "error": "Birth date cannot be in the future"}
+
+        # A birth date after the site's today is in the future: the owner's age is negative exactly
+        # then. The SQL this replaces, TIMESTAMPDIFF(YEAR, ..., CURDATE()), read the DB clock and only
+        # went negative a full year ahead (#4408). This path skips Member.validate, so this guard is
+        # the only birth-date check: a value that cannot be read as a date is refused, not waved through.
+        if member_data.get("birth_date"):
+            try:
+                birth_date = getdate(member_data["birth_date"])
+            except Exception:
+                return {"valid": False, "error": "Birth date is not a valid date"}
+            if calculate_member_age(birth_date) < 0:
+                return {"valid": False, "error": "Birth date cannot be in the future"}
 
         return {"valid": True}
 

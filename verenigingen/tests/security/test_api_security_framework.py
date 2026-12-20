@@ -697,6 +697,16 @@ class TestSecurityCompliance(VereningingenTestCase):
         pass
 
 
+def _cleanup_probe_rule_4510(name):
+    """Delete a probe Critical Operation Rule and make the delete permanent.
+
+    The probes are inserted and committed, so only a committed delete removes them; relying on
+    a later commit in the run is what #4510 found.
+    """
+    frappe.delete_doc("Critical Operation Rule", name, force=True, ignore_permissions=True)
+    frappe.db.commit()
+
+
 class TestScopedRateLimiting(VereningingenTestCase):
     """Test scope-based rate limiting with context detection"""
 
@@ -718,7 +728,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
         # process; _detect_execution_context() reads exactly these flags to
         # pick a branch, so setting them directly drives it into INTERACTIVE.
         frappe.local.request = MagicMock()  # Mock justified: Infrastructure - simulated HTTP request
-        frappe.local.request.method = "GET"  # Need method attr for detection
+        frappe.local.request.method = "GET"  # Mock justified: Infrastructure - simulated HTTP request (method attr needed for detection)
         frappe.flags.in_background_job = False  # Mock justified: Infrastructure - context flag
         frappe.flags.in_scheduler = False  # Mock justified: Infrastructure - context flag
         # Temporarily disable in_test flag to test INTERACTIVE detection
@@ -738,7 +748,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
         # Mock justified: Infrastructure - simulate background-job context by
         # setting the same flags _detect_execution_context() reads.
         frappe.flags.in_background_job = True
-        frappe.flags.in_scheduler = False
+        frappe.flags.in_scheduler = False  # Mock justified: Infrastructure - context flag
 
         context = self.framework._detect_execution_context()
         self.assertEqual(context, ExecutionContext.BACKGROUND_JOB)
@@ -750,7 +760,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
         # Mock justified: Infrastructure - simulate scheduler context by
         # setting the same flags _detect_execution_context() reads.
         frappe.flags.in_background_job = False
-        frappe.flags.in_scheduler = True
+        frappe.flags.in_scheduler = True  # Mock justified: Infrastructure - context flag
 
         context = self.framework._detect_execution_context()
         self.assertEqual(context, ExecutionContext.SCHEDULED_TASK)
@@ -786,19 +796,23 @@ class TestScopedRateLimiting(VereningingenTestCase):
         cor.insert(ignore_if_duplicate=True)
         frappe.db.commit()
 
-        # Mock justified: Infrastructure - simulate background-job context
-        frappe.flags.in_background_job = True
+        try:
+            # Mock justified: Infrastructure - simulate background-job context
+            frappe.flags.in_background_job = True
 
-        # Should be able to make more than 5 calls (interactive limit)
-        # but less than 100 calls (batch limit)
-        profile = self.framework.get_security_profile(SecurityLevel.HIGH)
+            # Should be able to make more than 5 calls (interactive limit)
+            # but less than 100 calls (batch limit)
+            profile = self.framework.get_security_profile(SecurityLevel.HIGH)
 
-        # Make 10 calls - should succeed with batch limits
-        for i in range(10):
-            try:
-                self.framework.validate_rate_limits(profile, "test_batch_operation")
-            except Exception as e:
-                self.fail(f"Batch rate limiting failed on call {i+1}: {str(e)}")
+            # Make 10 calls - should succeed with batch limits
+            for i in range(10):
+                try:
+                    self.framework.validate_rate_limits(profile, "test_batch_operation")
+                except Exception as e:
+                    self.fail(f"Batch rate limiting failed on call {i+1}: {str(e)}")
+        finally:
+            # The insert above was committed, so rollback cannot reach it (#4510).
+            _cleanup_probe_rule_4510("test_batch_operation")
 
     def test_interactive_rate_limits_cache_key_structure(self):
         """Test that interactive rate limit cache keys are properly structured.
@@ -857,7 +871,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
                 self.assertTrue(result, "Rate limit validation should return True (rate limiting skipped in test mode)")
 
         finally:
-            frappe.delete_doc("Critical Operation Rule", unique_op, force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510(unique_op)
 
     def test_batch_context_skips_rate_limiting_for_low_security_without_batch_limits(self):
         """Test that batch context skips rate limiting for LOW/MEDIUM security operations.
@@ -918,7 +932,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
                 finally:
                     frappe.flags.in_test = original_in_test  # Mock justified: Infrastructure - restore
         finally:
-            frappe.delete_doc("Critical Operation Rule", "test_low_security_no_batch_limits", force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510("test_low_security_no_batch_limits")
 
     def test_critical_operation_enforces_rate_limit_in_background(self):
         """Test that CRITICAL/HIGH operations enforce rate limits even in background context.
@@ -998,7 +1012,7 @@ class TestScopedRateLimiting(VereningingenTestCase):
             self.assertFalse(result.allowed, "4th call should exceed rate limit")
             self.assertIn("Rate limit exceeded", result.reason)
         finally:
-            frappe.delete_doc("Critical Operation Rule", "test_high_security_no_batch_limits", force=True, ignore_permissions=True)
+            _cleanup_probe_rule_4510("test_high_security_no_batch_limits")
 
     def test_separate_cache_keys_for_batch_and_interactive(self):
         """Test that batch and interactive contexts use separate cache keys"""
@@ -1018,27 +1032,41 @@ class TestScopedRateLimiting(VereningingenTestCase):
         cor.insert(ignore_if_duplicate=True)
         frappe.db.commit()
 
-        profile = self.framework.get_security_profile(SecurityLevel.HIGH)
+        try:
+            profile = self.framework.get_security_profile(SecurityLevel.HIGH)
 
-        # Simulate interactive vs background-job context by setting the same
-        # flags/request _detect_execution_context() reads, to prove the two
-        # contexts use separate cache keys.
-        # Make 5 calls in interactive context
-        frappe.local.request = MagicMock()  # Mock justified: Infrastructure - simulated request
-        frappe.flags.in_background_job = False  # Mock justified: Infrastructure - context flag
-        for i in range(5):
-            self.framework.validate_rate_limits(profile, "test_cache_separation")
-
-        # Switch to background job context
-        frappe.flags.in_background_job = True  # Mock justified: Infrastructure - context flag
-
-        # Should be able to make 10 more calls (separate cache key)
-        for i in range(10):
-            try:
+            # Simulate interactive vs background-job context by setting the same
+            # flags/request _detect_execution_context() reads, to prove the two
+            # contexts use separate cache keys.
+            # Make 5 calls in interactive context
+            frappe.local.request = MagicMock()  # Mock justified: Infrastructure - simulated request
+            frappe.flags.in_background_job = False  # Mock justified: Infrastructure - context flag
+            for i in range(5):
                 self.framework.validate_rate_limits(profile, "test_cache_separation")
-            except Exception as e:
-                self.fail(f"Cache key separation failed: {str(e)}")
 
+            # Switch to background job context
+            frappe.flags.in_background_job = True  # Mock justified: Infrastructure - context flag
+
+            # Should be able to make 10 more calls (separate cache key)
+            for i in range(10):
+                try:
+                    self.framework.validate_rate_limits(profile, "test_cache_separation")
+                except Exception as e:
+                    self.fail(f"Cache key separation failed: {str(e)}")
+
+        finally:
+            # The insert above was committed, so rollback cannot reach it (#4510).
+            _cleanup_probe_rule_4510("test_cache_separation")
+
+    def test_zz_probe_rules_do_not_outlive_this_class(self):
+        """#4510: tests above commit probe Critical Operation Rules; none may survive."""
+        # Discard this test's own uncommitted view: only committed rows count as surviving.
+        frappe.db.rollback()
+        for name in ("test_batch_operation", "test_cache_separation"):
+            self.assertFalse(
+                frappe.db.exists("Critical Operation Rule", name),
+                f"probe rule {name} leaked into the site",
+            )
 
 class TestSecurityAuditFixes(VereningingenTestCase):
     """Test cases for security audit fixes (Phase 1)

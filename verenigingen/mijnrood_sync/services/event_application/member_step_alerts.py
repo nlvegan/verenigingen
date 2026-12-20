@@ -57,12 +57,24 @@ def key_for(step: str) -> str:
 def step_failed_claim(step: str, member_name: str, reason: str) -> str:
     """The Redis key that holds the once-a-day claim for one member's one step failing for one reason."""
     parts = (key_for(step), step, member_name, (reason or "").strip())
-    digest = hashlib.sha1("\x1f".join(parts).encode()).hexdigest()[:16]
+    digest = hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
     return frappe.cache.make_key(f"{key_for(step)}:{digest}")
 
 
-def _body(label: str, member_name: str, reason: str, money: bool) -> str:
+def _body(label: str, member_name: str, reason: str, money: bool, abandoned_event: str = None) -> str:
+    """``abandoned_event`` (a name, or "" when unknown): a 1205/1213 abandoned the event (#3758), so it was NOT
+    applied and must be re-applied, rather than applied without the step."""
     finance = " Finance has been told as well." if money else ""
+    if abandoned_event is not None:
+        event_ref = f" (event <b>{escape_html(abandoned_event)}</b>)" if abandoned_event else ""
+        return (
+            f"<p>The MijnRood sync could not complete <b>{escape_html(label)}</b> for member "
+            f"<b>{escape_html(member_name)}</b> because of a database lock error. The event{event_ref} was NOT "
+            f"applied: nothing from it was saved.{finance}</p>"
+            f"<p>Reason: {escape_html(reason)}</p>"
+            "<p>Action required: re-apply the event once the lock has cleared; do not do the step by hand. "
+            "This alert repeats at most once per 24h for the same member, step and reason.</p>"
+        )
     return (
         f"<p>The MijnRood sync could not complete <b>{escape_html(label)}</b> for member "
         f"<b>{escape_html(member_name)}</b>. The event was applied without that step, and MijnRood will "
@@ -73,7 +85,7 @@ def _body(label: str, member_name: str, reason: str, money: bool) -> str:
     )
 
 
-def send_step_failed_alert(step: str, member_name: str, reason: str) -> bool:
+def send_step_failed_alert(step: str, member_name: str, reason: str, abandoned_event: str = None) -> bool:
     """True when at least one notification was created."""
     # lazy: callers/tests patch the helper at its source module
     from verenigingen.utils.notification_helpers import notify_administrators
@@ -81,7 +93,7 @@ def send_step_failed_alert(step: str, member_name: str, reason: str) -> bool:
     money = step in MONEY_STEPS
     label = (MONEY_STEPS if money else MEMBER_STEPS)[step]
     subject = f"MijnRood sync: {label} failed for {member_name}"
-    message = _body(label, member_name, reason, money)
+    message = _body(label, member_name, reason, money, abandoned_event)
     event_reference = f"{key_for(step)}:{member_name}:{step}"
     if money:
         result = notify_administrators(

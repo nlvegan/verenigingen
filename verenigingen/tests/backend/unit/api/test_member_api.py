@@ -11,6 +11,7 @@ Tests the API endpoints that JavaScript calls
 import frappe
 from frappe.utils import add_days, random_string, today
 
+from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -97,13 +98,16 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
         # Test via API call
         # MemberUserAccountService.create_user_for_member returns (username, action)
         # where action is "already_exists" | "linked_existing" | "created_new".
-        user_name, action = frappe.call(
-            "verenigingen.verenigingen.doctype.member.member.create_user", doc=member.as_dict()
-        )
+        # The button queues the account (#3544); the Account Creation Request job creates the user.
+        with held_button_account_jobs() as jobs:
+            request_name, action = frappe.call(
+                "verenigingen.verenigingen.doctype.member.member.create_user", doc=member.as_dict()
+            )
+            self.assertEqual(action, "queued")
+            user_name = jobs.run(member.name)
 
         # Verify user was created
         self.assertTrue(user_name)
-        self.assertEqual(action, "created_new")
 
         # Reload member to verify link
         member.reload()
@@ -504,25 +508,46 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
 
         member = test_data["member"]
 
-        # Create mandate via API. Signature is now
-        # create_and_link_mandate_enhanced(member, mandate_id, iban, ...).
-        mandate_id = f"TEST-{random_string(8)}"
+        # Create mandate via API. A caller-supplied mandate_id is refused (#4563); the
+        # allocator assigns it. Pin a unique naming pattern so the id's shape is derived
+        # from what the allocator was told to build, not hardcoded.
+        from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
+            sepa_mandate_identity_service,
+        )
+
+        settings_doctype = "Verenigingen Payments Settings"
+        prefix = f"API{random_string(6).upper()}-"
+        old_pattern = frappe.db.get_single_value(settings_doctype, "sepa_mandate_naming_pattern")
+
+        def _restore_pattern():
+            frappe.db.set_value(
+                settings_doctype, None, "sepa_mandate_naming_pattern", old_pattern, update_modified=False
+            )
+            frappe.clear_cache(doctype=settings_doctype)
+            sepa_mandate_identity_service.clear_settings_cache()
+
+        self.addCleanup(_restore_pattern)
+        frappe.db.set_value(
+            settings_doctype, None, "sepa_mandate_naming_pattern", f"{prefix}.####", update_modified=False
+        )
+        frappe.clear_cache(doctype=settings_doctype)
+        sepa_mandate_identity_service.clear_settings_cache()
+
         mandate_result = frappe.call(
             "verenigingen.verenigingen.doctype.member.member.create_and_link_mandate_enhanced",
             member=member.name,
-            mandate_id=mandate_id,
             iban=member.iban,
             account_holder_name=member.bank_account_name,
         )
 
         # Verify mandate created. The deprecated wrapper returns a dict with
-        # mandate_name (DB primary key) and mandate_id (caller-supplied reference).
+        # mandate_name (DB primary key) and mandate_id (allocator-assigned reference).
         # The wrapper explicitly sets status="Active" for legacy compatibility
         # (sepa_api.py); pin that contract.
         self.assertTrue(mandate_result)
         self.assertTrue(mandate_result.get("success"))
         self.assertIn("mandate_name", mandate_result)
-        self.assertEqual(mandate_result["mandate_id"], mandate_id)
+        self.assertRegex(mandate_result["mandate_id"], rf"^{prefix}\d{{4,}}$")
         self.assertEqual(mandate_result["status"], "Active")
 
         mandate = frappe.get_doc("SEPA Mandate", mandate_result["mandate_name"])

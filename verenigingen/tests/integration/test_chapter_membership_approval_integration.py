@@ -9,6 +9,7 @@ Tests the actual code paths without mocking to verify:
 
 import frappe
 from frappe.utils import today, now_datetime
+from verenigingen.tests.utils.clock_race import assert_written_today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 import unittest
@@ -36,10 +37,16 @@ class TestChapterMembershipApprovalIntegration(EnhancedTestCase):
 
         # Create test chapter manually (Chapter uses autoname='prompt')
         chapter_name = f"Test Chapter {int(now_datetime().timestamp())}"
+        # Chapter.region is mandatory. Without one, the chapter validation service falls back
+        # to the literal "test-region", which does not exist on a fresh site (CI runs this
+        # module standalone on one), so every later Chapter save died on the missing Region.
+        from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
+
         self.test_chapter = frappe.get_doc({
             "doctype": "Chapter",
             "name": chapter_name,
             "status": "Active",
+            "region": ensure_test_region(),
         })
         self.test_chapter.insert(ignore_permissions=True)
         frappe.db.commit()
@@ -96,6 +103,7 @@ class TestChapterMembershipApprovalIntegration(EnhancedTestCase):
             "doctype": "Chapter",
             "name": name,
             "status": "Active",
+            "region": self.test_chapter.region,
         })
         chapter.insert(ignore_permissions=True)
         frappe.db.commit()
@@ -791,9 +799,8 @@ class TestChapterMembershipApprovalIntegration(EnhancedTestCase):
             final_history[0].end_date,
             "History end_date should be set after termination"
         )
-        self.assertEqual(
-            str(final_history[0].end_date), str(today()),
-            "History end_date should match termination date"
+        assert_written_today(
+            self, final_history[0].end_date, "History end_date should match termination date"
         )
 
     def test_termination_handles_pending_history_status(self):

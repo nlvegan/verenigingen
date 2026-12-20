@@ -21,8 +21,10 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
@@ -125,6 +127,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             # AUTO-APPROVE ALL DUES RATE CHANGES that respect minimums
             if respects_minimum:
+                mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
                 self.request.status = "Approved"
                 self.request.approved_by = frappe.session.user
                 self.request.approved_date = now_datetime()
@@ -157,6 +160,7 @@ class ContributionAmendmentApprovalService(StatefulService):
         # Cancel any other pending or approved amendments for the same member
         self.cancel_conflicting_amendments()
 
+        mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
         self.request.status = "Approved"
         self.request.approved_by = frappe.session.user
         self.request.approved_date = now_datetime()
@@ -233,6 +237,7 @@ class ContributionAmendmentApprovalService(StatefulService):
             elif self.request.amendment_type == "Membership Type Change":
                 self.apply_membership_type_change(membership)
 
+            mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
             self.request.status = "Applied"
             self.request.applied_date = now_datetime()
             self.request.applied_by = frappe.session.user
@@ -589,16 +594,10 @@ class ContributionAmendmentApprovalService(StatefulService):
                 )
                 return template.billing_frequency or "Monthly"
             else:
-                billing_period_map = {
-                    "Daily": "Daily",
-                    "Monthly": "Monthly",
-                    "Quarterly": "Quarterly",
-                    "Biannual": "Semi-Annual",
-                    "Annual": "Annual",
-                    "Custom": "Custom",
-                }
                 billing_period = getattr(membership_type_doc, "billing_period", None)
-                return billing_period_map.get(billing_period, "Monthly") if billing_period else "Monthly"
+                if not billing_period:
+                    return "Monthly"
+                return BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Monthly")
         except Exception:
             return "Monthly"
 
@@ -639,6 +638,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                     amendment.internal_notes = (
                         amendment.internal_notes or ""
                     ) + f"\nCancelled due to approval of newer amendment {self.request.name}"
+                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
                     amendment.status = "Cancelled"
                     amendment.flags.ignore_validate_update_after_submit = True
                     # Cancelling a conflicting amendment is system bookkeeping in
@@ -703,13 +703,11 @@ class ContributionAmendmentApprovalService(StatefulService):
                 reference_doctype="Contribution Amendment Request",
                 reference_name=self.request.name,
                 notification_key="dues_amendment_approved",
+                # Per request: a second amendment decided for the requester inside the cooldown
+                # window is a different notice, not a repeat (#2310, #3911).
+                cooldown_scope=self.request.name,
             )
-
-            if not result.success:
-                frappe.log_error(
-                    f"Failed to send approval notification: {result.error_message}",
-                    "Amendment Approval Email Error",
-                )
+            self._log_send_result(result, "approval", "Amendment Approval Email Error")
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
@@ -749,18 +747,27 @@ class ContributionAmendmentApprovalService(StatefulService):
                 reference_doctype="Contribution Amendment Request",
                 reference_name=self.request.name,
                 notification_key="dues_amendment_rejected",
+                # Per request: a second amendment decided for the requester inside the cooldown
+                # window is a different notice, not a repeat (#2310, #3911).
+                cooldown_scope=self.request.name,
             )
-
-            if not result.success:
-                frappe.log_error(
-                    f"Failed to send rejection notification: {result.error_message}",
-                    "Amendment Rejection Email Error",
-                )
+            self._log_send_result(result, "rejection", "Amendment Rejection Email Error")
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
             frappe.log_error(f"Error sending rejection notification: {str(e)}")
+
+    def _log_send_result(self, result, kind: str, error_title: str) -> None:
+        """Log a notification send outcome; a skip (cooldown, disabled key, opt-out) is not a send (#2096)."""
+        if not result.success:
+            frappe.log_error(
+                title=error_title, message=f"Failed to send {kind} notification: {result.error_message}"
+            )
+        elif result.skip_reason:
+            self.logger.info(f"Amendment {kind} notification skipped: {result.skip_reason}")
+        else:
+            self.logger.info(f"Amendment {kind} notification sent to {self.request.requested_by}")
 
     # ====== Helper Methods ======
 

@@ -11,7 +11,6 @@ remaining whitelisted operations:
   - cancel_subscription
   - get_payment_status
   - get_client_info
-  - test_webhook_processing
   - initiate_refund
 
 What is real vs. stubbed:
@@ -64,9 +63,14 @@ class _MollieClientFake:
         self._raises = raises
         self.captured = {}
 
-    def create_refund(self, payment_id, refund_data):
+    def get_payment(self, payment_id):
+        # A payment with no booked Payment Entry is capped against Mollie's amountRemaining (#4078).
+        return types.SimpleNamespace(amount_remaining={"value": "1000.00", "currency": "EUR"})
+
+    def create_refund(self, payment_id, refund_data, idempotency_key=None):
         self.captured["payment_id"] = payment_id
         self.captured["refund_data"] = refund_data
+        self.captured["idempotency_key"] = idempotency_key
         if self._raises is not None:
             raise self._raises
         return self._refund
@@ -215,28 +219,6 @@ class TestGetPaymentStatusAndClientInfo(_ApiTestBase):
                     unified_payment_api.get_client_info()
 
 
-class TestTestWebhookProcessing(_ApiTestBase):
-    def test_success_in_developer_mode(self):
-        # developer_mode is on for the test bench; exercise the happy path.
-        if not frappe.conf.developer_mode:
-            self.skipTest("developer_mode disabled on this bench")
-        with self._admin_with_form(payment_id="tr_1"):
-            with patch(SERVICE_PATH, _fake_service(process_webhook=lambda pid: {"status": "ok"})):
-                result = unified_payment_api.test_webhook_processing()
-        self.assertEqual(result["status"], "test_success")
-        self.assertEqual(result["payment_id"], "tr_1")
-
-    def test_missing_payment_id_returns_test_error(self):
-        # With developer_mode on, a missing payment_id throws inside the body;
-        # the endpoint's own broad except catches it and returns a test_error
-        # dict (it never re-raises).
-        if not frappe.conf.developer_mode:
-            self.skipTest("developer_mode disabled on this bench")
-        with self._admin_with_form():
-            result = unified_payment_api.test_webhook_processing()
-        self.assertEqual(result["status"], "test_error")
-
-
 class TestInitiateRefund(_ApiTestBase):
     def test_missing_payment_id_throws(self):
         with self._admin_with_form():
@@ -252,8 +234,8 @@ class TestInitiateRefund(_ApiTestBase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["refund_id"], "re_1")
         self.assertEqual(result["payment_id"], "tr_1")
-        # No amount supplied -> refund_data carries only the description (full refund).
-        self.assertNotIn("amount", client.captured["refund_data"])
+        # No amount supplied and no booked PE -> a full refund of Mollie's amountRemaining (#4078).
+        self.assertEqual(client.captured["refund_data"]["amount"], {"currency": "EUR", "value": "1000.00"})
 
     def test_partial_refund_passes_amount(self):
         refund = types.SimpleNamespace(id="re_2", amount={"value": "5.00", "currency": "EUR"})

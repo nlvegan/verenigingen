@@ -66,6 +66,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.volunteer.account_deferral_service import account_is_deferred
 from verenigingen.services.volunteer.member_back_link_service import (
     clear_member_back_link,
     release_member_back_link_on_trash,
@@ -74,12 +75,20 @@ from verenigingen.services.volunteer.member_back_link_service import (
 from verenigingen.services.volunteer.status_derivation_service import (
     get_volunteer_status_derivation_service,
 )
+from verenigingen.services.volunteer.volunteer_creation_service import (  # noqa: F401 (re-exported)
+    MemberStatusNotEligibleError,
+    VolunteerAlreadyExistsError,
+    VolunteerTooYoungError,
+    _append_interested_skills,
+    _default_volunteer_name,
+    create_volunteer_for_member,
+)
 from verenigingen.services.volunteer.volunteer_link_guard_service import guard_employee_and_member_links
-from verenigingen.utils.dutch_name_utils import format_dutch_full_name
+from verenigingen.services.volunteer.volunteer_trash_service import cleanup_on_trash
 from verenigingen.utils.member_utils import get_volunteer_for_member
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
-from verenigingen.utils.select_options import coerce_select_option
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import AgeValidator, DocumentExistenceValidator
 
 
@@ -201,12 +210,15 @@ class Volunteer(Document):
             min_volunteer_age = AgeValidator._get_configurable_min_age("volunteer")
 
             if age < min_volunteer_age:
-                frappe.throw(
+                too_young = VolunteerTooYoungError(
                     _("Volunteers must be at least {0} years old. Member age: {1}").format(
                         min_volunteer_age, age
-                    ),
-                    frappe.ValidationError,
+                    )
                 )
+                too_young.age = age
+                too_young.minimum_age = min_volunteer_age
+                # An exception INSTANCE keeps its age/minimum_age for the bulk importer's outcome.
+                frappe.throw(str(too_young), too_young)
 
         except frappe.ValidationError:
             # The rejection above IS a frappe.ValidationError and the broad handler
@@ -308,10 +320,11 @@ class Volunteer(Document):
                     frappe.logger().info(f"Linked volunteer {self.name} to existing user {existing_user}")
                 return  # Skip account creation since user already exists
 
-        # Queue secure account creation only if no existing user account
-        if self.email:
+        # Queue secure account creation only if no existing user account; a public application gets
+        # its account only once approved (#4245)
+        if self.email and not account_is_deferred(self):
             self.queue_secure_account_creation()
-        else:
+        elif not self.email:
             frappe.logger().warning(
                 f"No email provided for volunteer {self.name} - skipping account creation"
             )
@@ -426,39 +439,23 @@ class Volunteer(Document):
             )
             raise
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 (#4443, #3002): the save's own transaction is gone or half-applied, so the save
+            # fails (maintainer ruling 2026-12-18) instead of reporting success for work that was lost.
+            raise
+
         except Exception as e:
-            # Log unexpected errors but don't fail the save
+            # Log other unexpected errors but don't fail the save
             frappe.log_error(
                 title="Volunteer Auto-Activation Error",
                 message=f"Unexpected error auto-activating volunteer {self.name}: {str(e)}",
             )
 
     def on_trash(self):
-        """Clean up child table records before deletion to prevent orphaned data"""
+        """End board seats, then clean up child table records (#2471)"""
+        # Refuse first (#3480) so a refused delete keeps Member.volunteer_record (#868)
+        cleanup_on_trash(self.name)
         release_member_back_link_on_trash(self)  # #868
-
-        # Clean up volunteer assignment history child table
-        # SECURITY: Whitelist of valid child tables to prevent SQL injection
-        VALID_CHILD_TABLES = {
-            "tabVolunteer Assignment",
-        }
-
-        for table_name in VALID_CHILD_TABLES:
-            try:
-                # Verify table exists before attempting deletion
-                if not frappe.db.table_exists(table_name):
-                    continue
-
-                frappe.db.sql(
-                    f"""
-                    DELETE FROM `{table_name}`
-                    WHERE parent = %s
-                    """,
-                    self.name,
-                )
-                frappe.logger().info(f"Cleaned up {table_name} records for {self.name}")
-            except Exception as e:
-                frappe.logger().debug(f"Could not clean up {table_name}: {str(e)}")
 
     def get_contact_link_doctype(self):
         """Override to link contacts to member if available"""
@@ -683,8 +680,12 @@ class Volunteer(Document):
                     user=frappe.session.user,
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 (#4443, #3002): the Volunteer insert shares this transaction and is gone (1213) or
+            # half-applied (1205), so the save fails (maintainer ruling 2026-12-18).
+            raise
         except Exception as e:
-            # Don't fail volunteer creation if account creation queueing fails
+            # Don't fail volunteer creation if account creation queueing fails (any error but 1213/1205)
             frappe.logger().error(f"Failed to queue account creation for volunteer {self.name}: {str(e)}")
             safe_log_error(
                 f"Account creation queueing failed for volunteer {self.name}: {str(e)}",
@@ -753,103 +754,12 @@ def create_volunteer_from_member(
                 ).format(member_name),
             }
 
-        # Determine volunteer name
-        if not volunteer_name:
-            if member.full_name:
-                volunteer_name = member.full_name
-            elif getattr(member, "tussenvoegsel", None):  # the record answers it (#780)
-                volunteer_name = format_dutch_full_name(
-                    member.first_name, None, member.tussenvoegsel, member.last_name
-                )
-            else:
-                volunteer_name = f"{member.first_name} {member.last_name}".strip()
-
-        if not volunteer_name:
-            volunteer_name = member.email or f"Volunteer-{member.name}"
-
-        # Create volunteer record
-        # Note: organization email is NOT set here - it will be assigned later
-        # when the volunteer is given a system account
-        volunteer_data = {
-            "doctype": "Volunteer",
-            "volunteer_name": volunteer_name,
-            "member": member.name,
-            "status": status,
-            "start_date": member.member_since or frappe.utils.today(),
-        }
-
-        # Copy the user field from member if it exists
-        if hasattr(member, "user") and member.user:
-            volunteer_data["user"] = member.user
-            frappe.logger().info(
-                f"Copying existing user {member.user} from member {member.name} to volunteer"
-            )
-
-        # Add optional fields if available on Volunteer DocType
-        if hasattr(member, "personal_email") and member.personal_email:
-            volunteer_data["personal_email"] = member.personal_email
-
-        volunteer = frappe.get_doc(volunteer_data)
-
-        # Add skills if provided
-        if interested_skills:
-            if isinstance(interested_skills, str):
-                try:
-                    import json
-
-                    interested_skills = json.loads(interested_skills)
-                except json.JSONDecodeError as e:
-                    frappe.log_error(
-                        message=f"Failed to parse JSON skills data '{interested_skills}': {str(e)}",
-                        title="Volunteer - JSON Parsing Error",
-                        reference_doctype="Volunteer",
-                        reference_name=volunteer_data.get("name", "New Volunteer"),
-                    )
-                    # Fallback to treating the string as a single skill
-                    interested_skills = [interested_skills]
-                except Exception as e:
-                    frappe.log_error(
-                        message=f"Unexpected error parsing skills data '{interested_skills}': {str(e)}",
-                        title="Volunteer - Skills Parsing Error",
-                        reference_doctype="Volunteer",
-                        reference_name=volunteer_data.get("name", "New Volunteer"),
-                    )
-                    # Fallback to treating the string as a single skill
-                    interested_skills = [interested_skills]
-
-            if isinstance(interested_skills, list):
-                for skill in interested_skills:
-                    # Both shapes build the same row with the same fallbacks, so a bare
-                    # skill name is just a dict with no category or level.
-                    if isinstance(skill, str):
-                        skill = {"name": skill}
-                    if not isinstance(skill, dict):
-                        continue
-                    # category and level are free text out of the membership
-                    # application; a value outside the Select's options fails the whole
-                    # volunteer creation, not just the one skill row.
-                    volunteer.append(
-                        "skills_and_qualifications",
-                        {
-                            "volunteer_skill": skill.get("name", skill.get("skill", "Unknown")),
-                            "skill_category": coerce_select_option(
-                                "Volunteer Skill", "skill_category", skill.get("category"), "Other"
-                            ),
-                            "proficiency_level": coerce_select_option(
-                                "Volunteer Skill", "proficiency_level", skill.get("level"), "1 - Beginner"
-                            ),
-                        },
-                    )
-
-        # Save volunteer with proper permissions - no bypasses
-        # User must have proper permissions to create volunteer records
-        volunteer.insert()
-
-        # Security: Cross-document reference link from Volunteer to Member.
-        # Uses db.set_value to update Member without triggering Member's validation
-        # hooks. This is a simple reference link, not a business state change.
-        # update_modified=False preserves Member's modification timestamp.
-        frappe.db.set_value("Member", member_name, "volunteer_record", volunteer.name, update_modified=False)
+        volunteer = create_volunteer_for_member(
+            member,
+            volunteer_name=volunteer_name,
+            status=status,
+            interested_skills=interested_skills,
+        )
 
         # Queue account creation if requested
         account_request_name = account_creation_error = None
@@ -876,10 +786,16 @@ def create_volunteer_from_member(
 
         return result
 
+    except VolunteerAlreadyExistsError as e:
+        return {"success": False, "error": str(e)}
     except frappe.PermissionError as e:
         return {"success": False, "error": f"Permission denied: {str(e)}"}
     except frappe.ValidationError as e:
         return {"success": False, "error": f"Validation failed: {str(e)}"}
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3758 (#3002): a 1213/1205 is not a "Failed to create volunteer" result. Returning one lets the
+        # caller (e.g. MijnRood _ensure_volunteer) carry on against a transaction MariaDB has discarded.
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error creating volunteer from member {member_name}: {str(e)}", "Volunteer Creation Error"
@@ -947,6 +863,10 @@ def _queue_volunteer_account_creation(member_name, volunteer_name, roles=None, r
         request_name, reason, expected_skip = _read_acr_queue_result(result)
         if reason is None:
             return request_name, None
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4443 (#3002, #4398): a 1213/1205 is not a "reason" for the endpoint to report next to a created
+        # volunteer; the transaction is gone or half-applied. create_volunteer_from_member re-raises it too.
+        raise
     except Exception as e:
         reason, expected_skip = str(e), False
 

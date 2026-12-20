@@ -16,8 +16,6 @@ effects (status, history, comments). The join-request tests are the exception: t
 own an outgoing Email Account and the key row, and assert on the queued mail itself.
 """
 
-import json
-
 import frappe
 from frappe.utils import today
 
@@ -496,13 +494,13 @@ class TestMemberManager(VereningingenTestCase):
         """
         from verenigingen.notification_registry import NOTIFICATION_KEYS
         from verenigingen.setup.notification_registry_setup import _registry_row
-        from verenigingen.tests.fixtures.singleton_backup import SingletonBackup
+        from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 
         # EmailService refuses to queue without a default outgoing account, and a fresh CI site has
         # none ("No active email account configured"), so the board got 0 mails (#2361).
         ensure_outgoing_email_account(self)
         key = "chapter_join_request_submitted"
-        backup = SingletonBackup("Verenigingen Email Configuration")
+        backup = CommittingSingletonBackup("Verenigingen Email Configuration")
         backup.backup()
         self.addCleanup(backup.restore)
 
@@ -780,7 +778,7 @@ class TestMemberManager(VereningingenTestCase):
 
         inactive = self._history_2500(self.member.name, self.chapter.name, "Inactive")
         self.assertEqual(len(inactive), 1, "rejection must still write its audit row")
-        self.assertEqual(str(inactive[0].end_date), today(), "rejected request must not stay open")
+        assert_written_today(self, inactive[0].end_date, "rejected request must not stay open")
 
     def test_reject_closes_only_this_chapters_row_2500(self):
         """Control: another chapter's open Active row of the same member is untouched."""
@@ -823,7 +821,7 @@ class TestMemberManager(VereningingenTestCase):
 
         again = self._history_2500(self.member.name, self.chapter.name, "Inactive")
         self.assertEqual([r.name for r in again], [closed[0].name])
-        self.assertEqual(str(again[0].end_date), today())
+        assert_written_today(self, again[0].end_date)
         active = self._history_2500(self.member.name, self.chapter.name, "Active")
         self.assertEqual(len(active), 1)
         self.assertIsNone(active[0].end_date)
@@ -918,34 +916,6 @@ class TestMemberManager(VereningingenTestCase):
         results = self.manager.search_members("")
         ids = {m["member_id"] for m in results}
         self.assertIn(self.member.name, ids)
-
-    # ------------------------------------------------------------------ export_members
-
-    def test_export_members_json(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        out = self.manager.export_members(format="json")
-        data = json.loads(out)
-        self.assertTrue(any(m["member_id"] == self.member.name for m in data))
-
-    def test_export_members_csv_has_header_and_row(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        out = self.manager.export_members(format="csv")
-        lines = out.splitlines()
-        self.assertIn("Member ID", lines[0])
-        self.assertGreaterEqual(len(lines), 2)
-        self.assertIn(self.member.name, out)
-
-    def test_export_members_csv_empty(self):
-        out = self.manager.export_members(format="csv")
-        self.assertEqual(out, "No members to export")
-
-    def test_export_members_unsupported_format_throws(self):
-        self.manager.add_member(self.member.name, notify=False)
-        self._reload_chapter()
-        with self.assertRaises(frappe.ValidationError):
-            self.manager.export_members(format="xml")
 
     # ------------------------------------------------------------------ get_member_statistics
 

@@ -5,7 +5,7 @@ This module provides backward compatibility for the original mollie_payment_serv
 while redirecting to the new service layer architecture.
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import frappe
 from frappe import _
@@ -98,33 +98,9 @@ class MolliePaymentService:
         """Get payment using new service layer."""
         return self._complete_service.client.get_payment(payment_id)
 
-    def process_webhook(self, webhook_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Process webhook using new service layer.
-
-        Args:
-            webhook_data: Webhook payload from Mollie. Should contain 'id' field
-                with the payment ID.
-
-        Returns:
-            Webhook processing result
-        """
-        # Extract payment ID from webhook data
-        payment_id = webhook_data.get("id") or webhook_data.get("payment_id")
-
-        if not payment_id:
-            frappe.log_error(
-                f"Webhook data missing payment ID: {webhook_data}",
-                "Mollie Webhook Processing",
-            )
-            return {
-                "status": "error",
-                "message": _("Missing payment ID in webhook data"),
-            }
-
-        return self._complete_service.process_webhook(payment_id, webhook_data)
-
-    def create_refund(self, payment_id: str, amount: float, description: str = "") -> Dict[str, Any]:
+    def create_refund(
+        self, payment_id: str, amount: float, description: str = "", idempotency_key: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Create a refund for a payment.
 
@@ -132,6 +108,7 @@ class MolliePaymentService:
             payment_id: Mollie payment ID
             amount: Refund amount
             description: Refund description
+            idempotency_key: Optional key so a repeated request replays at Mollie (#4012)
 
         Returns:
             Dict with refund status and details
@@ -159,7 +136,9 @@ class MolliePaymentService:
                 refund_data["description"] = description
 
             # Use the client from the complete service layer
-            refund = self._complete_service.client.create_refund(payment_id, refund_data)
+            refund = self._complete_service.client.create_refund(
+                payment_id, refund_data, idempotency_key=idempotency_key
+            )
 
             # Handle different response types (object vs dict)
             if hasattr(refund, "id"):

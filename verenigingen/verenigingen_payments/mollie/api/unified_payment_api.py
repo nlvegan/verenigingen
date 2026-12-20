@@ -23,6 +23,9 @@ from verenigingen.utils.service_user import restores_session_user
 from verenigingen.utils.webhook_rate_limiter import WebhookRateLimitExceeded
 from verenigingen.verenigingen_payments.utils.payment_services.logging_utils import log_webhook_received
 from verenigingen.verenigingen_payments.utils.payment_services.refund_utility import (
+    _validate_float_amount,
+    _validate_refund_amount,
+    reserve_refund_within_cap,
     validate_refund_permissions,
 )
 from verenigingen.verenigingen_payments.utils.webhook_ack import (
@@ -314,42 +317,72 @@ def get_client_info():
         frappe.throw(_("Failed to get client information"))
 
 
-@frappe.whitelist()
-@standard_api(operation_type=OperationType.UTILITY)
-def test_webhook_processing():
-    """
-    Test endpoint for webhook processing (development only).
+def _mollie_amount_remaining(client, payment_id):
+    """Mollie's own amountRemaining for the payment; refuses when it cannot be read (fail closed).
 
-    Expected form data:
-    - payment_id: Test payment ID
-
-    Returns:
-        Dict with test results
+    An absent amountRemaining (Mollie omits it for an unrefundable payment) is unreadable, not 0
+    and not unlimited: extract_amount_value(None) would silently turn it into "0.00".
     """
     try:
-        if not frappe.conf.developer_mode:
-            frappe.throw(_("Test endpoint only available in developer mode"))
+        remaining = client.get_payment(payment_id).amount_remaining
+        return float(remaining["value"])
+    except Exception:
+        frappe.log_error(
+            title="Refund remaining amount unreadable",
+            message=f"Could not read amountRemaining of {payment_id}:\n{frappe.get_traceback()}",
+        )
+        frappe.throw(_("Could not verify the refundable amount for this payment; refund not sent."))
 
-        payment_id = frappe.form_dict.get("payment_id")
-        if not payment_id:
-            frappe.throw(_("Payment ID is required"))
 
-        frappe.logger().info(f"🧪 Testing webhook processing for: {payment_id}")
+def _booked_payment_entry(payment_id):
+    """The one submitted Receive Payment Entry of this Mollie payment, or None.
 
-        # Test webhook processing
-        service = CompletePaymentService()
-        result = service.process_webhook(payment_id)
+    reference_no is only unique per (reference_no, Receive, party), so several can match; summing
+    or picking one would cap against the wrong figure, so that is refused. A draft is not booked
+    money and does not count.
+    """
+    rows = frappe.get_all(
+        "Payment Entry",
+        filters={"reference_no": payment_id, "payment_type": "Receive", "docstatus": 1},
+        fields=["name", "paid_amount"],
+        limit=2,
+    )
+    if len(rows) > 1:
+        frappe.throw(_("Several payment entries reference this payment; refund it from the Payment Entry."))
+    return rows[0] if rows else None
 
-        return {
-            "status": "test_success",
-            "payment_id": payment_id,
-            "result": result,
-            "message": "Test webhook processing completed",
-        }
 
-    except Exception as e:
-        frappe.log_error(f"Test webhook error: {e}", "Test Webhook Error")
-        return {"status": "test_error", "message": str(e)}
+def _reserve_refund_or_throw(client, payment_id, amount, description):
+    """Cap and key a raw-payment-id refund through the same core as refund_utility (#4078).
+
+    Returns ``(amount, idempotency_key)``. A payment with a submitted Payment Entry is capped
+    locally (paid amount minus booked reversals); one without is capped against Mollie's
+    ``amountRemaining``, fetched first, and refused if that cannot be read (maintainer ruling on
+    #4078). A missing amount means a full refund of what the cap leaves. The no-PE path takes no
+    lock: two different amounts each under the remainder can both pass here and Mollie's own check
+    backstops the total.
+    """
+    pe = _booked_payment_entry(payment_id)
+    # "0" must not read as "no amount" (a full refund): only a missing/blank amount does.
+    amount = None if amount in (None, "") else amount
+    error = _validate_float_amount(amount)
+    if not error and amount is not None:
+        amount = float(amount)
+    if error:
+        frappe.throw(error["message"])
+    cap = pe.paid_amount if pe else _mollie_amount_remaining(client, payment_id)
+    if amount is None:
+        amount = cap
+    error = _validate_refund_amount(amount, cap)
+    if error:
+        frappe.throw(error["message"])
+
+    error, idempotency_key = reserve_refund_within_cap(
+        payment_id, amount, description, pe.paid_amount if pe else None, pe.name if pe else None
+    )
+    if error:
+        frappe.throw(error["message"])
+    return amount, idempotency_key
 
 
 @frappe.whitelist()
@@ -388,14 +421,16 @@ def initiate_refund():
         # Use unified system for refund creation
         from ..core.client import MollieClient
 
+        client = MollieClient()
+        amount, idempotency_key = _reserve_refund_or_throw(client, payment_id, amount, description)
+
         # Prepare refund data
         refund_data = {"description": description}
-        if amount:
-            refund_data["amount"] = {"currency": "EUR", "value": f"{float(amount):.2f}"}
+        if amount is not None:
+            refund_data["amount"] = {"currency": "EUR", "value": f"{amount:.2f}"}
 
         # Create refund using unified client
-        client = MollieClient()
-        refund = client.create_refund(payment_id, refund_data)
+        refund = client.create_refund(payment_id, refund_data, idempotency_key=idempotency_key)
 
         return {
             "status": "success",

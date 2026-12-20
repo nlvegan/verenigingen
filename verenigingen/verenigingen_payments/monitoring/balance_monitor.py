@@ -4,7 +4,7 @@ Real-time monitoring of financial balances with intelligent alerting
 """
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
@@ -278,7 +278,9 @@ class BalanceMonitor:
             if next_settlement and next_settlement.created_at:
                 # Check if settlement is overdue
                 created = datetime.fromisoformat(next_settlement.created_at.replace("Z", "+00:00"))
-                days_pending = (datetime.now() - created).days
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                days_pending = (datetime.now(timezone.utc) - created).days
 
                 if days_pending > 5:
                     return {
@@ -683,7 +685,12 @@ def run_balance_monitoring():
         return {"status": "skipped", "reason": "Backend API not enabled"}
 
     monitor = BalanceMonitor()
-    return monitor.run_monitoring_cycle()
+    result = monitor.run_monitoring_cycle()
+    # The monitor owns a private audit trail that is discarded with it, and its buffer is otherwise only
+    # flushed at 100 entries (#4378). Flushing the private trail, not the singleton, keeps it linked to the
+    # chain head it read a moment ago; the singleton's head can be stale.
+    monitor.audit_trail._flush_buffer()
+    return result
 
 
 # API endpoints

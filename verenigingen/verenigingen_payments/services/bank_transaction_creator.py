@@ -10,8 +10,8 @@ from typing import Dict, List, Optional, Tuple
 import frappe
 from frappe.utils import getdate
 
-from verenigingen.utils.retry_utilities import execute_with_deadlock_retry, is_deadlock_error
 from verenigingen.utils.secure_operations import is_duplicate_key_error as _is_duplicate_key_error
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 
@@ -619,15 +619,31 @@ class BankTransactionCreator:
         self, reference_number: str, check_payment_entry: bool = False
     ) -> Dict[str, any]:
         """``check_already_processed`` with the Bank Transaction check scoped to the Mollie
-        bank account (#2620). When that account cannot be resolved the check falls back to
-        the unscoped live-row lookup rather than raising (read-only callers)."""
+        bank account (#2620).
+
+        FAILS CLOSED (#2698): when that account cannot be resolved the answer is UNKNOWN, not
+        "look at every account". The result carries ``config_error`` and ``already_processed``
+        False, and every caller must treat a ``config_error`` as "do not book": the unscoped
+        lookup let another account's row (reference_number is unique per account only, #1267)
+        stand in for this payment's booking. The config error itself is already logged by
+        ``get_mollie_bank_account_config``."""
         config = self.get_mollie_bank_account_config()
-        scope = (
-            {}
-            if config.get("error")
-            else {"bank_account": config["bank_account"], "company": config["company"]}
+        if config.get("error"):
+            return {
+                "already_processed": False,
+                "bank_transaction": None,
+                "payment_entry": None,
+                "docstatus": None,
+                "document_type": None,
+                "details": "Mollie bank account configuration could not be resolved",
+                "config_error": config["error"],
+            }
+        return self.check_already_processed(
+            reference_number,
+            check_payment_entry,
+            bank_account=config["bank_account"],
+            company=config["company"],
         )
-        return self.check_already_processed(reference_number, check_payment_entry, **scope)
 
     def get_mollie_bank_account_config(self) -> Dict[str, any]:
         """
@@ -829,6 +845,7 @@ class BankTransactionCreator:
         from frappe.exceptions import DuplicateEntryError
 
         from verenigingen.utils.secure_operations import secure_document_operation
+        from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
         # Deadlock retry configuration
         max_retries = 3
@@ -1049,12 +1066,13 @@ class BankTransactionCreator:
                         )
                         return None
 
-            except frappe.QueryDeadlockError:
+            except NON_RESUMABLE_DB_ERRORS:
                 # 1213: the server rolled back the WHOLE transaction, not just this insert. An
                 # in-place retry of the Bank Transaction alone would "succeed" and report a booking
                 # whose earlier writes (the caller's Member/Bank Account/Payment Entry) are gone, so
-                # this must reach whoever owns the transaction boundary (#2983, #2700). 1205 is not
-                # listed: it falls through to the generic handler below, as before.
+                # this must reach whoever owns the transaction boundary (#2983, #2700). A 1205
+                # (QueryTimeoutError) re-raises too (#4343, ruling #3308): it returned None here, and the
+                # caller then submitted its Payment Entry with no Bank Transaction.
                 raise
 
             except Exception as e:
@@ -1089,8 +1107,8 @@ class BankTransactionCreator:
             bt_doc.set_status()
             bt_doc.save()
 
-        Includes retry logic for transient errors (deadlocks, timeouts) with
-        exponential backoff. Non-retryable errors (validation) fail immediately.
+        A 1213/1205 is NOT retried and NOT turned into False: it propagates to the caller, which owns the
+        transaction (#4535). Validation errors and other errors return False.
 
         Args:
             bt_name: Bank Transaction name
@@ -1154,19 +1172,19 @@ class BankTransactionCreator:
             return (True, f"allocated: {actual_allocated}, status: {bt_doc.status}")
 
         try:
-            # Use centralized retry logic for transient errors (deadlocks, timeouts)
-            success, status_info = execute_with_deadlock_retry(
-                perform_link,
-                operation_name=f"link BT {bt_name} to PE {pe_name}",
-                max_retries=3,
-                log_errors=True,
-            )
+            # No in-place retry: a 1213 has already rolled the transaction back, so a retry runs against
+            # lost state (#4535). A lock error reaches the caller, which owns the unit of work.
+            success, status_info = perform_link()
 
             if success:
                 frappe.logger().info(
                     f"✅ Linked Bank Transaction {bt_name} to Payment Entry {pe_name} ({status_info})"
                 )
             return success
+
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013 / #4535: reporting a 1213/1205 as False lets the caller carry on against discarded work.
+            raise
 
         except frappe.ValidationError as e:
             # Validation errors are non-retryable - log and fail
@@ -1178,21 +1196,11 @@ class BankTransactionCreator:
             return False
 
         except Exception as e:
-            # Check if this was a retryable error that exhausted retries
-            if is_deadlock_error(e):
-                frappe.logger().error(
-                    f"Failed to link BT {bt_name} to PE {pe_name} after max retries (deadlock): {e}"
-                )
-                frappe.log_error(
-                    title="BT-PE Link Deadlock Error",
-                    message=f"BT-PE link failed after retries: BT={bt_name}, PE={pe_name}, error={e}",
-                )
-            else:
-                frappe.logger().warning(f"Could not link BT {bt_name} to PE {pe_name}: {e}")
-                frappe.log_error(
-                    title="BT-PE Link Error",
-                    message=f"BT-PE link failed: BT={bt_name}, PE={pe_name}, error={e}",
-                )
+            frappe.logger().warning(f"Could not link BT {bt_name} to PE {pe_name}: {e}")
+            frappe.log_error(
+                title="BT-PE Link Error",
+                message=f"BT-PE link failed: BT={bt_name}, PE={pe_name}, error={e}",
+            )
             return False
 
 

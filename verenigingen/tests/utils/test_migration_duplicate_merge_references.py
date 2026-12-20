@@ -5,15 +5,21 @@
 always False and the reference UPDATE never ran. The generic merge path then
 deleted the duplicate (`force=True`) and left every Link to it dangling.
 
-Driven through the whitelisted entry point `merge_duplicate_group`, with Brand as
-the merged doctype (generic path: not a party, not an invoice) and Item.brand as
-the referencing Link field.
+Retargeted for #3618: `merge_duplicate_group` now accepts only Sales Invoice, Purchase
+Invoice, Customer and Supplier (maintainer ruling 2026-12-03), and none of those reaches
+`_update_references` (parties go to `_merge_party`, invoices to `_merge_invoice`). The
+reference-repointing helper is therefore exercised directly, with Brand as the doctype and
+Item.brand as the referencing Link field, and the entry point is asserted to REFUSE Brand
+without touching any row.
 """
 
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.migration.migration_duplicate_detection import merge_duplicate_group
+from verenigingen.utils.migration.migration_duplicate_detection import (
+    DuplicateMerger,
+    merge_duplicate_group,
+)
 
 
 class TestDuplicateMergeRepointsReferences(EnhancedTestCase):
@@ -45,13 +51,21 @@ class TestDuplicateMergeRepointsReferences(EnhancedTestCase):
         pointing_at_survivor = self._item_linking_to("_T3603-ITEM-SURV", survivor)
         pointing_at_unrelated = self._item_linking_to("_T3603-ITEM-OTHER", unrelated)
 
-        result = merge_duplicate_group("Brand", survivor, [duplicate])
+        DuplicateMerger()._update_references("Brand", duplicate, survivor)
 
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["errors"], [])
-        self.assertFalse(frappe.db.exists("Brand", duplicate))
         self.assertEqual(frappe.db.get_value("Item", pointing_at_duplicate, "brand"), survivor)
         # Controls: rows that did not point at the duplicate are untouched.
         self.assertEqual(frappe.db.get_value("Item", pointing_at_survivor, "brand"), survivor)
         self.assertEqual(frappe.db.get_value("Item", pointing_at_unrelated, "brand"), unrelated)
         self.assertTrue(frappe.db.exists("Brand", unrelated))
+
+    def test_the_entry_point_refuses_brand_and_leaves_every_row_alone(self):
+        survivor = self._brand("_T3603 Refused Survivor")
+        duplicate = self._brand("_T3603 Refused Duplicate")
+        pointing_at_duplicate = self._item_linking_to("_T3603-ITEM-REFUSED", duplicate)
+
+        with self.assertRaises(frappe.PermissionError):
+            merge_duplicate_group("Brand", survivor, [duplicate])
+
+        self.assertTrue(frappe.db.exists("Brand", duplicate))
+        self.assertEqual(frappe.db.get_value("Item", pointing_at_duplicate, "brand"), duplicate)

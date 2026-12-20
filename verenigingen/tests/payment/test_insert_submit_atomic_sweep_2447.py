@@ -30,13 +30,14 @@ from frappe.utils import today
 
 from verenigingen.api import sepa_duplicate_prevention as dup
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.singleton_backup import singleton_backup
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.payment.test_ponto_payment_request_paid_after_pe import (
     _PontoPaymentRequestFixtures,
 )
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
 from verenigingen.tests.support.invoice_payments import member_with_customer
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
 
 
@@ -329,7 +330,7 @@ class TestPaymentPlanCreatePaymentEntryFailedSubmit(EnhancedTestCase):
         plan = self._make_plan_2447(member.name)
         reference = f"PLAN2447-{how}"
         filters = {"party": member.customer, "reference_no": reference}
-        with singleton_backup("Verenigingen Settings"):
+        with committing_singleton_backup("Verenigingen Settings"):
             settings = frappe.get_single("Verenigingen Settings")
             settings.company = self.company
             settings.save()
@@ -339,6 +340,7 @@ class TestPaymentPlanCreatePaymentEntryFailedSubmit(EnhancedTestCase):
             plan.create_payment_entry(30.0, reference, today())
         rows = frappe.get_all("Payment Entry", filters=filters, fields=["name", "docstatus"])
         self.assertEqual([r.docstatus for r in rows], [1])
+        assert_gl_entries_balance(self, "Payment Entry", rows[0].name)  # #382: the retry really posted
         self.factory.track_document("Payment Entry", rows[0].name, priority=6)
 
     def test_failed_submit_before_posting_leaves_no_draft(self):

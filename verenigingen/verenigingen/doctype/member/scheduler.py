@@ -1,5 +1,3 @@
-import traceback
-
 import frappe
 from frappe.utils import now
 from frappe.utils.background_jobs import enqueue
@@ -10,6 +8,9 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+HISTORY_BATCH_FAILED_TITLE = "Member history refresh: members failed"
 
 
 def refresh_all_member_financial_histories():
@@ -28,7 +29,9 @@ def refresh_all_member_financial_histories():
     current_hour = current_time.hour
 
     # Get the last run time from settings
-    last_run_str = frappe.db.get_single_value("Verenigingen Settings", "last_member_history_refresh")
+    # get_cached_value, not get_single_value: the latter returns a truthy datetime(1, 1, 1) for an
+    # EMPTY Datetime Single, so the "First run" branch below never fired (#4468).
+    last_run_str = frappe.get_cached_value("Verenigingen Settings", None, "last_member_history_refresh")
 
     should_run = False
     run_reason = ""
@@ -66,49 +69,44 @@ def refresh_all_member_financial_histories():
 
     frappe.logger().info(f"Starting scheduled member financial history refresh - {run_reason}")
 
-    try:
-        # Get all members with customer records (only these need financial history updates)
-        members = frappe.get_all(
-            "Member",
-            filters={"customer": ["!=", ""], "docstatus": ["!=", 2]},  # Exclude cancelled members
-            fields=["name", "full_name", "customer"],
-        )
+    # No try/except: Scheduled Job Type.execute() rolls back and records the run as Failed with the
+    # traceback in the Scheduled Job Log. Catching here wrote only frappe.logger() (logs/frappe.log)
+    # and returned {"success": False}, which the scheduler ignores, so every run read "Complete" (#4133).
+    # No caller reads the failure dict, so the contract is not kept.
+    # Get all members with customer records (only these need financial history updates)
+    members = frappe.get_all(
+        "Member",
+        filters={"customer": ["!=", ""], "docstatus": ["!=", 2]},  # Exclude cancelled members
+        fields=["name", "full_name", "customer"],
+    )
 
-        if not members:
-            frappe.logger().info("No members with customer records found")
-            return {"success": True, "message": "No members to process", "processed": 0}
+    if not members:
+        frappe.logger().info("No members with customer records found")
+        return {"success": True, "message": "No members to process", "processed": 0}
 
-        frappe.logger().info(f"Found {len(members)} members to process")
+    frappe.logger().info(f"Found {len(members)} members to process")
 
-        # For large datasets, use background jobs to avoid timeout
-        if len(members) > 100:
-            result = enqueue_member_history_refresh(members)
-        else:
-            # Process smaller datasets synchronously
-            result = process_member_history_batch(members)
+    # For large datasets, use background jobs to avoid timeout
+    if len(members) > 100:
+        result = enqueue_member_history_refresh(members)
+    else:
+        # Process smaller datasets synchronously
+        result = process_member_history_batch(members)
 
-        # Update the last run time if successful
-        if result and result.get("success"):
-            try:
-                frappe.db.set_single_value(
-                    "Verenigingen Settings", "last_member_history_refresh", current_time
-                )
-                frappe.db.commit()
-                frappe.logger().info("Updated last member history refresh time")
-            except Exception as e:
-                frappe.logger().warning(f"Could not update last run time: {str(e)}")
+    # Update the last run time if successful
+    if result and result.get("success"):
+        try:
+            frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", current_time)
+            frappe.db.commit()
+            frappe.logger().info("Updated last member history refresh time")
+        except Exception as e:
+            frappe.logger().warning(f"Could not update last run time: {str(e)}")
 
-        # Add run reason to result
-        if result and isinstance(result, dict):
-            result["run_reason"] = run_reason
+    # Add run reason to result
+    if result and isinstance(result, dict):
+        result["run_reason"] = run_reason
 
-        return result
-
-    except Exception as e:
-        error_msg = f"Fatal error in scheduled member history refresh: {str(e)}"
-        frappe.logger().error(error_msg)
-        frappe.logger().error(traceback.format_exc())
-        return {"success": False, "message": error_msg}
+    return result
 
 
 def process_member_history_batch(members):
@@ -118,6 +116,7 @@ def process_member_history_batch(members):
     success_count = 0
     error_count = 0
     errors = []
+    failed_members = []
 
     for member_data in members:
         try:
@@ -131,14 +130,20 @@ def process_member_history_batch(members):
                 success_count += 1
             else:
                 error_count += 1
+                failed_members.append(member_data.name)
                 errors.append(f"Member {member_data.name}: {result.get('message', 'Unknown error')}")
 
             # Log progress every 50 members
             if success_count % 50 == 0:
                 frappe.logger().info(f"Processed {success_count} members successfully")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock/timeout leaves the transaction unusable; carrying on would run the
+            # remaining members against state the server has thrown away (#958, #3002).
+            raise
         except Exception as e:
             error_count += 1
+            failed_members.append(member_data.name)
             error_msg = f"Error processing member {member_data.name} ({member_data.full_name}): {str(e)}"
             errors.append(error_msg)
             frappe.logger().error(error_msg)
@@ -153,9 +158,7 @@ def process_member_history_batch(members):
     frappe.logger().info(result_message)
 
     if error_count > 0:
-        frappe.logger().warning(
-            f"Errors occurred during member history refresh: {errors[:5]}"
-        )  # Log first 5 errors
+        _record_history_batch_failures(failed_members, errors, len(members))
 
     return {
         "success": True,
@@ -165,6 +168,24 @@ def process_member_history_batch(members):
         "total": len(members),
         "error_details": errors if error_count <= 10 else errors[:10],  # Limit error details
     }
+
+
+def _record_history_batch_failures(failed_members, errors, total):
+    """
+    One Error Log row per batch (not per member) naming the members that failed, so a run in
+    which some members failed is traceable. When EVERY member failed the job is broken, not the
+    data, so raise: the scheduler (or the RQ worker for an enqueued batch) then records Failed.
+    Continuing past individual members stays right: one bad member must not stop the others.
+    """
+    shown = failed_members[:50]
+    summary = (
+        f"{len(failed_members)} of {total} members failed the financial history refresh: "
+        f"{', '.join(shown)}{' ...' if len(failed_members) > len(shown) else ''}\n\n" + "\n".join(errors[:50])
+    )
+    frappe.log_error(title=HISTORY_BATCH_FAILED_TITLE, message=summary)
+
+    if len(failed_members) == total:
+        raise RuntimeError(f"Member financial history refresh failed for all {total} members. {summary}")
 
 
 @frappe.whitelist()

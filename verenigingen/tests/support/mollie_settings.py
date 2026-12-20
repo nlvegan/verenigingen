@@ -57,6 +57,11 @@ def pin_payments_settings(test_case, **fields) -> None:
     _pin_single(test_case, "Verenigingen Payments Settings", **fields)
 
 
+def pin_mollie_settings(test_case, **fields) -> None:
+    """Pin other ``Mollie Settings`` fields (e.g. ``payment_processing_fees_account``) for this test's duration."""
+    _pin_single(test_case, "Mollie Settings", **fields)
+
+
 def pin_mollie_settings_bank_account(test_case, account: str) -> None:
     """Point ``Mollie Settings.mollie_bank_account`` (the GL account Mollie writers book to) at ``account``.
 
@@ -103,7 +108,7 @@ def own_mollie_clearing_account(test_class, clearing_account: str | None) -> Non
     bank account then saw a configuration it never set up.
     """
     previous = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
-    test_class.addClassCleanup(_restore_mollie_clearing_account, previous)
+    test_class.addClassCleanup(_restore_mollie_clearing_account_at_class_end, previous)
     frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
     clear_mollie_config_cache()
 
@@ -113,3 +118,14 @@ def _restore_mollie_clearing_account(previous) -> None:
     frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", previous)
     frappe.db.commit()
     clear_mollie_config_cache()
+
+
+def _restore_mollie_clearing_account_at_class_end(previous) -> None:
+    """Class-cleanup variant: roll back first (#4381).
+
+    It runs ahead of the framework's class rollback, so its commit would otherwise make every
+    row a test body left untracked durable. Per-test restores (``pin_mollie_clearing_account``)
+    keep the plain version: a rollback there would discard rows a class built in ``setUp``.
+    """
+    frappe.db.rollback()
+    _restore_mollie_clearing_account(previous)

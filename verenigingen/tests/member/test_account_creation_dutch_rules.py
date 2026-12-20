@@ -20,6 +20,7 @@ from verenigingen.utils.account_creation_manager import (
     queue_account_creation_for_volunteer,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 class TestDutchAssociationBusinessLogic(EnhancedTestCase):
@@ -92,9 +93,11 @@ class TestDutchAssociationBusinessLogic(EnhancedTestCase):
 
     def test_dutch_company_assignment_for_employees(self):
         """Test proper Dutch company assignment for employee records."""
-        default_company = frappe.db.get_value("Company", {}, "name", order_by="creation")
-        if not default_company:
-            self.skipTest("No company exists in test environment for employee assignment")
+        # The employee's company comes from Verenigingen Settings (not "the first
+        # Company row"), so pin it to the owned company, never a borrowed one, and do not skip
+        # when a site happens to hold no company (#4515).
+        expected_company = get_eur_test_company()
+        frappe.db.set_value("Verenigingen Settings", None, "company", expected_company)
 
         member = self.create_test_member(
             first_name=f"Dutch{self.uid}",
@@ -122,7 +125,7 @@ class TestDutchAssociationBusinessLogic(EnhancedTestCase):
             self.skipTest("Employee was not created - likely missing role in test environment")
 
         employee = frappe.get_doc("Employee", request.created_employee)
-        self.assertIsNotNone(employee.company)
+        self.assertEqual(employee.company, expected_company)
         self.assertTrue(DocumentExistenceValidator.check_document_exists("Company", employee.company))
 
     def test_age_transition_volunteer_eligibility(self):

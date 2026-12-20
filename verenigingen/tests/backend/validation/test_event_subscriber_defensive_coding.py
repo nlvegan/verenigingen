@@ -25,6 +25,7 @@ import frappe
 from frappe.utils import now_datetime, add_days, getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 from verenigingen.events.subscribers.member_subscribers import (
     handle_status_change_notifications,
     handle_chapter_assignment_updates,
@@ -174,6 +175,7 @@ class TestChapterSubscriberDefensiveCoding(EnhancedTestCase):
             "doctype": "Chapter",
             "name": chapter_name,
             "chapter_name": f"Test Chapter {unique_id}",
+            "region": ensure_test_region(),
             "status": "Active"
         })
         self.chapter.insert()

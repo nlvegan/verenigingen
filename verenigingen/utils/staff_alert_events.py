@@ -57,8 +57,10 @@ def begin_event(
         except frappe.DuplicateEntryError:
             _reattempt(dedupe_key, subject, now)
         return dedupe_key
-    except Exception:
-        _log_recorder_failure("begin")
+    except frappe.QueryDeadlockError:
+        raise  # 1213: the caller's whole transaction is gone (see _log_recorder_failure); #3002
+    except Exception as error:
+        _log_recorder_failure("begin", error)
         return None
 
 
@@ -86,8 +88,10 @@ def finish_event(event, result=None, error=None):
         if outcome == "Delivered" and not delivered_at:
             values["delivered_at"] = now_datetime()
         frappe.db.set_value(DOCTYPE, event, values, update_modified=False)
-    except Exception:
-        _log_recorder_failure("finish")
+    except frappe.QueryDeadlockError:
+        raise  # 1213: the caller's whole transaction is gone (see _log_recorder_failure); #3002
+    except Exception as error:
+        _log_recorder_failure("finish", error)
 
 
 def count_reached(event, since=None):
@@ -157,7 +161,7 @@ def _has_config_row(key):
 def _dedupe_key(key, reference_doctype, reference_name):
     """Same problem, same name. An alert with no reference identifies nothing, so each is its own event."""
     if reference_doctype and reference_name:
-        return hashlib.sha1(f"{key}|{reference_doctype}|{reference_name}".encode()).hexdigest()
+        return hashlib.sha256(f"{key}|{reference_doctype}|{reference_name}".encode()).hexdigest()
     return frappe.generate_hash(length=40)
 
 
@@ -200,7 +204,14 @@ def _uncounted_users():
     return names
 
 
-def _log_recorder_failure(stage):
+def _log_recorder_failure(stage, error):
+    # Best-effort BY RULING (#4329, maintainer, revised 2026-12-17): recording an alert must not block
+    # the business write, so a 1205 lock wait timeout (only the failed statement is undone) is swallowed
+    # by the callers above, deliberately, and this log is the record that the alert was dropped. That is
+    # the ONLY exception to #3002. A 1213 never reaches here: MariaDB rolled back the caller's whole
+    # transaction, so it re-raises, as does every NON_RESUMABLE error elsewhere. Ordinary errors are
+    # logged and swallowed as before.
+    suffix = ", lock error, alert dropped, best-effort" if isinstance(error, frappe.QueryTimeoutError) else ""
     frappe.log_error(
-        title=f"Staff Alert Event could not be recorded ({stage})", message=frappe.get_traceback()
+        title=f"Staff Alert Event could not be recorded ({stage}{suffix})", message=frappe.get_traceback()
     )

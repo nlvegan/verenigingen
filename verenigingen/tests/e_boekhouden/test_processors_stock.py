@@ -25,6 +25,10 @@ import frappe
 from verenigingen.e_boekhouden.utils.processors.stock_processor import StockProcessor
 from verenigingen.tests.e_boekhouden.test_party_creation_lock_errors_3029 import _lock_error_at_driver_3029
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.eboekhouden_test_accounts import (
+    get_second_eur_test_company,
+    get_test_leaf_account,
+)
 
 
 @shared_fixture
@@ -371,8 +375,10 @@ class TestStockReconciliationCreateIntegration(EnhancedTestCase):
         p = self._processor()
         account = p._get_difference_account(self.stock_account)
         self.assertNotEqual(account, self.stock_account)
-        if account:
-            self.assertNotEqual(frappe.db.get_value("Account", account, "account_type"), "Stock")
+        # The resolver falls through to ERPNext's defaults (see the sibling fallback test), so a
+        # None here would skip the type check below (#4202).
+        self.assertTrue(account, p.debug_info)
+        self.assertNotEqual(frappe.db.get_value("Account", account, "account_type"), "Stock")
 
     def test_difference_account_falls_back_when_no_counterparty(self):
         p = self._processor()
@@ -407,11 +413,20 @@ class TestStockReconciliationCreateIntegration(EnhancedTestCase):
     def test_first_entry_pl_counterparty_fallback_is_recorded(self):
         # With no Stock Ledger Entry for the company, a P&L counterparty is passed
         # over; the debug_info must say why so the import-order dependence is visible.
-        if frappe.db.exists("Stock Ledger Entry", {"company": self.company}):
-            self.skipTest("company already has stock ledger entries on this site")
-        p = self._processor()
-        account = p._get_difference_account(self.expense_account)
-        self.assertNotEqual(account, self.expense_account)
+        # `self.company` accumulates stock ledger entries from the sibling tests, so
+        # use the second EUR test company, which no stock test ever posts to, and
+        # FAIL (not skip) if that ever stops being true (#4515).
+        company = get_second_eur_test_company()
+        self.assertFalse(
+            frappe.db.exists("Stock Ledger Entry", {"company": company}),
+            f"{company} must have no stock ledger for the first-entry rule to apply",
+        )
+        # A plain P&L leaf (no account_type), so it is neither a Stock account nor one of
+        # ERPNext's default difference accounts.
+        pl_account = get_test_leaf_account(company, root_type="Expense", account_type="")
+        p = StockProcessor(company)
+        account = p._get_difference_account(pl_account)
+        self.assertNotEqual(account, pl_account)
         self.assertTrue(any("no stock ledger yet" in m for m in p.debug_info), p.debug_info)
 
     def test_a_lock_error_ensuring_the_fiscal_year_is_not_swallowed_into_a_none_result_3061(self):

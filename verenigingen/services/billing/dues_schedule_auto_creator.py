@@ -8,6 +8,7 @@ Scheduled task to auto-create missing dues schedules for members with assigned m
 import frappe
 from frappe.utils import add_days, add_months, add_years, getdate, today
 
+from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.secure_operations import secure_document_operation
@@ -18,7 +19,11 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+
+# One predicate for "the member already has a schedule" (#4015): any live status, not only Active.
+LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
 
 
 def _calculate_next_invoice_date(billing_frequency):
@@ -222,7 +227,7 @@ def preview_missing_dues_schedules():
     # ORDER BY explicitly so which 10 members show up is deterministic rather
     # than left to the window function's internal materialisation order.
     members_without_schedules = frappe.db.sql(
-        """
+        f"""
         SELECT
             ranked.name as membership_name,
             ranked.member as member_name,
@@ -248,7 +253,7 @@ def preview_missing_dues_schedules():
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
                     WHERE mds.member = m.member
-                    AND mds.status = 'Active'
+                    AND mds.status IN ({LIVE_SCHEDULE_STATUSES_SQL})
                 )
         ) ranked
         INNER JOIN `tabMember` mem ON ranked.member = mem.name
@@ -297,7 +302,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
     # members_without_active_memberships report already uses, so the row grain
     # here matches what is actually being created: one schedule per member.
     members_without_schedules = frappe.db.sql(
-        """
+        f"""
         SELECT
             ranked.name as membership_name,
             ranked.member as member_name,
@@ -323,7 +328,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
                     WHERE mds.member = m.member
-                    AND mds.status = 'Active'
+                    AND mds.status IN ({LIVE_SCHEDULE_STATUSES_SQL})
                 )
         ) ranked
         INNER JOIN `tabMember` mem ON ranked.member = mem.name
@@ -341,7 +346,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
     # agree on which rows are "without a schedule".
     ambiguous_members = set(
         frappe.db.sql_list(
-            """
+            f"""
             SELECT m.member
             FROM `tabMembership` m
             WHERE
@@ -352,7 +357,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
                     WHERE mds.member = m.member
-                    AND mds.status = 'Active'
+                    AND mds.status IN ({LIVE_SCHEDULE_STATUSES_SQL})
                 )
             GROUP BY m.member
             HAVING COUNT(DISTINCT m.membership_type) > 1
@@ -539,6 +544,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         try:
             _send_summary_email(result)
             result["email_sent"] = True
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             result["errors"].append(f"Error sending email: {str(e)}")
 
@@ -647,6 +655,9 @@ def _send_summary_email(result):
             reference_name=None,
             notification_key="dues_schedule_manual_creation",
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.logger().error(f"Error sending manual dues schedule creation email: {str(e)}")
 
@@ -663,7 +674,7 @@ def get_members_without_dues_schedules():
     # Active Membership, so dedupe to one (most recently created) Active
     # Membership per member.
     members = frappe.db.sql(
-        """
+        f"""
         SELECT
             ranked.name,
             ranked.member_id,
@@ -685,7 +696,7 @@ def get_members_without_dues_schedules():
                 ) AS rn
             FROM `tabMember` m
             INNER JOIN `tabMembership` mb ON mb.member = m.name
-            LEFT JOIN `tabMembership Dues Schedule` ds ON ds.member = m.name AND ds.status = 'Active'
+            LEFT JOIN `tabMembership Dues Schedule` ds ON ds.member = m.name AND ds.status IN ({LIVE_SCHEDULE_STATUSES_SQL})
             WHERE
                 mb.status = 'Active'
                 AND mb.membership_type IS NOT NULL
@@ -898,6 +909,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
         try:
             _send_summary_email(result)
             result["email_sent"] = True
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             result["errors"].append(f"Error sending email: {str(e)}")
 

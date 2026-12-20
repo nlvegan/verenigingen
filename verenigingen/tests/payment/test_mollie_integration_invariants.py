@@ -68,6 +68,11 @@ import frappe
 
 import verenigingen
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import (
+    pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
+    pin_mollie_test_mode,
+)
 from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
     PaymentIdempotencyCheckResult,
 )
@@ -218,8 +223,6 @@ _KNOWN_UNKEYED_SITES = frozenset(
         ("verenigingen_payments/doctype/mollie_settings/mollie_settings.py", "create_customer", "customers"),
         ("verenigingen_payments/mollie/core/client.py", "create_customer", "customers"),
         ("verenigingen_payments/mollie/core/client.py", "create_mandate", "mandates"),
-        ("verenigingen_payments/mollie/core/client.py", "create_payment", "payments"),
-        ("verenigingen_payments/mollie/core/client.py", "create_refund", "refunds"),
         ("verenigingen_payments/mollie/core/client.py", "create_subscription", "subscriptions"),
         ("verenigingen_payments/utils/payment_gateways.py", "process_payment", "payments"),
     }
@@ -1293,7 +1296,6 @@ KNOWN_ORPHAN_FORM_DATA_READS = {
     # Transfer. donate.html does not collect them today, so those branches are
     # unreachable FROM THIS FORM -- but submit_donation is a public endpoint and
     # other callers may supply them. Listed rather than deleted for that reason.
-    "donor_iban": "PaymentHook payer_info (SEPA); not collected by donate.html",
     "account_holder": "PaymentHook payer_info (SEPA); not collected by donate.html",
     "is_recurring": "PaymentHook recurring flag; the form posts donation_status instead",
     "payment_method_preference": "Mollie method hint; not collected by donate.html",
@@ -1327,6 +1329,10 @@ def _donate_form_writers():
         writers |= set(re.findall(r"""\bname=["']([A-Za-z_][\w]*)["']""", template))
         writers |= set(re.findall(r"""\bid=["']([A-Za-z_][\w]*)["']""", template))
     js = _read_text(DONATE_JS)
+    # Inputs the JS renders itself (showPaymentDetails builds the SEPA block as a template
+    # literal): the browser posts them via collectAllStepData() on `input.name` (#2423).
+    # Only on a rendered control: `[name="x"]` in a querySelector is a READ, not a writer.
+    writers |= set(re.findall(r"""<(?:input|select|textarea)\b[^>]*\bname=["']([A-Za-z_][\w]*)["']""", js))
     writers |= set(re.findall(r"""formData\.([A-Za-z_][\w]*)""", js))
     writers |= set(re.findall(r"""formData\[["']([A-Za-z_][\w]*)["']\]""", js))
     writers |= set(re.findall(r"""getElementById\(["']([A-Za-z_][\w]*)["']\)""", js))
@@ -1470,6 +1476,15 @@ class TestDonateFormKeysHaveWriters(unittest.TestCase):
             f"writers={sorted(self.writers)[:40]}",
         )
 
+    def test_the_scanner_sees_inputs_the_js_renders_itself(self):
+        """CONTROL (#2423). SEPA consent inputs exist only inside a template literal in
+        donation_form.js; before the scan read those, the real hash key looked orphaned.
+        A `[name="x"]` querySelector is a read and must NOT count: anbi_agreement_number
+        is selected that way in the JS and is still an orphan."""
+        for key in ("sepa_consent", "sepa_consent_text_hash", "donor_iban"):
+            self.assertIn(key, self.writers)
+        self.assertNotIn("anbi_agreement_number", self.writers)
+
     def test_956_known_readers_are_in_the_scanned_set(self):
         """CONTROL for #956. The campaign entry point (donation_api.py), the
         service and donate.py must be scanned, and donation_api's own reads must
@@ -1560,9 +1575,6 @@ class TestFullyProcessedPathDoesNotFetch(EnhancedTestCase):
         cls._orig_donation_account = frappe.db.get_single_value(
             "Verenigingen Settings", "unrestricted_donation_account"
         )
-        cls._orig_ms_clearing = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
-        cls._orig_ms_bank = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
-        cls._orig_ms_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
 
     @classmethod
     def tearDownClass(cls):
@@ -1570,9 +1582,6 @@ class TestFullyProcessedPathDoesNotFetch(EnhancedTestCase):
             "Verenigingen Settings", "unrestricted_donation_account", cls._orig_donation_account
         )
         frappe.db.set_single_value("Verenigingen Settings", "company", cls._orig_company)
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", cls._orig_ms_clearing)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", cls._orig_ms_bank)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", cls._orig_ms_test_mode)
         frappe.db.commit()
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -1653,9 +1662,10 @@ class TestFullyProcessedPathDoesNotFetch(EnhancedTestCase):
         return name
 
     def _setup_mollie_settings(self, clearing_account):
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        # Pinned per test via addCleanup so a dying tearDownClass cannot leak them (#3899).
+        pin_mollie_clearing_account(self, clearing_account)
+        pin_mollie_settings_bank_account(self, clearing_account)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )

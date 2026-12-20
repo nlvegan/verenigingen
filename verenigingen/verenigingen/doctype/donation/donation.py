@@ -69,6 +69,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class Donation(Document):
@@ -328,14 +329,24 @@ class Donation(Document):
 
     def on_update(self):
         """Called when donation is updated"""
-        # Send payment confirmation if marked as paid for first time using EmailService
-        if self.paid and self.has_value_changed("paid"):
-            frappe.enqueue(
-                "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
-                donation_id=self.name,
-                queue="short",
-                timeout=300,
-            )
+        # Send payment confirmation if marked as paid for first time using EmailService.
+        # Frappe runs on_update on insert too, where has_value_changed reads True for a new
+        # doc; a donation inserted paid gets only the after_insert confirmation (#4259, ruling
+        # 2026-12-16). A recurring charge donation gets no after_insert mail, so its receipt
+        # on insert is kept.
+        inserted = self.get_doc_before_save() is None
+        if self.paid and self.has_value_changed("paid") and (not inserted or self.recurring_origin_donation):
+            queue_payment_receipt(self.name)
+
+
+def queue_payment_receipt(donation_id):
+    """Queue the "payment received" receipt; shared by on_update and manual confirmation (#4403)."""
+    frappe.enqueue(
+        "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
+        donation_id=donation_id,
+        queue="short",
+        timeout=300,
+    )
 
 
 @frappe.whitelist()
@@ -426,10 +437,13 @@ def create_mode_of_payment(method):
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_anbi_donations_for_reporting(from_date, to_date):
     """Get all ANBI donations requiring Belastingdienst reporting"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_anbi_donations_for_reporting(from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_anbi_donations_for_reporting(from_date, to_date)
 
 
 @frappe.whitelist()
@@ -471,30 +485,39 @@ def generate_anbi_agreement_number():
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donations_by_chapter(chapter: str, from_date=None, to_date=None):
     """Get all donations earmarked for a specific chapter"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donations_by_chapter(chapter, from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donations_by_chapter(chapter, from_date, to_date)
 
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donations_by_campaign(campaign, from_date=None, to_date=None):
     """Get all donations for a specific campaign"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donations_by_campaign(campaign, from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donations_by_campaign(campaign, from_date, to_date)
 
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donation_summary_by_purpose(from_date=None, to_date=None):
     """Get donation summary grouped by purpose type"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donation_summary_by_purpose(from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donation_summary_by_purpose(from_date, to_date)
 
 
 @frappe.whitelist()
@@ -512,10 +535,13 @@ def create_chapter_donation(donor: str, amount, chapter: str, date=None, donatio
 @high_security_api(operation_type=OperationType.REPORTING)
 def get_donation_accounting_summary(from_date=None, to_date=None):
     """Get donation accounting summary with GL account details"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.get_donation_accounting_summary(from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().get_donation_accounting_summary(from_date, to_date)
 
 
 @frappe.whitelist()
@@ -531,10 +557,13 @@ def reconcile_donation_accounts():
 @high_security_api(operation_type=OperationType.REPORTING)
 def create_donation_allocation_report(chapter: str = None, from_date=None, to_date=None):
     """Create detailed allocation report for chapter or overall donations"""
-    from verenigingen.services.donation.reporting_service import DonationReportingService
+    from verenigingen.services.donation.reporting_service import (
+        DonationReportingService,
+        validate_report_dates,
+    )
 
-    service = DonationReportingService()
-    return service.create_donation_allocation_report(chapter, from_date, to_date)
+    validate_report_dates(from_date, to_date)
+    return DonationReportingService().create_donation_allocation_report(chapter, from_date, to_date)
 
 
 def update_campaign_progress(doc, method):
@@ -604,6 +633,9 @@ def send_donation_confirmation_email(donation_id):
         # A skip (cooldown, disabled key, opt-out) is not a send (#2096)
         return result.success and not result.skip_reason
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log error with truncated message to avoid field length issues
         error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)
@@ -666,6 +698,9 @@ def send_payment_confirmation_email(donation_id):
         # A skip (cooldown, disabled key, opt-out) is not a send (#2096)
         return result.success and not result.skip_reason
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log error with truncated message to avoid field length issues
         error_msg = str(e)[:100] + "..." if len(str(e)) > 100 else str(e)

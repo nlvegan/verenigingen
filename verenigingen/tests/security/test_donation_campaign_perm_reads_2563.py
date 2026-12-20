@@ -84,7 +84,7 @@ class TestCampaignPermissionedReads2563(EnhancedTestCase):
         previous_response = frappe.local.response
         frappe.set_user(user.name)
         frappe.local.request = request  # Mock justified: Infrastructure
-        frappe.local.response = frappe._dict(docs=[])
+        frappe.local.response = frappe._dict(docs=[])  # Mock justified: Infrastructure
         try:
             run_doc_method(method=method, docs=json.dumps(doc, default=str), args=json.dumps(kwargs))
             return json.loads(frappe.as_json(frappe.local.response.get("message")))

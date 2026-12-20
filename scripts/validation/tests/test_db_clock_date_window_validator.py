@@ -258,8 +258,16 @@ class BaselineIsSelfConsistentTest(unittest.TestCase):
         is visible in a diff, not just in the baseline file."""
         # 89 / 44, was 90 / 45: #1765 rewrote the pending-applications report onto
         # pending_review_applications, so pending_membership_applications.py::get_data left the baseline.
-        self.assertEqual(sum(self.counts.values()), 89)
-        self.assertEqual(len(self.counts), 44)
+        # 79 / 44, was 89 / 44 (#672): the Member Age Groups report and the address matchers now read the
+        # age from member_age_service, so ten hand-written date windows left the baseline.
+        # 66 / 42, was 79 / 44 (#3832): the membership analytics snapshot (calculate_segmentation_data, 6)
+        # and page age filter (get_age_group_condition, 7) now age members via member_age_service.
+        # 62 / 41, was 66 / 42 (#4408): the email segmentation age_range branch (_get_built_in_segment_recipients,
+        # 6 -> 3) and the optimizer's future-birth-date guard (_validate_member_data_bulk, 1) now age members
+        # via member_age_service.
+        # 60 / 41, was 62 / 41 (#4408): get_segment_suggestions (4 -> 2) counts young members via the owner.
+        self.assertEqual(sum(self.counts.values()), 60)
+        self.assertEqual(len(self.counts), 41)
 
     def test_the_validators_own_file_is_never_a_finding(self):
         """The self-exclusion this file's docstrings need (they quote the bad

@@ -20,6 +20,11 @@ from frappe.utils import flt
 from mollie.api.error import RequestError
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import (
+    pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
+    pin_mollie_test_mode,
+)
 from verenigingen.verenigingen.doctype.periodic_donation_agreement.periodic_donation_agreement import (
     PeriodicDonationAgreement,
 )
@@ -870,11 +875,6 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         cls._orig_donation_account = frappe.db.get_single_value(
             "Verenigingen Settings", "unrestricted_donation_account"
         )
-        cls._orig_ms_clearing = frappe.db.get_single_value("Mollie Settings", "mollie_clearing_account")
-        cls._orig_ms_bank = frappe.db.get_single_value("Mollie Settings", "mollie_bank_account")
-        # setUp forces test_mode=1; without capturing it here the flag leaks to
-        # every co-tenant class in the same CI shard.
-        cls._orig_ms_test_mode = frappe.db.get_single_value("Mollie Settings", "test_mode")
 
     @classmethod
     def tearDownClass(cls):
@@ -882,9 +882,6 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
             "Verenigingen Settings", "unrestricted_donation_account", cls._orig_donation_account
         )
         frappe.db.set_single_value("Verenigingen Settings", "company", cls._orig_company)
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", cls._orig_ms_clearing)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", cls._orig_ms_bank)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", cls._orig_ms_test_mode)
         frappe.db.commit()
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -971,9 +968,10 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         return name
 
     def _setup_mollie_settings(self, clearing_account):
-        frappe.db.set_single_value("Mollie Settings", "mollie_clearing_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "mollie_bank_account", clearing_account)
-        frappe.db.set_single_value("Mollie Settings", "test_mode", 1)
+        # Pinned per test via addCleanup so a dying tearDownClass cannot leak them (#3899).
+        pin_mollie_clearing_account(self, clearing_account)
+        pin_mollie_settings_bank_account(self, clearing_account)
+        pin_mollie_test_mode(self, 1)
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
         )
@@ -1592,6 +1590,55 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
             drafts,
         )
 
+    def test_2608_a_finished_stranded_refund_draft_gets_its_reconciled_bank_line(self):
+        """#2608: the redelivery that finishes the refund draft must leave one reconciled withdrawal."""
+        origin = self._setup_origin()
+        payment_id = f"tr_draft_bt_{self.tag}"
+        refund_id = f"re_draft_bt_{self.tag}"
+        refund_amount = "25.00"
+        payment = self._charge(
+            payment_id,
+            origin.name,
+            refunds=[
+                {
+                    "id": refund_id,
+                    "status": "refunded",
+                    "amount": {"value": refund_amount, "currency": "EUR"},
+                    "createdAt": "2026-08-05T09:00:00+00:00",
+                }
+            ],
+        )
+        key = f"{payment_id}_refund_{refund_id}"
+        self.expectErrorLog(*self._STRAND_ERRORS, "refund")
+        with self._before_submit_refusing("_refund_"):
+            self._deliver(payment)
+        self.assertEqual(
+            frappe.get_all("Bank Transaction", filters={"reference_number": key, "docstatus": 2}, pluck="name"),
+            frappe.get_all("Bank Transaction", filters={"reference_number": key}, pluck="name"),
+            "precondition: the first delivery left only a withdrawn (cancelled) bank line",
+        )
+
+        self._deliver(payment)
+
+        live = frappe.get_all(
+            "Bank Transaction", filters={"reference_number": key, "docstatus": ["!=", 2]}, pluck="name"
+        )
+        self.assertEqual(len(live), 1, f"expected exactly one live withdrawal, got {live}")
+        bt = frappe.get_doc("Bank Transaction", live[0])
+        je = frappe.get_value("Journal Entry", {"cheque_no": key, "docstatus": 1}, "name")
+        self.assertTrue(je)
+        self.assertIn(("Journal Entry", je), [(r.payment_document, r.payment_entry) for r in bt.payment_entries])
+        self.assertEqual(bt.status, "Reconciled")
+        self.assertEqual(flt(bt.withdrawal), flt(refund_amount))
+        self.assertEqual(flt(bt.withdrawal), flt(frappe.db.get_value("Journal Entry", je, "total_debit")))
+        self.assertEqual(flt(bt.deposit), 0)
+
+        self._deliver(payment)
+        again = frappe.get_all(
+            "Bank Transaction", filters={"reference_number": key, "docstatus": ["!=", 2]}, pluck="name"
+        )
+        self.assertEqual(again, live, "a third delivery rebuilt the bank line")
+
     def test_2535_a_hand_edited_stranded_refund_draft_is_not_submitted(self):
         """The refund route runs find_booked_reversal BEFORE any creator; it must guard the amount too.
 
@@ -1768,6 +1815,8 @@ class TestDonorPortalRecurringList(EnhancedTestCase):
         donor = frappe.new_doc("Donor")
         donor.donor_name = f"Portal Donor {frappe.generate_hash(length=6)}"
         donor.donor_email = email
+        # The portal keys ownership on the Donor -> Member link (#3288), not the e-mail.
+        donor.member = frappe.db.get_value("Member", {"email": email}, "name")
         donor.donor_type = "Individual"
         donor.preferred_communication_method = "Email"
         donor.flags.ignore_validate = True

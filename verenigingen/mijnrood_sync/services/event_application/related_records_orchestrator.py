@@ -35,6 +35,7 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
 )
 from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.utils.service_logger import get_service_logger
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.related_records")
 
@@ -44,7 +45,7 @@ ALERT_REALERT_SECONDS = 24 * 3600
 
 def move_failed_alert_claim_key(member_name: str, chapter_name: str, reason: str) -> str:
     """The Redis key that holds the once-a-day claim for one member's failed move to one chapter, for one reason."""
-    reason_hash = hashlib.sha1((reason or "").encode()).hexdigest()[:10]
+    reason_hash = hashlib.sha256((reason or "").encode()).hexdigest()[:10]
     return frappe.cache.make_key(f"{MOVE_FAILED_ALERT_KEY}:{member_name}:{chapter_name}:{reason_hash}")
 
 
@@ -70,6 +71,9 @@ class MijnRoodRelatedRecordsOrchestrator:
         # once-a-day claim must not be taken inside a transaction the event may still roll back.
         # Entries: (claim key, sender returning True when delivered, Error Log title if the send raises).
         self._pending_alerts: list[tuple[str, Callable[[], bool], str]] = []
+        # Alerts for an event that is about to be ABANDONED by a 1205/1213 (#3750/#2199): sent by the
+        # dispatcher after its rollback, so (unlike _pending_alerts) discard_pending_alerts() leaves them.
+        self._post_rollback_alerts: list[tuple[str, Callable[[], bool], str]] = []
 
     def reset_acr_dedup(self) -> None:
         """Clear the per-event ACR dedup set.
@@ -80,6 +84,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         self._acr_queued_members.clear()
         self._acr_blocked_reported.clear()
         self.discard_pending_alerts()
+        self._post_rollback_alerts.clear()
 
     def is_acr_queued(self, member_name: str) -> bool:
         """True if an ACR has already been queued for this member in the
@@ -111,7 +116,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         frappe.db.set_value("Member", member_name, "notes", new_notes, update_modified=False)
         return _("MijnRood comments added to notes")
 
-    def _ensure_address(self, member_name: str, row_data: dict) -> Optional[str]:
+    def _ensure_address(self, member_name: str, row_data: dict, event=None) -> Optional[str]:
         """Create or update Address document for a synced member.
 
         Uses AddressImportService which handles duplicate detection,
@@ -143,6 +148,12 @@ class MijnRoodRelatedRecordsOrchestrator:
                 )
                 self.logger.info("Address %s linked to member %s", address_name, member_name)
                 return _("Address {0} linked").format(address_name)
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#4540, as #3758/#4409), but after that rollback: a plain alert is discarded with it.
+            self.alert_step_failed("address", member_name, str(e)[:200], after_rollback=True, event=event)
+            raise
         except Exception as e:
             self.logger.error("Address creation failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -154,7 +165,7 @@ class MijnRoodRelatedRecordsOrchestrator:
 
         return None
 
-    def _ensure_mollie_data(self, member_name: str, row_data: dict) -> Optional[str]:
+    def _ensure_mollie_data(self, member_name: str, row_data: dict, event=None) -> Optional[str]:
         """Sync Mollie customer/subscription IDs to Member and Customer records.
 
         Uses MollieSyncService which handles validation, Customer creation
@@ -185,6 +196,12 @@ class MijnRoodRelatedRecordsOrchestrator:
 
             self.logger.info("Mollie data synced for member %s (terminal=%s)", member_name, is_terminal)
             return _("Mollie data synced")
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#4540, as #3758/#4409), but after that rollback: a plain alert is discarded with it.
+            self.alert_step_failed("mollie", member_name, str(e)[:200], after_rollback=True, event=event)
+            raise
         except Exception as e:
             self.logger.error("Mollie sync failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -252,6 +269,13 @@ class MijnRoodRelatedRecordsOrchestrator:
         except frappe.ValidationError as e:
             self.logger.info("Chapter assignment skipped for %s: %s", member_name, e)
             return None
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#2199, maintainer ruling), but only AFTER that rollback: an alert queued now
+            # would be thrown away with the event.
+            self._queue_post_rollback_chapter_move_alert(member_name, chapter_name, str(e), event)
+            raise
         except Exception as e:
             self.logger.error("Chapter assignment failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -267,6 +291,29 @@ class MijnRoodRelatedRecordsOrchestrator:
         reason = result.get("message", "unknown")
         self._alert_chapter_move_failed(member_name, chapter_name, reason, event)
         return _("Chapter assignment failed: {0}").format(reason)
+
+    def _queue_post_rollback_chapter_move_alert(
+        self, member_name: str, chapter_name: str, reason: str, event
+    ) -> None:
+        event_name = getattr(event, "name", "") or ""
+        self.queue_post_rollback_alert(
+            move_failed_alert_claim_key(member_name, chapter_name, reason),
+            lambda: self._send_chapter_move_failed_alert(member_name, chapter_name, reason, event_name),
+            "MijnRood chapter-move alert failed",
+        )
+
+    def queue_post_rollback_alert(self, claim: str, send: Callable[[], bool], failure_title: str) -> None:
+        """Queue a staff alert for an event a 1205/1213 is about to abandon (#3750, #3758). Unlike
+        ``queue_alert`` it survives ``discard_pending_alerts()``: the dispatcher sends it after its rollback
+        and commits it. Queue it only on the path that then re-raises."""
+        self._post_rollback_alerts.append((claim, send, failure_title))
+
+    def flush_post_rollback_alerts(self) -> None:
+        """Send the alerts of an event abandoned by a 1205/1213. Call only AFTER its rollback; each alert
+        goes out at most once per 24h per claim, like every other chapter-move alert."""
+        pending, self._post_rollback_alerts = self._post_rollback_alerts, []
+        for claim, send, failure_title in pending:
+            self._send_alert_once_a_day(claim, send, failure_title)
 
     def discard_pending_alerts(self) -> None:
         """Forget the alerts of an event that was rolled back: its re-apply will raise them again."""
@@ -352,11 +399,17 @@ class MijnRoodRelatedRecordsOrchestrator:
             "MijnRood dues-template alert failed",
         )
 
-    def alert_step_failed(self, step: str, member_name: str, reason: str) -> None:
-        """Queue the per-member step-failure alert (#2309 part 2), sent after the event's commit."""
-        self.queue_alert(
+    def alert_step_failed(
+        self, step: str, member_name: str, reason: str, after_rollback: bool = False, event=None
+    ) -> None:
+        """Queue the per-member step-failure alert (#2309 part 2), sent after the event's commit, or, with
+        ``after_rollback`` (the caller re-raises a 1205/1213, #3758), after the dispatcher's rollback."""
+        queue = self.queue_post_rollback_alert if after_rollback else self.queue_alert
+        # the alert text differs: an abandoned event was not applied and is to be re-applied
+        abandoned = (getattr(event, "name", "") or "") if after_rollback else None
+        queue(
             member_step_alerts.step_failed_claim(step, member_name, reason),
-            lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason),
+            lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason, abandoned),
             "MijnRood step-failure alert failed",
         )
 
@@ -417,7 +470,7 @@ class MijnRoodRelatedRecordsOrchestrator:
 
         return self._assign_chapter_from_division(member_name, new_division_id, event)
 
-    def _ensure_user_account(self, member_name: str) -> Optional[str]:
+    def _ensure_user_account(self, member_name: str, event=None) -> Optional[str]:
         """Queue an Account Creation Request for a synced member if enabled.
 
         Checks the 'create_member_accounts' setting. If disabled or the member
@@ -461,6 +514,12 @@ class MijnRoodRelatedRecordsOrchestrator:
                 )
                 return _("Account creation queued ({0})").format(request_name)
             return refusal
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#4540, as #3758/#4409), but after that rollback: a plain alert is discarded with it.
+            self.alert_step_failed("account", member_name, str(e)[:200], after_rollback=True, event=event)
+            raise
         except Exception as e:
             frappe.log_error(title="MijnRood account creation failed", message=frappe.get_traceback())
             self.alert_step_failed("account", member_name, str(e)[:200])
@@ -527,7 +586,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         self.alert_step_failed("account", member_name, f"blocked by failed request {blocking_request}")
         return None, _("Account creation blocked by failed request {0}").format(blocking_request)
 
-    def _ensure_membership_and_dues(self, member_name: str, row_data: dict) -> Optional[str]:
+    def _ensure_membership_and_dues(self, member_name: str, row_data: dict, event=None) -> Optional[str]:
         """Create Membership + Dues Schedule for a synced member if eligible.
 
         Eligibility mirrors the CSV import's _should_create_membership():
@@ -576,7 +635,7 @@ class MijnRoodRelatedRecordsOrchestrator:
                     return self._update_existing_dues_schedule(member_name, new_rate)
                 return None
             # Membership exists without a dues schedule — backfill it
-            return self._backfill_dues_schedule(member_doc, existing_membership, row_data)
+            return self._backfill_dues_schedule(member_doc, existing_membership, row_data, event)
 
         from verenigingen.services.csv_import.membership_import_service import (
             get_membership_import_service,
@@ -587,6 +646,12 @@ class MijnRoodRelatedRecordsOrchestrator:
             if membership_name:
                 self.logger.info("Created membership %s for synced member %s", membership_name, member_name)
                 return _("Membership {0} created").format(membership_name)
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#4540, as #3758/#4409), but after that rollback: a plain alert is discarded with it.
+            self.alert_step_failed("membership", member_name, str(e)[:200], after_rollback=True, event=event)
+            raise
         except Exception as e:
             self.logger.error("Membership creation failed for %s: %s", member_name, e)
             frappe.log_error(
@@ -598,7 +663,9 @@ class MijnRoodRelatedRecordsOrchestrator:
 
         return None
 
-    def _backfill_dues_schedule(self, member_doc, membership_name: str, row_data: dict) -> Optional[str]:
+    def _backfill_dues_schedule(
+        self, member_doc, membership_name: str, row_data: dict, event=None
+    ) -> Optional[str]:
         """Create a missing dues schedule for an existing membership.
 
         Resolves the template from payment_period via Verenigingen Settings
@@ -647,6 +714,14 @@ class MijnRoodRelatedRecordsOrchestrator:
                 membership_name,
             )
             return _("Dues schedule {0} created for existing membership").format(schedule_name)
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#4540, as #3758/#4409), but after that rollback: a plain alert is discarded with it.
+            self.alert_step_failed(
+                "dues_backfill", member_doc.name, str(e)[:200], after_rollback=True, event=event
+            )
+            raise
         except Exception as e:
             self.logger.error("Dues schedule backfill failed for %s: %s", member_doc.name, e)
             frappe.log_error(
@@ -699,7 +774,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         self.logger.info("Updated dues schedule %s for member %s", schedule.name, member_name)
         return _("Dues schedule {0} updated: {1}").format(schedule.name, result.message)
 
-    def _ensure_user_account_for_volunteer(self, member_name: str) -> Optional[str]:
+    def _ensure_user_account_for_volunteer(self, member_name: str, event=None) -> Optional[str]:
         """Queue an ACR for a volunteer/staff member who needs a User account.
 
         Unlike ``_ensure_user_account()`` (which respects the global
@@ -743,6 +818,12 @@ class MijnRoodRelatedRecordsOrchestrator:
                 )
                 return _("Account creation queued for volunteer ({0})").format(request_name)
             return refusal
+        except NON_RESUMABLE_DB_ERRORS as e:
+            # A 1213/1205 means the transaction is gone or half-applied (#3002, #3750): do not log it as
+            # an ordinary step failure and carry on. apply_event rolls back, records and re-raises. Staff
+            # are still told (#4540, as #3758/#4409), but after that rollback: a plain alert is discarded with it.
+            self.alert_step_failed("account", member_name, str(e)[:200], after_rollback=True, event=event)
+            raise
         except Exception as e:
             frappe.log_error(title="MijnRood account creation failed", message=frappe.get_traceback())
             self.alert_step_failed("account", member_name, str(e)[:200])
@@ -770,19 +851,19 @@ class MijnRoodRelatedRecordsOrchestrator:
             if chapter_msg:
                 messages.append(chapter_msg)
 
-        address_msg = self._ensure_address(member_name, row_data)
+        address_msg = self._ensure_address(member_name, row_data, event)
         if address_msg:
             messages.append(address_msg)
 
-        mollie_msg = self._ensure_mollie_data(member_name, row_data)
+        mollie_msg = self._ensure_mollie_data(member_name, row_data, event)
         if mollie_msg:
             messages.append(mollie_msg)
 
-        membership_msg = self._ensure_membership_and_dues(member_name, row_data)
+        membership_msg = self._ensure_membership_and_dues(member_name, row_data, event)
         if membership_msg:
             messages.append(membership_msg)
 
-        account_msg = self._ensure_user_account(member_name)
+        account_msg = self._ensure_user_account(member_name, event)
         if account_msg:
             messages.append(account_msg)
 

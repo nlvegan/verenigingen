@@ -43,12 +43,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 import frappe
 from frappe import _
+from frappe.query_builder import Order
+from frappe.query_builder.functions import Coalesce
 from frappe.utils import flt
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.payment.payment_coverage_service import get_payment_coverage_service
 from verenigingen.utils import batch_fetch_with_chunking
+from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -161,11 +165,13 @@ class PaymentHistoryService(StatelessService):
                 message="No customer linked to member",
             )
 
+        # Kept so a failed rebuild can put the rows back instead of leaving the table emptied (#4439)
+        previous_rows = list(member_doc.payment_history or [])
+
         try:
             # Get max entries from settings if not specified
             if max_entries is None:
-                settings = frappe.get_single("Verenigingen Settings")
-                max_entries = getattr(settings, "max_payment_history_entries", 20)
+                max_entries = get_max_payment_history_entries()
 
             # Clear existing payment history
             member_doc.payment_history = []
@@ -190,7 +196,9 @@ class PaymentHistoryService(StatelessService):
             success_count = 0
             error_count = 0
 
-            for invoice in invoices:
+            # _fetch_invoices returns newest first (so the cap keeps the newest N);
+            # history tables are stored oldest first (#3973).
+            for invoice in reversed(invoices):
                 try:
                     entry = self._build_entry_from_invoice(
                         member_doc, invoice, payment_cache, default_mandate
@@ -215,7 +223,12 @@ class PaymentHistoryService(StatelessService):
                 message=f"Loaded {success_count} invoice entries",
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled the whole transaction back, 1205 left it half-applied: a fail result lets callers carry on (#3984, #4303).
+            raise
         except Exception as e:
+            # The table was emptied above; a caller that saves after this failed result must not persist that (#4439).
+            member_doc.payment_history = previous_rows
             self._end_operation("load_payment_history_batched", start_time, success=False)
             self.logger.error(f"Critical error loading payment history for {member_doc.name}: {str(e)}")
             return OperationResult.fail(
@@ -264,27 +277,36 @@ class PaymentHistoryService(StatelessService):
                 coverage_fields.append("custom_coverage_end_date")
             if frappe.db.has_column("Sales Invoice", "membership"):
                 coverage_fields.append("membership")
+        except NON_RESUMABLE_DB_ERRORS:
+            # Same reason as load_payment_history_batched (#4303).
+            raise
         except Exception as e:
             self.logger.warning(f"Error checking for coverage fields: {str(e)}")
 
         query_fields = base_fields + coverage_fields
 
-        # Determine sort order
-        order_by_clause = (
-            "custom_coverage_end_date desc"
-            if "custom_coverage_end_date" in coverage_fields
-            else "posting_date desc"
+        # Rank for the cap. Coverage end ranks the period ledger, but MariaDB sorts NULL LAST in
+        # DESC, so an invoice with no coverage dates (manual, donation-linked, pre-coverage) was
+        # the first out of the cap however recent: rank it by its posting_date instead. posting_date
+        # then name break ties, so the kept N never depend on row order (#4454). frappe.get_all
+        # refuses an expression in order_by, hence the query builder. The trim of the stored rows
+        # ranks by the same rule: member_financial_history_manager.payment_history_rank_date (#4547).
+        invoice = frappe.qb.DocType("Sales Invoice")
+        query = (
+            frappe.qb.from_(invoice)
+            .select(*[invoice[field] for field in query_fields])
+            .where(invoice.customer == customer)
+            .where(invoice.docstatus.isin([0, 1]))
         )
-
-        return frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "customer": customer,
-                "docstatus": ["in", [0, 1]],
-            },
-            fields=query_fields,
-            order_by=order_by_clause,
-            limit=max_entries,
+        if "custom_coverage_end_date" in coverage_fields:
+            query = query.orderby(
+                Coalesce(invoice.custom_coverage_end_date, invoice.posting_date), order=Order.desc
+            )
+        return (
+            query.orderby(invoice.posting_date, order=Order.desc)
+            .orderby(invoice.name, order=Order.desc)
+            .limit(max_entries)
+            .run(as_dict=True)
         )
 
     def _fetch_payment_data(self, invoices: List[Any]) -> PaymentDataCache:
@@ -365,6 +387,9 @@ class PaymentHistoryService(StatelessService):
                 "name",
             )
             return frappe.get_doc("SEPA Mandate", mandate_name) if mandate_name else None
+        except NON_RESUMABLE_DB_ERRORS:
+            # A swallowed lock error here returned None and rebuilt every row with empty mandate fields (#4303).
+            raise
         except Exception:
             return None
 
@@ -473,10 +498,6 @@ class PaymentHistoryService(StatelessService):
 
             # Step 2: Add missing invoices atomically
             added_count = self._atomic_payment_history_refresh(member_doc)
-
-            # Step 3: Refresh dues schedule history if method exists
-            if hasattr(member_doc, "refresh_dues_schedule_history"):
-                member_doc.refresh_dues_schedule_history()
 
             # Step 4: Update current dues schedule details if method exists
             if hasattr(member_doc, "get_current_dues_schedule_details"):

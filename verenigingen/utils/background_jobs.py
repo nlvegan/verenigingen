@@ -22,6 +22,7 @@ import frappe
 from frappe.utils import add_days, get_datetime, now
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class BackgroundJobManager:
@@ -519,11 +520,24 @@ def refresh_member_financial_history_optimized(member_doc, payment_entry: str = 
         if cached_result and not payment_entry:  # Skip cache if specific payment triggered update
             return {"status": "cached", "cache_hit": True, "execution_time": 0.001}
 
-        # Clear existing payment history
-        member_doc.payment_history = []
+        # The service clears the table itself and puts the old rows back if the rebuild fails (#4439);
+        # clearing here as well would hand it an already-empty snapshot.
 
         # Batch query approach - eliminate N+1 queries
         result = load_payment_history_batch_optimized(member_doc)
+
+        if not result["success"]:
+            # The service has put the previous rows back; saving or caching here would report a failed
+            # rebuild as "completed" for 30 minutes (#4439).
+            frappe.log_error(
+                title=f"Payment history refresh failed for {member_doc.name}",
+                message=f"Optimized payment history refresh failed for {member_doc.name}: {result['error']}",
+            )
+            return {
+                "status": "failed",
+                "error": result["error"],
+                "execution_time": time.time() - start_time,
+            }
 
         # Save with optimized flags
         # Security: Background job for payment history sync - system operation
@@ -545,6 +559,10 @@ def refresh_member_financial_history_optimized(member_doc, payment_entry: str = 
 
         return cache_result
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A "failed" result lets callers fall back or carry on against a rolled-back/half-applied
+        # transaction (#4303).
+        raise
     except Exception as e:
         execution_time = time.time() - start_time
         frappe.log_error(f"Optimized payment history refresh failed for {member_doc.name}: {e}")
@@ -562,7 +580,11 @@ def load_payment_history_batch_optimized(member_doc) -> Dict[str, Any]:
 
     result = get_payment_history_service().load_payment_history_batched(member_doc)
     count = result.data.get("entries_loaded", 0) if result.success else 0
-    return {"entries_processed": count}
+    return {
+        "entries_processed": count,
+        "success": result.success,
+        "error": None if result.success else result.error_message,
+    }
 
 
 # Synchronous fallback functions
@@ -574,6 +596,8 @@ def execute_member_payment_history_update_sync(member_name: str, payment_entry: 
         member = frappe.get_doc("Member", member_name)
         refresh_member_financial_history_optimized(member, payment_entry)
         return f"sync_fallback_{member_name}_{int(time.time())}"
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(f"Synchronous payment history update failed for {member_name}: {e}")
         return None
@@ -588,22 +612,52 @@ def enqueue_payment_history_drain_for_customers(customers):
     Deferred via enqueue_after_commit so the batch processor's commit/rollback
     never runs inside the submitting document's transaction. Deduplicated per
     member, so several rows naming the same member cost one job.
+
+    Deliberately NOT skipped under bulk/migration flags (#648): the daily refresh only adds
+    missing rows and never rewrites a present-but-stale one, so skipping would reintroduce #645.
     """
+    claims = _payment_history_drain_claims()
     for customer in customers:
         for member_doc in frappe.get_all("Member", filters={"customer": customer}, fields=["name"]):
+            job_id = f"fin_history_payment_{member_doc.name}"
+            if job_id in claims:
+                continue
             # enqueue_deduplicated: a dedupe race on one member must not abort the loop and
             # silently skip every later member (#3186); it retries once and logs. If the retry
             # also races, this member's drain is lost: nothing else re-queues it, so say so.
             enqueue_deduplicated(
                 "verenigingen.utils.background_jobs.drain_member_payment_history",
                 queue="short",
-                job_id=f"fin_history_payment_{member_doc.name}",
+                job_id=job_id,
                 enqueue_after_commit=True,
                 timeout=300,
                 member=member_doc.name,
                 customer=customer,
                 on_not_queued=partial(_log_payment_history_drain_not_queued, member_doc.name, customer),
             )
+            # Claimed only AFTER the enqueue returned: a raising enqueue must not make a later
+            # voucher for the same member in this transaction skip its drain.
+            claims.add(job_id)
+
+
+def _payment_history_drain_claims():
+    """The job_ids already enqueued in this transaction (a set the caller adds to).
+
+    `deduplicate=True` is checked eagerly, but `enqueue_after_commit=True` defers the push with
+    no second check, so N enqueues of one job_id in one transaction pushed N jobs (#648). The
+    set is dropped on commit AND on rollback, so a rolled-back transaction cannot suppress
+    the next one's enqueue.
+    """
+    claims = frappe.local.flags.get("payment_history_drain_claims")
+    if claims is None:
+        claims = frappe.local.flags.payment_history_drain_claims = set()
+
+        def release():
+            frappe.local.flags.payment_history_drain_claims = None
+
+        frappe.db.after_commit.add(release)
+        frappe.db.after_rollback.add(release)
+    return claims
 
 
 def _log_payment_history_drain_not_queued(member_name, customer):
@@ -754,8 +808,10 @@ def retry_missing_invoice_payment_history(member, invoice, attempts=0):
 
     # The retry is detached from the batch dict, so a later queue_payment_removal
     # (invoice cancelled) can no longer supersede it. Re-adding a cancelled
-    # invoice's row would undo that removal, so skip it quietly.
-    if frappe.db.get_value("Sales Invoice", invoice, "docstatus") == 2:
+    # invoice's row would undo that removal, so skip it quietly. Payment history holds
+    # only SUBMITTED invoices (#4149): a draft (a rolled-back submit) is skipped too.
+    # A missing invoice (None) still proceeds: that is the miss this job retries.
+    if frappe.db.get_value("Sales Invoice", invoice, "docstatus") in (0, 2):
         return
 
     queue_payment_update(member, invoice, attempts=attempts)

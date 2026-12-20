@@ -18,6 +18,8 @@ Author: Verenigingen Development Team
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 def on_board_member_change(doc, method):
     """
@@ -92,6 +94,9 @@ def sync_chapter_department_approvers(chapter_name):
     try:
         manager = DepartmentHierarchyManager()
         manager.sync_chapter_approvers_for_chapter(chapter_name)
+        manager.alert_skipped_departments(f"Department approver sync for chapter {chapter_name}")
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(
             f"Failed to sync department approvers for chapter {chapter_name}: {str(e)}",

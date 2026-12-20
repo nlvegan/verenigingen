@@ -26,6 +26,7 @@ from verenigingen.services.volunteer.status_derivation_service import CURRENT_AS
 from verenigingen.utils import append_to_text_field
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.status_transition_guard import owned_by_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Machine-readable marker written into a Team Member row's `notes` when a
@@ -465,6 +466,7 @@ def cancel_future_invoices_safe(customer_name, termination_date):
         return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)]}
 
 
+@owned_by_status_flow("member_termination")
 def update_member_status_safe(member_name, termination_type, termination_date, termination_request=None):
     """
     Update member status safely using standard fields
@@ -652,7 +654,7 @@ def _record_board_position_failure(failures, title, message, user_message):
     _record_termination_failure(failures, title, message, user_message)
 
 
-def end_board_positions_safe(member_name, end_date, reason, failures=None):
+def end_board_positions_safe(member_name, end_date, reason, failures=None, ignore_permissions=False):
     """
     End board positions safely by updating through parent Chapter document
     Child table records must be saved through their parent, not directly
@@ -667,6 +669,10 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None):
     NOT be ended appends one operator-readable line to it (and an Error Log row is
     written), so the caller can record the shortfall instead of reading a bare count.
     A non-resumable DB error still propagates and never reaches `failures`.
+
+    `ignore_permissions` (#2471): save the Chapter with permissions ignored. A delete-triggered
+    seat-end must not depend on the deleting user's Chapter write right (a System Manager can
+    delete a Member but may not write Chapter). Termination keeps the default (False).
     """
     try:
         # Get volunteer records for this member
@@ -734,6 +740,12 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None):
             savepoint_name = "end_board_positions_chapter"
             frappe.db.savepoint(savepoint_name)
             try:
+                if ignore_permissions:
+                    # Security: only the #2471 delete/disable triggers pass this; termination keeps False
+                    chapter_doc.flags.ignore_permissions = True
+                    # Ended rows stay, and the delete is forced, so an earlier leaver's row can point
+                    # at a Volunteer/Role that is gone. Ending THIS seat must not be refused over it.
+                    chapter_doc.flags.ignore_links = True
                 chapter_doc.save()
                 frappe.db.release_savepoint(savepoint_name)
                 frappe.logger().info(f"Saved Chapter {chapter_name} with ended board positions")
@@ -1432,6 +1444,7 @@ def reactivate_user_account_safe(member_name, reason):
         return False
 
 
+@owned_by_status_flow("member_suspension")
 def suspend_member_safe(
     member_name, suspension_reason, suspension_date=None, suspend_user=True, suspend_teams=True
 ):
@@ -1560,6 +1573,7 @@ def partial_failure_errors(results):
     return [str(e) for e in results.get("errors") or []]
 
 
+@owned_by_status_flow("member_suspension")
 def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
     """
     Unsuspend a member (restore from suspension)

@@ -38,15 +38,20 @@ from typing import Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
+from frappe.utils import add_days, cint, get_datetime, now_datetime
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_xml import XMLSecurityError, parse_xml_safely
+from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 
 # Default directory paths
 DEFAULT_INBOX_DIR = "/var/sepa/inbox"
 DEFAULT_ARCHIVE_DIR = "/var/sepa/archive"
 DEFAULT_ERROR_DIR = "/var/sepa/error"
+
+# Site config key: days without a pain.002 file before the health check warns (#4142).
+DEFAULT_STALE_DAYS = 7
 
 # pain.002 XML namespace
 PAIN002_NAMESPACE = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.03"
@@ -110,6 +115,56 @@ class Pain002IngestionService(StatelessService):
             self._get_config_value("sepa_pain002_inbox", "")
         )
         return explicit or os.path.isdir(self.inbox_dir)
+
+    def get_inbox_status(self) -> dict:
+        """
+        State of the pain.002 inbox for the SEPA health check (#4142).
+
+        The hourly job stays silent when unconfigured (#4055), so the state is
+        reported here instead. "Last processed" is the newest
+        bank_acknowledgement_time on a SEPA Batch Upload Log: only a file that
+        was parsed AND matched a batch writes it, so a file in the error dir does
+        not count. A warning means a submitted batch is overdue: submitted at least N
+        days ago (site config sepa_pain002_stale_days, default 7) with no file
+        processed since.
+
+        Returns:
+            Dict with configured, inbox_dir, last_processed, stale_days,
+            overdue_batches and warning.
+        """
+        if not self._is_configured():
+            return {"configured": False, "warning": False}
+
+        stale_days = self._get_stale_days()
+        cutoff = add_days(now_datetime(), -stale_days)
+        last_processed = frappe.db.sql(
+            "SELECT MAX(bank_acknowledgement_time) FROM `tabSEPA Batch Upload Log`"
+        )[0][0]
+        # Overdue = submitted at least N days ago and no file processed since. A batch
+        # submitted an hour ago is not overdue (its ack is not due yet); one submitted
+        # 10 days ago with no file since is the "connection stopped delivering" case.
+        overdue = frappe.db.sql(
+            f"""
+            SELECT COUNT(*) FROM `tabDirect Debit Batch`
+            WHERE submitted_on <= %s
+              AND submitted_on > COALESCE(%s, '1900-01-01')
+              AND {batch_submitted_sql_condition("")}
+            """,
+            (cutoff, last_processed),
+        )[0][0]
+        return {
+            "configured": True,
+            "inbox_dir": self.inbox_dir,
+            "last_processed": last_processed,
+            "stale_days": stale_days,
+            "overdue_batches": overdue,
+            "warning": bool(overdue),
+        }
+
+    def _get_stale_days(self) -> int:
+        """Site config sepa_pain002_stale_days; a missing or invalid value falls back to the default."""
+        days = cint(self._get_config_value("sepa_pain002_stale_days", DEFAULT_STALE_DAYS))
+        return days if days > 0 else DEFAULT_STALE_DAYS
 
     def _get_config_value(self, key: str, default: str) -> str:
         """Get configuration value from site config with fallback to default."""
@@ -331,13 +386,13 @@ class Pain002IngestionService(StatelessService):
         """
         Update SEPA Batch Upload Log with parsed status information.
 
-        Finds the log entry where file_name matches the original_message_id
+        Finds the log entry of the batch whose sepa_message_id is the original_message_id
         from the pain.002 file, then updates the batch_status, bank_status,
         and bank_acknowledgement_time fields.
 
         Args:
             data: Parsed data from process_file containing:
-                - original_message_id: Matches file_name in log
+                - original_message_id: The batch's sepa_message_id
                 - batch_status: New batch status value
                 - bank_status: New bank status value
 
@@ -403,15 +458,7 @@ class Pain002IngestionService(StatelessService):
             # See #1143 / #1176 for detail.
             try:
                 # Lock the row for update to ensure atomicity
-                locked_rows = frappe.db.sql(
-                    """
-                    SELECT name FROM `tabSEPA Batch Upload Log`
-                    WHERE file_name = %s
-                    FOR UPDATE
-                    """,
-                    (original_message_id,),
-                    as_dict=True,
-                )
+                locked_rows = self._lock_upload_log_of_message(original_message_id)
 
                 if not locked_rows:
                     frappe.db.commit()  # Release lock
@@ -455,6 +502,30 @@ class Pain002IngestionService(StatelessService):
                 message=_("Failed to update batch status: {0}").format(str(e)),
                 error_code="PAIN002_UPDATE_ERROR",
             )
+
+    def _lock_upload_log_of_message(self, original_message_id: str) -> list:
+        """Lock the SEPA Batch Upload Log of the batch whose pain.008 carried this MsgId.
+
+        The generator stores the MsgId on the Direct Debit Batch (``sepa_message_id``); the
+        bank echoes it as OrgnlMsgId. The log's own ``file_name`` is the attachment name
+        (``sepa-<batch>.xml``) and was never the MsgId (#4002). A batch regenerated with
+        different content has several logs; the newest non-phantom one is the file the bank
+        was given.
+        """
+        batch_name = frappe.db.get_value("Direct Debit Batch", {"sepa_message_id": original_message_id})
+        if not batch_name:
+            return []
+        return frappe.db.sql(
+            """
+            SELECT name FROM `tabSEPA Batch Upload Log`
+            WHERE batch_name = %s AND is_phantom = 0
+            ORDER BY creation DESC
+            LIMIT 1
+            FOR UPDATE
+            """,
+            (batch_name,),
+            as_dict=True,
+        )
 
     def process_and_archive(
         self,
