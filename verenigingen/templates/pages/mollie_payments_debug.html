@@ -4463,21 +4463,21 @@ document.addEventListener('DOMContentLoaded', function() {
     if (bulkFromDate && !bulkFromDate.value) {
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        bulkFromDate.value = thirtyDaysAgo.toISOString().split('T')[0];
+        bulkFromDate.value = verenigingen.utils.localDateString(thirtyDaysAgo);
     }
 
     // Initialize due date constraints for test payment form
     const dueDateInput = document.getElementById('test-payment-due-date');
     if (dueDateInput) {
         // Set min to tomorrow
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        dueDateInput.min = tomorrow.toISOString().split('T')[0];
+        // Measured against the SITE day by mollie_debug_service, so render it server-side (#4292)
+        const siteToday = {{ frappe.utils.today()|tojson }};
+        const [siteY, siteM, siteD] = siteToday.split('-').map(Number);
+        const siteDay = new Date(siteY, siteM - 1, siteD);
+        dueDateInput.min = verenigingen.utils.localDateString(siteDay, 1);
 
         // Set max to 100 days from now
-        const maxDate = new Date();
-        maxDate.setDate(maxDate.getDate() + 100);
-        dueDateInput.max = maxDate.toISOString().split('T')[0];
+        dueDateInput.max = verenigingen.utils.localDateString(siteDay, 100);
     }
 });
 </script>

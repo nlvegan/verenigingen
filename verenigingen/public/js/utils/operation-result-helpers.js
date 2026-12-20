@@ -331,6 +331,26 @@ verenigingen.utils.csvCell = function (value) {
 };
 
 /**
+ * "YYYY-MM-DD" of a Date's LOCAL calendar day, optionally `offsetDays` calendar days away.
+ *
+ * Date inputs and Frappe date fields carry the user's local day. `date.toISOString()
+ * .split('T')[0]` is the UTC day instead, which is yesterday or tomorrow for an hour or more
+ * every day on any non-UTC browser (00:00-01:00 in Amsterdam; the evening in New York) (#4292).
+ * Not in the operation-result family, but this is the util file every portal page already loads.
+ * @param {Date} [date] - Defaults to now. Not modified.
+ * @param {number} [offsetDays] - Calendar days to add (negative = past), DST-safe.
+ * @returns {string} Local date as YYYY-MM-DD
+ */
+verenigingen.utils.localDateString = function (date, offsetDays) {
+	const d = new Date(date === undefined ? Date.now() : date.getTime());
+	if (offsetDays) {
+		d.setDate(d.getDate() + offsetDays);
+	}
+	const pad = (n) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+/**
  * Completed calendar years between a 'YYYY-MM-DD' birth date and today, on the BROWSER's
  * local day (#4507). The server counts completed years on the site's day
  * (AgeValidator.calculate_age -> getdate(today())); the local day is the closest match the

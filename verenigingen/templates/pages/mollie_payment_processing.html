@@ -814,7 +814,7 @@ document.addEventListener('DOMContentLoaded', function() {
     if (bulkFromDate && !bulkFromDate.value) {
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        bulkFromDate.value = thirtyDaysAgo.toISOString().split('T')[0];
+        bulkFromDate.value = verenigingen.utils.localDateString(thirtyDaysAgo);
     }
 });
 
