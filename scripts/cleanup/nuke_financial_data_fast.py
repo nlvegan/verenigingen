@@ -6,23 +6,25 @@ Fast cleanup of financial data using direct SQL
 import frappe
 from frappe.utils import now_datetime
 
+from verenigingen.utils.nuke_financial_data import require_existing_company
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 
 
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
-def nuke_financial_data_fast(confirm="NO"):
+def nuke_financial_data_fast(company, confirm="NO"):
     """
-    Fast deletion of all financial data using direct SQL
+    Fast deletion of all financial data of ONE company using direct SQL
 
     Args:
+        company: The company whose financial data is deleted. Required, no default.
         confirm: Must be "YES_DELETE_ALL" to proceed
     """
 
     if confirm != "YES_DELETE_ALL":
         return {"error": "Safety check failed", "message": "To proceed, call with confirm='YES_DELETE_ALL'"}
 
-    company = "Ned Ver Vegan"
+    company = require_existing_company(company)
     print(f"\n{'=' * 60}")
     print("FAST FINANCIAL DATA CLEANUP")
     print(f"{'=' * 60}")

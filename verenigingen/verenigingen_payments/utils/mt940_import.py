@@ -17,9 +17,7 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
-from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import (  # one IBAN normaliser
-    _normalise_iban,
-)
+from verenigingen.utils.validation.iban_validator import normalize_iban
 
 # =============================================================================
 # Constants
@@ -212,7 +210,7 @@ def batch_preload_party_lookups(ibans: list) -> dict:
 
     # Filter out empty IBANs. Stored IBANs may be grouped (Member and SEPA Mandate saves format
     # them), so both sides are compared compact and every dict is keyed by the compact form (#3919).
-    valid_ibans = [_normalise_iban(i) for i in ibans if i]
+    valid_ibans = [normalize_iban(i) for i in ibans if i]
     if not valid_ibans:
         return {"member_by_iban": {}, "mandate_by_iban": {}, "bank_account_by_iban": {}}
 
@@ -228,7 +226,7 @@ def batch_preload_party_lookups(ibans: list) -> dict:
         {"ibans": valid_ibans},
         as_dict=True,
     )
-    member_by_iban = {_normalise_iban(r["iban"]): r for r in member_results}
+    member_by_iban = {normalize_iban(r["iban"]): r for r in member_results}
 
     # Batch load SEPA Mandate -> Member -> Customer mappings by IBAN
     try:
@@ -244,7 +242,7 @@ def batch_preload_party_lookups(ibans: list) -> dict:
             {"ibans": valid_ibans},
             as_dict=True,
         )
-        mandate_by_iban = {_normalise_iban(r["iban"]): r for r in mandate_results}
+        mandate_by_iban = {normalize_iban(r["iban"]): r for r in mandate_results}
     except Exception:
         # SEPA Mandate table might not exist
         mandate_by_iban = {}
@@ -262,10 +260,10 @@ def batch_preload_party_lookups(ibans: list) -> dict:
         {"ibans": valid_ibans},
         as_dict=True,
     )
-    bank_account_by_iban = {_normalise_iban(r["iban"]): r for r in bank_account_results if r.get("iban")}
+    bank_account_by_iban = {normalize_iban(r["iban"]): r for r in bank_account_results if r.get("iban")}
     # Also index by bank_account_no for those stored there
     for r in bank_account_results:
-        account_no = _normalise_iban(r.get("bank_account_no"))
+        account_no = normalize_iban(r.get("bank_account_no"))
         if account_no and account_no not in bank_account_by_iban:
             bank_account_by_iban[account_no] = r
 
@@ -310,7 +308,7 @@ def find_party_by_iban_or_name(
         - internal_bank_account: Bank Account name if internal transfer
     """
     result = {"party_type": None, "party": None, "is_internal_transfer": False, "internal_bank_account": None}
-    iban = _normalise_iban(iban)  # stored IBANs may be grouped; compare compact on both sides (#3919)
+    iban = normalize_iban(iban)  # stored IBANs may be grouped; compare compact on both sides (#3919)
 
     # Determine expected party type based on transaction direction
     # Incoming payments (deposits) are typically from Customers
@@ -509,7 +507,7 @@ def _ensure_bank_account_link(iban: str, party: str, party_type: str) -> None:
                OR REPLACE(UPPER(bank_account_no), ' ', '') = %s
             LIMIT 1
             """,
-            (_normalise_iban(iban), _normalise_iban(iban)),
+            (normalize_iban(iban), normalize_iban(iban)),
         )
         if existing:
             return
@@ -678,7 +676,10 @@ def extract_sepa_data_enhanced(mt940_transaction):
 
     # Clean up IBAN - remove whitespace from line breaks in MT940
     if counterparty_iban:
-        counterparty_iban = re.sub(r"\s+", "", counterparty_iban)
+        # An IBAN-shaped value is a comparison key (#3941: one rule); anything else is an
+        # account reference and keeps its case.
+        compact = normalize_iban(counterparty_iban)
+        counterparty_iban = compact if IBAN_SHAPE_RE.match(compact) else re.sub(r"\s+", "", counterparty_iban)
 
     # Validate IBAN format - must start with 2 letters (country code) + 2 digits
     # Non-IBANs like 'L96981341' (internal account refs) should be stored separately
@@ -918,8 +919,8 @@ def process_mt940_document(mt940_content, bank_account, company):
             # whitespace/case normalisation so trivial formatting differences (e.g.
             # spaced IBAN groups) don't false-reject a matching account.
             if bank_account_iban and statement_iban:
-                _norm_bank = "".join(str(bank_account_iban).split()).upper()
-                _norm_stmt = "".join(str(statement_iban).split()).upper()
+                _norm_bank = normalize_iban(str(bank_account_iban))
+                _norm_stmt = normalize_iban(str(statement_iban))
                 if _norm_bank != _norm_stmt:
                     return {
                         "success": False,
@@ -1359,24 +1360,16 @@ def validate_mt940_file(file_content):
             transactions = mt940.parse(temp_file_path)
             transaction_list = list(transactions)
 
-            # Count total transactions
-            total_transactions = 0
-            statement_iban = None
-
-            for statement in transaction_list:
-                if hasattr(statement, "data") and "account_identification" in statement.data:
-                    statement_iban = statement.data["account_identification"]
-
-                # Count transactions in statement
-                if hasattr(statement, "transactions"):
-                    total_transactions += len(statement.transactions)
-                elif hasattr(statement, "__iter__"):
-                    try:
-                        total_transactions += len(list(statement))
-                    except Exception:
-                        total_transactions += 1
-                else:
-                    total_transactions += 1
+            # The parsed container yields each Transaction once. Every yielded
+            # Transaction's `.transactions` is the whole parent container, so summing
+            # len(statement.transactions) per item counted N*N (#3852).
+            total_transactions = len(transaction_list)
+            # Per-Transaction .data carries no account_identification; the container's
+            # does. With several accounts in one file it is the last statement's.
+            statement_iban = (getattr(transactions, "data", None) or {}).get("account_identification")
+            # The library exposes no per-statement boundary (container.data is merged),
+            # and statements may reuse one :20: reference, so count the :20: lines.
+            statements_count = len(re.findall(r"(?m)^:20:", mt940_content))
 
             return {
                 "success": True,
@@ -1384,7 +1377,7 @@ def validate_mt940_file(file_content):
                 "transaction_count": total_transactions,
                 "iban": statement_iban or "Unknown",
                 "file_size": len(mt940_content),
-                "statements_count": len(transaction_list),
+                "statements_count": statements_count,
             }
 
         finally:

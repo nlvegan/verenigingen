@@ -218,6 +218,16 @@ def generate_test_iban(bank_code="TEST", account_number=None):
     return iban
 
 
+def normalize_iban(iban: Optional[str]) -> str:
+    """The one IBAN comparison key: all whitespace removed, upper-cased, nothing else (#3941).
+
+    Spacing, line breaks pasted from statements, NBSP and case do not make a different
+    IBAN; anything else (hyphens included) does. This normalises only; it does not
+    validate (see ``validate_iban``). None / empty gives "".
+    """
+    return re.sub(r"\s+", "", iban or "").upper()
+
+
 @frappe.whitelist(methods=["POST"])
 def format_iban(iban: Optional[str]) -> Optional[str]:
     """

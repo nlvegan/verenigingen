@@ -40,8 +40,8 @@ class TestMemberSchedulerCoverage(VereningingenTestCase):
             frappe.get_doc("Member", self.member.name).customer,
             "factory member should have a customer",
         )
-        self._orig_last_run = frappe.db.get_single_value(
-            "Verenigingen Settings", "last_member_history_refresh"
+        self._orig_last_run = frappe.get_cached_value(
+            "Verenigingen Settings", None, "last_member_history_refresh"
         )
 
     def tearDown(self):
@@ -82,14 +82,23 @@ class TestMemberSchedulerCoverage(VereningingenTestCase):
             self.assertGreaterEqual(new_last_run, before.replace(microsecond=0))
 
     def test_refresh_all_runs_when_last_run_cleared(self):
-        # Clearing the last-run value drives the run branch (either the "First run"
-        # path when truly empty, or the forced-run path when an empty string parses
-        # to a far-past datetime). Either way it must process, not skip.
+        # An empty last-run must run, not skip. (The "First run" label itself is
+        # asserted in test_empty_last_run_is_labelled_first_run_4468.)
         frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", None)
         result = scheduler.refresh_all_member_financial_histories()
         self.assertTrue(result["success"])
         self.assertNotIn("skipped", result)
         self.assertIn("run_reason", result)
+
+    def test_empty_last_run_is_labelled_first_run_4468(self):
+        # frappe.db.get_single_value returns a truthy datetime(1, 1, 1) for an EMPTY
+        # Datetime Single, so the "First run" branch never fired and the run was
+        # labelled "Forced run (last run ~17M hours ago)" instead (#4468). Control:
+        # test_refresh_all_forced_run_when_over_24h (a real old value stays "Forced").
+        frappe.db.set_single_value("Verenigingen Settings", "last_member_history_refresh", None)
+        result = scheduler.refresh_all_member_financial_histories()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["run_reason"], "First run")
 
     def test_status_and_stats_structured(self):
         status = scheduler.get_member_history_refresh_status()

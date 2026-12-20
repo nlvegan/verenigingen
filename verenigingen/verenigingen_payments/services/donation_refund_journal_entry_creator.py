@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import flt, getdate, nowdate
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
     discard_unposted_journal_entry,
     reconcile_bank_transaction_with_journal_entry,
@@ -113,16 +114,24 @@ class DonationRefundJournalEntryCreator:
                 )
             return existing_je
 
-        # Resolve company
-        company = self._resolve_company(donation_doc)
-        if not company:
+        # Mirror the forward Journal Entry's own accounts when there is one (#4465).
+        forward = self._accounts_of_forward_journal_entry(original_payment_id, reference_number)
+        if forward and forward.get("error"):
             return None
 
-        # Get configuration
-        config = self._get_config(company)
-        if config.get("error"):
-            frappe.logger().error(f"Configuration error: {config['error']}")
-            return None
+        if forward:
+            company = forward["company"]
+            config = forward
+        else:
+            # No forward Journal Entry on record: nothing to mirror, so today's settings.
+            company = self._resolve_company(donation_doc)
+            if not company:
+                return None
+
+            config = self._get_config(company)
+            if config.get("error"):
+                frappe.logger().error(f"Configuration error: {config['error']}")
+                return None
 
         # Parse refund date
         posting_date = None
@@ -157,6 +166,69 @@ class DonationRefundJournalEntryCreator:
             reversal_type=reversal_type,
             description=description,
         )
+
+    def _accounts_of_forward_journal_entry(
+        self, original_payment_id: str, reference_number: str
+    ) -> Optional[Dict[str, Any]]:
+        """Company, clearing and income account the forward donation Journal Entry posted to (#4465).
+
+        The forward entry is Dr clearing / Cr income, so the refund credits the account the forward
+        debited and debits the one it credited. Re-resolving them from settings would post against
+        different accounts if the configuration moved in between, and neither would net to zero
+        (maintainer ruling 2026-12-18, same rule as #4353 for Payment Entries).
+
+        Returns None when no Journal Entry booked this payment (nothing to mirror; the caller uses
+        current settings). Returns ``{"error": ...}`` when one exists but cannot be mirrored: the
+        refund is then refused rather than posted to settings accounts (#4353 precedent).
+        """
+        from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import (
+            AMBIGUOUS,
+            find_booked_payment,
+        )
+
+        booked = find_booked_payment(original_payment_id)
+        if not booked or (booked[0] != AMBIGUOUS and booked[1] != "Journal Entry"):
+            return None
+
+        forward_name = booked[2]
+        if booked[0] == AMBIGUOUS:
+            return self._refuse_unmirrorable(
+                reference_number,
+                original_payment_id,
+                f"{original_payment_id} is booked as more than one artefact",
+            )
+
+        forward = frappe.db.get_value("Journal Entry", forward_name, ["company"], as_dict=True)
+        rows = frappe.get_all(
+            "Journal Entry Account",
+            filters={"parent": forward_name, "parenttype": "Journal Entry"},
+            fields=["account", "debit_in_account_currency", "credit_in_account_currency", "cost_center"],
+            order_by="idx",
+        )
+        debited = {r.account for r in rows if flt(r.debit_in_account_currency) > 0}
+        credited = {r.account for r in rows if flt(r.credit_in_account_currency) > 0}
+        if not forward or not forward.company or len(debited) != 1 or len(credited) != 1:
+            return self._refuse_unmirrorable(
+                reference_number,
+                original_payment_id,
+                f"forward Journal Entry {forward_name} does not have exactly one debited and one credited account",
+            )
+
+        return {
+            "company": forward.company,
+            "clearing_account": debited.pop(),
+            "income_account": credited.pop(),
+            "cost_center": next((r.cost_center for r in rows if r.cost_center), None),
+        }
+
+    def _refuse_unmirrorable(
+        self, reference_number: str, original_payment_id: str, reason: str
+    ) -> Dict[str, Any]:
+        frappe.log_error(
+            title="Donation Refund Forward Journal Entry Unreadable",
+            message=f"Reversal {reference_number} of payment {original_payment_id} not booked: {reason}.",
+        )
+        return {"error": reason}
 
     def _get_config(self, company: str) -> Dict[str, Any]:
         """
@@ -331,6 +403,9 @@ class DonationRefundJournalEntryCreator:
 
             return je.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # The reconcile helper re-raises a lock error (#3741); it must reach the webhook, not become None.
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to create Refund Journal Entry: {e}")
             frappe.log_error(

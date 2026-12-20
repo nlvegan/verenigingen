@@ -54,6 +54,7 @@ from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     rollback_to_savepoint,
 )
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
 )
@@ -101,32 +102,6 @@ class SEPAMandateManager(StatelessService):
         """Initialize the SEPA Mandate Manager"""
         super().__init__(service_name="SEPAMandateManager")
         self.validation_service = get_payment_validation_service()
-
-    def _normalize_iban(self, iban: str) -> str:
-        """
-        Normalize IBAN for comparison.
-
-        Removes all whitespace, hyphens, and converts to uppercase.
-        This is used for comparing IBANs where formatting may differ.
-
-        Args:
-            iban: IBAN to normalize
-
-        Returns:
-            Normalized IBAN string (no spaces, uppercase)
-
-        Examples:
-            >>> SEPAMandateManager()._normalize_iban("NL91 ABNA 0417 1643 00")
-            'NL91ABNA0417164300'
-            >>> SEPAMandateManager()._normalize_iban("nl91-abna-0417-1643-00")
-            'NL91ABNA0417164300'
-        """
-        import re
-
-        if not iban:
-            return ""
-        # Remove all whitespace and hyphens, convert to uppercase
-        return re.sub(r"[\s\-]", "", iban).upper()
 
     # ========== Mandate Retrieval Methods ==========
 
@@ -900,8 +875,8 @@ class SEPAMandateManager(StatelessService):
 
         # Check for discrepancies with existing mandates
         for mandate in active_mandates:
-            mandate_iban = self._normalize_iban(mandate.iban)
-            current_iban = self._normalize_iban(member_iban)
+            mandate_iban = normalize_iban(mandate.iban)
+            current_iban = normalize_iban(member_iban)
 
             # Check IBAN mismatch
             if mandate_iban != current_iban:
@@ -913,8 +888,17 @@ class SEPAMandateManager(StatelessService):
                     "current_iban": member_iban,
                 }
 
+                # Auto-fix cancels the mandate, so only do it for a real IBAN change. An invalid
+                # member IBAN (legacy data that bypassed validation) is reported for manual review.
+                if not validate_iban(member_iban)["valid"]:
+                    frappe.log_error(
+                        title="SEPA discrepancy: invalid member IBAN, mandate not auto-fixed",
+                        message=f"Member {member_name} has an invalid IBAN {member_iban!r}; "
+                        f"mandate {mandate.mandate_id} left untouched.",
+                    )
+                    results["iban_mismatches"].append(discrepancy)
                 # Auto-fix: Deactivate old mandate if IBAN changed significantly
-                if self._should_auto_fix_iban_change(mandate_iban, current_iban):
+                elif self._should_auto_fix_iban_change(mandate_iban, current_iban):
                     try:
                         self._deactivate_mandate_for_iban_change(mandate.name, mandate.iban, member_iban)
                         results["auto_fixed"].append(
@@ -1256,6 +1240,20 @@ def validate_mandate_creation_api(member: str, iban: str, mandate_id: str) -> Op
         return OperationResult.fail(result.message, errors=result.errors, data=result.data)
 
 
+def client_mandate_id_refusal(mandate_id) -> Optional[str]:
+    """
+    The refusal message when a whitelisted create endpoint was handed a mandate id, else None.
+
+    Maintainer ruling 2026-12-19 (#4563): the #4031 allocator is the only source of a new
+    mandate's id, so a non-empty caller-supplied id is refused rather than ignored (ignoring
+    it would let the client believe its id was used). Empty, blank and omitted all mean
+    "let the allocator assign it". One helper, so both endpoints refuse identically.
+    """
+    if mandate_id is None or not str(mandate_id).strip():
+        return None
+    return _("A mandate ID cannot be supplied: the mandate ID allocator assigns it. Leave it empty.")
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def create_mandate_api(
@@ -1273,7 +1271,7 @@ def create_mandate_api(
         iban: IBAN for the mandate
         bic: Optional BIC code
         account_holder_name: Optional account holder name
-        mandate_id: Optional custom mandate ID
+        mandate_id: Must be empty; a supplied id is refused (#4563), the allocator assigns it
 
     Returns:
         OperationResult[Dict]: Creation result with mandate data
@@ -1291,9 +1289,14 @@ def create_mandate_api(
     """
     validate_member_ownership(member, allow_admin=True)
 
+    # After the ownership check, so a foreign caller learns nothing from the refusal (#1328).
+    refusal = client_mandate_id_refusal(mandate_id)
+    if refusal:
+        return OperationResult.fail(refusal)
+
     manager = get_sepa_mandate_manager()
     result = manager.create_mandate(
-        member=member, iban=iban, bic=bic, account_holder_name=account_holder_name, mandate_id=mandate_id
+        member=member, iban=iban, bic=bic, account_holder_name=account_holder_name
     )
 
     if result.valid:

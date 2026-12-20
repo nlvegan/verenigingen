@@ -66,7 +66,15 @@ class TestPerformanceEdgeCases(VereningingenTestCase):
     @classmethod
     def tearDownClass(cls):
         """Clean up performance test data"""
-        cls.factory.cleanup()
+        # The scenario's members/mandates were committed by the tests (the thread and bulk
+        # helpers below commit), so deleting them in this transaction and leaving it open
+        # only worked while a later class cleanup happened to commit. #4381 moved that
+        # commit behind a rollback, which put the rows back: 20 Members and 12 SEPA
+        # Mandates with the factory's sequential IBANs then outlived the class and were
+        # matched by later IBAN lookups. Drop whatever is uncommitted first, so the commit
+        # makes durable only the factory's own deletes (see `TestDataFactory.cleanup`).
+        frappe.db.rollback()
+        cls.factory.cleanup(commit=True)
 
         # Print performance summary
         total_time = time.time() - cls.test_start_time

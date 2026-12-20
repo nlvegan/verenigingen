@@ -145,7 +145,15 @@ frappe.ui.form.on('Volunteer', {
 			// Add "Activate Volunteer" button if not yet fully activated
 			// Full activation is indicated by employee_id being set (non-empty string)
 			const isFullyActivated = frm.doc.employee_id && frm.doc.employee_id.trim() !== '';
-			if (!isFullyActivated) {
+
+			// A volunteer with no member is APPROVED, not activated: the account is queued from that
+			// explicit action only, and only when the server would accept it (#4245)
+			if (!frm.doc.member && !isFullyActivated) {
+				show_approve_button_when_acceptable(frm);
+			}
+
+			// Activate needs a linked member; a memberless volunteer is approved instead (above)
+			if (!isFullyActivated && frm.doc.member) {
 				frm.add_custom_button(
 					__('Activate Volunteer'),
 					() => {
@@ -1038,6 +1046,41 @@ frappe.ui.form.on('Volunteer Skill', {
 		}
 	}
 });
+
+function show_approve_button_when_acceptable(frm) {
+	// Only a caller who may create users can approve; skip the call for everyone else, whose refusal
+	// would pop a permission dialog on every refresh
+	if (frappe.model.can_create && !frappe.model.can_create('User')) {
+		return;
+	}
+	frappe.call({
+		method: 'verenigingen.services.volunteer.volunteer_approval_service.can_approve_volunteer_application',
+		args: { volunteer: frm.doc.name },
+		silent: true,
+		callback(r) {
+			const answer = (r && r.message) || {};
+			if (answer.can_approve) {
+				frm.add_custom_button(__('Approve Volunteer'), () => approve_volunteer_application(frm), __('Actions'));
+			} else if (answer.email_has_user) {
+				frm.set_intro(
+					__('This email already has a user account; an administrator must link it to this volunteer.'),
+					'orange'
+				);
+			}
+		}
+	});
+}
+
+function approve_volunteer_application(frm) {
+	// volunteer-utils.js is loaded by member.js only; load it here too (a fresh desk session on this form)
+	frappe.require('/assets/verenigingen/js/member/js_modules/volunteer-utils.js', () => {
+		window.VolunteerUtils.show_volunteer_activation_dialog({
+			volunteer_name: frm.doc.name,
+			display_name: frm.doc.volunteer_name,
+			on_success: () => frm.reload_doc()
+		});
+	});
+}
 
 /**
  * Activate a volunteer - grant full volunteer access with Employee record

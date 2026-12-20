@@ -88,17 +88,19 @@ class TestRolledBackBatchRefused3074(_SubmittedBatchBase):
             sepa_xml_service,
         )
 
-        # The settings cache is seeded (not mocked) with a complete, valid creditor so the REAL
-        # validate_sepa_configuration passes; the cache is restored afterwards.
-        config = sepa_xml_service.config_service
-        original_cache = config._settings_cache
-        config._settings_cache = {
-            "organization_name": "Test Vereniging",
-            "creditor_id": "NL98ZZZ999999990000",
-            "bic": "ABNANL2A",
-            "iban": "NL91ABNA0417164300",
-        }
-        self.addCleanup(setattr, config, "_settings_cache", original_cache)
+        # Seeded (not mocked below validation): the REAL validate_sepa_configuration runs on it.
+        patcher = patch.object(
+            sepa_xml_service.config_service,
+            "get_sepa_settings",
+            return_value={
+                "organization_name": "Test Vereniging",
+                "creditor_id": "NL98ZZZ999999990000",
+                "bic": "ABNANL2A",
+                "iban": "NL91ABNA0417164300",
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # Mock justified: XML builder boundary only, so the real status write is reached
         with patch.object(
             sepa_xml_service.xml_adapter,

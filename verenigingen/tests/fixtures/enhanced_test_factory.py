@@ -4153,6 +4153,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
                 volunteers_deleted = 0
                 for row in test_volunteers:
                     try:
+                        # A seated Volunteer's delete is refused, force included (#3250)
+                        vacate_board_rows_naming_3480("Volunteer", row[0])
                         frappe.delete_doc("Volunteer", row[0], force=True)
                         volunteers_deleted += 1
                     except Exception:

@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 import frappe
 from frappe.utils import flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience import CircuitBreakerConfig, RetryConfig
 
 # Import services for correct donation processing flow
@@ -264,6 +265,7 @@ class UnifiedWebhookWrapperService:
                     reversal_date=refund_date,
                     description=f"Refund {refund_id} of EUR {float(refund_amount):.2f}",
                     forward_doctype=forward_doctype,
+                    forward_name=booked[2] if booked else None,
                 )
 
                 if not booking:
@@ -493,6 +495,8 @@ class UnifiedWebhookWrapperService:
 
             # STEP 0: PAYMENT TYPE CLASSIFICATION & ROUTING
             # Try to classify the payment type first to route to appropriate processor
+            from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
             from .payment_type_router import get_payment_router
 
             router = get_payment_router()
@@ -603,6 +607,11 @@ class UnifiedWebhookWrapperService:
                         f"(type: {payment_type})"
                     )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # 1213/1205 from classification, routing or the unknown-id staff alert (#4472, #3002): the
+                # server already rolled the transaction back, so the donation fallback below must not run
+                # on it. The webhook answers 5xx and Mollie redelivers.
+                raise
             except Exception as classification_error:
                 # If classification fails, continue with existing donation logic as fallback
                 self.logger.warning(
@@ -1636,6 +1645,7 @@ class UnifiedWebhookWrapperService:
         reversal_date: Optional[str],
         description: str,
         forward_doctype: str,
+        forward_name: Optional[str],
     ) -> Optional[Tuple[str, str]]:
         """Book a donation reversal mirroring the artefact the forward payment created.
 
@@ -1670,6 +1680,7 @@ class UnifiedWebhookWrapperService:
                 amount=amount,
                 reversal_date=reversal_date,
                 description=description,
+                forward_payment_entry=forward_name,
             )
         return self._book_donation_reversal_as_journal_entry(
             donation_doc=donation_doc,
@@ -1690,6 +1701,7 @@ class UnifiedWebhookWrapperService:
         amount: float,
         reversal_date: Optional[str],
         description: str,
+        forward_payment_entry: str,
     ) -> Optional[Tuple[str, str]]:
         """Reverse a Payment-Entry-booked donation in kind: Dr Receivable / Cr Bank.
 
@@ -1710,6 +1722,7 @@ class UnifiedWebhookWrapperService:
             reference_suffix=f"_{reversal_type}_{reversal_id}",
             refund_date=reversal_date,
             description=description,
+            forward_payment_entry=forward_payment_entry,
         )
         return ("Payment Entry", pe.name) if pe else None
 
@@ -2389,6 +2402,7 @@ class UnifiedWebhookWrapperService:
                     reversal_date=reversal_date,
                     description=description,
                     forward_doctype=booked_doctype,
+                    forward_name=booked_name,
                 )
                 if booking:
                     reversal_ref_doctype, reversal_ref_name = booking
@@ -3247,6 +3261,11 @@ class UnifiedWebhookWrapperService:
 
             return True
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205: returning False let the caller go on booking refunds and chargebacks
+            # against a discarded transaction (#4313). Delivery is unchanged: a raise and an
+            # error dict both end as HTTP 500, and every money step is idempotent per payment id.
+            raise
         except Exception as e:
             self.logger.error("Error updating Donor record", error=e)
             return False

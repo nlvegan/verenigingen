@@ -41,13 +41,19 @@ class SmartTegenrekeningMapper:
     for any new integrations.
     """
 
-    def __init__(self, company="Ned Ver Vegan"):
+    def __init__(self, company=None):
         # Emit deprecation warning
         frappe.logger().warning(
             "SmartTegenrekeningMapper is deprecated. "
             "Use eboekhouden_improved_item_naming.get_or_create_item_improved() instead."
         )
 
+        if not company:
+            from verenigingen.e_boekhouden.utils.eboekhouden_migration_config import (
+                get_eboekhouden_default_company,
+            )
+
+            company = get_eboekhouden_default_company()
         self.company = company
         self._ledger_mapping_cache = None
         self._account_cache = {}
@@ -415,7 +421,7 @@ class SmartTegenrekeningMapper:
 
 
 # Helper functions for migration scripts
-def get_item_for_purchase_transaction(tegenrekening_code, description="", amount=0):
+def get_item_for_purchase_transaction(tegenrekening_code, description="", amount=0, company=None):
     """
     Helper for purchase transactions (invoices, payments)
 
@@ -425,11 +431,11 @@ def get_item_for_purchase_transaction(tegenrekening_code, description="", amount
         "get_item_for_purchase_transaction() is deprecated. "
         "Use get_or_create_item_improved() from eboekhouden_improved_item_naming.py"
     )
-    mapper = SmartTegenrekeningMapper()
+    mapper = SmartTegenrekeningMapper(company=company)
     return mapper.get_item_for_tegenrekening(tegenrekening_code, description, "purchase", amount)
 
 
-def get_item_for_sales_transaction(tegenrekening_code, description="", amount=0):
+def get_item_for_sales_transaction(tegenrekening_code, description="", amount=0, company=None):
     """
     Helper for sales transactions (invoices, receipts)
 
@@ -439,12 +445,12 @@ def get_item_for_sales_transaction(tegenrekening_code, description="", amount=0)
         "get_item_for_sales_transaction() is deprecated. "
         "Use get_or_create_item_improved() from eboekhouden_improved_item_naming.py"
     )
-    mapper = SmartTegenrekeningMapper()
+    mapper = SmartTegenrekeningMapper(company=company)
     return mapper.get_item_for_tegenrekening(tegenrekening_code, description, "sales", amount)
 
 
 def create_invoice_line_for_tegenrekening(
-    tegenrekening_code, amount, description="", transaction_type="purchase"
+    tegenrekening_code, amount, description="", transaction_type="purchase", company=None
 ):
     """
     Create complete invoice line dict for a tegenrekening
@@ -455,7 +461,7 @@ def create_invoice_line_for_tegenrekening(
         "create_invoice_line_for_tegenrekening() is deprecated. "
         "Use get_or_create_item_improved() from eboekhouden_improved_item_naming.py"
     )
-    mapper = SmartTegenrekeningMapper()
+    mapper = SmartTegenrekeningMapper(company=company)
     item_mapping = mapper.get_item_for_tegenrekening(
         tegenrekening_code, description, transaction_type, amount
     )

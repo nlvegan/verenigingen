@@ -59,6 +59,9 @@ class Test2839RowsLeftOutOfTheFile(EnhancedTestCase):
 
     def _corrupt_iban(self):
         frappe.db.set_value(_DOCTYPE, self.bad_row, "iban", "NL00BANK0000000000")
+        # Since #3942 the IBAN sent is the Active mandate's, so corrupt that one too.
+        mandate = frappe.db.get_value(_DOCTYPE, self.bad_row, "mandate_reference")
+        frappe.db.set_value("SEPA Mandate", {"mandate_id": mandate, "status": "Active"}, "iban", "NL00BANK0000000000")
 
     def _payment_entries(self, invoice):
         return frappe.get_all("Payment Entry Reference", filters={"reference_name": invoice}, pluck="parent")

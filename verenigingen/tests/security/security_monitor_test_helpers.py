@@ -15,6 +15,7 @@ computation must build a FRESH, isolated ``SecurityMonitor`` via
 state is deterministic and never leaks across test classes or modules.
 """
 
+from verenigingen.utils.security.security_monitor_state import LocalMonitorState
 from verenigingen.utils.security.security_monitoring import SecurityMonitor
 
 
@@ -45,7 +46,11 @@ class RecordingAuditLogger:
 
 
 def make_isolated_security_monitor():
-    """A fresh SecurityMonitor whose audit logger is the recording double."""
-    monitor = SecurityMonitor()
+    """A fresh SecurityMonitor whose audit logger is the recording double.
+
+    Its state is process-local (#4433): the default state is shared through Redis, so a monitor
+    built for a test would otherwise see every other test's events and leave its own behind.
+    """
+    monitor = SecurityMonitor(LocalMonitorState(SecurityMonitor.WINDOW_SIZES, SecurityMonitor.MAX_METRICS_HISTORY))
     monitor.audit_logger = RecordingAuditLogger()
     return monitor

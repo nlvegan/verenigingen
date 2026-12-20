@@ -98,7 +98,7 @@ def own_settings_company(test_class, company: str | None = None) -> str | None:
     # changes them still gets them put back. Skipping the cleanup when the
     # current value happens to be right is order-dependent behaviour in a helper
     # written to remove order dependence.
-    test_class.addClassCleanup(_write, *previous)
+    test_class.addClassCleanup(_restore_after_rollback, *previous)
 
     _write(company, _income_account_for(company) or previous[1])
     return company
@@ -112,6 +112,19 @@ def _write(company: str | None, dues_income_account: str | None) -> None:
     # Commit: production code reads these through a fresh single load, and the
     # restore has to outlive the class-level rollback.
     frappe.db.commit()
+
+
+def _restore_after_rollback(company: str | None, dues_income_account: str | None) -> None:
+    """Class cleanup: discard what the class left uncommitted, THEN restore and commit (#4381).
+
+    Class cleanups run LIFO, so this runs before the framework's `_rollback_db`. `_write` has
+    to commit (#308/#312), and that commit would make every row a test body inserted without
+    tracking it durable. Rolling back first is exactly what `_rollback_db` would do a moment
+    later; it only moves that rollback ahead of the commit. Setup state is already committed
+    (`setUpClass` commits after the pin), so nothing the class needs is lost.
+    """
+    frappe.db.rollback()
+    _write(company, dues_income_account)
 
 
 def _income_account_for(company: str) -> str | None:

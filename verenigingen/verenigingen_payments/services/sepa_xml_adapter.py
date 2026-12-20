@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
     row_left_out_of_file,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
 from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import (
     EnhancedSEPAXMLGenerator,
@@ -105,6 +106,8 @@ class SEPAXMLAdapter:
         self.generator = EnhancedSEPAXMLGenerator()
         self._mandate_cache: Dict[str, dict] = {}
         self._validation_summary: Optional[BatchValidationSummary] = None
+        # True while a read-only build is running (validate_batch_against_rulebook, #3936).
+        self._dry_run = False
 
     def _is_strict_mode(self) -> bool:
         """Check if strict mandate validation is enabled."""
@@ -130,6 +133,7 @@ class SEPAXMLAdapter:
         batch_doc,
         message_id: str,
         payment_info_id: str,
+        dry_run: bool = False,
     ) -> str:
         """
         Generate SEPA XML for a Direct Debit Batch document.
@@ -138,6 +142,10 @@ class SEPAXMLAdapter:
             batch_doc: Direct Debit Batch document
             message_id: Unique message identifier
             payment_info_id: Payment information identifier
+            dry_run: Build the exact same XML but write nothing to the database and send no
+                alert (row status, entry_count/total_amount, batch_log, Error Log, email).
+                For callers that only inspect the file (#3936); the in-memory ``batch_doc``
+                may still be adjusted, so pass a throwaway document.
 
         Returns:
             XML string in pain.008.001.08 format
@@ -146,6 +154,13 @@ class SEPAXMLAdapter:
             frappe.ValidationError: If strict mode is enabled and mandate dates are missing,
                                    or if no valid transactions can be built.
         """
+        self._dry_run = dry_run
+        try:
+            return self._generate_xml_for_batch(batch_doc, message_id, payment_info_id)
+        finally:
+            self._dry_run = False
+
+    def _generate_xml_for_batch(self, batch_doc, message_id: str, payment_info_id: str) -> str:
         # Initialize validation summary for this batch
         self._validation_summary = BatchValidationSummary(total_invoices=len(batch_doc.invoices))
 
@@ -338,7 +353,7 @@ class SEPAXMLAdapter:
         frappe.logger().warning(issue_msg)
 
         # Send alert to financial admins if any transactions were skipped
-        if summary.skipped_transactions > 0:
+        if summary.skipped_transactions > 0 and not self._dry_run:
             self._send_validation_alert(batch_name, summary)
 
     @staticmethod
@@ -448,7 +463,7 @@ class SEPAXMLAdapter:
         """
         Build SEPATransaction list from batch invoice items.
 
-        Takes sign date and BIC from each row's Active mandate (#3486).
+        Takes sign date, BIC and IBAN from each row's Active mandate (#3486, #3942).
         Caches mandate lookups to prevent N+1 queries.
         Tracks skipped transactions in validation summary.
         """
@@ -468,13 +483,14 @@ class SEPAXMLAdapter:
                     self._release_row_left_out_earlier(invoice_item)
             except Exception as e:
                 error_msg = str(e)
-                frappe.log_error(
-                    title="SEPA XML Adapter - Transaction Build Error",
-                    message=(
-                        f"Error building transaction for invoice {invoice_item.invoice}: {error_msg}\n"
-                        f"Traceback: {frappe.get_traceback()}"
-                    ),
-                )
+                if not self._dry_run:
+                    frappe.log_error(
+                        title="SEPA XML Adapter - Transaction Build Error",
+                        message=(
+                            f"Error building transaction for invoice {invoice_item.invoice}: {error_msg}\n"
+                            f"Traceback: {frappe.get_traceback()}"
+                        ),
+                    )
                 # Track skipped transaction
                 if self._validation_summary:
                     self._validation_summary.add_skipped(
@@ -496,7 +512,8 @@ class SEPAXMLAdapter:
         for fieldname, value in values.items():
             setattr(invoice_item, fieldname, value)
         if (
-            isinstance(invoice_item, Document)
+            not self._dry_run
+            and isinstance(invoice_item, Document)
             and isinstance(invoice_item.name, str)
             and frappe.db.exists(invoice_item.doctype, invoice_item.name)
         ):
@@ -517,7 +534,7 @@ class SEPAXMLAdapter:
     def _log_left_out_rows(self, batch_doc, original_totals) -> None:
         """Say on the batch which invoices the file leaves out (batch_log is not allow_on_submit)."""
         skipped = self._validation_summary.skipped_invoice_details if self._validation_summary else []
-        if not skipped or not isinstance(batch_doc, Document):
+        if not skipped or not isinstance(batch_doc, Document) or self._dry_run:
             return
         names = ", ".join(d["invoice"] for d in skipped)
         original_count, original_total = original_totals
@@ -547,6 +564,8 @@ class SEPAXMLAdapter:
             return
         batch_doc.entry_count = entry_count
         batch_doc.total_amount = total_amount
+        if self._dry_run:
+            return
         if isinstance(batch_doc.name, str) and frappe.db.exists(batch_doc.doctype, batch_doc.name):
             frappe.db.set_value(
                 batch_doc.doctype,
@@ -583,7 +602,8 @@ class SEPAXMLAdapter:
         # the ENTIRE batch — stopping every other member's debit.
         from verenigingen.utils.validation.iban_validator import validate_iban
 
-        iban_result = validate_iban(invoice_item.iban or "")
+        debtor_iban = self._get_mandate_iban(invoice_item)
+        iban_result = validate_iban(debtor_iban)
         if not iban_result["valid"]:
             raise ValueError(f"Invalid debtor IBAN: {iban_result['message']}")
 
@@ -600,7 +620,7 @@ class SEPAXMLAdapter:
         # Build debtor
         debtor = SEPADebtor(
             name=debtor_name,
-            iban=invoice_item.iban or "",
+            iban=debtor_iban,
             bic=self._get_mandate_bic(invoice_item),
             country="NL",
         )
@@ -611,12 +631,8 @@ class SEPAXMLAdapter:
             date_of_signature=mandate_sign_date,
         )
 
-        # Build EndToEndId - avoid double-prefixing
-        invoice_id = invoice_item.invoice or "UNKNOWN"
-        if invoice_id.startswith("INV-"):
-            end_to_end_id = invoice_id
-        else:
-            end_to_end_id = f"INV-{invoice_id}"
+        # The pain.002 handlers read this id back with the same module (#4002).
+        end_to_end_id = build_end_to_end_id(invoice_item.invoice or "UNKNOWN")
 
         # Build transaction. No "or 'EUR'" fallback (#1464): a blank/missing
         # currency must reach the generator's `_validate_transaction`
@@ -675,6 +691,19 @@ class SEPAXMLAdapter:
             self._prefetch_mandate_data([invoice_item])
         return (self._mandate_cache.get(mandate_ref) or {}).get("bic") or None
 
+    def _get_mandate_iban(self, invoice_item) -> str:
+        """IBAN of the row's Active mandate, the same one BIC, MndtId and DtOfSgntr come from (#3942).
+
+        An Active mandate's IBAN can be edited in place after the row was written, and
+        the row's copy would then ship next to the mandate's BIC. With no Active mandate
+        the row's IBAN is kept: that row already counts as a missing mandate (strict mode
+        refuses the batch), exactly as before.
+        """
+        mandate_ref = invoice_item.mandate_reference
+        if mandate_ref and mandate_ref not in self._mandate_cache:
+            self._prefetch_mandate_data([invoice_item])
+        return (self._mandate_cache.get(mandate_ref) or {}).get("iban") or invoice_item.iban or ""
+
     def _lookup_mandate_sign_date(
         self,
         mandate_reference: Optional[str],
@@ -701,14 +730,18 @@ class SEPAXMLAdapter:
             mandate_data = frappe.db.get_value(
                 "SEPA Mandate",
                 {"mandate_id": mandate_reference, "status": "Active"},
-                ["sign_date", "bic", "name"],
+                ["sign_date", "bic", "iban", "name"],
                 as_dict=True,
             )
 
             if mandate_data and mandate_data.sign_date:
                 sign_date = getdate(mandate_data.sign_date)
                 # Cache for future lookups
-                self._mandate_cache[mandate_reference] = {"sign_date": sign_date, "bic": mandate_data.bic}
+                self._mandate_cache[mandate_reference] = {
+                    "sign_date": sign_date,
+                    "bic": mandate_data.bic,
+                    "iban": mandate_data.iban,
+                }
                 return sign_date, False
 
             # There is deliberately NO fallback to "another Active mandate of this
@@ -763,7 +796,7 @@ class SEPAXMLAdapter:
                     "mandate_id": ["in", list(mandate_refs_to_lookup)],
                     "status": "Active",
                 },
-                fields=["mandate_id", "sign_date", "bic"],
+                fields=["mandate_id", "sign_date", "bic", "iban"],
             )
 
             for mandate in mandates:
@@ -772,6 +805,7 @@ class SEPAXMLAdapter:
                 self._mandate_cache[mandate.mandate_id] = {
                     "sign_date": getdate(mandate.sign_date) if mandate.sign_date else None,
                     "bic": mandate.bic,
+                    "iban": mandate.iban,
                 }
 
             frappe.logger().info(f"Pre-fetched {len(mandates)} mandates for SEPA XML generation")

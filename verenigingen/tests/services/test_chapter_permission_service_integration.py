@@ -22,6 +22,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.utils.force_delete import vacate_board_rows_naming_3480
 from verenigingen.services.chapter.chapter_permission_service import (
     ChapterPermissionService,
     get_chapter_permission_service,
@@ -154,6 +155,10 @@ class TestChapterPermissionServiceIntegration(EnhancedTestCase):
             for email in cls._created_users:
                 if frappe.db.exists("User", email):
                     frappe.delete_doc("User", email, force=True, ignore_permissions=True)
+
+            # A seated Volunteer cannot be deleted, force included (#3250): vacate the seats first.
+            for name in cls._created_volunteers:
+                vacate_board_rows_naming_3480("Volunteer", name)
 
             # Delete volunteers
             for name in cls._created_volunteers:

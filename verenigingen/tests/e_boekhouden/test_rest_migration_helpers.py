@@ -34,6 +34,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     should_skip_mutation,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import pin_eboekhouden_default_company
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +400,10 @@ class TestCreateInvoiceLineForTegenrekening(EnhancedTestCase):
     """create_invoice_line_for_tegenrekening delegates to smart_tegenrekening_mapper."""
 
     def test_no_code_raises_validation_error(self):
-        # Smart mapper now raises instead of using a fallback account.
+        # Smart mapper now raises instead of using a fallback account. Pin the
+        # settings company so the raise is the missing-code one, not #4543's
+        # "no Default Company configured" one.
+        pin_eboekhouden_default_company(self, "_Test Company")
         with self.assertRaises(frappe.ValidationError):
             create_invoice_line_for_tegenrekening(
                 tegenrekening_code=None, amount=100, description="X", transaction_type="purchase"
@@ -468,13 +472,21 @@ class TestReportingHelpers(EnhancedTestCase):
         by one, raises ``total_imported`` by one, and recomputes
         ``coverage_percentage`` with the exact product formula.
         """
+        # Own the interior gap instead of hoping the site has one (#4515): seed two
+        # anchors above whatever the site already holds, leaving `gap_id` between them.
+        # The report is read AFTER the anchors exist, so `before` really contains the gap.
+        baseline = get_mutation_gap_report()
+        self.assertTrue(baseline["success"])
+        low_anchor = (baseline.get("max_mutation") or 0) + 10
+        gap_id = low_anchor + 1
+        for anchor in (low_anchor, low_anchor + 2):
+            anchor_je = self._seed_journal_entry_with_mutation_nr(anchor)
+            self.addCleanup(lambda name=anchor_je: frappe.delete_doc("Journal Entry", name, force=True))
+
         before = get_mutation_gap_report()
         self.assertTrue(before["success"])
-        # Need at least one interior gap strictly between min and max to seed into.
-        interior_gaps = [g for g in before["gaps"] if before["min_mutation"] < g < before["max_mutation"]]
-        if not interior_gaps:
-            self.skipTest("No interior gap available on this site to seed into")
-        gap_id = interior_gaps[0]
+        self.assertIn(gap_id, before["gaps"])
+        self.assertTrue(before["min_mutation"] < gap_id < before["max_mutation"])
 
         je = self._seed_journal_entry_with_mutation_nr(gap_id)
         self.addCleanup(lambda: frappe.delete_doc("Journal Entry", je, force=True))

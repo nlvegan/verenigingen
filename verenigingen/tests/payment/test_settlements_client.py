@@ -4,7 +4,7 @@ Integration tests for Mollie Settlements API Client
 
 import json
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
@@ -394,29 +394,56 @@ class TestSettlementsClient(EnhancedTestCase):
                 call_args = mock_publish.call_args
                 self.assertEqual(call_args[0][0], "settlement_failed")
 
-    def test_track_pending_settlement(self):
-        """Test tracking long-pending settlement"""
-        settlement_id = "stl_pending"
-        
-        # Create date 10 days ago
-        created_date = (datetime.now() - timedelta(days=10)).isoformat()
-        
+    def _pending_status_for(self, created_at):
+        """Run track_settlement_status for a pending settlement created at `created_at`.
+
+        Only the client's HTTP `get` is stubbed (infrastructure boundary).
+        """
         mock_response = {
             "resource": "settlement",
-            "id": settlement_id,
+            "id": "stl_pending",
             "status": "pending",
-            "createdAt": created_date,
-            "amount": {"value": "500.00", "currency": "EUR"}
+            "createdAt": created_at,
+            "amount": {"value": "500.00", "currency": "EUR"},
         }
-        
-        with patch.object(self.client, 'get', return_value=mock_response):
-            status = self.client.track_settlement_status(settlement_id)
-            
-            # Verify pending alert
-            self.assertEqual(status["current_status"], "pending")
-            self.assertEqual(status["days_pending"], 10)
-            self.assertIn("pending for 10 days", status["alert"])
-            self.assertEqual(status["alert_severity"], "medium")
+        with patch.object(self.client, "get", return_value=mock_response):
+            return self.client.track_settlement_status("stl_pending")
+
+    def _ten_days_ago_utc(self):
+        # 10 days + 1 hour so .days is 10 regardless of when in the hour we run
+        return datetime.now(timezone.utc) - timedelta(days=10, hours=1)
+
+    def test_track_pending_settlement_z_suffix(self):
+        """Mollie sends 'Z'-suffixed timestamps; this used to raise TypeError (#4377)"""
+        created = self._ten_days_ago_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        status = self._pending_status_for(created)
+
+        self.assertEqual(status["current_status"], "pending")
+        self.assertEqual(status["days_pending"], 10)
+        self.assertIn("pending for 10 days", status["alert"])
+        self.assertEqual(status["alert_severity"], "medium")
+
+    def test_track_pending_settlement_utc_offset(self):
+        """'+00:00' offset form of the same Mollie timestamp (#4377)"""
+        status = self._pending_status_for(self._ten_days_ago_utc().isoformat())
+        self.assertEqual(status["days_pending"], 10)
+
+    def test_track_pending_settlement_non_utc_offset_is_converted_not_stripped(self):
+        """An offset is honoured: wall time +14:00 must not be read as UTC.
+
+        Same instant as 10d1h ago; its +14:00 wall clock is 14h later, so
+        stripping the tzinfo and comparing to a naive now gives 9, not 10.
+        """
+        created = self._ten_days_ago_utc().astimezone(timezone(timedelta(hours=14)))
+        status = self._pending_status_for(created.isoformat())
+        self.assertEqual(status["days_pending"], 10)
+
+    def test_track_pending_settlement_naive_input_assumed_utc(self):
+        """Control: an offset-less timestamp is assumed UTC (project convention, #2378)"""
+        created = self._ten_days_ago_utc().replace(tzinfo=None).isoformat()
+        status = self._pending_status_for(created)
+        self.assertEqual(status["days_pending"], 10)
+        self.assertEqual(status["alert_severity"], "medium")
 
     def test_export_settlement_report(self):
         """Test exporting settlement report"""

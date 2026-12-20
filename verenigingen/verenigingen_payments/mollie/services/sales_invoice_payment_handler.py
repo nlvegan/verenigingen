@@ -19,6 +19,8 @@ staff get an Error Log row plus a registered alert (once per payment) to book it
 import frappe
 from frappe.utils import escape_html, flt
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 ALERT_KEY = "mollie_invoice_payment_unbookable"
 ALERT_TITLE = "Mollie Invoice Payment Not Booked"
 
@@ -103,6 +105,8 @@ def _report_unbookable(payment_id, invoice_name, payment, reason):
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
             staff_alert=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as exc:
         frappe.log_error(
             title=f"{ALERT_TITLE} (alert failed)",

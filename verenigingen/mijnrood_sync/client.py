@@ -80,6 +80,9 @@ class MijnRoodDatabaseClient:
         self._tunnel_active = False
         self._connection: Optional[pymysql.Connection] = None
         self._actual_columns_cache: dict[str, list[str]] = {}
+        # Ids of rows the LAST fetch_rows_by_ids call withheld on purpose (#3890), so the poller
+        # can count them: a row that is not returned writes no event and nothing else shows it.
+        self.skipped_row_ids: list = []
         self._host_keys = load_system_host_keys()
 
     def connect(self, *, max_retries: int = 3):
@@ -403,6 +406,7 @@ class MijnRoodDatabaseClient:
         Returns:
             List of row dicts
         """
+        self.skipped_row_ids = []
         if not ids:
             return []
 
@@ -423,7 +427,10 @@ class MijnRoodDatabaseClient:
             all_rows.extend(self._serialize_row(row) for row in rows)
 
         if table == "admin_division":
-            all_rows = self._resolve_division_emails(all_rows)
+            resolved = self._resolve_division_emails(all_rows)
+            kept = {r[pk] for r in resolved}
+            self.skipped_row_ids = [r[pk] for r in all_rows if r[pk] not in kept]
+            all_rows = resolved
 
         return all_rows
 
