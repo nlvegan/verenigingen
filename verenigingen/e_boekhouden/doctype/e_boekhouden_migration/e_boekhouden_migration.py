@@ -1591,7 +1591,8 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
         values["migration_status"] = "Partial" if partly_done else "Failed"
         if failed_mutations:
             error = f"{failed_mutations} mutation(s) failed to import -- see Error Log"
-            values["current_operation"] = f"Import completed with {error}"[:140]
+            prefix = "Import completed with" if partly_done else "Import failed:"
+            values["current_operation"] = f"{prefix} {error}"[:140]
         else:
             error = result.get("error") or "unknown error"
             if not result.get("aborted_types"):

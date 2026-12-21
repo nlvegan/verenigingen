@@ -3987,14 +3987,18 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
         # and counts as failed, so a re-run (#3927 R2) picks them up.
         not_imported = len(mutations) - imported - skipped
         outage.batch_abort_summary = {"imported": imported, "skipped": skipped, "failed": not_imported}
-        frappe.log_error(
-            title=f"eBoekhouden REST Import - {type_name} - ABORTED (e-Boekhouden unreachable)",
-            message=f"Batch import for {type_name} ABORTED at mutation {i + 1} of {len(mutations)}: "
-            f"{outage}\n\nImported before the outage (kept): {imported}\nSkipped: {skipped}\n"
-            f"Failed or not attempted: {not_imported}\n"
-            f"Last imported mutation: {last_imported_mutation_id or 'none this batch'}\n\n"
-            "Re-run the import when e-Boekhouden is reachable; imported mutations are skipped.",
-        )
+        try:
+            # Reporting must never replace the outage it reports (#561, as for the abort below).
+            frappe.log_error(
+                title=f"eBoekhouden REST Import - {type_name} - ABORTED (e-Boekhouden unreachable)",
+                message=f"Batch import for {type_name} ABORTED at mutation {i + 1} of {len(mutations)}: "
+                f"{outage}\n\nImported before the outage (kept): {imported}\nSkipped: {skipped}\n"
+                f"Failed or not attempted: {not_imported}\n"
+                f"Last imported mutation: {last_imported_mutation_id or 'none this batch'}\n\n"
+                "Re-run the import when e-Boekhouden is reachable; imported mutations are skipped.",
+            )
+        except Exception:  # non-resumable-ok: reporting must not replace the outage
+            pass
         raise
     except Exception as abort_error:
         # #731: a lost connection is not a NON_RESUMABLE_DB_ERRORS class, so it

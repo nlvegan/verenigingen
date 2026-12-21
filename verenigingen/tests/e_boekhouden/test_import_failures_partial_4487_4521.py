@@ -287,6 +287,61 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
         self.assertNotIn("WITH ABORTS", doc.current_operation)
         self.assertEqual(doc.failed_records, 1)
         self.assertEqual(doc.imported_records, 1)
+        # The non-outage error stays a per-mutation result at each layer (review round 1):
+        # the coordinator logs the processor's diagnosis for THIS mutation (a coordinator that
+        # re-raised every error would skip it) ...
+        self.assertTrue(
+            frappe.db.exists(
+                "Error Log", {"method": ("like", f"%Processing Error - Mutation {missing['id']}%")}
+            ),
+            "the coordinator's per-mutation Error Log row is missing",
+        )
+        # ... and _process_mutation_with_coordinator reports it by mutation id; re-raised, the
+        # batch loop would report it only by its index in the batch.
+        self.assertIn(f"Error processing mutation {missing['id']}:", "\n".join(result["stats"]["errors"]))
+
+    def test_an_error_reaching_the_batch_loop_fails_one_mutation_control(self):
+        """Control (review round 1): a non-outage exception raised in the batch loop itself (here
+        a malformed amount, which should_skip_mutation cannot parse) fails that mutation only.
+        An abort-on-any-exception loop would abort Money Paid and drop the good mutation."""
+        malformed = {**self._money_paid_4521(EXPENSE_LEDGER_4521), "amount": "not-a-number"}
+        good = self._money_paid_4521(EXPENSE_LEDGER_4521)
+        doc = self._make_migration()
+
+        result = self._run_job_4521(doc, {6: [malformed, good]}, [6])
+
+        self.assertEqual(result["aborted_types"], [], msg=result)
+        self.assertFalse(self._booked_4521(malformed))
+        self.assertTrue(self._booked_4521(good))
+        self.assertEqual(doc.failed_records, 1)
+        self.assertEqual(doc.imported_records, 1)
+        self.assertEqual(doc.migration_status, "Partial")
+
+    def test_outage_report_that_cannot_be_logged_does_not_replace_the_outage(self):
+        """If writing the ABORTED Error Log row fails, the outage (and the batch counts it
+        carries) must still reach the per-type handler, not the logging error (#561 shape)."""
+        first = self._money_paid_4521(EXPENSE_LEDGER_4521)
+        outage = self._money_paid_4521(OUTAGE_LEDGER_4521)
+        after = self._money_paid_4521(EXPENSE_LEDGER_4521)
+        doc = self._make_migration()
+        real_log_error = frappe.log_error
+
+        def log_error(*args, **kwargs):
+            if "e-Boekhouden unreachable" in str(kwargs.get("title", "")):
+                raise RuntimeError("error log insert failed")
+            return real_log_error(*args, **kwargs)
+
+        # the fetcher's own Error Log row is still written; only the ABORTED report fails
+        with self.assertErrorLog(f"Failed to fetch ledger {OUTAGE_LEDGER_4521}"):
+            with patch.object(frappe, "log_error", side_effect=log_error):
+                result = self._run_job_4521(doc, {6: [first, outage, after]}, [6])
+
+        self.assertEqual(result["aborted_types"], ["Money Paid"], msg=result)
+        joined = "\n".join(result["stats"]["errors"])
+        self.assertIn(f"Failed to fetch ledger {OUTAGE_LEDGER_4521}", joined)
+        self.assertNotIn("error log insert failed", joined)
+        self.assertEqual(doc.imported_records, 1)
+        self.assertEqual(doc.failed_records, 2)
 
 
 class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
@@ -304,7 +359,9 @@ class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
         self.assertEqual(doc.failed_records, 1)
         self.assertEqual(doc.imported_records, 1)
         self.assertIn("1 mutation", doc.error_log)
-        self.assertIn("1 mutation", doc.current_operation)
+        self.assertTrue(
+            doc.current_operation.startswith("Import completed with 1 mutation"), doc.current_operation
+        )
 
     def test_only_per_mutation_failures_and_nothing_imported_end_failed(self):
         """#3927 rule: nothing of this import is in the books, so Failed (still re-runnable)."""
@@ -315,6 +372,8 @@ class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
 
         self.assertEqual(doc.migration_status, "Failed")
         self.assertEqual(doc.failed_records, 1)
+        # the wording matches the status (review round 1): not "Import completed with ..."
+        self.assertTrue(doc.current_operation.startswith("Import failed: 1 mutation"), doc.current_operation)
 
     def test_partial_document_with_only_per_mutation_failures_may_rerun(self):
         """R2 wiring: the Partial document is accepted by start_transaction_import."""
