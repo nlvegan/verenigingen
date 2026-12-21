@@ -144,6 +144,11 @@ NOT_NEEDED = {
     "e_boekhouden/test_rest_migration_payments.py": "VereningingenTestCase probes: leaves only frappe-internal caches, not setUp's flags",
     "chapter/test_chapter_assignment_leak_3483.py": "drives a VereningingenTestCase setUpClass: leaves only frappe-internal caches (link_fields, currently_saving...), not setUp's flags",
     "utils/hybrid_report_tester.py": "bench-execute dev utility, never runs inside a test process",
+    # Measured 2026-12-21 (PR #4327 round 2): module run through the loader from a state with the
+    # setUp flags absent left none of them set (only frappe-internal caches); the same probe on
+    # 4056b with the helper made a no-op showed all three, so the probe can see a leak.
+    "test_shared_fiscal_year_helpers_4038.py": "the setUp call is inside a probe SUBCLASS's own setUp, run via "
+    "TextTestRunner(TestSuite), which runs the class lifecycle: Frappe's class cleanup restores the flags",
 }
 
 
