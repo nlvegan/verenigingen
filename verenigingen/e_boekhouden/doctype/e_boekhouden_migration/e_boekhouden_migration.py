@@ -1528,8 +1528,9 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     start_full_rest_import reports its outcome only in its return value, and a queued
     job's return value is discarded, so without this wrapper migration_status never
     left its non-terminal value. The outcome maps to (maintainer ruling R1, 2026-12-17):
-    no aborted type -> "Completed"; some types aborted and something was imported -> "Partial";
-    nothing imported (every type aborted, or the run never started) -> "Failed". The
+    nothing failed -> "Completed"; some types aborted, or (#4487, ruling 2026-12-18) some
+    mutations failed, and something was imported -> "Partial"; nothing imported (every type
+    aborted, every mutation failed, or the run never started) -> "Failed". The
     failure count is in failed_records, written by start_full_rest_import, and the
     aborted types are named in current_operation.
 
@@ -1573,22 +1574,31 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     values = {"end_time": frappe.utils.now_datetime()}
     if prior_imported:
         values["imported_records"] = prior_imported + (result.get("stats") or {}).get("invoices_created", 0)
-    if result.get("success") is True:
+    stats = result.get("stats") or {}
+    # #4487: per-mutation failures without an aborted type leave success True; they are
+    # still unimported mutations, so the run is not Completed (and stays re-runnable, R2).
+    failed_mutations = stats.get("failed_records", 0) if result.get("success") is True else 0
+    if result.get("success") is True and not failed_mutations:
         values["migration_status"] = "Completed"
         values["error_log"] = ""  # a re-run that finished clean must not keep the old failure text
     else:
-        stats = result.get("stats") or {}
         # "others imported": this document imported something, now or in an earlier run.
         # An aborted type next to empty ones imported nothing.
         # skipped_existing is not counted: notification and stock-error skips are not imports.
-        partly_done = bool(result.get("aborted_types")) and (
+        partly_done = bool(result.get("aborted_types") or failed_mutations) and (
             stats.get("invoices_created", 0) > 0 or prior_imported > 0
         )
         values["migration_status"] = "Partial" if partly_done else "Failed"
-        if not result.get("aborted_types"):
-            # an aborted run already left "Import completed WITH ABORTS: ..." there
-            values["current_operation"] = f"Import failed: {result.get('error') or 'unknown error'}"[:140]
-        values["error_log"] = result.get("error") or "unknown error"
+        if failed_mutations:
+            error = f"{failed_mutations} mutation(s) failed to import -- see Error Log"
+            prefix = "Import completed with" if partly_done else "Import failed:"
+            values["current_operation"] = f"{prefix} {error}"[:140]
+        else:
+            error = result.get("error") or "unknown error"
+            if not result.get("aborted_types"):
+                # an aborted run already left "Import completed WITH ABORTS: ..." there
+                values["current_operation"] = f"Import failed: {error}"[:140]
+        values["error_log"] = error
     frappe.db.set_value("E-Boekhouden Migration", migration_name, values)
     frappe.db.commit()
     return result

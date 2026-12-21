@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -88,6 +89,10 @@ def create_payment_entry(
         # 1213/1205 is never folded into an ordinary "processor failed, fall back
         # to legacy" case against a transaction the server has already discarded
         # or half-applied (#572). A ValidationError can never satisfy that guard.
+        raise
+    except IncompleteMutationFetchError:
+        # #4521: an e-Boekhouden outage aborts the mutation type; as a ValidationError it
+        # would be one more failed mutation.
         raise
     except Exception as e:
         error_msg = f"Payment creation failed for mutation {mutation_id}: {str(e)}"
