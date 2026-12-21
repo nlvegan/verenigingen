@@ -7,8 +7,8 @@ It now returns None only for 404 and raises ``IncompleteMutationFetchError`` (th
 
 Fault injection: ``requests.get`` (the HTTP layer the resolver calls directly) is patched, and
 the iterator's settings/session-token seam is stubbed so no credentials are needed (test sites
-carry none). Everything behind that - the resolver, the Party Enrichment Queue doctype and its
-controller - is real.
+carry none). Everything behind that - the resolver and its party writes - is real. (The Party
+Enrichment Queue callers this PR first tested were deleted on develop by #4489.)
 """
 
 from unittest.mock import MagicMock, patch
@@ -113,11 +113,6 @@ class TestRelationOutageThroughCallers4435(_Stubbed4435, EnhancedTestCase):
         super().setUp()
         self.resolver = EBoekhoudenPartyResolver()
 
-    def _queue_entry_4435(self, relation_id):
-        party = self.resolver._create_provisional_party("Customer", relation_id, [])
-        queue = self.resolver.add_to_enrichment_queue("Customer", party, relation_id, [])
-        return party, queue
-
     def test_resolve_with_outage_still_creates_the_provisional_party(self):
         """Caller :116 catches the raise, so the designed 'API unavailable' path still runs."""
         self.stub_http_4435(lambda *a, **k: _Resp4435(500))
@@ -136,65 +131,6 @@ class TestRelationOutageThroughCallers4435(_Stubbed4435, EnhancedTestCase):
         with patch.object(EBoekhoudenPartyResolver, "_update_party_with_fresh_data") as update:
             self.assertEqual(self.resolver.resolve_customer(rel, []), party)
         update.assert_not_called()
-
-    def test_batch_enrichment_records_the_outage_and_keeps_going(self):
-        """:838 - an outage entry is Failed with its cause, and does not stop the next entry."""
-        rel_down = "C" + frappe.generate_hash(length=8)
-        rel_gone = "C" + frappe.generate_hash(length=8)
-        _p1, q_down = self._queue_entry_4435(rel_down)
-        _p2, q_gone = self._queue_entry_4435(rel_gone)
-        # order_by is "priority desc, creation_date" and priority is a Select (string sort), so
-        # equalise priority and order by creation_date: the outage entry must run FIRST.
-        # (add_to_enrichment_queue has no production caller: #4489.)
-        for q, created in ((q_down, "2000-01-01 00:00:00"), (q_gone, "2000-01-02 00:00:00")):
-            frappe.db.set_value(
-                "Party Enrichment Queue", q, {"priority": "High", "creation_date": created}
-            )
-        urls = []
-
-        def get(url, **k):
-            urls.append(url)
-            return _Resp4435(404 if rel_gone in url else 500)
-
-        self.stub_http_4435(get)
-
-        with patch("frappe.db.commit"):
-            results = self.resolver.enrich_provisional_parties(limit=500)
-
-        self.assertGreaterEqual(results["failed"], 2)
-        mine = [u for u in urls if rel_down in u or rel_gone in u]
-        self.assertTrue(rel_down in mine[0] and rel_gone in mine[1], "outage entry must run first")
-        down = frappe.db.get_value("Party Enrichment Queue", q_down, ["status", "notes"], as_dict=True)
-        gone = frappe.db.get_value("Party Enrichment Queue", q_gone, ["status", "notes"], as_dict=True)
-        self.assertEqual(down.status, "Failed")
-        self.assertIn("500", down.notes)
-        self.assertEqual(gone.status, "Failed")
-        self.assertEqual(gone.notes, "Could not fetch relation details from API")
-
-    def test_queue_doc_outage_is_retryable_with_the_cause_recorded(self):
-        """party_enrichment_queue.py:37 - outage -> Failed + error_log + retry_count, retryable."""
-        rel = "C" + frappe.generate_hash(length=8)
-        _party, queue = self._queue_entry_4435(rel)
-        self.stub_http_4435(lambda *a, **k: _Resp4435(500))
-        doc = frappe.get_doc("Party Enrichment Queue", queue)
-        with patch("frappe.db.commit"):
-            self.assertFalse(doc.process_enrichment())
-        doc.reload()
-        self.assertEqual(doc.status, "Failed")
-        self.assertIn("500", doc.error_log)
-        self.assertEqual(doc.retry_count, 1)
-
-    def test_queue_doc_404_is_not_an_outage(self):
-        rel = "C" + frappe.generate_hash(length=8)
-        _party, queue = self._queue_entry_4435(rel)
-        self.stub_http_4435(lambda *a, **k: _Resp4435(404))
-        doc = frappe.get_doc("Party Enrichment Queue", queue)
-        with patch("frappe.db.commit"):
-            self.assertFalse(doc.process_enrichment())
-        doc.reload()
-        self.assertEqual(doc.status, "Failed")
-        self.assertFalse(doc.error_log)
-        self.assertEqual(doc.notes, "Could not fetch relation details from API")
 
 
 class TestGetMutationDetailOutage4435(_Stubbed4435, EnhancedTestCase):
