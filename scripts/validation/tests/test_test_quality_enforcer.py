@@ -744,8 +744,14 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # 248 -> 247 findings, 219 -> 218 keys (#1080): deleting the manual script
         # scripts/validation/features/test_member_portal_fix.py removed its one
         # PERMISSION BYPASS key (1 finding); its baseline line went with it.
-        self.assertEqual(247, len(self.findings), "finding count moved")
-        self.assertEqual(218, len(tqe.counts_of(self.findings)), "key count moved")
+        # 247 -> 244 findings, 218 -> 216 keys (#4232): two fault-injection call-through
+        # stubs (`_break_membership_tag_write`, 1; DeleteAuditControl.test_5, 2) moved from
+        # `frappe.db.<m> = stub` to swap_db_attr/patch_db_attr, which this enforcer does not
+        # see as a DATABASE MOCK. Both raise on one call and pass through otherwise (the
+        # `# Mock justified:` class of #1493). Baseline shrink committed with the code.
+        # The enforcer's blindness to those helpers is #4588.
+        self.assertEqual(244, len(self.findings), "finding count moved")
+        self.assertEqual(216, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them

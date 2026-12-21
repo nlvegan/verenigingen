@@ -26,6 +26,7 @@ import frappe
 from verenigingen.tests.support.attr_patching import patch_db_attr
 
 SELFTEST_ENV_VAR = "DELETE_AUDIT_SELFTEST"
+CI_ALWAYS_SKIPS = "every test is skipUnless DELETE_AUDIT_SELFTEST, which only scripts/testing/delete_audit/selftest.sh sets"
 
 
 def _territory(prefix):
