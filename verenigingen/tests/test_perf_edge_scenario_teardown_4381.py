@@ -75,6 +75,7 @@ class TestPerformanceScenarioTeardownIsDurable(unittest.TestCase):
         self.assertEqual(frappe.db.count("Note", {"title": NOTE_TITLE_4381}), 0)
 
 
+from verenigingen.tests.fixtures.region_fixtures import ensure_test_region  # noqa: E402
 from verenigingen.tests.integration import (  # noqa: E402
     test_document_reclassify_service,
     test_source_folder_backfill,
@@ -95,6 +96,23 @@ def _count_durable_rows_4381(doctypes):
     return {dt: frappe.db.count(dt) for dt in doctypes}
 
 
+def _create_shared_fixtures_4381():
+    """Build the shared masters the driven classes build, BEFORE the `before` count (#4592).
+
+    VereningingenTestCase.setUpClass calls `ensure_test_region()` (@shared_fixture: the first
+    builder in a shard keeps `test-region` durable, by design). On a cold CI shard the probe
+    was that first builder and the check read Region +1 as a leak. The class's own setUpClass
+    commits it anyway (own_settings_company), so committing it here only moves it before
+    the count. Region is the only shared master among the counted tables.
+
+    Roll back first: the commit must persist only the region, never uncommitted state an
+    earlier test left on this connection (that would be the #815 harm this module guards).
+    """
+    frappe.db.rollback()
+    ensure_test_region()
+    frappe.db.commit()
+
+
 def _drive_real_class_4381(case_class):
     suite = unittest.TestLoader().loadTestsFromTestCase(case_class)
     result = unittest.TestResult()
@@ -109,9 +127,16 @@ class TestClassScenarioTeardownsLeaveNothingBehind(unittest.TestCase):
         self.addCleanup(TestPerformanceScenarioTeardownIsDurable._cleanup_probe_notes_4381)
 
     def _assert_class_leaves_no_rows_4381(self, case_class, doctypes, allowed_extra=None):
+        _create_shared_fixtures_4381()
         before = _count_durable_rows_4381(doctypes)
 
         class _Probe4381(case_class):
+            # VereningingenTestCase.setUpClass builds one untracked class Chapter (#1342) named
+            # by `getattr(cls, "_test_chapter_name", <fresh>)`. If the real class already ran in
+            # this process (same shard), the probe would INHERIT its name, find it, build none,
+            # and the Chapter +1 below would read 0. A name of its own makes that +1 hold (#4592).
+            _test_chapter_name = f"Test Chapter {frappe.generate_hash(length=8)}"
+
             def test_zz_untracked_note_4381(inner):
                 # Never tracked and never committed by the class: durable only if the
                 # teardown commits without rolling back first (the plausible wrong fix).
