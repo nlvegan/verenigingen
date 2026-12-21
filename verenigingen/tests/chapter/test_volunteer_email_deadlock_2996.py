@@ -41,6 +41,10 @@ def _driver_error_on_2996(fragment, code, skip=0):
 
     A fresh exception per raise. ``state["hits"]`` proves the injected query really ran, so a
     test cannot pass because the code never reached the query."""
+    # The Email Configuration is served from the document cache since #4258, so a warm cache
+    # runs no config query at all and an injection on CONFIG_READ would never fire. Start
+    # every injection cold, as each read was before #4258: that is the read that can deadlock.
+    frappe.clear_document_cache("Verenigingen Email Configuration", "Verenigingen Email Configuration")
     cursor = frappe.db._cursor
     real_execute = cursor.execute
     state = {"hits": 0, "seen": 0}
