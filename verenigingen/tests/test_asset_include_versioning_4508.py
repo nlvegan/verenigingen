@@ -112,6 +112,30 @@ class TestAssetIncludeVersioning4508(IntegrationTestCase):
             hashlib.sha256(b"window.a = 2;\n").hexdigest().startswith(second.partition("?v=")[2])
         )
 
+    def test_a_missing_include_file_falls_back_to_the_bare_url(self):
+        """One wrong include path must not make every hooks read raise (migrate included)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "js").mkdir()
+            # Mock justified: points the versioner at a scratch public dir with no such file.
+            with patch.object(assets, "_PUBLIC_DIR", Path(tmp)):
+                missing = assets._versioned("/assets/verenigingen/js/missing_4508.js")
+                directory = assets._versioned("/assets/verenigingen/js")
+        self.assertEqual(missing, "/assets/verenigingen/js/missing_4508.js")
+        self.assertEqual(directory, "/assets/verenigingen/js")
+
+    def test_every_include_entry_names_an_existing_versioned_file(self):
+        """The fallback is silent at runtime, so CI is where a wrong include path must fail."""
+        entries = (
+            assets.app_include_css + assets.app_include_js + assets.web_include_js + assets.web_include_css
+        )
+        self.assertGreaterEqual(len(entries), 10, entries)
+        for url in entries:
+            path = url.partition("?")[0]
+            rel = path.removeprefix("/assets/verenigingen/")
+            self.assertNotEqual(rel, path, f"{url} is not an /assets/verenigingen/ include")
+            self.assertTrue((PUBLIC_DIR_4508 / rel).is_file(), f"{url} names no file under public/")
+            self.assert_content_versioned_4508(url)
+
     def test_email_css_stays_a_plain_file_path(self):
         """Control: Frappe's premailer reads email_css from disk and silently drops a path
         that does not exist, so a query string there would strip all email styling."""

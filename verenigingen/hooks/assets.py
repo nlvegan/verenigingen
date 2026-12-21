@@ -8,8 +8,11 @@ These assets are loaded globally across the application:
 
 Desk and web includes carry ``?v=<content hash>`` (#4508). nginx caches /assets for a
 year and Frappe adds no version to a plain /assets path (only *.bundle.* files get a
-hashed name), so without it a browser keeps an old copy after a deploy. The URL changes
-when the file does; hooks are cached in redis, so it takes effect on migrate/clear-cache.
+hashed name), so without it a browser keeps an old copy after a deploy. The hash is
+computed once, when this module is imported, and lives for the process: a
+``frappe.clear_cache()`` alone does NOT change it. A new token takes effect after a
+process restart (bench restart / deploy); a clear-cache after that restart guarantees the
+redis ``app_hooks`` copy is refreshed too.
 """
 
 import hashlib
@@ -19,8 +22,14 @@ _PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 
 
 def _versioned(asset_url):
-    """Append a content-hash query string to an /assets/verenigingen/ URL."""
+    """Append a content-hash query string to an /assets/verenigingen/ URL.
+
+    A missing file keeps the bare URL: raising here would break every hooks read
+    (frappe re-raises only ImportError), migrate included. A test keeps that loud in CI.
+    """
     file_path = _PUBLIC_DIR / asset_url.removeprefix("/assets/verenigingen/")
+    if not file_path.is_file():
+        return asset_url
     return f"{asset_url}?v={hashlib.sha256(file_path.read_bytes()).hexdigest()[:12]}"
 
 
