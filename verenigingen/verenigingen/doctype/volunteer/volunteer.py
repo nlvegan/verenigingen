@@ -439,8 +439,13 @@ class Volunteer(Document):
             )
             raise
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 (#4443, #3002): the save's own transaction is gone or half-applied, so the save
+            # fails (maintainer ruling 2026-12-18) instead of reporting success for work that was lost.
+            raise
+
         except Exception as e:
-            # Log unexpected errors but don't fail the save
+            # Log other unexpected errors but don't fail the save
             frappe.log_error(
                 title="Volunteer Auto-Activation Error",
                 message=f"Unexpected error auto-activating volunteer {self.name}: {str(e)}",
@@ -675,8 +680,12 @@ class Volunteer(Document):
                     user=frappe.session.user,
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213/1205 (#4443, #3002): the Volunteer insert shares this transaction and is gone (1213) or
+            # half-applied (1205), so the save fails (maintainer ruling 2026-12-18).
+            raise
         except Exception as e:
-            # Don't fail volunteer creation if account creation queueing fails
+            # Don't fail volunteer creation if account creation queueing fails (any error but 1213/1205)
             frappe.logger().error(f"Failed to queue account creation for volunteer {self.name}: {str(e)}")
             safe_log_error(
                 f"Account creation queueing failed for volunteer {self.name}: {str(e)}",
@@ -854,6 +863,10 @@ def _queue_volunteer_account_creation(member_name, volunteer_name, roles=None, r
         request_name, reason, expected_skip = _read_acr_queue_result(result)
         if reason is None:
             return request_name, None
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4443 (#3002, #4398): a 1213/1205 is not a "reason" for the endpoint to report next to a created
+        # volunteer; the transaction is gone or half-applied. create_volunteer_from_member re-raises it too.
+        raise
     except Exception as e:
         reason, expected_skip = str(e), False
 

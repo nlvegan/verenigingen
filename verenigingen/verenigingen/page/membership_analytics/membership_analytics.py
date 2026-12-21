@@ -1006,95 +1006,75 @@ def get_region_segmentation(year, filter_conditions):
     return results
 
 
+# Inclusive upper bound -> label, in band order. Labels are the page's contract (#4434).
+AGE_SEGMENT_BANDS = (
+    (14, "<15"),
+    (20, "15-20"),
+    (25, "21-25"),
+    (30, "26-30"),
+    (35, "31-35"),
+    (40, "36-40"),
+    (45, "41-45"),
+    (50, "46-50"),
+    (55, "51-55"),
+    (60, "56-60"),
+    (65, "61-65"),
+    (70, "66-70"),
+)
+AGE_SEGMENT_ORDER = [label for _, label in AGE_SEGMENT_BANDS] + [">70", "Unknown"]
+
+
+def get_age_segment_label(age):
+    """Band label for a completed-years age (None -> 'Unknown')."""
+    if age is None:
+        return "Unknown"
+    for highest, label in AGE_SEGMENT_BANDS:
+        if age <= highest:
+            return label
+    return ">70"
+
+
 def get_age_segmentation(year, filter_conditions, filter_params=None):
     """Get member distribution by age group for a specific year
 
-    Age is calculated as of the end of the specified year.
+    Age is calculated as of the end of the specified year, by the age owner
+    (member_age_service, #4434, one formula everywhere #672). Members are aged in
+    Python, so every member passing the SQL filters is loaded, one row each.
     Uses 5-year age bands from <15 to >70.
     """
-    # Ensure year is an integer
     year = int(year)
     year_start = f"{year}-01-01"
     year_end = f"{year}-12-31"
 
-    # For age segmentation, the TIMESTAMPDIFF function is complex enough
-    # that using raw SQL is cleaner than fighting with query builder
-    query = f"""
+    rows = frappe.db.sql(
+        f"""
         SELECT
-            CASE
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) < 15 THEN '<15'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 15 AND 20 THEN '15-20'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 21 AND 25 THEN '21-25'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 26 AND 30 THEN '26-30'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 31 AND 35 THEN '31-35'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 36 AND 40 THEN '36-40'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 41 AND 45 THEN '41-45'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 46 AND 50 THEN '46-50'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 51 AND 55 THEN '51-55'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 56 AND 60 THEN '56-60'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 61 AND 65 THEN '61-65'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 66 AND 70 THEN '66-70'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) > 70 THEN '>70'
-                ELSE 'Unknown'
-            END as name,
-            COUNT(*) as total_members,
-            AVG(COALESCE(m.dues_rate,
+            m.birth_date,
+            COALESCE(m.dues_rate,
                 (SELECT minimum_amount FROM `tabMembership Type` mt
                  JOIN `tabMembership` ms ON ms.membership_type = mt.name
                  WHERE ms.member = m.name AND ms.status = 'Active'
-                 LIMIT 1), 0)) as avg_fee
+                 LIMIT 1), 0) as fee
         FROM `tabMember` m
         WHERE m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
             AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
             AND birth_date IS NOT NULL {filter_conditions}
-        GROUP BY
-            CASE
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) < 15 THEN '<15'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 15 AND 20 THEN '15-20'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 21 AND 25 THEN '21-25'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 26 AND 30 THEN '26-30'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 31 AND 35 THEN '31-35'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 36 AND 40 THEN '36-40'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 41 AND 45 THEN '41-45'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 46 AND 50 THEN '46-50'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 51 AND 55 THEN '51-55'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 56 AND 60 THEN '56-60'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 61 AND 65 THEN '61-65'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 66 AND 70 THEN '66-70'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) > 70 THEN '>70'
-                ELSE 'Unknown'
-            END
-    """
-
-    # Build params: 13 year_end refs in SELECT CASE + year_end + year_start in WHERE + 13 year_end refs in GROUP BY CASE
-    query_params = (
-        [year_end] * 13  # SELECT CASE branches
-        + [year_end, year_start]  # WHERE clause date bounds
-        + list(filter_params or [])  # User-supplied filter params
-        + [year_end] * 13  # GROUP BY CASE branches
+    """,
+        tuple([year_end, year_start] + list(filter_params or [])),
+        as_dict=True,
     )
 
-    results = frappe.db.sql(query, tuple(query_params), as_dict=True)
+    fees_by_label = {}
+    for row in rows:
+        age = calculate_member_age(row.birth_date, reference_date=year_end)
+        fees_by_label.setdefault(get_age_segment_label(age), []).append(row.fee)
 
-    # Sort results in the proper age order
-    age_order = [
-        "<15",
-        "15-20",
-        "21-25",
-        "26-30",
-        "31-35",
-        "36-40",
-        "41-45",
-        "46-50",
-        "51-55",
-        "56-60",
-        "61-65",
-        "66-70",
-        ">70",
-        "Unknown",
+    results = [
+        {"name": label, "total_members": len(fees), "avg_fee": sum(fees) / len(fees)}
+        for label, fees in fees_by_label.items()
     ]
-    results.sort(key=lambda x: age_order.index(x["name"]) if x["name"] in age_order else len(age_order))
+    results.sort(key=lambda x: AGE_SEGMENT_ORDER.index(x["name"]))
 
     return results
 

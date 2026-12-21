@@ -4,7 +4,7 @@ Same ruling as #3002/#3750/#3758: NON_RESUMABLE_DB_ERRORS propagate to the frame
 instead of becoming an ``OperationResult.fail`` the caller then branches on, after which the caller keeps
 writing into a transaction MariaDB has discarded (1213) or half-applied (1205).
 
-Fault injection: the error is raised at the MySQLdb cursor (``_raise_lock_error_at_first_write_4398``), BELOW
+Fault injection: the error is raised at the MySQLdb cursor (``db_fault_below``), BELOW
 frappe.db.sql, so every swallowing layer on the real path sits above it; no business method is mocked. The
 1213 fault does not run a real ROLLBACK: that would also discard the fixtures these tests clean up. The
 assertion is on propagation, which does not depend on it.
@@ -13,50 +13,17 @@ Every site has an ordinary-error control (code 1264, which frappe re-raises as a
 injected at the same statement, so a handler that stopped catching, or re-raised everything, is also caught.
 """
 
-import re
-import sys
-from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
-import MySQLdb
-import MySQLdb.cursors
 
 from verenigingen.services.member.account import account_creation_api as api
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 # (driver code, exception class frappe raises for it)
 LOCK_FAULTS_4398 = ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError))
 ORDINARY_CODE_4398 = 1264
-
-_WRITE_4398 = re.compile(r"^\s*(insert|update|delete|replace)\b", re.I)
-
-
-@contextmanager
-def _raise_lock_error_at_first_write_4398(frame_names, code, match=None, writes_only=True):
-    """Raise MariaDB error ``code`` from the first write issued while a frame in ``frame_names`` is on the
-    stack. ``match`` limits it to statements whose text or arguments contain that string; ``writes_only=False``
-    lets a read fire. Yields the list of statements that fired."""
-    fired = []
-    real = MySQLdb.cursors.BaseCursor.execute
-
-    def execute(self, query, args=None):
-        text = query.decode() if isinstance(query, bytes) else str(query)
-        if (
-            not fired
-            and "information_schema" not in text.lower() and (not writes_only or _WRITE_4398.match(text))
-            and (match is None or match in text or match in str(args))
-        ):
-            frame = sys._getframe(1)
-            while frame:
-                if frame.f_code.co_name in frame_names:
-                    fired.append(text[:160])
-                    raise MySQLdb.OperationalError(code, f"injected {code}")
-                frame = frame.f_back
-        return real(self, query, args)
-
-    with patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
-        yield fired
 
 
 def _success_4398(result):
@@ -103,12 +70,12 @@ class TestAccountCreationApiReraisesNonResumable4398(VereningingenTestCase):
             self.expectErrorLog(title)
         for code, exc in LOCK_FAULTS_4398:
             with self.subTest(code=code):
-                with _raise_lock_error_at_first_write_4398(frames, code) as fired:
+                with db_fault_below(frames, code) as fired:
                     with self.assertRaises(exc):
                         call()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")
         with self.subTest(code=ORDINARY_CODE_4398):
-            with _raise_lock_error_at_first_write_4398(control_frames or frames, ORDINARY_CODE_4398) as fired:
+            with db_fault_below(control_frames or frames, ORDINARY_CODE_4398) as fired:
                 result = call()
             self.assertTrue(fired, "the control fault never fired")
             self.assertFalse(_success_4398(result), f"an ordinary error must still be a failure: {result}")
@@ -197,7 +164,7 @@ class TestAccountCreationApiReraisesNonResumable4398(VereningingenTestCase):
         for code, exc in LOCK_FAULTS_4398:
             with self.subTest(code=code):
                 first, second, third = self._failed_acrs_4398(frappe.generate_hash(length=6))
-                with patch("frappe.enqueue"), _raise_lock_error_at_first_write_4398(
+                with patch("frappe.enqueue"), db_fault_below(
                     {"retry_processing"}, code, match=second
                 ) as fired:
                     with self.assertRaises(exc):
@@ -209,7 +176,7 @@ class TestAccountCreationApiReraisesNonResumable4398(VereningingenTestCase):
 
     def test_retry_all_reports_an_ordinary_error_and_carries_on(self):
         first, second, third = self._failed_acrs_4398(frappe.generate_hash(length=6))
-        with patch("frappe.enqueue"), _raise_lock_error_at_first_write_4398(
+        with patch("frappe.enqueue"), db_fault_below(
             {"retry_processing"}, ORDINARY_CODE_4398, match=second
         ) as fired:
             result = api.retry_all_failed_requests(failure_type="employee_exists")
@@ -227,8 +194,8 @@ class TestAccountCreationApiReraisesNonResumable4398(VereningingenTestCase):
         self.expectErrorLog("Get Failed Requests Error")
         for code, _exc in LOCK_FAULTS_4398:
             with self.subTest(code=code):
-                with _raise_lock_error_at_first_write_4398(
-                    {"get_failed_requests"}, code, match="tabAccount Creation Request", writes_only=False
+                with db_fault_below(
+                    {"get_failed_requests"}, code, match="tabAccount Creation Request", write_only=False
                 ) as fired:
                     result = api.get_failed_requests()
                 self.assertTrue(fired, "the fault never fired: the test would prove nothing")

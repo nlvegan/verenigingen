@@ -471,6 +471,9 @@ class AccountCreationRequest(Document):
                 "status": "Completed",
                 "pipeline_stage": "Completed",
                 "completed_at": now(),
+                # A retried request completes with the failed attempt's error still set (#4490), as
+                # retry_processing clears it. The pipeline writes its PARTIAL SUCCESS marker AFTER this call.
+                "failure_reason": None,
             }
             if user:
                 updates["created_user"] = user

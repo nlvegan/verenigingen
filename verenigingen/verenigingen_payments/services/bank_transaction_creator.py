@@ -10,8 +10,8 @@ from typing import Dict, List, Optional, Tuple
 import frappe
 from frappe.utils import getdate
 
-from verenigingen.utils.retry_utilities import execute_with_deadlock_retry, is_deadlock_error
 from verenigingen.utils.secure_operations import is_duplicate_key_error as _is_duplicate_key_error
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 
@@ -1107,8 +1107,8 @@ class BankTransactionCreator:
             bt_doc.set_status()
             bt_doc.save()
 
-        Includes retry logic for transient errors (deadlocks, timeouts) with
-        exponential backoff. Non-retryable errors (validation) fail immediately.
+        A 1213/1205 is NOT retried and NOT turned into False: it propagates to the caller, which owns the
+        transaction (#4535). Validation errors and other errors return False.
 
         Args:
             bt_name: Bank Transaction name
@@ -1172,19 +1172,19 @@ class BankTransactionCreator:
             return (True, f"allocated: {actual_allocated}, status: {bt_doc.status}")
 
         try:
-            # Use centralized retry logic for transient errors (deadlocks, timeouts)
-            success, status_info = execute_with_deadlock_retry(
-                perform_link,
-                operation_name=f"link BT {bt_name} to PE {pe_name}",
-                max_retries=3,
-                log_errors=True,
-            )
+            # No in-place retry: a 1213 has already rolled the transaction back, so a retry runs against
+            # lost state (#4535). A lock error reaches the caller, which owns the unit of work.
+            success, status_info = perform_link()
 
             if success:
                 frappe.logger().info(
                     f"✅ Linked Bank Transaction {bt_name} to Payment Entry {pe_name} ({status_info})"
                 )
             return success
+
+        except NON_RESUMABLE_DB_ERRORS:
+            # #3013 / #4535: reporting a 1213/1205 as False lets the caller carry on against discarded work.
+            raise
 
         except frappe.ValidationError as e:
             # Validation errors are non-retryable - log and fail
@@ -1196,21 +1196,11 @@ class BankTransactionCreator:
             return False
 
         except Exception as e:
-            # Check if this was a retryable error that exhausted retries
-            if is_deadlock_error(e):
-                frappe.logger().error(
-                    f"Failed to link BT {bt_name} to PE {pe_name} after max retries (deadlock): {e}"
-                )
-                frappe.log_error(
-                    title="BT-PE Link Deadlock Error",
-                    message=f"BT-PE link failed after retries: BT={bt_name}, PE={pe_name}, error={e}",
-                )
-            else:
-                frappe.logger().warning(f"Could not link BT {bt_name} to PE {pe_name}: {e}")
-                frappe.log_error(
-                    title="BT-PE Link Error",
-                    message=f"BT-PE link failed: BT={bt_name}, PE={pe_name}, error={e}",
-                )
+            frappe.logger().warning(f"Could not link BT {bt_name} to PE {pe_name}: {e}")
+            frappe.log_error(
+                title="BT-PE Link Error",
+                message=f"BT-PE link failed: BT={bt_name}, PE={pe_name}, error={e}",
+            )
             return False
 
 

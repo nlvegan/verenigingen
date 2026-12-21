@@ -1165,23 +1165,24 @@ class TestSecurityAuditFixes(VereningingenTestCase):
             operation_type=OperationType.MEMBER_DATA
         )(mutation_endpoint)
 
-        # Check what HTTP methods were registered for the wrapper
-        if hasattr(frappe, "allowed_http_methods_for_whitelisted_func"):
-            http_methods_dict = frappe.allowed_http_methods_for_whitelisted_func
-            registered_methods = http_methods_dict.get(decorated)
+        # Check what HTTP methods were registered for the wrapper. Unconditional (#4202):
+        # on develop the registry exists and the wrapper is registered, so a guard here
+        # only let the test pass if the decorator stopped registering anything.
+        self.assertTrue(hasattr(frappe, "allowed_http_methods_for_whitelisted_func"))
+        registered_methods = frappe.allowed_http_methods_for_whitelisted_func.get(decorated)
+        self.assertIsNotNone(registered_methods, "decorator registered no HTTP methods for its wrapper")
 
-            if registered_methods is not None:
-                # Should be POST only, NOT GET+POST
-                self.assertEqual(
-                    registered_methods,
-                    ["POST"],
-                    f"HTTP methods should default to POST only, got: {registered_methods}"
-                )
-                self.assertNotIn(
-                    "GET",
-                    registered_methods,
-                    "GET should NOT be in default HTTP methods for security"
-                )
+        # Should be POST only, NOT GET+POST
+        self.assertEqual(
+            registered_methods,
+            ["POST"],
+            f"HTTP methods should default to POST only, got: {registered_methods}"
+        )
+        self.assertNotIn(
+            "GET",
+            registered_methods,
+            "GET should NOT be in default HTTP methods for security"
+        )
 
     def test_explicit_http_methods_preserved(self):
         """Test that explicitly defined HTTP methods are preserved by decorator"""
@@ -1207,17 +1208,14 @@ class TestSecurityAuditFixes(VereningingenTestCase):
                 operation_type=OperationType.REPORTING
             )(read_endpoint)
 
-            # Check that GET was preserved (not overwritten to POST)
-            if hasattr(frappe, "allowed_http_methods_for_whitelisted_func"):
-                http_methods_dict = frappe.allowed_http_methods_for_whitelisted_func
-                registered_methods = http_methods_dict.get(decorated)
-
-                if registered_methods is not None:
-                    self.assertEqual(
-                        registered_methods,
-                        ["GET"],
-                        f"Explicit HTTP methods should be preserved, got: {registered_methods}"
-                    )
+            # Check that GET was preserved (not overwritten to POST). Unconditional (#4202).
+            registered_methods = frappe.allowed_http_methods_for_whitelisted_func.get(decorated)
+            self.assertIsNotNone(registered_methods, "decorator registered no HTTP methods for its wrapper")
+            self.assertEqual(
+                registered_methods,
+                ["GET"],
+                f"Explicit HTTP methods should be preserved, got: {registered_methods}"
+            )
         finally:
             # Clean up
             if hasattr(frappe, "allowed_http_methods_for_whitelisted_func"):

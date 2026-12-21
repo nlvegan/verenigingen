@@ -349,7 +349,7 @@ def _check_if_invoice_number_exists(invoice_number, doctype):
 
 
 def create_invoice_line_for_tegenrekening(
-    tegenrekening_code=None, amount=0, description="", transaction_type="purchase"
+    tegenrekening_code=None, amount=0, description="", transaction_type="purchase", company=None
 ):
     """
     Enhanced invoice line creation with smart tegenrekening account mapping
@@ -360,7 +360,7 @@ def create_invoice_line_for_tegenrekening(
     )
 
     # Delegate to the smart mapper
-    return smart_create_line(tegenrekening_code, amount, description, transaction_type)
+    return smart_create_line(tegenrekening_code, amount, description, transaction_type, company=company)
 
 
 @frappe.whitelist()
@@ -1466,9 +1466,10 @@ def _process_single_mutation(mutation, company, cost_center, debug_info):
         existing_pe = _check_if_already_imported(mutation_id, "Payment Entry")
         existing_si = _check_if_already_imported(mutation_id, "Sales Invoice")
         existing_pi = _check_if_already_imported(mutation_id, "Purchase Invoice")
+        existing_sr = _check_if_already_imported(mutation_id, "Stock Reconciliation")
 
-        if existing_je or existing_pe or existing_si or existing_pi:
-            existing_doc = existing_je or existing_pe or existing_si or existing_pi
+        if existing_je or existing_pe or existing_si or existing_pi or existing_sr:
+            existing_doc = existing_je or existing_pe or existing_si or existing_pi or existing_sr
             # Mutation already imported
             return frappe.get_doc(
                 (
@@ -1477,9 +1478,13 @@ def _process_single_mutation(mutation, company, cost_center, debug_info):
                     else (
                         "Payment Entry"
                         if existing_pe
-                        else "Sales Invoice"
-                        if existing_si
-                        else "Purchase Invoice"
+                        else (
+                            "Sales Invoice"
+                            if existing_si
+                            else "Purchase Invoice"
+                            if existing_pi
+                            else "Stock Reconciliation"
+                        )
                     )
                 ),
                 existing_doc,
@@ -2621,6 +2626,7 @@ def _resolve_journal_row_account(row_ledger_id, row_amount, row_description, mut
         amount=abs(row_amount),
         description=row_description,
         transaction_type="purchase",
+        company=company,
     )
     row_account = line_dict.get("expense_account")
     if not row_account:
@@ -2895,6 +2901,7 @@ def _create_journal_entry(mutation, company, cost_center, debug_info):
                 amount=abs(amount),
                 description=description,
                 transaction_type="purchase",
+                company=company,
             )
             main_account = line_dict.get("expense_account")
             if not main_account:
@@ -3057,7 +3064,6 @@ def start_full_rest_import(migration_name, mutation_types=None):
         # Use the simpler REST iterator approach
         from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
             EBoekhoudenRESTIterator,
-            IncompleteMutationFetchError,
         )
 
         iterator = EBoekhoudenRESTIterator()
@@ -3238,9 +3244,10 @@ def start_full_rest_import(migration_name, mutation_types=None):
                 if not (isinstance(abort_error, NON_RESUMABLE_DB_ERRORS) or _is_connection_lost(abort_error)):
                     errors.append(f"Error importing mutation type {mutation_type}: {str(abort_error)}")
                     total_failed += 1
-                    if isinstance(abort_error, IncompleteMutationFetchError):
-                        # #3896: a partial fetch must not end as a plain "Import completed"
-                        aborted_type_names.append(type_name)
+                    # #3896/#3927: a type that raised (an incomplete fetch or any other
+                    # whole-type error) was not imported, so the run must not end as a
+                    # plain "Import completed" with success True.
+                    aborted_type_names.append(type_name)
                 else:
                     # _import_rest_mutations_batch_enhanced already aborted its own batch
                     # and logged the operator-visible report (_report_batch_abort); it
@@ -3893,8 +3900,9 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                 existing_pe = _check_if_already_imported(mutation_id, "Payment Entry")
                 existing_si = _check_if_already_imported(mutation_id, "Sales Invoice")
                 existing_pi = _check_if_already_imported(mutation_id, "Purchase Invoice")
+                existing_sr = _check_if_already_imported(mutation_id, "Stock Reconciliation")
 
-                if existing_je or existing_pe or existing_si or existing_pi:
+                if existing_je or existing_pe or existing_si or existing_pi or existing_sr:
                     skipped += 1
                     continue
 

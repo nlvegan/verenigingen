@@ -39,7 +39,11 @@ from verenigingen.mijnrood_sync.services.event_application.related_records_orche
 from verenigingen.mijnrood_sync.utils import safe_json_load
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 
 
 class MijnRoodEventApplicationService(StatefulService):
@@ -433,6 +437,13 @@ def _skip_event_on_lock_error(name: str, error: Exception) -> None:
         )
 
 
+def _rollback_event_4466(save_point: str) -> None:
+    """Undo one failed event. If its savepoint is already gone (a nested commit took it) fall back to a
+    whole rollback rather than let the next commit persist a half-applied event."""
+    if not rollback_to_savepoint(save_point):
+        frappe.db.rollback()
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
 def batch_approve(event_names: str | list) -> dict:
@@ -448,7 +459,11 @@ def batch_approve(event_names: str | list) -> dict:
     errors = []
     skipped = []
     for name in event_names:
+        # One savepoint per event (#4466): an ordinary error after approve()'s status save must not leave the
+        # event half-applied for the next commit to persist.
+        save_point = safe_savepoint_name("batch_approve", name)
         try:
+            frappe.db.savepoint(save_point)
             event = frappe.get_doc("MijnRood Sync Event", name)
             if event.status == "Pending":
                 event.approve()
@@ -461,7 +476,10 @@ def batch_approve(event_names: str | list) -> dict:
             _skip_event_on_lock_error(name, e)
             skipped.append(name)
             errors.append(f"{name}: skipped, database lock error ({type(e).__name__})")
-        except Exception as e:
+        except Exception as e:  # non-resumable-ok: lock clause above skips+logs (#4432)
+            # Roll back AFTER the lock-error clause above (a 1213 destroys savepoints); the error is still
+            # recorded below, rollback_to_savepoint never raises over it.
+            _rollback_event_4466(save_point)
             errors.append(f"{name}: {str(e)[:100]}")
 
     frappe.db.commit()
@@ -558,7 +576,10 @@ def _batch_event_worker(
     errors = []
 
     for i, name in enumerate(sorted_names):
+        # #4556: the approve() step gets its own savepoint; a later error must not persist "Approved"
+        save_point = safe_savepoint_name("batch_worker", name)
         try:
+            frappe.db.savepoint(save_point)
             if approve_first:
                 event = frappe.get_doc("MijnRood Sync Event", name)
                 if event.status not in ("Pending", "Approved"):
@@ -584,7 +605,8 @@ def _batch_event_worker(
                 applied += 1
             else:
                 errors.append(f"{name}: {result.get('message', 'Unknown error')}")
-        except Exception as e:
+        except Exception as e:  # non-resumable-ok: lock errors continue by design (#3758)
+            _rollback_event_4466(save_point)
             errors.append(f"{name}: {str(e)[:100]}")
         frappe.db.commit()
         frappe.publish_realtime(

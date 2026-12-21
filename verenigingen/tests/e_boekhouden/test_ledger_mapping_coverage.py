@@ -29,6 +29,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_ledger_mapping import (
     quick_create_mapping_from_logs,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_test_accounts import pin_eboekhouden_default_company
 
 
 class TestFindErpnextAccountByCode(EnhancedTestCase):
@@ -137,18 +138,25 @@ class TestGetAccountCodeFromLedgerId(EnhancedTestCase):
 class TestQuickCreateMappingFromLogs(EnhancedTestCase):
     """
     quick_create_mapping_from_logs scrapes Error Log rows of the form
-    'Account code <id> not found in company Ned Ver Vegan' and creates temporary
+    'Account code <id> not found in company <default company>' and creates temporary
     E-Boekhouden Ledger Mapping rows for each new numeric id.
     """
+
+    def setUp(self):
+        super().setUp()
+        # The scraper matches the E-Boekhouden Settings default company (#4543).
+        self.log_company = "TEST-EB-Log-Scrape-Company-4543"
+        # quick_create_mapping_from_logs commits, which commits the pin.
+        pin_eboekhouden_default_company(self, self.log_company, commits=True)
 
     def _insert_error_log(self, ledger_id):
         # The SQL parses the id out of the message text; the title is irrelevant.
         # Mark our own fixture rows as expected so the tearDown Error-Log guard
         # does not flag the bait we deliberately planted.
-        self.expectErrorLog("not found in company Ned Ver Vegan")
+        self.expectErrorLog(f"not found in company {self.log_company}")
         doc = frappe.new_doc("Error Log")
         doc.method = "Account code error"
-        doc.error = f"Account code {ledger_id} not found in company Ned Ver Vegan"
+        doc.error = f"Account code {ledger_id} not found in company {self.log_company}"
         doc.insert(ignore_permissions=True)
         # The production SQL filters creation > '2025-01-01'; rows insert with now().
         return doc.name

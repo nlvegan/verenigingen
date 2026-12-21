@@ -21,6 +21,13 @@ from verenigingen.utils.member_financial_history_manager import get_payment_hist
 class TestHistoryTrimKeepsNewest(EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        # The trim cap is Verenigingen Settings.max_payment_history_entries (#4547); these tests
+        # assert on a cap of 30, so pin it rather than inherit the site's value.
+        previous_cap = frappe.db.get_single_value("Verenigingen Settings", "max_payment_history_entries")
+        frappe.db.set_single_value("Verenigingen Settings", "max_payment_history_entries", 30)
+        self.addCleanup(
+            frappe.db.set_single_value, "Verenigingen Settings", "max_payment_history_entries", previous_cap
+        )
         get_eur_test_company()
         self._ensure_test_item("TEST-MEMBERSHIP")
 
