@@ -35,14 +35,6 @@ class TestSEPAMandateRegression(VereningingenTestCase):
         except Exception as e:
             print(f"Warning: Could not restore settings: {e}")
 
-        # The identity service is a process singleton that caches settings; drop the
-        # last test's pattern and counter so later modules do not inherit them.
-        from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
-            sepa_mandate_identity_service,
-        )
-
-        sepa_mandate_identity_service.clear_settings_cache()
-
         super().tearDownClass()
 
     def _create_mandate_autogen_id(self, member_name, iban=None):
@@ -52,14 +44,8 @@ class TestSEPAMandateRegression(VereningingenTestCase):
         "<SCENARIO>-<hash>" mandate_id, which bypasses the controller's
         configurable-pattern auto-generation. To test the configured naming
         pattern/counter, create the mandate directly without a mandate_id so
-        SEPAMandate.auto_generate_mandate_id() applies the pattern. The identity
-        service caches settings, so clear that cache after the test changed them.
+        SEPAMandate.auto_generate_mandate_id() applies the pattern.
         """
-        from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
-            sepa_mandate_identity_service,
-        )
-
-        sepa_mandate_identity_service.clear_settings_cache()
         mandate = frappe.get_doc(
             {
                 "doctype": "SEPA Mandate",
