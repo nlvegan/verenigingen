@@ -384,29 +384,9 @@ function show_migration_tools_dialog() {
 }
 
 function calculate_age(birth_date) {
-	// Calculate age from birth date
-	if (!birth_date) {
-		return null;
-	}
-
-	const birth = new Date(birth_date);
-	const today = new Date();
-
-	if (isNaN(birth.getTime())) {
-		return null;
-	}
-
-	let age = today.getFullYear() - birth.getFullYear();
-
-	// Adjust if birthday hasn't occurred this year
-	if (
-		today.getMonth() < birth.getMonth() ||
-		(today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate())
-	) {
-		age--;
-	}
-
-	return age;
+	// Completed years on the local day, null when missing/invalid; new Date('YYYY-MM-DD') was the
+	// day before west of UTC (#4513)
+	return verenigingen.utils.completedAgeYears(birth_date);
 }
 
 // Verenigingen Settings form customizations

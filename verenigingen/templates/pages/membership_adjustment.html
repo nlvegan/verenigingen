@@ -417,8 +417,10 @@ $(document).ready(function() {
 
             // Check if effective date is today for immediate application
             const effectiveDate = $('#effective-date').val();
-            const today = new Date().toISOString().split('T')[0];
-            const isImmediate = effectiveDate === today;
+            // The server applies immediately iff effective_date == site today(); the input's
+            // server-rendered min IS that day, so do not compare against the browser's clock (#4292).
+            const siteToday = $('#effective-date').attr('min');
+            const isImmediate = effectiveDate === siteToday;
 
             // Update button text to indicate approval requirement and timing
             if (approvalNeeded) {
@@ -442,8 +444,11 @@ $(document).ready(function() {
             if (isImmediate && !approvalNeeded) {
                 timingMessage += ' - ' + '{{ _("Applied Immediately") }}';
             } else if (!isImmediate) {
-                const formattedDate = new Date(effectiveDate).toLocaleDateString();
-                timingMessage += ` - {{ _("Effective") }} ${formattedDate}`;
+                // The input's local day; new Date('YYYY-MM-DD') showed the day before west of UTC (#4513)
+                const effectiveDay = verenigingen.utils.parseLocalDate(effectiveDate);
+                if (effectiveDay) {
+                    timingMessage += ` - {{ _("Effective") }} ${effectiveDay.toLocaleDateString()}`;
+                }
             }
             updateApprovalIndicator(approvalNeeded, timingMessage);
         }

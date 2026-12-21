@@ -1047,7 +1047,11 @@ async function loadPaymentHistory(member) {
         paymentHistory = unwrapOperationResult(response.message) || [];
 
         // Populate year filter
-        const years = [...new Set(paymentHistory.map(p => new Date(p.date).getFullYear()))];
+        // p.date is a posting date ('YYYY-MM-DD'): its local year, not UTC midnight's (#4513)
+        const years = [...new Set(paymentHistory
+            .map(p => verenigingen.utils.parseLocalDate(p.date))
+            .filter(Boolean)
+            .map(day => day.getFullYear()))];
         const yearSelect = document.getElementById('history-filter-year');
         yearSelect.innerHTML = '<option value="">{{ _("All Years") }}</option>';
         years.forEach(year => {
@@ -1387,8 +1391,9 @@ function showMollieError(message) {
 
 // Helper functions
 function formatDate(dateStr) {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
+    // Server dates are 'YYYY-MM-DD' local days, not UTC midnight (#4513); the retry modal passes a Date
+    const date = dateStr instanceof Date ? dateStr : verenigingen.utils.parseLocalDate(dateStr);
+    if (!date) return '';
     return date.toLocaleDateString('nl-NL', {
         year: 'numeric',
         month: 'long',
@@ -1447,7 +1452,8 @@ function filterPayments() {
     const status = document.getElementById('history-filter-status').value;
 
     return paymentHistory.filter(payment => {
-        const paymentYear = new Date(payment.date).getFullYear().toString();
+        const paymentDay = verenigingen.utils.parseLocalDate(payment.date); // local year (#4513)
+        const paymentYear = paymentDay ? paymentDay.getFullYear().toString() : '';
         const yearMatch = !year || paymentYear === year;
         const statusMatch = !status || payment.status === status;
         return yearMatch && statusMatch;

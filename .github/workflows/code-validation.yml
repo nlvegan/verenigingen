@@ -543,20 +543,16 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/error_swallow_baseline.txt
-        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
-        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
-        # path (empty output) from a real error (non-zero exit).
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
-          exit 1
-        fi
-        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
-          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
-          exit 1
-        fi
-        if [ -z "$base_entry" ]; then
+        # #4504: one canonical probe (#4499: a bad or missing base SHA must not read as "no
+        # baseline at the base"). Exit 0 = present, 3 = absent at a valid base, else fail closed
+        # (the probe prints the ::error).
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git show "$BASE_SHA:$BASELINE" > "$RUNNER_TEMP/base_swallow_baseline.txt"
         # The base TREE, not just its baseline. Deleting a logging call takes an entry
@@ -817,20 +813,16 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/log_error_arg_order_baseline.txt
-        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
-        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
-        # path (empty output) from a real error (non-zero exit).
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
-          exit 1
-        fi
-        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
-          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
-          exit 1
-        fi
-        if [ -z "$base_entry" ]; then
+        # #4504: one canonical probe (#4499: a bad or missing base SHA must not read as "no
+        # baseline at the base"). Exit 0 = present, 3 = absent at a valid base, else fail closed
+        # (the probe prints the ::error).
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git show "$BASE_SHA:$BASELINE" > "$RUNNER_TEMP/base_log_error_baseline.txt"
         # The base TREE too (#1858): from the head tree alone, code that MOVED (under tests/,
@@ -1029,20 +1021,16 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       run: |
         BASELINE=scripts/validation/db_clock_date_window_baseline.txt
-        # #4499: a bad or missing base SHA used to read as "no baseline at the base" and skip
-        # this check silently. Probe the commit first, then ask ls-tree, which tells an absent
-        # path (empty output) from a real error (non-zero exit).
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit '$BASE_SHA' does not resolve in this checkout; refusing to skip the shrink check."
-          exit 1
-        fi
-        if ! base_entry=$(git ls-tree "$BASE_SHA" -- "$BASELINE"); then
-          echo "::error file=$BASELINE::git ls-tree failed for $BASE_SHA; refusing to skip the shrink check."
-          exit 1
-        fi
-        if [ -z "$base_entry" ]; then
+        # #4504: one canonical probe (#4499: a bad or missing base SHA must not read as "no
+        # baseline at the base"). Exit 0 = present, 3 = absent at a valid base, else fail closed
+        # (the probe prints the ::error).
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "No baseline on the base branch yet — nothing to compare."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git show "$BASE_SHA:$BASELINE" > "$RUNNER_TEMP/base_db_clock_baseline.txt"
         # The base TREE too (#1858): from the head tree alone, code that MOVED (under tests/,
@@ -1170,13 +1158,14 @@ jobs:
         # Same policy as baseline_shrink_gate.py --base-sha: an unresolvable base or a base
         # validator that fails is a hard error (with stderr); only a baseline that did not
         # exist at the base (validator new in this PR) self-heals.
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit $BASE_SHA does not resolve in this checkout; refusing to guess."
-          exit 1
-        fi
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4504: one canonical probe: 0 present, 3 absent at a valid base, else fail closed.
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "::warning file=$BASELINE::Baseline absent at the base (new validator in this PR); the shrink self-heals."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git worktree add --detach "$RUNNER_TEMP/base_tree" "$BASE_SHA" >/dev/null
         if ! (cd "$RUNNER_TEMP/base_tree" && python "$VALIDATOR" --update-baseline "$BASELINE") 2> "$RUNNER_TEMP/base_err.txt"; then
@@ -1298,13 +1287,14 @@ jobs:
         # Same policy as baseline_shrink_gate.py --base-sha: an unresolvable base or a base
         # validator that fails is a hard error (with stderr); only a baseline that did not
         # exist at the base (validator new in this PR) self-heals.
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit $BASE_SHA does not resolve in this checkout; refusing to guess."
-          exit 1
-        fi
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4504: one canonical probe: 0 present, 3 absent at a valid base, else fail closed.
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "::warning file=$BASELINE::Baseline absent at the base (new validator in this PR); the shrink self-heals."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git worktree add --detach "$RUNNER_TEMP/base_tree" "$BASE_SHA" >/dev/null
         if ! (cd "$RUNNER_TEMP/base_tree" && python "$VALIDATOR" --update-baseline "$BASELINE") 2> "$RUNNER_TEMP/base_err.txt"; then
@@ -1422,13 +1412,14 @@ jobs:
         # Same policy as baseline_shrink_gate.py --base-sha: an unresolvable base or a base
         # validator that fails is a hard error (with stderr); only a baseline that did not
         # exist at the base (validator new in this PR) self-heals.
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit $BASE_SHA does not resolve in this checkout; refusing to guess."
-          exit 1
-        fi
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4504: one canonical probe: 0 present, 3 absent at a valid base, else fail closed.
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "::warning file=$BASELINE::Baseline absent at the base (new validator in this PR); the shrink self-heals."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git worktree add --detach "$RUNNER_TEMP/base_tree" "$BASE_SHA" >/dev/null
         if ! (cd "$RUNNER_TEMP/base_tree" && python "$VALIDATOR" --update-baseline "$BASELINE") 2> "$RUNNER_TEMP/base_err.txt"; then
@@ -1544,13 +1535,14 @@ jobs:
         # Same policy as baseline_shrink_gate.py --base-sha: an unresolvable base or a base
         # validator that fails is a hard error (with stderr); only a baseline that did not
         # exist at the base (validator new in this PR) self-heals.
-        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-          echo "::error file=$BASELINE::Base commit $BASE_SHA does not resolve in this checkout; refusing to guess."
-          exit 1
-        fi
-        if ! git cat-file -e "$BASE_SHA:$BASELINE" 2>/dev/null; then
+        # #4504: one canonical probe: 0 present, 3 absent at a valid base, else fail closed.
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
           echo "::warning file=$BASELINE::Baseline absent at the base (new validator in this PR); the shrink self-heals."
           exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
         fi
         git worktree add --detach "$RUNNER_TEMP/base_tree" "$BASE_SHA" >/dev/null
         if ! (cd "$RUNNER_TEMP/base_tree" && python "$VALIDATOR" --update-baseline "$BASELINE") 2> "$RUNNER_TEMP/base_err.txt"; then

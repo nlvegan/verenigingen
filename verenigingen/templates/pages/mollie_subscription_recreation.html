@@ -685,8 +685,9 @@ function displayValidationResults(data) {
     data.results.forEach((result, index) => {
         const row = document.createElement('tr');
 
-        const isDateInPast = result.current_next_invoice_date &&
-            new Date(result.current_next_invoice_date) < new Date();
+        // Mollie's nextPaymentDate is 'YYYY-MM-DD': its local midnight, not UTC midnight (#4513)
+        const nextInvoiceDay = verenigingen.utils.parseLocalDate(result.current_next_invoice_date);
+        const isDateInPast = nextInvoiceDay && nextInvoiceDay < new Date();
 
         // Create checkbox cell
         const checkboxCell = document.createElement('td');

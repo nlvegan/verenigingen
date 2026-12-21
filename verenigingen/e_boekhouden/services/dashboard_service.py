@@ -55,6 +55,7 @@ class EBoekhoudenDashboardService(StatelessService):
                 "completed": frappe.db.count("E-Boekhouden Migration", {"migration_status": "Completed"}),
                 "in_progress": frappe.db.count("E-Boekhouden Migration", {"migration_status": "In Progress"}),
                 "failed": frappe.db.count("E-Boekhouden Migration", {"migration_status": "Failed"}),
+                "partial": frappe.db.count("E-Boekhouden Migration", {"migration_status": "Partial"}),
                 "draft": frappe.db.count("E-Boekhouden Migration", {"migration_status": "Draft"}),
             }
 
@@ -88,7 +89,7 @@ class EBoekhoudenDashboardService(StatelessService):
             # Provide fallback data to prevent template errors
             data.setdefault(
                 "migration_stats",
-                {"total": 0, "completed": 0, "in_progress": 0, "failed": 0, "draft": 0},
+                {"total": 0, "completed": 0, "in_progress": 0, "failed": 0, "partial": 0, "draft": 0},
             )
             data.setdefault("connection_status", "Unknown")
             data.setdefault(

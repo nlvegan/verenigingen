@@ -980,7 +980,7 @@
         const currentYear = now.getFullYear();
         return {
             fromDate: `${currentYear}-01-01`,
-            toDate: now.toISOString().split('T')[0]
+            toDate: verenigingen.utils.localDateString(now)
         };
     }
 

@@ -20488,21 +20488,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "robust_cleanup_all_imported_data",
-  "operation_name": "robust_cleanup_all_imported_data",
-  "operation_type": "admin",
-  "description": "Execute robust cleanup all imported data operation",
-  "enabled": 1,
-  "security_level": "low",
-  "business_context": "Data maintenance and cleanup operations",
-  "required_roles": "System Manager\nVerenigingen Staff\nVerenigingen Member",
-  "rate_limit_calls": 180,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "minimal"
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "get_role_optimization_recommendations",
   "operation_name": "get_role_optimization_recommendations",
   "operation_type": "reporting",
