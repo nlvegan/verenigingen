@@ -462,9 +462,9 @@ function showAlert(type, message) {
 }
 
 function formatDate(dateString) {
-    if (!dateString) return '';
-    const date = new Date(dateString);
-    return date.toLocaleDateString('en-GB'); // DD/MM/YYYY format
+    // Payment plan dates are Date fields ('YYYY-MM-DD'): the local day, not UTC midnight (#4513)
+    const date = verenigingen.utils.parseLocalDate(dateString);
+    return date ? date.toLocaleDateString('en-GB') : ''; // DD/MM/YYYY format
 }
 
 // Initialize frappe if not available

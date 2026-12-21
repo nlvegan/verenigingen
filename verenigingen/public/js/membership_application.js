@@ -3246,35 +3246,13 @@ class PersonalInfoStep extends BaseStep {
 			return 0;
 		}
 
-		try {
-			const birth = new Date(birthDate);
-			const today = new Date();
-
-			// Check for invalid dates
-			if (isNaN(birth.getTime())) {
-				console.warn('Invalid birth date:', birthDate);
-				return -1;
-			}
-
-			if (birth > today) {
-				return -1; // Future date
-			}
-
-			let age = today.getFullYear() - birth.getFullYear();
-
-			// Adjust for birthday not yet reached this year
-			if (
-				today.getMonth() < birth.getMonth() ||
-				(today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate())
-			) {
-				age--;
-			}
-
-			return Math.max(0, age); // Ensure non-negative age
-		} catch (error) {
-			console.error('Error calculating age:', error);
-			return 0;
+		// Completed years on the local day; new Date('YYYY-MM-DD') was the day before west of UTC (#4513)
+		const age = verenigingen.utils.completedAgeYears(birthDate);
+		if (age === null) {
+			console.warn('Invalid birth date:', birthDate);
+			return -1;
 		}
+		return age < 0 ? -1 : age; // -1: a future date
 	}
 
 	async validate() {
@@ -3751,33 +3729,9 @@ class PaymentStep extends BaseStep {
 	}
 
 	calculateAge(birthDate) {
-		if (!birthDate) {
-			return 0;
-		}
-
-		try {
-			const birth = new Date(birthDate);
-			const today = new Date();
-
-			if (isNaN(birth.getTime())) {
-				console.warn('Invalid birth date in PaymentStep:', birthDate);
-				return 0;
-			}
-
-			let age = today.getFullYear() - birth.getFullYear();
-
-			if (
-				today.getMonth() < birth.getMonth() ||
-				(today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate())
-			) {
-				age--;
-			}
-
-			return Math.max(0, age);
-		} catch (error) {
-			console.error('Error calculating age in PaymentStep:', error);
-			return 0;
-		}
+		// Completed years on the local day (#4513); 0 for an empty, invalid or future date
+		const age = verenigingen.utils.completedAgeYears(birthDate);
+		return age === null ? 0 : Math.max(0, age);
 	}
 
 	async validate() {

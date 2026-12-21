@@ -2277,7 +2277,8 @@ function createTestPayment() {
 
     // Validate due date if provided (must be between tomorrow and 100 days from now)
     if (dueDate) {
-        const dueDateObj = new Date(dueDate);
+        // The input's local day, not UTC midnight (the previous evening west of UTC) (#4513)
+        const dueDateObj = verenigingen.utils.parseLocalDate(dueDate);
         const tomorrow = new Date();
         tomorrow.setDate(tomorrow.getDate() + 1);
         tomorrow.setHours(0, 0, 0, 0);
@@ -4005,12 +4006,13 @@ function bulkRetrieveAllMemberPayments() {
         return;
     }
 
-    // Calculate days back from the selected date
-    const selectedDate = new Date(fromDate);
+    // Calculate days back from the selected date. Both ends are local midnights (#4513), so the
+    // difference is whole calendar days give or take a clock-change hour: round, do not ceil.
+    const selectedDate = verenigingen.utils.parseLocalDate(fromDate);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const diffTime = today - selectedDate;
-    const daysBack = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    const daysBack = Math.round(diffTime / (1000 * 60 * 60 * 24));
 
     // Validate against max days limit
     const maxDays = parseInt(fromDateInput.dataset.maxDays) || 1825;
