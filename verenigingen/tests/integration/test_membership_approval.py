@@ -267,8 +267,8 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
             frappe.logger().info("No account creation request generated - this may be expected in test environment")
             self.skipTest("Account creation system not triggered in test environment")
         
-        if len(account_requests) > 0:
-            self.assertEqual(len(account_requests), 1)
+        # Unconditional (#4202): the next line indexes [0], and develop always has the request
+        self.assertEqual(len(account_requests), 1)
         account_request = account_requests[0]
         self.assertEqual(account_request["email"], member.email)
         self.assertEqual(account_request["request_type"], "Member")
@@ -635,13 +635,15 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
         
         # Should not create invoice
         member2.reload()
-        if member2.customer:  # Customer might still be created
-            no_invoices = frappe.get_all(
-                "Sales Invoice",
-                filters={"customer": member2.customer, "docstatus": 1}
-            )
-            # Either no customer or no invoices for this test
-            self.assertEqual(len(no_invoices), 0)
+        # Approval creates the customer even without an invoice (#4202: this was guarded
+        # by `if member2.customer:`, which is always true on develop), so the control
+        # "no invoice was generated" has a real customer to look at.
+        self.assertTrue(member2.customer, "approval should still create the customer")
+        no_invoices = frappe.get_all(
+            "Sales Invoice",
+            filters={"customer": member2.customer, "docstatus": 1}
+        )
+        self.assertEqual(len(no_invoices), 0)
 
 
     def test_approval_dict_result_handling(self):

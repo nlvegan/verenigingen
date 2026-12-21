@@ -312,7 +312,8 @@ const ExpenseClaimApp = {
 
         // Computed
         const today = computed(() => {
-            return new Date().toISOString().split('T')[0];
+            // Site day, server-rendered: the server refuses expense_date > today() (#4292)
+            return {{ frappe.utils.today()|tojson }};
         });
 
         const totalAmount = computed(() => {

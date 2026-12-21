@@ -263,12 +263,3 @@ class TestTeamRoleBasic(EnhancedTestCase):
                                f"Too many inconsistent records: {inconsistent_count}/{total_members}")
         
         print("✅ Migration field consistency acceptable")
-
-
-if __name__ == "__main__":
-    # Enable test mode
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    # Run the tests
-    unittest.main()

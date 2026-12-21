@@ -268,30 +268,31 @@ class EBoekhoudenRESTClient(EBoekhoudenHTTPClientMixin):
 
         Returns:
             Optional[Dict[str, Any]]: Complete mutation record with all
-                associated data, or None if the mutation cannot be retrieved
+                associated data, or None when the mutation does not exist (404)
 
-        Note:
-            Some mutations may not support detailed retrieval due to
-            eBoekhouden API limitations. Always check for None return.
+        Raises:
+            IncompleteMutationFetchError: any other failure (exception, 5xx, 401/403, other
+                non-200). Returning None for those would read as "not found" (#4435; same
+                contract as EBoekhoudenRESTIterator.fetch_mutation_detail, #3923).
         """
-        try:
-            url = f"{self.base_url}/v1/mutation/{mutation_id}"
-            response = self._request_with_retry("GET", url)
+        from .eboekhouden_rest_iterator import IncompleteMutationFetchError
 
+        url = f"{self.base_url}/v1/mutation/{mutation_id}"
+        try:
+            response = self._request_with_retry("GET", url)
             if response.status_code == 200:
                 return response.json()
-            else:
-                frappe.log_error(
-                    title="E-Boekhouden REST",
-                    message=f"Failed to get mutation detail for ID {mutation_id}: {response.status_code}",
-                )
-                return None
-
         except Exception as e:
-            frappe.log_error(
-                title="E-Boekhouden REST", message=f"Error fetching mutation {mutation_id}: {str(e)}"
-            )
+            message = f"Error fetching detail of mutation {mutation_id}: {str(e)}"
+            frappe.log_error(title="E-Boekhouden REST", message=message)
+            raise IncompleteMutationFetchError(message) from e
+
+        if response.status_code == 404:
             return None
+
+        message = f"Failed to fetch detail of mutation {mutation_id}: {response.status_code}"
+        frappe.log_error(title="E-Boekhouden REST", message=message)
+        raise IncompleteMutationFetchError(message)
 
     def get_all_mutations(self, date_from=None, date_to=None) -> Dict[str, Any]:
         """

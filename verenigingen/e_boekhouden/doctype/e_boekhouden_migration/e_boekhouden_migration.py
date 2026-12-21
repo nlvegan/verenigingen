@@ -19,6 +19,10 @@ from verenigingen.e_boekhouden.utils.security_helper import (
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
+# Statuses from which start_transaction_import may run the import again on the same
+# document (#3927 R2). Completed is deliberately absent: nothing failed.
+RERUNNABLE_STATUSES = ("Partial", "Failed")
+
 
 class EBoekhoudenMigration(Document):
     def onload(self):
@@ -1518,6 +1522,88 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
         }
 
 
+def run_full_rest_import_job(migration_name, mutation_types=None):
+    """Background job behind start_transaction_import (#3927).
+
+    start_full_rest_import reports its outcome only in its return value, and a queued
+    job's return value is discarded, so without this wrapper migration_status never
+    left its non-terminal value. The outcome maps to (maintainer ruling R1, 2026-12-17):
+    nothing failed -> "Completed"; some types aborted, or (#4487, ruling 2026-12-18) some
+    mutations failed, and something was imported -> "Partial"; nothing imported (every type
+    aborted, every mutation failed, or the run never started) -> "Failed". The
+    failure count is in failed_records, written by start_full_rest_import, and the
+    aborted types are named in current_operation.
+
+    A Partial or Failed document may be run again (R2, see start_transaction_import):
+    the importer skips a mutation that already has a Journal Entry, Payment Entry,
+    Sales/Purchase Invoice or Stock Reconciliation, so nothing already in the books is
+    booked twice. Zero-amount journal mutations and opening balances leave no such
+    document and are processed (and counted) again on every run, so the counts may
+    include them. imported_records is accumulated across runs, since the importer only
+    counts what one run imported.
+    """
+    from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+        _is_connection_lost,
+        start_full_rest_import,
+    )
+
+    prior_imported = 0
+    if (
+        frappe.db.get_value("E-Boekhouden Migration", migration_name, "migration_status")
+        in RERUNNABLE_STATUSES
+    ):
+        prior_imported = (
+            frappe.db.get_value("E-Boekhouden Migration", migration_name, "imported_records") or 0
+        )
+
+    try:
+        result = start_full_rest_import(migration_name, mutation_types=mutation_types)
+    except NON_RESUMABLE_DB_ERRORS:
+        # a 1213/1205 must reach Frappe's execute_job so its lock retry can run (#3060)
+        raise
+    except Exception as e:
+        if _is_connection_lost(e):
+            raise
+        # drop any half-applied unit of work so it is not committed with the status
+        frappe.db.rollback()
+        result = {"success": False, "error": f"Import job raised: {e}"}
+        frappe.log_error(title="E-Boekhouden Migration", message=frappe.get_traceback())
+    if not isinstance(result, dict):
+        result = {"success": False, "error": "REST import returned an invalid response"}
+
+    values = {"end_time": frappe.utils.now_datetime()}
+    if prior_imported:
+        values["imported_records"] = prior_imported + (result.get("stats") or {}).get("invoices_created", 0)
+    stats = result.get("stats") or {}
+    # #4487: per-mutation failures without an aborted type leave success True; they are
+    # still unimported mutations, so the run is not Completed (and stays re-runnable, R2).
+    failed_mutations = stats.get("failed_records", 0) if result.get("success") is True else 0
+    if result.get("success") is True and not failed_mutations:
+        values["migration_status"] = "Completed"
+        values["error_log"] = ""  # a re-run that finished clean must not keep the old failure text
+    else:
+        # "others imported": this document imported something, now or in an earlier run.
+        # An aborted type next to empty ones imported nothing.
+        # skipped_existing is not counted: notification and stock-error skips are not imports.
+        partly_done = bool(result.get("aborted_types") or failed_mutations) and (
+            stats.get("invoices_created", 0) > 0 or prior_imported > 0
+        )
+        values["migration_status"] = "Partial" if partly_done else "Failed"
+        if failed_mutations:
+            error = f"{failed_mutations} mutation(s) failed to import -- see Error Log"
+            prefix = "Import completed with" if partly_done else "Import failed:"
+            values["current_operation"] = f"{prefix} {error}"[:140]
+        else:
+            error = result.get("error") or "unknown error"
+            if not result.get("aborted_types"):
+                # an aborted run already left "Import completed WITH ABORTS: ..." there
+                values["current_operation"] = f"Import failed: {error}"[:140]
+        values["error_log"] = error
+    frappe.db.set_value("E-Boekhouden Migration", migration_name, values)
+    frappe.db.commit()
+    return result
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def start_transaction_import(
@@ -1557,8 +1643,19 @@ def start_transaction_import(
             }
 
         migration = frappe.get_doc("E-Boekhouden Migration", migration_name)
-        if migration.migration_status != "Draft":
-            return {"success": False, "error": "Migration must be in Draft status to start"}
+        if migration.migration_status == "Completed":
+            # R2 (#3927): migration_status is shared with Step 1 and opening balances, so
+            # Completed does not prove nothing failed; a Completed document is not re-run.
+            return {
+                "success": False,
+                "error": "Migration is Completed; a new migration document is needed to import again.",
+            }
+        if migration.migration_status != "Draft" and migration.migration_status not in RERUNNABLE_STATUSES:
+            return {
+                "success": False,
+                "error": f"Migration is {migration.migration_status}; it must be Draft, Partial or Failed "
+                "to start a transaction import.",
+            }
 
         # Check if REST API is configured and verify connection
         settings = frappe.get_single("E-Boekhouden Settings")
@@ -1624,7 +1721,7 @@ def start_transaction_import(
 
         # Always use REST API import
         frappe.enqueue(
-            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
+            "verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration.run_full_rest_import_job",
             migration_name=migration_name,
             mutation_types=mutation_types,
             queue="long",
