@@ -24,7 +24,7 @@ from frappe.utils.jinja_globals import include_script, include_style
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
-from verenigingen.hooks import assets
+import verenigingen.hooks.assets as assets
 
 HELPER = "/assets/verenigingen/js/utils/operation-result-helpers.js"
 PUBLIC_DIR_4508 = Path(frappe.get_app_path("verenigingen", "public"))
