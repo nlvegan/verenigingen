@@ -1554,9 +1554,12 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     )
 
     prior_imported = 0
+    # Only a Partial run imported something; a Failed one imported nothing by definition (R1).
+    # imported_records is shared with Step 1 and the opening-balance import (#4495 review), so
+    # after a Failed run it may hold their count, which is not this import's.
     if (
         frappe.db.get_value("E-Boekhouden Migration", migration_name, "transaction_import_status")
-        in RERUNNABLE_STATUSES
+        == "Partial"
     ):
         prior_imported = (
             frappe.db.get_value("E-Boekhouden Migration", migration_name, "imported_records") or 0

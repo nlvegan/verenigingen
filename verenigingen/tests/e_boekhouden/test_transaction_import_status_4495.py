@@ -201,3 +201,19 @@ class TestTransactionImportHasItsOwnStatus4495(_StartImportBase):
         before = partial_count()
         self._partial_step2_4495(self._step1_completed_4495())
         self.assertEqual(partial_count(), before + 1)
+
+    def test_failed_step2_rerun_ignores_an_opening_balance_count(self):
+        """Review F1: a Failed Step 2 imported nothing, so a re-run must not add the shared
+        imported_records that an opening-balance import wrote in between (probe shortcut: that
+        write is seeded with db_set, as import_opening_balances_only does on success: 1)."""
+        doc = self._make_migration()
+        res, enqueue = self._start_step2_4495(doc)
+        self._run_enqueued_4495(enqueue, _FakeIterator(per_type={}, raise_for={2, 7}))
+        doc.reload()
+        self.assertEqual(doc.transaction_import_status, "Failed")
+        doc.db_set({"migration_status": "Completed", "imported_records": 1})
+        res, enqueue = self._start_step2_4495(doc)
+        self.assertTrue(res["success"], msg=res)
+        self._run_enqueued_4495(enqueue, _FakeIterator(per_type={}, raise_for={2, 7}))
+        doc.reload()
+        self.assertEqual(doc.transaction_import_status, "Failed", msg="nothing was imported by Step 2")
