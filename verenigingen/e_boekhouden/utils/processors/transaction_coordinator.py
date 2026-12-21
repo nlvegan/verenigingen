@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from .base_processor import BaseTransactionProcessor
@@ -179,6 +180,10 @@ class TransactionCoordinator:
                     # #3061: a 1213/1205 is not a per-mutation failure to count and move past.
                     # The migration callers (#572) re-raise it and must not fall back to legacy
                     # processing on a transaction the server may have rolled back.
+                    raise
+                except IncompleteMutationFetchError:
+                    # #4521: an e-Boekhouden outage aborts the mutation type in the migration; a
+                    # legacy fallback would only fetch the same ledger again.
                     raise
                 except Exception as e:
                     self.stats["failed"] += 1

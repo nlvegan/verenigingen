@@ -14,6 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, nowdate
 
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 from verenigingen.e_boekhouden.utils.security_helper import atomic_migration_operation, validate_and_insert
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
@@ -107,6 +108,10 @@ class PaymentEntryHandler:
             if isinstance(e, NON_RESUMABLE_DB_ERRORS):
                 # #958/#3904: returning None here made every `except NON_RESUMABLE_DB_ERRORS: raise`
                 # guard above this frame unreachable.
+                raise
+            if isinstance(e, IncompleteMutationFetchError):
+                # #4521: an e-Boekhouden outage aborts the mutation type; None read as
+                # "Payment creation returned None".
                 raise
             return None
 

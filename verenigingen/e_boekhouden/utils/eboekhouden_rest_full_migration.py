@@ -17,6 +17,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_payment_naming import (
     enhance_journal_entry_fields,
     get_journal_entry_title,
 )
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -3243,7 +3244,14 @@ def start_full_rest_import(migration_name, mutation_types=None):
                 # both outcomes need to share this one.
                 if not (isinstance(abort_error, NON_RESUMABLE_DB_ERRORS) or _is_connection_lost(abort_error)):
                     errors.append(f"Error importing mutation type {mutation_type}: {str(abort_error)}")
-                    total_failed += 1
+                    # #4521: a ledger outage mid-batch carries the batch's real counts
+                    summary = getattr(abort_error, "batch_abort_summary", None)
+                    if summary:
+                        total_imported += summary["imported"]
+                        total_skipped += summary["skipped"]
+                        total_failed += summary["failed"]
+                    else:
+                        total_failed += 1
                     # #3896/#3927: a type that raised (an incomplete fetch or any other
                     # whole-type error) was not imported, so the run must not end as a
                     # plain "Import completed" with success True.
@@ -3316,6 +3324,7 @@ def start_full_rest_import(migration_name, mutation_types=None):
                 "payments_processed": 0,  # Would need to track separately
                 "journal_entries_created": 0,  # Would need to track separately
                 "skipped_existing": total_skipped,
+                "failed_records": total_failed,
                 "errors": errors,
             },
         }
@@ -3388,6 +3397,10 @@ def _process_mutation_with_coordinator(
                 # already discarded (or half-applied) -- not a "new processor
                 # failed" case the legacy path can retry (#572).
                 raise
+            except IncompleteMutationFetchError:
+                # #4521: e-Boekhouden is unreachable; the legacy path would fetch the same
+                # ledger again, and the batch aborts the type on this.
+                raise
             except Exception as proc_error:
                 if _is_connection_lost(proc_error):
                     # #731: same reasoning as the NON_RESUMABLE_DB_ERRORS guard
@@ -3423,6 +3436,8 @@ def _process_mutation_with_coordinator(
         # count it as an ordinary per-mutation failure and move on, on a
         # transaction the server has already discarded (or half-applied).
         raise
+    except IncompleteMutationFetchError:
+        raise  # #4521: the batch aborts the mutation type, not one failed mutation
     except Exception as processing_error:
         if _is_connection_lost(processing_error):
             # #731: same caveat as the guard above -- a lost connection is not a
@@ -3943,6 +3958,8 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                 # already discarded, each appearing to succeed or fail on its own
                 # terms while actually resting on nothing. Propagate instead.
                 raise
+            except IncompleteMutationFetchError:
+                raise  # #4521: aborts the type, handled below
             except Exception as e:
                 if _is_connection_lost(e):
                     # #731: a lost connection is not a NON_RESUMABLE_DB_ERRORS
@@ -3962,6 +3979,23 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                 # must still be undone. A non-resumable error here also propagates
                 # (see _finalize_mutation_savepoint) and is caught below.
                 _finalize_mutation_savepoint(savepoint_name, mutation_succeeded)
+    except IncompleteMutationFetchError as outage:
+        # #4521 (ruling 2026-12-18): an e-Boekhouden ledger outage aborts the mutation type,
+        # as a failed page fetch does (#3896). The failed mutation's savepoint is already
+        # rolled back (finally above) and the transaction is intact, so the mutations imported
+        # before it stay and are committed by the caller; the rest of the type is not attempted
+        # and counts as failed, so a re-run (#3927 R2) picks them up.
+        not_imported = len(mutations) - imported - skipped
+        outage.batch_abort_summary = {"imported": imported, "skipped": skipped, "failed": not_imported}
+        frappe.log_error(
+            title=f"eBoekhouden REST Import - {type_name} - ABORTED (e-Boekhouden unreachable)",
+            message=f"Batch import for {type_name} ABORTED at mutation {i + 1} of {len(mutations)}: "
+            f"{outage}\n\nImported before the outage (kept): {imported}\nSkipped: {skipped}\n"
+            f"Failed or not attempted: {not_imported}\n"
+            f"Last imported mutation: {last_imported_mutation_id or 'none this batch'}\n\n"
+            "Re-run the import when e-Boekhouden is reachable; imported mutations are skipped.",
+        )
+        raise
     except Exception as abort_error:
         # #731: a lost connection is not a NON_RESUMABLE_DB_ERRORS class, so it
         # needs its own check here too -- anything else (an ordinary exception
