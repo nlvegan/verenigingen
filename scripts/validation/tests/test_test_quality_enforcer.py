@@ -744,8 +744,12 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # 248 -> 247 findings, 219 -> 218 keys (#1080): deleting the manual script
         # scripts/validation/features/test_member_portal_fix.py removed its one
         # PERMISSION BYPASS key (1 finding); its baseline line went with it.
-        self.assertEqual(247, len(self.findings), "finding count moved")
-        self.assertEqual(218, len(tqe.counts_of(self.findings)), "key count moved")
+        # 247 -> 246 findings, 218 -> 217 keys (#3883, PR #4336): removing the dead
+        # `frappe.init/connect("dev.veganisme.net")` __main__ block from
+        # test_per_type_minimum_period.py removed its one `<module>` PERMISSION BYPASS
+        # key (1 finding); its baseline line went with it.
+        self.assertEqual(246, len(self.findings), "finding count moved")
+        self.assertEqual(217, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them
