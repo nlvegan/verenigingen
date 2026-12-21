@@ -141,9 +141,8 @@ class TestEmailServiceSecurity(EnhancedTestCase):
         loaded_templates = []
         for name in template_names:
             template = self.email_service._get_template(name)
-            if template:  # Template exists
-                loaded_templates.append(template)
-                self.assertIsNotNone(template)
+            self.assertIsNotNone(template, f"template {name} was inserted above and must resolve")
+            loaded_templates.append(template)
 
         # Cache should not exceed max size (50)
         final_size = self.email_service.template_cache.size()

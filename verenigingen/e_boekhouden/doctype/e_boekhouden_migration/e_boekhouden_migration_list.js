@@ -4,6 +4,7 @@ frappe.listview_settings['E-Boekhouden Migration'] = {
 			Draft: [__('Draft'), 'grey', 'migration_status,=,Draft'],
 			'In Progress': [__('In Progress'), 'blue', 'migration_status,=,In Progress'],
 			Completed: [__('Completed'), 'green', 'migration_status,=,Completed'],
+			Partial: [__('Partial'), 'orange', 'migration_status,=,Partial'],
 			Failed: [__('Failed'), 'red', 'migration_status,=,Failed'],
 			Cancelled: [__('Cancelled'), 'grey', 'migration_status,=,Cancelled']
 		};

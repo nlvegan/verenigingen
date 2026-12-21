@@ -98,14 +98,15 @@ class TestMemberIDService(EnhancedTestCase):
         # OperationResult pattern
         self.assertIsNotNone(result)
 
-        # Should have data dict with statistics
-        if result.success:
-            self.assertIsInstance(result.data, dict)
-            self.assertIn("total_checked", result.data)
-            self.assertIn("assigned", result.data)
-            self.assertIn("errors", result.data)
-            # total_checked >= assigned (some may not qualify)
-            self.assertGreaterEqual(result.data["total_checked"], result.data["assigned"])
+        # Should have data dict with statistics. Unconditional (#4202): the guard
+        # `if result.success:` is always true on develop, and a failed run must not pass.
+        self.assertTrue(result.success, getattr(result, "error_message", None))
+        self.assertIsInstance(result.data, dict)
+        self.assertIn("total_checked", result.data)
+        self.assertIn("assigned", result.data)
+        self.assertIn("errors", result.data)
+        # total_checked >= assigned (some may not qualify)
+        self.assertGreaterEqual(result.data["total_checked"], result.data["assigned"])
 
     def test_debug_member_id_assignment_returns_operation_result(self):
         """Test debug utility returns OperationResult (never throws)"""

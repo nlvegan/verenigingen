@@ -16,6 +16,23 @@ const vm = require('vm');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '../..');
+
+// The recreation page reads its date-only values through verenigingen.utils.parseLocalDate (#4513);
+// the real page has the helper from web_include_js, so load the real helper and hand it to the
+// compiled script (which runs in the outer context, not on jest's global).
+global.frappe = global.frappe || {};
+global.frappe.provide =
+	global.frappe.provide ||
+	function provide(p) {
+		let obj = global;
+		for (const part of p.split('.')) {
+			obj[part] = obj[part] || {};
+			obj = obj[part];
+		}
+		return obj;
+	};
+require('../../public/js/utils/operation-result-helpers.js');
+
 const DASHBOARD = 'www/mollie_dashboard.html';
 const DUES = 'templates/pages/includes/mollie_dues_payment_processor.html';
 const RECREATION = 'templates/pages/mollie_subscription_recreation.html';
@@ -67,11 +84,12 @@ function load(template, exportNames, frappeOverrides = {}) {
 		return el;
 	};
 	const src = `${scriptOf(template)}\nreturn { ${exportNames.join(', ')} };`;
-	const fns = vm.compileFunction(src, ['frappe', '__', 'document', 'FileReader'])(
+	const fns = vm.compileFunction(src, ['frappe', '__', 'document', 'FileReader', 'verenigingen'])(
 		frappe,
 		(str, args) => str.replace(/\{(\d+)\}/g, (m, i) => (args ? args[i] : m)),
 		document,
-		FileReader
+		FileReader,
+		global.verenigingen
 	);
 	return { fns, msgprints };
 }

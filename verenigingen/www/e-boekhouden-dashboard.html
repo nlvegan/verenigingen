@@ -66,6 +66,7 @@
 						<p>Total: {{ (migration_stats.total or 0)|e }}</p>
 						<p>Completed: {{ (migration_stats.completed or 0)|e }}</p>
 						<p>Failed: {{ (migration_stats.failed or 0)|e }}</p>
+						<p>Partial: {{ (migration_stats.partial or 0)|e }}</p>
 					</div>
 				</div>
 
@@ -179,6 +180,10 @@
 										</span>
 									{% elif migration.migration_status == "Failed" %}
 										<span class="px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-danger-100 text-danger-800">
+											{{ migration.migration_status|e }}
+										</span>
+									{% elif migration.migration_status == "Partial" %}
+										<span class="px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-warning-100 text-warning-800">
 											{{ migration.migration_status|e }}
 										</span>
 									{% elif migration.migration_status == "In Progress" %}

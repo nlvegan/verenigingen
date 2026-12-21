@@ -17,9 +17,8 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 123 sites across 101 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 12, FALLS_THROUGH 108
+# Totals at generation: 121 sites across 99 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 12, FALLS_THROUGH 106
 
-scripts/cleanup/robust_cleanup_all_data.py::robust_cleanup_all_imported_data::1
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
 scripts/debug/fix_expense_claim_accounts.py::create_missing_expense_accounts::1
@@ -100,7 +99,6 @@ verenigingen/setup/workflow_setup.py::setup_workflows_corrected::1
 verenigingen/tasks/address_optimization.py::cleanup_orphaned_address_data::1
 verenigingen/utils/account_group_project_framework.py::setup_nvv_default_mappings::1
 verenigingen/utils/document_save_retry.py::save_with_rollback::1
-verenigingen/utils/migration/stock_migration_warehouse_fix.py::clean_duplicate_migration_warehouses::1
 verenigingen/utils/orphaned_child_table_cleanup.py::_batch_delete_orphans::1
 verenigingen/verenigingen/doctype/account_group_project_mapping/account_group_project_mapping.py::setup_default_mappings::1
 verenigingen/verenigingen/doctype/contribution_amendment_request/contribution_amendment_request.py::process_pending_amendments::1

@@ -83,10 +83,11 @@ def get_or_create_migration_warehouse_fixed(company):
             SELECT name
             FROM `tabWarehouse`
             WHERE company = %s
-            AND name LIKE '%Boekhouden%'
+            AND name LIKE %s
             LIMIT 1
         """,
-            (company,),
+            # Bound, not inline: with params a literal % is read as a format directive.
+            (company, "%Boekhouden%"),
         )
 
         if emergency_warehouse:
@@ -103,45 +104,3 @@ def get_or_create_migration_warehouse_fixed(company):
             return default_warehouse
 
         raise Exception(f"No suitable warehouse found or could be created for company {company}")
-
-
-def clean_duplicate_migration_warehouses(company):
-    """
-    Clean up any duplicate migration warehouses
-    """
-
-    # Find all migration warehouses for the company
-    warehouses = frappe.db.sql(
-        """
-        SELECT name, warehouse_name, creation
-        FROM `tabWarehouse`
-        WHERE company = %s
-        AND (name LIKE '%e-Boekhouden Migration%'
-             OR warehouse_name LIKE '%e-Boekhouden Migration%')
-        ORDER BY creation ASC
-    """,
-        (company,),
-        as_dict=True,
-    )
-
-    if len(warehouses) <= 1:
-        return {"cleaned": 0, "kept": len(warehouses)}
-
-    # Keep the first one, delete the rest
-    kept = warehouses[0]
-    cleaned = 0
-
-    for warehouse in warehouses[1:]:
-        try:
-            # Check if warehouse has any stock
-            has_stock = frappe.db.exists("Stock Ledger Entry", {"warehouse": warehouse.name})
-
-            if not has_stock:
-                frappe.delete_doc("Warehouse", warehouse.name, ignore_permissions=True)
-                cleaned += 1
-        except Exception as e:
-            frappe.log_error(
-                f"Could not delete duplicate warehouse {warehouse.name}: {str(e)}", "Warehouse Cleanup Error"
-            )
-
-    return {"cleaned": cleaned, "kept": 1, "kept_warehouse": kept.name}

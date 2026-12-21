@@ -161,17 +161,16 @@ class TestSecurityPenetration(EnhancedTestCase):
                 self.assertNotIn("DROP", str(e))
                 self.assertNotIn("UPDATE", str(e))
 
-            # Test 3: Via doctype operations
-            try:
-                doc = frappe.new_doc("Mollie Audit Log")
-                doc.event_type = payload
-                doc.message = "Test"
-                doc.insert()
-                # Should escape properly
-                self.assertEqual(doc.event_type, payload)
-                doc.delete()
-            except Exception:
-                pass  # Expected for some payloads
+            # Test 3: Via doctype operations. The insert must succeed for every payload
+            # (#4202: a swallowed `except Exception` here used to hide any failure). The
+            # row is not deleted: Mollie Audit Log refuses deletion by design, which the
+            # old swallow also hid; the test harness drain removes it.
+            doc = frappe.new_doc("Mollie Audit Log")
+            doc.event_type = payload
+            doc.message = "Test"
+            doc.insert()
+            # Should escape properly
+            self.assertEqual(frappe.db.get_value("Mollie Audit Log", doc.name, "event_type"), payload)
 
         # Verify database integrity
         tables_exist = frappe.db.sql(
@@ -200,26 +199,22 @@ class TestSecurityPenetration(EnhancedTestCase):
         ]
 
         for payload in nosql_payloads:
-            # Test JSON field operations
-            try:
-                doc = frappe.new_doc("Mollie Audit Log")
-                doc.event_type = "test"
-                doc.message = "test"
-                doc.details = json.dumps(payload)
-                doc.insert()
+            # Test JSON field operations. The insert must succeed for every payload
+            # (#4202: the swallowed `except Exception` used to hide a failure here, and
+            # `doc.delete()` always raised because audit logs cannot be deleted, so the
+            # row is left to the harness drain).
+            doc = frappe.new_doc("Mollie Audit Log")
+            doc.event_type = "test"
+            doc.message = "test"
+            doc.details = json.dumps(payload)
+            doc.insert()
 
-                # Verify it's stored as string, not executed
-                retrieved = frappe.get_doc("Mollie Audit Log", doc.name)
-                details = json.loads(retrieved.details)
+            # Verify it's stored as string, not executed
+            retrieved = frappe.get_doc("Mollie Audit Log", doc.name)
+            details = json.loads(retrieved.details)
 
-                # Should be stored as-is, not evaluated
-                if isinstance(payload, dict) and "$ne" in payload:
-                    self.assertIn("$ne", details)
-
-                doc.delete()
-
-            except Exception:
-                pass  # Some payloads might fail validation
+            # Should be stored as-is, not evaluated
+            self.assertEqual(details, payload)
 
     def test_command_injection_attempts(self):
         """Test protection against command injection"""
