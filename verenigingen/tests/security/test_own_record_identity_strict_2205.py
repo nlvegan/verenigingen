@@ -170,17 +170,20 @@ class TestOwnRecordIdentityStrict2205(EnhancedTestCase):
     def test_linked_user_sees_own_rows_in_every_list_query(self):
         conds = self._query_conditions(self.linked_user)
         for label, cond in conds.items():
+            if label == "SEPA Mandate":  # no row built; its condition is compared below
+                continue
             visible = self._row_listed_by_2205(label, cond, self.linked)
-            if visible is not None:
-                self.assertTrue(visible, f"{label}: linked user cannot list own row (cond={cond!r})")
+            self.assertTrue(visible, f"{label}: linked user cannot list own row (cond={cond!r})")
         self.assertIn(self.linked["member"], cond_text(conds["SEPA Mandate"]))
 
     def test_email_only_user_sees_nothing_in_any_list_query(self):
         conds = self._query_conditions(self.email_user)
         for label, cond in conds.items():
+            if label == "SEPA Mandate":  # no row built; its condition is compared below
+                continue
             visible = self._row_listed_by_2205(label, cond, self.email_only)
-            if visible is not None:
-                self.assertFalse(visible, f"{label}: email-only user lists own row (cond={cond!r})")
+            self.assertIsNotNone(visible, f"{label}: no row to list")  # None would pass assertFalse
+            self.assertFalse(visible, f"{label}: email-only user lists own row (cond={cond!r})")
         self.assertNotIn(self.email_only["member"], cond_text(conds["SEPA Mandate"]))
 
     def test_email_only_user_is_refused_identically_to_a_user_with_no_member(self):

@@ -551,15 +551,357 @@ class TestStartImportIncompleteFetchNotMarkedDone(_StartImportBase):
         self.assertIn("WITH ABORTS", doc.current_operation)
         self.assertNotEqual(doc.current_operation, "Import completed")
 
-    def test_other_fetch_errors_still_end_as_plain_completed_control(self):
-        """Control: unchanged behaviour for a generic error (pinned by the test above in
-        section 6), so the marker above is specific to the incomplete-fetch error."""
+    def test_generic_whole_type_error_is_not_reported_as_success_3927(self):
+        """#3927: the #3896 control pinned a generic whole-type exception (RuntimeError
+        from the fetch) as "Import completed" with success True. That test encoded a
+        false premise: a type that raised was not fully imported (a partial commit is possible),
+        which is the outcome #3896 refuses to call success for IncompleteMutationFetchError. The
+        control below keeps the clean run as the real "plain completed" case."""
         doc = self._make_migration()
         fake = _FakeIterator(per_type={7: []}, raise_for={2})
         with patch(ITERATOR_TARGET, new=fake):
-            start_full_rest_import(doc.name, mutation_types=[2, 7])
+            result = start_full_rest_import(doc.name, mutation_types=[2, 7])
+        self.assertFalse(result["success"], msg=f"generic type failure reported as success: {result}")
+        self.assertEqual(result["aborted_types"], ["Sales Invoices"])
+        doc.reload()
+        self.assertIn("WITH ABORTS", doc.current_operation)
+
+    def test_clean_run_still_ends_as_plain_completed_control_3927(self):
+        """Control: no type raised, so the run is a success with no aborted type (a real
+        row for an always-failing mutant to find)."""
+        doc = self._make_migration()
+        fake = _FakeIterator(per_type={7: []})
+        with patch(ITERATOR_TARGET, new=fake):
+            result = start_full_rest_import(doc.name, mutation_types=[2, 7])
+        self.assertTrue(result["success"])
+        self.assertEqual(result["aborted_types"], [])
         doc.reload()
         self.assertEqual(doc.current_operation, "Import completed")
+
+
+class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
+    """#3927: start_transaction_import enqueues a job whose return value nobody read, so
+    migration_status never reached a terminal value. The tests call the enqueued job
+    function itself; only the e-Boekhouden iterator is stubbed."""
+
+    def _enqueued_job(self):
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        return m.run_full_rest_import_job
+
+    def _run_job(self, doc, fake, types):
+        with patch(ITERATOR_TARGET, new=fake):
+            self._enqueued_job()(doc.name, mutation_types=types)
+        doc.reload()
+        return doc
+
+    def test_start_transaction_import_enqueues_a_job_that_records_the_status(self):
+        """Wiring through the real entry point: capture what start_transaction_import
+        enqueues, run it as the worker would, and the doc must end terminal."""
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        doc = self._make_migration()
+        with patch.object(m.frappe, "enqueue") as enqueue, patch(
+            "verenigingen.e_boekhouden.doctype.e_boekhouden_settings.e_boekhouden_settings."
+            "EBoekhoudenSettings._get_session_token",
+            return_value="session-token",
+        ):
+            res = m.start_transaction_import(doc.name, mutation_types="[7]")
+        self.assertTrue(res["success"], msg=res)
+        method = enqueue.call_args.args[0] if enqueue.call_args.args else enqueue.call_args.kwargs["method"]
+        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types")}
+        with patch(ITERATOR_TARGET, new=_FakeIterator(per_type={7: []})):
+            frappe.get_attr(method)(**kwargs)
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Completed")
+
+    def test_success_ends_completed(self):
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}), [7])
+        self.assertEqual(doc.migration_status, "Completed")
+        self.assertTrue(doc.end_time)
+
+    def test_aborted_type_ends_failed_and_names_the_type(self):
+        doc = self._run_job(
+            self._make_migration(), _IncompleteFetchIterator(per_type={7: []}, raise_for={2}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertIn("Sales Invoices", doc.current_operation)
+        self.assertIn("Sales Invoices", doc.error_log)
+
+    def test_generic_type_error_ends_failed(self):
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}, raise_for={2}), [2, 7])
+        self.assertEqual(doc.migration_status, "Failed")
+
+    # ---- R1 (#3927 ruling 2026-12-17): a partly failed import ends Partial ----
+
+    def test_one_type_aborts_and_another_succeeds_ends_partial_with_failure_count(self):
+        """R1: type 2 raises, type 7 imports a real memorial JE -> Partial, not Failed or
+        Completed. The failure count is stored in the existing failed_records field."""
+        mutation_id = self._unique_mutation_id()
+        fake = _FakeIterator(per_type={7: [self._type7_memorial(mutation_id)]}, raise_for={2})
+        doc = self._run_job(self._make_migration(), fake, [2, 7])
+        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.failed_records, 1)
+        self.assertEqual(doc.imported_records, 1)
+        self.assertIn("Sales Invoices", doc.current_operation)
+        self.assertIn("Sales Invoices", doc.error_log)
+        self.assertTrue(doc.end_time)
+
+    def test_every_type_aborting_ends_failed_not_partial_control(self):
+        doc = self._run_job(
+            self._make_migration(), _FakeIterator(per_type={}, raise_for={2, 7}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertEqual(doc.failed_records, 2)
+
+    def test_all_types_succeeding_ends_completed_control(self):
+        mutation_id = self._unique_mutation_id()
+        fake = _FakeIterator(per_type={7: [self._type7_memorial(mutation_id)]})
+        doc = self._run_job(self._make_migration(), fake, [2, 7])
+        self.assertEqual(doc.migration_status, "Completed")
+        self.assertEqual(doc.failed_records, 0)
+
+    # ---- R2: a finished import may re-run its failed items on the same document ----
+
+    def test_already_imported_stock_reconciliation_is_skipped_not_counted(self):
+        """A mutation whose Stock Reconciliation already exists is skipped by the batch importer
+        (it was missing from the skip check, so a re-run reprocessed stock mutations)."""
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+            _import_rest_mutations_batch_enhanced,
+        )
+
+        mutation_id = self._unique_mutation_id()
+        reco = frappe.new_doc("Stock Reconciliation")
+        reco.company = COMPANY
+        reco.purpose = "Stock Reconciliation"
+        reco.posting_date = nowdate()
+        reco.eboekhouden_mutation_nr = str(mutation_id)
+        reco.name = self.unique_seed_name("SR")
+        reco.db_insert()
+        self.addCleanup(frappe.db.delete, "Stock Reconciliation", {"name": reco.name})
+        mutation = {**self._type7_memorial(mutation_id), "type": 10}
+        res = _import_rest_mutations_batch_enhanced(
+            "n/a", [mutation], frappe.get_single("E-Boekhouden Settings"), 10
+        )
+        self.assertEqual((res["imported"], res["skipped"], res["failed"]), (0, 1, 0), msg=res)
+
+    def test_dashboard_failed_migrations_counts_a_partial_document(self):
+        dashboard = frappe.get_single("E-Boekhouden Dashboard")
+        dashboard.update_migration_stats()
+        before = dashboard.failed_migrations or 0
+        self._make_migration().db_set("migration_status", "Partial")
+        dashboard.update_migration_stats()
+        self.assertEqual(dashboard.failed_migrations, before + 1)
+
+    def test_single_mutation_path_returns_the_existing_stock_reconciliation(self):
+        """The second skip-check copy (_process_single_mutation) must also know Stock
+        Reconciliation: it returns the existing document instead of processing again."""
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+            _process_single_mutation,
+        )
+
+        mutation_id = self._unique_mutation_id()
+        reco = frappe.new_doc("Stock Reconciliation")
+        reco.company = COMPANY
+        reco.purpose = "Stock Reconciliation"
+        reco.posting_date = nowdate()
+        reco.eboekhouden_mutation_nr = str(mutation_id)
+        reco.name = self.unique_seed_name("SR")
+        reco.db_insert()
+        self.addCleanup(frappe.db.delete, "Stock Reconciliation", {"name": reco.name})
+        mutation = {**self._type7_memorial(mutation_id), "type": 10}
+        doc = _process_single_mutation(mutation, COMPANY, None, [])
+        self.assertEqual((doc.doctype, doc.name), ("Stock Reconciliation", reco.name))
+
+    def _start_again(self, doc, types="[2, 7]"):
+        """Drive the real start_transaction_import and return (response, enqueue mock)."""
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        with patch.object(m.frappe, "enqueue") as enqueue, patch(
+            "verenigingen.e_boekhouden.doctype.e_boekhouden_settings.e_boekhouden_settings."
+            "EBoekhoudenSettings._get_session_token",
+            return_value="session-token",
+        ):
+            res = m.start_transaction_import(doc.name, mutation_types=types)
+        return res, enqueue
+
+    def _partial_doc_with_one_imported_mutation(self):
+        mutation_id = self._unique_mutation_id()
+        mutation = self._type7_memorial(mutation_id)
+        doc = self._run_job(
+            self._make_migration(), _FakeIterator(per_type={7: [mutation]}, raise_for={2}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Partial")
+        return doc, mutation
+
+    def test_partial_doc_reruns_and_does_not_import_a_done_mutation_twice(self):
+        """The first run imported one type-7 mutation and aborted type 2. The re-run, through
+        the real start_transaction_import guard and the enqueued job, sees that mutation again
+        plus a new one: only the new one may be imported, the first must not be imported twice."""
+        doc, done = self._partial_doc_with_one_imported_mutation()
+        pending_id = self._unique_mutation_id()
+        while pending_id == done["id"]:
+            pending_id = self._unique_mutation_id()
+        pending = self._type7_memorial(pending_id)
+        res, enqueue = self._start_again(doc)
+        self.assertTrue(res["success"], msg=res)
+        enqueue.assert_called_once()
+        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types")}
+        fake = _FakeIterator(per_type={7: [done, pending], 2: []})
+        with patch(ITERATOR_TARGET, new=fake):
+            result = frappe.get_attr(enqueue.call_args.args[0])(**kwargs)
+        doc.reload()
+        # The unique index on eboekhouden_mutation_nr would stop a second JE by itself, so the
+        # JE count alone cannot tell a working skip from a missing one. These counters can:
+        self.assertEqual(result["stats"]["skipped_existing"], 1, msg=result["stats"])
+        self.assertEqual(result["stats"]["invoices_created"], 1, msg=result["stats"])
+        self.assertEqual(
+            frappe.db.count("Journal Entry", {"eboekhouden_mutation_nr": str(done["id"])}),
+            1,
+            msg="books-integrity guard: the already-imported mutation was booked again",
+        )
+        self.assertEqual(doc.migration_status, "Completed")
+        self.assertEqual(doc.failed_records, 0)
+        # the total on the doc keeps the first run's import and adds the re-run's
+        self.assertEqual(doc.imported_records, 2)
+        self.assertEqual(doc.error_log or "", "")
+
+    def test_failed_doc_may_rerun(self):
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={}, raise_for={2, 7}), [2, 7])
+        self.assertEqual(doc.migration_status, "Failed")
+        res, enqueue = self._start_again(doc)
+        self.assertTrue(res["success"], msg=res)
+        enqueue.assert_called_once()
+
+    def test_completed_doc_rerun_is_refused_and_nothing_is_enqueued(self):
+        """Completed means nothing failed, so there is nothing to re-run: refused (not a silent
+        no-op that would enqueue a job and rewrite end_time)."""
+        doc = self._run_job(self._make_migration(), _FakeIterator(per_type={7: []}), [7])
+        self.assertEqual(doc.migration_status, "Completed")
+        res, enqueue = self._start_again(doc, "[7]")
+        self.assertFalse(res["success"])
+        self.assertEqual(
+            res["error"], "Migration is Completed; a new migration document is needed to import again."
+        )
+        enqueue.assert_not_called()
+
+    def test_in_progress_doc_is_still_refused_control(self):
+        doc = self._make_migration()
+        doc.db_set("migration_status", "In Progress")
+        res, enqueue = self._start_again(doc, "[7]")
+        self.assertFalse(res["success"])
+        self.assertIn("In Progress", res["error"])
+        enqueue.assert_not_called()
+
+    def test_cancelled_doc_refusal_names_its_status(self):
+        doc = self._make_migration()
+        doc.db_set("migration_status", "Cancelled")
+        res, enqueue = self._start_again(doc, "[7]")
+        self.assertFalse(res["success"])
+        self.assertIn("Cancelled", res["error"])
+        self.assertNotIn("must be in Draft status", res["error"])
+        enqueue.assert_not_called()
+
+    # ---- Partial rule probes (reviewer A and B) ----
+
+    def test_probe_a_abort_next_to_only_skipped_items_ends_failed(self):
+        """Something was skipped because it is already booked (by another document), nothing was
+        imported by this one and there is no earlier import: nothing of THIS import is in the
+        books, so it must not read Partial."""
+        mutation_id = self._unique_mutation_id()
+        mutation = self._type7_memorial(mutation_id)
+        first = self._run_job(self._make_migration(), _FakeIterator(per_type={7: [mutation]}), [7])
+        self.assertEqual(first.migration_status, "Completed")
+        doc = self._run_job(
+            self._make_migration(), _FakeIterator(per_type={7: [mutation]}, raise_for={2}), [2, 7]
+        )
+        self.assertEqual(doc.migration_status, "Failed")
+
+    def test_probe_b_partial_doc_whose_rerun_fails_entirely_stays_partial(self):
+        doc, _done = self._partial_doc_with_one_imported_mutation()
+        doc = self._run_job(doc, _FakeIterator(per_type={}, raise_for={2, 7}), [2, 7])
+        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.imported_records, 1)
+
+    def test_error_result_ends_failed_with_the_error(self):
+        # no api token: start_full_rest_import returns {"success": False, "error": ...}
+        doc = self._make_migration()
+        with patch(
+            "frappe.model.document.Document.get_password", return_value=None
+        ), patch(ITERATOR_TARGET, new=_FakeIterator()):
+            self._enqueued_job()(doc.name, mutation_types=[7])
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertIn("token", doc.current_operation)
+
+    def test_job_that_raises_ends_failed(self):
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        doc = self._make_migration()
+        self.expectErrorLog("E-Boekhouden Migration")
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
+            side_effect=RuntimeError("kaboom"),
+        ), patch.object(frappe.db, "rollback") as rollback:
+            # rollback is observed, not run: the fixture doc is uncommitted here and a real
+            # rollback would delete it (in the job the migration doc is already committed)
+            m.run_full_rest_import_job(doc.name, mutation_types=[7])
+        rollback.assert_called_once()
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Failed")
+        self.assertIn("kaboom", doc.error_log)
+
+    def test_lock_error_is_reraised_and_status_not_failed(self):
+        """A 1213/1205 raised by the wrapped import must reach execute_job (its lock
+        retry, #3060), not be recorded as Failed. start_full_rest_import's own outer
+        except swallows these today (#4359), so the wrapped function is made to raise."""
+        from frappe.exceptions import QueryDeadlockError
+
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration as m
+
+        doc = self._make_migration()
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.start_full_rest_import",
+            side_effect=QueryDeadlockError("deadlock"),
+        ):
+            with self.assertRaises(QueryDeadlockError):
+                m.run_full_rest_import_job(doc.name, mutation_types=[7])
+        doc.reload()
+        self.assertEqual(doc.migration_status, "Draft")
+
+
+class TestEnhancedMigrationDoesNotAnnounceSuccessOnFailure3927(_StartImportBase):
+    def test_incomplete_import_is_not_logged_as_completed_successfully(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_enhanced_migration import (
+            EnhancedEBoekhoudenMigration,
+        )
+
+        doc = self._make_migration()
+        doc.db_set("dry_run", 1)
+        doc.reload()
+        settings = frappe.get_single("E-Boekhouden Settings")
+        fake = _IncompleteFetchIterator(per_type={}, raise_for={2})
+        with patch(ITERATOR_TARGET, new=fake):
+            result = EnhancedEBoekhoudenMigration(doc, settings).execute_migration()
+        self.assertFalse(result["success"])
+        doc.reload()
+        self.assertNotIn("completed successfully", doc.current_operation)
+        self.assertIn("finished with errors", doc.current_operation)
+
+    def test_clean_import_is_logged_as_completed_successfully_control(self):
+        from verenigingen.e_boekhouden.utils.eboekhouden_enhanced_migration import (
+            EnhancedEBoekhoudenMigration,
+        )
+
+        doc = self._make_migration()
+        doc.db_set("dry_run", 1)
+        doc.reload()
+        settings = frappe.get_single("E-Boekhouden Settings")
+        with patch(ITERATOR_TARGET, new=_FakeIterator(per_type={})):
+            result = EnhancedEBoekhoudenMigration(doc, settings).execute_migration()
+        self.assertTrue(result["success"], msg=result)
+        doc.reload()
+        self.assertEqual(doc.current_operation, "Migration completed successfully!")
 
 
 # ---------------------------------------------------------------------------
