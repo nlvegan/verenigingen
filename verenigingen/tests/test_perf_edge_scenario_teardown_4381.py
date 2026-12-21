@@ -104,7 +104,11 @@ def _create_shared_fixtures_4381():
     was that first builder and the check read Region +1 as a leak. The class's own setUpClass
     commits it anyway (own_settings_company), so committing it here only moves it before
     the count. Region is the only shared master among the counted tables.
+
+    Roll back first: the commit must persist only the region, never uncommitted state an
+    earlier test left on this connection (that would be the #815 harm this module guards).
     """
+    frappe.db.rollback()
     ensure_test_region()
     frappe.db.commit()
 
