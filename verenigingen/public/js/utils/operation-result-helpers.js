@@ -351,31 +351,52 @@ verenigingen.utils.localDateString = function (date, offsetDays) {
 };
 
 /**
+ * Local midnight of a 'YYYY-MM-DD' calendar day (#4513).
+ *
+ * `new Date('YYYY-MM-DD')` is UTC midnight, i.e. the PREVIOUS local day anywhere west of UTC, so
+ * a date input or a Frappe/Mollie date read that way shows, counts and compares one day early.
+ * The date is built from its parts instead. Returns null for anything that is not exactly a real
+ * 'YYYY-MM-DD' day (a rolled-over '2026-02-30', a datetime, a Date object), so a caller decides
+ * what a missing or malformed value means.
+ * @param {string} ymd - Calendar day as 'YYYY-MM-DD'
+ * @returns {Date|null} A new Date at local 00:00 of that day, or null
+ */
+verenigingen.utils.parseLocalDate = function (ymd) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof ymd === 'string' ? ymd : '');
+	if (!match) {
+		return null;
+	}
+	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	const date = new Date(year, month - 1, day);
+	if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+		return null;
+	}
+	return date;
+};
+
+/**
  * Completed calendar years between a 'YYYY-MM-DD' birth date and today, on the BROWSER's
  * local day (#4507). The server counts completed years on the site's day
  * (AgeValidator.calculate_age -> getdate(today())); the local day is the closest match the
  * client has.
  *
- * `new Date('YYYY-MM-DD')` is UTC midnight, i.e. the previous local day west of UTC, so the
- * date is built from its parts instead. Returns null for anything that is not a real date
- * (a rolled-over '2026-02-30' included), so a caller can leave the value to the server.
+ * The birth date is read as a local day (parseLocalDate). Returns null for anything that is not
+ * a real date (a rolled-over '2026-02-30' included), so a caller can leave the value to the server.
  * @param {string} ymd - Birth date as 'YYYY-MM-DD'
  * @param {Date} [now] - Reference instant (defaults to the current time)
  * @returns {number|null} Completed years, or null when ymd is not a valid date
  */
 verenigingen.utils.completedAgeYears = function (ymd, now) {
-	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || '');
-	if (!match) {
-		return null;
-	}
-	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-	const born = new Date(year, month - 1, day);
-	if (born.getFullYear() !== year || born.getMonth() !== month - 1 || born.getDate() !== day) {
+	const born = verenigingen.utils.parseLocalDate(ymd);
+	if (!born) {
 		return null;
 	}
 	const today = now || new Date();
-	let age = today.getFullYear() - year;
-	if (today.getMonth() < month - 1 || (today.getMonth() === month - 1 && today.getDate() < day)) {
+	let age = today.getFullYear() - born.getFullYear();
+	if (
+		today.getMonth() < born.getMonth() ||
+		(today.getMonth() === born.getMonth() && today.getDate() < born.getDate())
+	) {
 		age -= 1;
 	}
 	return age;
