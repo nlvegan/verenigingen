@@ -751,9 +751,9 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
 
         # Count invoices for this member
         member = frappe.get_doc("Member", member_name)
-        if member.customer:
-            invoices = frappe.get_all("Sales Invoice", filters={"customer": member.customer})
-            self.assertEqual(len(invoices), 1, "Should only have one invoice after approval")
+        self.assertTrue(member.customer, "Approval should have created the member's customer")  # #4202
+        invoices = frappe.get_all("Sales Invoice", filters={"customer": member.customer})
+        self.assertEqual(len(invoices), 1, "Should only have one invoice after approval")
 
         print(f"✅ No duplicate invoices created for {member_name}")
 
@@ -788,31 +788,29 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
             fields=["name", "dues_rate", "contribution_mode"]
         )
 
-        if dues_schedules:
-            dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedules[0].name)
-            membership_type = frappe.get_doc("Membership Type", membership.membership_type)
+        self.assertTrue(dues_schedules, "Approval should have created a dues schedule")  # #4202
+        dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedules[0].name)
+        membership_type = frappe.get_doc("Membership Type", membership.membership_type)
 
-            # Verify the dues schedule does NOT use a custom amount
-            self.assertFalse(
-                dues_schedule.uses_custom_amount, "Standard membership should not use custom amount"
-            )
+        # Verify the dues schedule does NOT use a custom amount
+        self.assertFalse(
+            dues_schedule.uses_custom_amount, "Standard membership should not use custom amount"
+        )
 
-            # Standard amount is sourced from the membership type's dues schedule
-            # template, not from minimum_amount (which may be 0). Verify the
-            # member's dues schedule rate matches the template's configured rate.
-            template = frappe.get_doc(
-                "Membership Dues Schedule", membership_type.dues_schedule_template
-            )
-            self.assertEqual(
-                float(dues_schedule.dues_rate),
-                float(template.dues_rate),
-                f"Dues schedule amount should match membership type template rate €{template.dues_rate}, got €{dues_schedule.dues_rate}",
-            )
+        # Standard amount is sourced from the membership type's dues schedule
+        # template, not from minimum_amount (which may be 0). Verify the
+        # member's dues schedule rate matches the template's configured rate.
+        template = frappe.get_doc(
+            "Membership Dues Schedule", membership_type.dues_schedule_template
+        )
+        self.assertEqual(
+            float(dues_schedule.dues_rate),
+            float(template.dues_rate),
+            f"Dues schedule amount should match membership type template rate €{template.dues_rate}, got €{dues_schedule.dues_rate}",
+        )
 
-            print(f"✅ Standard membership uses membership type configuration")
-            print(f"✅ Dues schedule amount matches membership type template: €{dues_schedule.dues_rate}")
-        else:
-            print("ℹ️  No dues schedule found - may be using legacy override system")
+        print(f"✅ Standard membership uses membership type configuration")
+        print(f"✅ Dues schedule amount matches membership type template: €{dues_schedule.dues_rate}")
 
         # Clean up
         self._cleanup_member_completely(member_name)
@@ -1348,17 +1346,17 @@ class TestChapterSelection(ApplicationFlowCase):
 
             chapters = result.get("chapters", [])
 
-            # If we have chapters, verify the field structure
-            if chapters:
-                for chapter in chapters:
-                    # Should have valid fields that exist in database
-                    self.assertIn("name", chapter)
-                    # region is optional but if present, should be valid
-                    if "region" in chapter:
-                        self.assertIsInstance(chapter["region"], (str, type(None)))
+            # Verify the field structure. The loop must have chapters to look at (#4202).
+            self.assertTrue(chapters, "get_form_data should return the chapters this test is about")
+            for chapter in chapters:
+                # Should have valid fields that exist in database
+                self.assertIn("name", chapter)
+                # region is optional but if present, should be valid
+                if "region" in chapter:
+                    self.assertIsInstance(chapter["region"], (str, type(None)))
 
-                    # Should NOT have city field (this was causing the error)
-                    self.assertNotIn("city", chapter, "Should not include non-existent city field")
+                # Should NOT have city field (this was causing the error)
+                self.assertNotIn("city", chapter, "Should not include non-existent city field")
 
             print("✅ No database field errors when loading chapters")
 

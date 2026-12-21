@@ -767,9 +767,10 @@ class TestPontoClient(FrappeTestCase):
             with patch("tempfile.NamedTemporaryFile"):
                 client = PontoClient()
 
-                # Base URL should be Ibanity
-                if client._use_mtls:
-                    self.assertIn("ibanity.com", client.BASE_URL)
+                # Base URL should be Ibanity. Unconditional (#4202): mTLS is on here, and
+                # `if client._use_mtls:` would have let a client that ignored the setting pass.
+                self.assertTrue(client._use_mtls)
+                self.assertIn("ibanity.com", client.BASE_URL)
         finally:
             settings.use_ibanity_mtls = original_mtls
             settings.ibanity_certificate = ""
