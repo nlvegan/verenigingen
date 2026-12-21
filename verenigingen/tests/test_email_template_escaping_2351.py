@@ -99,15 +99,10 @@ class TestSeededTemplateEscaping(VereningingenTestCase):
                 continue
             if current:
                 frappe.delete_doc("Email Template", name, force=True, ignore_permissions=True)
-            doc = frappe.get_doc(row.copy())
-            doc.flags.ignore_links = True
-            doc.insert(ignore_permissions=True)
-            frappe.db.set_value(
-                "Email Template",
-                name,
-                {"creation": row.creation, "modified": row.modified},
-                update_modified=False,
-            )
+            # db_insert, not insert(): insert() re-sanitizes the Text Editor ``response`` (e.g.
+            # ``font-family: Arial`` -> ``font-family:Arial``), so the "restored" row differed from the
+            # snapshot. db_insert writes the snapshot's values, creation and modified as they were.
+            frappe.get_doc(row.copy()).db_insert()
 
     def _seed(self, seeder, names):
         for name in names:
