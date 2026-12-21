@@ -29,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[3]
 HELPER = REPO / "scripts/validation/baseline_growth_gate.py"
+PROBE = REPO / "scripts/validation/baseline_base_probe.py"
 WORKFLOW = REPO / ".github/workflows/code-validation.yml"
 
 sys.path.insert(0, str(HELPER.parent))
@@ -131,6 +132,8 @@ class ToyRepo:
         _toy_git(self.dir, "init", "-q")
         if helper:
             self.write("scripts/validation/baseline_growth_gate.py", HELPER.read_text())
+            # The gate imports the shared base-probe sibling (#4504).
+            self.write("scripts/validation/baseline_base_probe.py", PROBE.read_text())
         self.set_validator(wide=False)
 
     def write(self, rel, text):

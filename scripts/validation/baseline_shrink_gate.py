@@ -233,6 +233,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # the sibling, however this file is loaded
+from baseline_base_probe import ABSENT, PRESENT, probe_detail  # noqa: E402
+
 
 def data_lines(text: str) -> list[str]:
     """Non-blank, non-comment lines -- the ones `parse_baseline` should account for."""
@@ -362,14 +365,12 @@ def base_census(baseline: Path, regenerate_cmd: str, base_sha: str) -> tuple[dic
         return None, "failed", top.stderr.strip()
     toplevel = Path(top.stdout.strip()).resolve()
     rel = resolved.relative_to(toplevel)
-    if subprocess.run(
-        ["git", "cat-file", "-e", f"{base_sha}^{{commit}}"], cwd=toplevel, capture_output=True
-    ).returncode != 0:
-        return None, "unresolvable", ""
-    if subprocess.run(
-        ["git", "cat-file", "-e", f"{base_sha}:{rel.as_posix()}"], cwd=toplevel, capture_output=True
-    ).returncode != 0:
+    # One canonical probe (#4504): only a valid base commit lacking the path is "absent".
+    code, reason = probe_detail(toplevel, base_sha, rel.as_posix())
+    if code == ABSENT:
         return None, "absent", ""
+    if code != PRESENT:
+        return None, "unresolvable", reason
     with tempfile.TemporaryDirectory() as tmp:
         wt = Path(tmp) / "base_tree"
         add = subprocess.run(

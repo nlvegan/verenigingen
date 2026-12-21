@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -49,7 +50,13 @@ class ShrinkStepBaseProbeTests(unittest.TestCase):
         self.bin.mkdir()
         # `python <validator> --check-shrink ...` just announces itself and succeeds.
         stub = self.bin / "python"
-        stub.write_text('#!/bin/sh\necho "VALIDATOR-RAN $*"\n')
+        # The canonical base probe (#4504) is the one script that must really run.
+        probe = REPO / "scripts/validation/baseline_base_probe.py"
+        stub.write_text(
+            '#!/bin/sh\n'
+            f'case "$1" in */baseline_base_probe.py) shift; exec {sys.executable} {probe} "$@";; esac\n'
+            'echo "VALIDATOR-RAN $*"\n'
+        )
         stub.chmod(0o755)
 
     def _repo(self, baseline, with_baseline):
