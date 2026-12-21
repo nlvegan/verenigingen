@@ -180,7 +180,7 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
         self.assertTrue(self._booked_4521(first), "the mutation before the outage stays imported")
         self.assertFalse(self._booked_4521(outage))
         self.assertFalse(self._booked_4521(after), "a mutation after the outage was still processed")
-        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.transaction_import_status, "Partial")
         self.assertEqual(doc.imported_records, 1)
         self.assertEqual(doc.failed_records, 2, "the outage mutation and the one never attempted")
         self.assertIn("Money Paid", doc.current_operation)
@@ -200,7 +200,7 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
 
         self.assertEqual(result["aborted_types"], ["Money Paid"], msg=result)
         self.assertFalse(self._booked_4521(after))
-        self.assertEqual(doc.migration_status, "Failed")
+        self.assertEqual(doc.transaction_import_status, "Failed")
         self.assertEqual(doc.failed_records, 2)
         self.assertIn("Money Paid", doc.error_log)
 
@@ -215,7 +215,7 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
 
         self.assertEqual(result["aborted_types"], ["Money Paid"], msg=result)
         self.assertTrue(self._booked_4521(received))
-        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.transaction_import_status, "Partial")
 
     def test_payment_entry_path_outage_aborts_instead_of_payment_creation_returned_none(self):
         """Types 3/4 go through PaymentEntryHandler, which reported the outage as
@@ -231,7 +231,7 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
         joined = "\n".join(result["stats"]["errors"])
         self.assertIn(f"Failed to fetch ledger {OUTAGE_LEDGER_4521}", joined)
         self.assertNotIn("Payment creation returned None", joined)
-        self.assertEqual(doc.migration_status, "Failed")
+        self.assertEqual(doc.transaction_import_status, "Failed")
         self.assertEqual(len(self._outage_fetches_4521()), ledger_utils.API_MAX_RETRIES)
 
     def test_invoice_path_outage_aborts_the_type(self):
@@ -256,7 +256,7 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
         self.assertEqual(result["aborted_types"], ["Sales Invoices"], msg=result)
         self.assertIn(f"Failed to fetch ledger {OUTAGE_LEDGER_4521}", "\n".join(result["stats"]["errors"]))
         self.assertFalse(frappe.db.exists("Sales Invoice", {"eboekhouden_mutation_nr": str(mutation_id)}))
-        self.assertEqual(doc.migration_status, "Failed")
+        self.assertEqual(doc.transaction_import_status, "Failed")
 
     def test_outage_aborts_the_type_with_the_new_processors_switched_off(self):
         """eboekhouden_use_new_processors=0 sends every mutation down the legacy path only."""
@@ -315,7 +315,7 @@ class TestLedgerOutageAbortsTheType4521(_ImportFailureBase4521):
         self.assertTrue(self._booked_4521(good))
         self.assertEqual(doc.failed_records, 1)
         self.assertEqual(doc.imported_records, 1)
-        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.transaction_import_status, "Partial")
 
     def test_outage_report_that_cannot_be_logged_does_not_replace_the_outage(self):
         """If writing the ABORTED Error Log row fails, the outage (and the batch counts it
@@ -355,7 +355,7 @@ class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
         result = self._run_job_4521(doc, {6: [missing, ok]}, [6])
 
         self.assertEqual(result["aborted_types"], [], msg=result)
-        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.transaction_import_status, "Partial")
         self.assertEqual(doc.failed_records, 1)
         self.assertEqual(doc.imported_records, 1)
         self.assertIn("1 mutation", doc.error_log)
@@ -370,7 +370,7 @@ class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
 
         self._run_job_4521(doc, {6: [missing]}, [6])
 
-        self.assertEqual(doc.migration_status, "Failed")
+        self.assertEqual(doc.transaction_import_status, "Failed")
         self.assertEqual(doc.failed_records, 1)
         # the wording matches the status (review round 1): not "Import completed with ..."
         self.assertTrue(doc.current_operation.startswith("Import failed: 1 mutation"), doc.current_operation)
@@ -385,7 +385,7 @@ class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
             {6: [self._money_paid_4521(MISSING_LEDGER_4521), self._money_paid_4521(EXPENSE_LEDGER_4521)]},
             [6],
         )
-        self.assertEqual(doc.migration_status, "Partial")
+        self.assertEqual(doc.transaction_import_status, "Partial")
         with patch.object(m.frappe, "enqueue") as enqueue, patch(
             "verenigingen.e_boekhouden.doctype.e_boekhouden_settings.e_boekhouden_settings."
             "EBoekhoudenSettings._get_session_token",
@@ -401,7 +401,7 @@ class TestPerMutationFailuresEndPartial4487(_ImportFailureBase4521):
 
         self._run_job_4521(doc, {6: [self._money_paid_4521(EXPENSE_LEDGER_4521)]}, [6])
 
-        self.assertEqual(doc.migration_status, "Completed")
+        self.assertEqual(doc.transaction_import_status, "Completed")
         self.assertEqual(doc.failed_records, 0)
         self.assertEqual(doc.error_log or "", "")
 
