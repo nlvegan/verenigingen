@@ -43,8 +43,11 @@ REENTRANT_CHILD = CHILD.replace(
 class TestRestoreOnTermination4405(unittest.TestCase):
     def _run_child(self, signame, child=CHILD):
         root = os.path.dirname(os.path.dirname(os.path.abspath(verenigingen.__file__)))
-        marker = tempfile.mktemp(prefix="restore-4405-")
-        self.addCleanup(lambda: [os.path.exists(f) and os.remove(f) for f in (marker, marker + ".survived")])
+        # A private directory, not tempfile.mktemp (CodeQL py/insecure-temporary-file): the marker must
+        # NOT exist until the child's restore writes it, so mkstemp's pre-created file would not do.
+        tmpdir = tempfile.TemporaryDirectory(prefix="restore-4405-")
+        self.addCleanup(tmpdir.cleanup)
+        marker = os.path.join(tmpdir.name, "marker")
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])}
         proc = subprocess.run(
             [sys.executable, "-c", child, marker, signame], env=env, capture_output=True, timeout=120
