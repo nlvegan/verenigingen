@@ -126,7 +126,7 @@ function add_migration_guide(frm) {
 				<ul style="margin: 5px 0; padding-left: 20px;">
 					<li>Complete Step 1 first - you need accounts before importing transactions</li>
 					<li>A transaction import that ends as <strong>Partial</strong> or <strong>Failed</strong> can be run again on this same document: nothing already in the books is booked twice (the counts may include re-processed zero-amount and opening-balance items)</li>
-					<li>A <strong>Completed</strong> document cannot import again; create a new migration document</li>
+					<li>A transaction import that ended <strong>Completed</strong> cannot run again; create a new migration document</li>
 				</ul>
 			</div>
 
@@ -774,15 +774,30 @@ function set_status_message(frm) {
 				'Use the Review button only if you notice any issues.',
 			'green'
 		);
-	} else if (frm.doc.migration_status === 'Partial') {
+	} else if (frm.doc.migration_status === 'Failed') {
+		frm.set_intro('Migration failed. Check the error log below for details.', 'red');
+	}
+	// #4495: the transaction import (Step 2) has its own status; once it has run, its
+	// outcome is the latest news on this document.
+	set_transaction_import_message(frm);
+}
+
+function set_transaction_import_message(frm) {
+	const status = frm.doc.transaction_import_status;
+	if (status === 'Completed') {
+		frm.set_intro('Transaction import completed successfully.', 'green');
+	} else if (status === 'Partial') {
 		frm.set_intro(
-			`Migration partly failed: ${frm.doc.failed_records || 0} failure(s) recorded, ` +
+			`Transaction import partly failed: ${frm.doc.failed_records || 0} failure(s) recorded, ` +
 				'the rest was imported. Check the error log below, then run "2. Import Transactions" again; ' +
 				'nothing already in the books is booked twice.',
 			'orange'
 		);
-	} else if (frm.doc.migration_status === 'Failed') {
-		frm.set_intro('Migration failed. Check the error log below for details.', 'red');
+	} else if (status === 'Failed') {
+		frm.set_intro(
+			'Transaction import failed. Check the error log below, then run "2. Import Transactions" again.',
+			'red'
+		);
 	}
 }
 

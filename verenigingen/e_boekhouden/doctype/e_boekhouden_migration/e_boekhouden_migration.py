@@ -19,9 +19,14 @@ from verenigingen.e_boekhouden.utils.security_helper import (
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
-# Statuses from which start_transaction_import may run the import again on the same
-# document (#3927 R2). Completed is deliberately absent: nothing failed.
+# Transaction import (Step 2) statuses from which start_transaction_import may run the
+# import again on the same document (#3927 R2). Completed is deliberately absent: nothing
+# failed. Since #4495 these are values of transaction_import_status, not migration_status.
 RERUNNABLE_STATUSES = ("Partial", "Failed")
+
+# migration_status (Step 1 / opening balances) values that let Step 2 start: anything but a
+# running or cancelled Step 1, so the two never import into the books at the same time.
+STEP1_SETTLED_STATUSES = ("Draft", "Completed", "Partial", "Failed")
 
 
 class EBoekhoudenMigration(Document):
@@ -1526,8 +1531,9 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     """Background job behind start_transaction_import (#3927).
 
     start_full_rest_import reports its outcome only in its return value, and a queued
-    job's return value is discarded, so without this wrapper migration_status never
-    left its non-terminal value. The outcome maps to (maintainer ruling R1, 2026-12-17):
+    job's return value is discarded, so without this wrapper the status never left its
+    non-terminal value. The outcome is written to transaction_import_status (#4495, ruling
+    2026-12-18: migration_status keeps Step 1's and the opening balances' outcome) and maps to (maintainer ruling R1, 2026-12-17):
     nothing failed -> "Completed"; some types aborted, or (#4487, ruling 2026-12-18) some
     mutations failed, and something was imported -> "Partial"; nothing imported (every type
     aborted, every mutation failed, or the run never started) -> "Failed". The
@@ -1549,7 +1555,7 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
 
     prior_imported = 0
     if (
-        frappe.db.get_value("E-Boekhouden Migration", migration_name, "migration_status")
+        frappe.db.get_value("E-Boekhouden Migration", migration_name, "transaction_import_status")
         in RERUNNABLE_STATUSES
     ):
         prior_imported = (
@@ -1579,7 +1585,7 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     # still unimported mutations, so the run is not Completed (and stays re-runnable, R2).
     failed_mutations = stats.get("failed_records", 0) if result.get("success") is True else 0
     if result.get("success") is True and not failed_mutations:
-        values["migration_status"] = "Completed"
+        values["transaction_import_status"] = "Completed"
         values["error_log"] = ""  # a re-run that finished clean must not keep the old failure text
     else:
         # "others imported": this document imported something, now or in an earlier run.
@@ -1588,7 +1594,7 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
         partly_done = bool(result.get("aborted_types") or failed_mutations) and (
             stats.get("invoices_created", 0) > 0 or prior_imported > 0
         )
-        values["migration_status"] = "Partial" if partly_done else "Failed"
+        values["transaction_import_status"] = "Partial" if partly_done else "Failed"
         if failed_mutations:
             error = f"{failed_mutations} mutation(s) failed to import -- see Error Log"
             prefix = "Import completed with" if partly_done else "Import failed:"
@@ -1643,18 +1649,26 @@ def start_transaction_import(
             }
 
         migration = frappe.get_doc("E-Boekhouden Migration", migration_name)
-        if migration.migration_status == "Completed":
-            # R2 (#3927): migration_status is shared with Step 1 and opening balances, so
-            # Completed does not prove nothing failed; a Completed document is not re-run.
+        if migration.migration_status not in STEP1_SETTLED_STATUSES:
             return {
                 "success": False,
-                "error": "Migration is Completed; a new migration document is needed to import again.",
+                "error": f"Migration is {migration.migration_status}; it must be Draft, Completed, Partial "
+                "or Failed to start a transaction import.",
             }
-        if migration.migration_status != "Draft" and migration.migration_status not in RERUNNABLE_STATUSES:
+        # #4495: Step 2 is gated on its own status, so a Completed Step 1 does not block it.
+        import_status = migration.transaction_import_status or "Draft"
+        if import_status == "Completed":
+            # R2 (#3927): a Completed transaction import had nothing fail; it is not re-run.
             return {
                 "success": False,
-                "error": f"Migration is {migration.migration_status}; it must be Draft, Partial or Failed "
-                "to start a transaction import.",
+                "error": "The transaction import is Completed; a new migration document is needed "
+                "to import again.",
+            }
+        if import_status != "Draft" and import_status not in RERUNNABLE_STATUSES:
+            return {
+                "success": False,
+                "error": f"The transaction import is {import_status}; it must be Draft, Partial or Failed "
+                "to start again.",
             }
 
         # Check if REST API is configured and verify connection
