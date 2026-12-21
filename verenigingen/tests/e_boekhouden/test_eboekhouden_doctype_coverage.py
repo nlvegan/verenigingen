@@ -248,46 +248,6 @@ class TestEBoekhoudenMigration(EnhancedTestCase):
         self.assertEqual(doc.parse_account_group_mappings(settings), {})
 
     # ------------------------------------------------------------------
-    # get_suspense_account: DB fallback chain
-    # ------------------------------------------------------------------
-    def test_get_suspense_account_falls_back_to_liability(self):
-        """Pin the suspense->temporary->leaf-Liability fallback chain exactly.
-
-        Mirror the function's own lookups and assert it returns precisely what
-        the chain dictates: a real 'suspense' account if one exists, else a
-        'temporary' one, else (the last-resort branch under test) a leaf
-        Liability account whose root_type is Liability.
-        """
-        suspense = frappe.db.get_value(
-            "Account", {"company": self.company, "account_name": ["like", "%suspense%"]}, "name"
-        )
-        temporary = frappe.db.get_value(
-            "Account", {"company": self.company, "account_name": ["like", "%temporary%"]}, "name"
-        )
-        liability = frappe.db.get_value(
-            "Account",
-            {"company": self.company, "root_type": "Liability", "is_group": 0},
-            "name",
-        )
-        doc = self._make_migration()
-        result = doc.get_suspense_account(self.company)
-        if suspense:
-            self.assertEqual(result, suspense)
-        elif temporary:
-            self.assertEqual(result, temporary)
-        else:
-            # Fail loudly: a chart without a leaf Liability is a broken fixture, not a reason to skip.
-            self.assertTrue(liability, f"{self.company} has no leaf Liability account")
-            # Last-resort fallback: a leaf Liability account.
-            self.assertEqual(result, liability)
-            self.assertEqual(frappe.db.get_value("Account", result, "root_type"), "Liability")
-
-    def test_get_suspense_account_unknown_company_returns_none(self):
-        """An unknown company has no accounts -> None (no crash)."""
-        doc = self._make_migration()
-        self.assertIsNone(doc.get_suspense_account("NONEXISTENT-COMPANY-XYZ"))
-
-    # ------------------------------------------------------------------
     # check_data_quality / check_migration_data_quality endpoint
     # ------------------------------------------------------------------
     def test_check_data_quality_report_shape(self):

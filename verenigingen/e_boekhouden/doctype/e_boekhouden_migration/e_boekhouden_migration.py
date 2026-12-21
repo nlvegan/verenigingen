@@ -982,36 +982,6 @@ class EBoekhoudenMigration(Document):
             self.log_error(f"Error converting ledger ID {ledger_id} to account code: {str(e)}")
             return None
 
-    def get_suspense_account(self, company):
-        """Get or create suspense account for balancing entries"""
-        try:
-            # Try to find existing suspense account
-            suspense_account = frappe.db.get_value(
-                "Account", {"company": company, "account_name": ["like", "%suspense%"]}, "name"
-            )
-
-            if suspense_account:
-                return suspense_account
-
-            # If not found, look for temporary account
-            temp_account = frappe.db.get_value(
-                "Account", {"company": company, "account_name": ["like", "%temporary%"]}, "name"
-            )
-
-            if temp_account:
-                return temp_account
-
-            # As last resort, return the first liability account
-            liability_account = frappe.db.get_value(
-                "Account", {"company": company, "root_type": "Liability", "is_group": 0}, "name"
-            )
-
-            return liability_account
-
-        except Exception as e:
-            self.log_error(f"Error finding suspense account: {str(e)}")
-            return None
-
     def save_debug_error(self, message, record_type, record_data, enhanced_message):
         """Save error immediately to debug file for analysis.
 

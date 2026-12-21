@@ -6,8 +6,6 @@ Covers the pure / DB-only account helpers of the migration controller
 * ``do_clear_existing_accounts`` (no-company / empty / dry-run / real-delete-with-GL / delete-failure)
 * ``get_account_type_recommendations`` (show_all branches / classification / code-less skip / empty)
 * ``cleanup_chart_of_accounts`` (module-level delegate, default safe path)
-* ``get_suspense_account`` (the ``%suspense%`` and ``%temporary%`` name-match branches
-  not already exercised in test_eboekhouden_doctype_coverage.py)
 * ``test_group_mappings`` (settings -> parse_account_group_mappings count)
 
 No business logic is mocked: every method is exercised against real DB rows.
@@ -312,29 +310,6 @@ class TestMigrationControllerAccounts(EnhancedTestCase):
         # Fresh company, no eBoekhouden accounts -> nothing deleted (proves
         # delete_all=False scoped to flagged accounts, not the whole CoA).
         self.assertEqual(result["results"]["accounts_deleted"], 0)
-
-    # ------------------------------------------------------ get_suspense_account
-    def test_get_suspense_account_matches_suspense_named_account(self):
-        """A %suspense%-named account is returned by the first lookup branch."""
-        susp_company = make_disposable_company("TEST EBkh MigCtrl Susp Co", "TEMP")
-        susp = self._make_account("EBkh Suspense Holding", company=susp_company, root_type="Liability")
-        doc = self._make_migration()
-        self.assertEqual(doc.get_suspense_account(susp_company), susp)
-
-    def test_get_suspense_account_falls_back_to_temporary(self):
-        """With no %suspense% account, a %temporary%-named account is returned."""
-        temp_company = make_disposable_company("TEST EBkh MigCtrl Temp Co", "TEMT")
-        # Guard: ensure no suspense account exists so the temporary branch is hit.
-        self.assertIsNone(
-            frappe.db.get_value(
-                "Account",
-                {"company": temp_company, "account_name": ["like", "%suspense%"]},
-                "name",
-            )
-        )
-        temp = self._make_account("EBkh Temporary Holding", company=temp_company, root_type="Liability")
-        doc = self._make_migration()
-        self.assertEqual(doc.get_suspense_account(temp_company), temp)
 
     # ------------------------------------------------------- test_group_mappings
     def test_group_mappings_counts_structured_table(self):
