@@ -25,6 +25,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _finalize_mutation_savepoint,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import swap_db_attr
 from verenigingen.tests.support.non_resumable_errors import deadlock
 
 
@@ -99,8 +100,7 @@ class TestFinalizeMutationSavepoint(EnhancedTestCase):
         def _deadlocking_rollback(*, save_point=None, chain=False):
             raise deadlock()
 
-        frappe.local.db.rollback = _deadlocking_rollback
-        self.addCleanup(frappe.local.db.__dict__.pop, "rollback", None)
+        self.addCleanup(swap_db_attr("rollback", _deadlocking_rollback))
 
         with self.assertRaises(frappe.QueryDeadlockError):
             _finalize_mutation_savepoint(savepoint_name, succeeded=False)

@@ -18,6 +18,7 @@ the hook's seam and nowhere earlier. The transaction is NOT actually killed
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import swap_db_attr
 from verenigingen.tests.support.invoice_hook_seam_faults import fault_at_invoice_hook_seam
 
 
@@ -85,8 +86,8 @@ class TestSiblingDocEventHooksNonResumable4114(EnhancedTestCase):
                 raise exc
             return real(doctype, *args, **kwargs)
 
-        self.addCleanup(setattr, frappe.db, "get_value", real)
-        frappe.db.get_value = _fake  # Mock justified: fault injection, call-through spy
+        # Mock justified: fault injection, call-through spy
+        self.addCleanup(swap_db_attr("get_value", _fake))
 
     def test_populate_member_chapter_propagates_deadlock_and_timeout(self):
         from verenigingen.services.billing.sales_invoice_hooks import populate_member_chapter

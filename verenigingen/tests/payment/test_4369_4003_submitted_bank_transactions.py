@@ -23,6 +23,7 @@ from frappe.utils import add_days, flt, today
 from verenigingen.tests.fixtures.field_state_faults import field_refused_after_submit
 from verenigingen.tests.payment.test_bank_transaction_reconciliation import BTRBase
 from verenigingen.tests.payment.test_sepa_reconciliation import ReconBase
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
 from verenigingen.verenigingen_payments.utils import bank_transaction_status as bts
@@ -82,11 +83,8 @@ class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase)
             seen.append(self._bt_row_4369(bt))
             return real_commit()
 
-        frappe.db.commit = spy
-        try:
+        with patch_db_attr("commit", spy):
             result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
-        finally:
-            del frappe.db.commit  # drop the instance attribute; the class method is back
         self.assertTrue(result["success"], msg=result)
         self.assertTrue(seen, "premise: the full-batch writer commits")
         self.assertEqual(seen[0].custom_sepa_batch, batch.name, "BT linked at the first commit")
@@ -102,12 +100,8 @@ class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase)
             commits.append(1)
             return real_commit()
 
-        frappe.db.commit = spy
-        try:
-            with field_refused_after_submit("Bank Transaction", "custom_sepa_batch"):
-                result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
-        finally:
-            del frappe.db.commit
+        with patch_db_attr("commit", spy), field_refused_after_submit("Bank Transaction", "custom_sepa_batch"):
+            result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
         self.assertFalse(result["success"], msg=result)
         self.assertIn("SEPA Batch", result["error"], "refused for the right reason")
         self.assertEqual(commits, [], "Payment Entries must not be committed when the BT update fails")

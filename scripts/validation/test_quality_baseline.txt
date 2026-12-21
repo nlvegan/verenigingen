@@ -105,7 +105,6 @@ verenigingen/tests/chapter/test_team_role_profile_sync.py::TestBulkApplyTeamRole
 verenigingen/tests/chapter/test_team_role_profile_sync.py::TestBulkApplyTeamRoleProfiles.test_partial_failure_still_counts_successes::DATABASE MOCK::2
 verenigingen/tests/chapter/test_team_role_profile_sync.py::TestBulkApplyTeamRoleProfiles.test_syncs_each_team_member_user::DATABASE MOCK::2
 verenigingen/tests/chapter/test_team_role_profile_sync.py::TestSyncTeamLeadRole.test_removes_role_when_no_longer_leading::PERMISSION BYPASS::1
-verenigingen/tests/doctype/test_procurios_membership_import_row_atomicity.py::_break_membership_tag_write::DATABASE MOCK::1
 verenigingen/tests/e_boekhouden/test_cleanup_utils_sweep.py::TestCleanupSmallBatch.test_deletes_seeded_sales_invoice::DATABASE MOCK::1
 verenigingen/tests/e_boekhouden/test_cleanup_utils_sweep.py::TestDeleteAllPaymentEntriesSuccess.test_deletes_enumerated_pes_and_cascades_bank_transactions::DATABASE MOCK::1
 verenigingen/tests/e_boekhouden/test_cleanup_utils_sweep.py::TestNuclearCleanup.test_orchestration_deletes_tagged_docs_and_provisional_parties::DATABASE MOCK::1
@@ -198,7 +197,6 @@ verenigingen/tests/services/test_mollie_sync_service.py::TestSyncMollieData.test
 verenigingen/tests/services/test_mollie_sync_service.py::TestSyncMollieData.test_honors_canceled_status_from_mollie_data::BUSINESS LOGIC MOCK PROHIBITED::1
 verenigingen/tests/services/test_mollie_sync_service.py::TestSyncMollieData.test_no_subscription_status_change_without_subscription_id::BUSINESS LOGIC MOCK PROHIBITED::1
 verenigingen/tests/services/test_role_profile_sync_lock_errors_1888.py::TestRoleProfileSyncLockErrors1888.test_bulk_board_sync_propagates_a_lock_error_instead_of_listing_it_as_failed::DATABASE MOCK::2
-verenigingen/tests/test_delete_audit_selftest.py::DeleteAuditControl.test_5_negative_a_failed_pre_delete_read_is_unverifiable::DATABASE MOCK::2
 verenigingen/tests/test_staff_recipients_2095.py::TestStaffRecipients2095.test_security_policy_digest::DATABASE MOCK::1
 verenigingen/tests/utils/csv/test_base_csv_import.py::TestBeforeSubmitGuardIntegration.test_guard_prevents_docstatus_write::PERMISSION BYPASS::2
 verenigingen/tests/utils/csv/test_base_csv_import.py::TestMarkImportFailed.test_empty_string_writes_fallback_diagnostic_not_null::PERMISSION BYPASS::1
