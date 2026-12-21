@@ -511,10 +511,6 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
         # Create mandate via API. A caller-supplied mandate_id is refused (#4563); the
         # allocator assigns it. Pin a unique naming pattern so the id's shape is derived
         # from what the allocator was told to build, not hardcoded.
-        from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
-            sepa_mandate_identity_service,
-        )
-
         settings_doctype = "Verenigingen Payments Settings"
         prefix = f"API{random_string(6).upper()}-"
         old_pattern = frappe.db.get_single_value(settings_doctype, "sepa_mandate_naming_pattern")
@@ -524,14 +520,12 @@ class TestMemberWhitelistMethods(VereningingenTestCase):
                 settings_doctype, None, "sepa_mandate_naming_pattern", old_pattern, update_modified=False
             )
             frappe.clear_cache(doctype=settings_doctype)
-            sepa_mandate_identity_service.clear_settings_cache()
 
         self.addCleanup(_restore_pattern)
         frappe.db.set_value(
             settings_doctype, None, "sepa_mandate_naming_pattern", f"{prefix}.####", update_modified=False
         )
         frappe.clear_cache(doctype=settings_doctype)
-        sepa_mandate_identity_service.clear_settings_cache()
 
         mandate_result = frappe.call(
             "verenigingen.verenigingen.doctype.member.member.create_and_link_mandate_enhanced",

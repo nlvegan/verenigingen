@@ -14,9 +14,6 @@ import re
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
-    sepa_mandate_identity_service,
-)
 
 SETTINGS = "Verenigingen Payments Settings"
 
@@ -37,7 +34,6 @@ class TestDialogMandateIdComesFromAllocator4505(VereningingenTestCase):
         self._old_pattern = frappe.db.get_single_value(SETTINGS, "sepa_mandate_naming_pattern")
         frappe.db.set_value(SETTINGS, None, "sepa_mandate_naming_pattern", self.pattern, update_modified=False)
         frappe.clear_cache(doctype=SETTINGS)
-        sepa_mandate_identity_service.clear_settings_cache()
         self.member = self.create_test_member(
             first_name="Dialog",
             last_name="Four505",
@@ -49,7 +45,6 @@ class TestDialogMandateIdComesFromAllocator4505(VereningingenTestCase):
             SETTINGS, None, "sepa_mandate_naming_pattern", self._old_pattern, update_modified=False
         )
         frappe.clear_cache(doctype=SETTINGS)
-        sepa_mandate_identity_service.clear_settings_cache()
         super().tearDown()
 
     def _create_via_endpoint_4505(self, **overrides):
