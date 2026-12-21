@@ -5,7 +5,24 @@ These assets are loaded globally across the application:
 - app_include_css/js: Loaded in the Frappe Desk (backend UI)
 - web_include_js: Loaded on website/portal pages
 - email_css: Inlined into emails by Frappe's premailer
+
+Desk and web includes carry ``?v=<content hash>`` (#4508). nginx caches /assets for a
+year and Frappe adds no version to a plain /assets path (only *.bundle.* files get a
+hashed name), so without it a browser keeps an old copy after a deploy. The URL changes
+when the file does; hooks are cached in redis, so it takes effect on migrate/clear-cache.
 """
+
+import hashlib
+from pathlib import Path
+
+_PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
+
+
+def _versioned(asset_url):
+    """Append a content-hash query string to an /assets/verenigingen/ URL."""
+    file_path = _PUBLIC_DIR / asset_url.removeprefix("/assets/verenigingen/")
+    return f"{asset_url}?v={hashlib.sha256(file_path.read_bytes()).hexdigest()[:12]}"
+
 
 # CSS files loaded in Frappe Desk
 app_include_css = [
@@ -36,6 +53,13 @@ web_include_js = [
 web_include_css = [
     "/assets/verenigingen/css/portal_base.css",
 ]
+
+# Version every desk/web include (#4508). NOT email_css: premailer reads it from disk
+# and silently drops a path that does not exist, which a query string would make it.
+app_include_css = [_versioned(url) for url in app_include_css]
+app_include_js = [_versioned(url) for url in app_include_js]
+web_include_js = [_versioned(url) for url in web_include_js]
+web_include_css = [_versioned(url) for url in web_include_css]
 
 # Email CSS - Frappe's premailer inlines these at send time
 # Uses literal hex values (not CSS variables) for email client compatibility
