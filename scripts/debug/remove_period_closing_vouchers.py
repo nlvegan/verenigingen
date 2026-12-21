@@ -61,30 +61,3 @@ def remove_period_closing_vouchers():
     except Exception as e:
         frappe.db.rollback()
         return {"success": False, "error": str(e)}
-
-if __name__ == "__main__":
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    print("Checking period closing vouchers...")
-    result = check_period_closing_vouchers()
-    print(f"Found {result.get('total_vouchers', 0)} period closing vouchers")
-    
-    if result.get('vouchers'):
-        for voucher in result['vouchers']:
-            print(f"  - {voucher['name']} ({voucher['period_start_date']}) - Status: {voucher['docstatus']}")
-    
-    if result.get('total_vouchers', 0) > 0:
-        print("\nRemoving period closing vouchers...")
-        removal_result = remove_period_closing_vouchers()
-        
-        if removal_result.get('success'):
-            print(f"Successfully cancelled {removal_result['cancelled_count']} vouchers")
-            if removal_result.get('errors'):
-                print("Errors encountered:")
-                for error in removal_result['errors']:
-                    print(f"  - {error['voucher']}: {error['error']}")
-        else:
-            print(f"Failed to remove vouchers: {removal_result.get('error')}")
-    else:
-        print("No period closing vouchers found to remove")

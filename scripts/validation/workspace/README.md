@@ -7,7 +7,6 @@ These validators ensure workspace configuration integrity and detect content syn
 
 ## Validators in This Directory
 
-- **workspace_validator.py** - Comprehensive workspace validation requiring Frappe environment
 - **workspace_integrity_validator.py** - Pre-commit wrapper for workspace configuration integrity
 
 ## Usage

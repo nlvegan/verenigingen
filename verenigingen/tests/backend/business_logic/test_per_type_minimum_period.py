@@ -160,18 +160,3 @@ def test_per_type_minimum_period():
     print("Cleaning up test data...")
     frappe.db.rollback()
     print("✓ Test data rolled back")
-
-
-if __name__ == "__main__":
-    frappe.connect(site="dev.veganisme.net")
-    frappe.set_user("Administrator")
-
-    try:
-        test_per_type_minimum_period()
-    except Exception as e:
-        print(f"\n❌ Error: {str(e)}")
-        import traceback
-
-        traceback.print_exc()
-    finally:
-        frappe.db.rollback()

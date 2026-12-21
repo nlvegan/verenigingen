@@ -403,22 +403,3 @@ def print_analysis_summary(results: Dict[str, Any]):
     print("\nRecommendations:")
     for i, rec in enumerate(results['recommendations'], 1):
         print(f"{i:2d}. {rec}")
-
-
-if __name__ == "__main__":
-    # Initialize frappe if needed
-    if not frappe.db:
-        import sys
-        sys.path.insert(0, '/home/frappe/frappe-bench/sites')
-        frappe.init(site='dev.veganisme.net')
-        frappe.connect()
-    
-    try:
-        results = identify_high_risk_apis()
-        
-        if results['analysis_summary']['high_risk_count'] > 10:
-            print("\n⚠️  Many high-risk APIs found. Prioritize security implementation.")
-        
-    finally:
-        if frappe.db:
-            frappe.db.close()

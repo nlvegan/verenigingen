@@ -20,7 +20,6 @@ scripts/database/create_sepa_indexes.py::analyze_sepa_performance_api::1
 scripts/database/create_sepa_indexes.py::create_sepa_indexes_api::1
 scripts/database/fix_sepa_invoice_index.py::fix_sepa_invoice_index::1
 scripts/maintenance/rename_roles_with_prefix.py::rename_verenigingen_roles::1
-scripts/migration/manual_employee_creation.py::create_employee_for_volunteer::1
 scripts/migration/member_import_cleanup.py::_execute_cleanup::2
 scripts/migration/member_import_cleanup.py::cleanup_all_test_data::1
 scripts/migration/member_import_cleanup.py::cleanup_orphaned_chapter_members::1
@@ -28,13 +27,8 @@ scripts/migration/member_import_cleanup.py::force_cleanup_orphaned_schedules_and
 scripts/migration/member_import_cleanup.py::nuclear_cleanup_all_members::1
 scripts/migration/member_import_cleanup.py::nuclear_truncate_member_tables::2
 scripts/migration/member_import_cleanup.py::scan_and_clear_broken_links::1
-scripts/migration/migrate_to_native_expense_system.py::ensure_board_members_have_approver_roles::1
-scripts/migration/migrate_to_native_expense_system.py::migrate_to_native_expense_system::1
-scripts/migration/migrate_to_native_expense_system.py::update_employee_approvers::1
 scripts/migration/update_role_references.py::update_all_role_references::1
 scripts/monitoring/zabbix_integration.py::get_mollie_payment_metrics::3
-scripts/setup/create_chapter_dashboard.py::create_chapter_dashboard::1
-scripts/setup/setup_department_hierarchy.py::setup_department_hierarchy::1
 verenigingen/api/anbi_operations.py::export_belastingdienst_report::1
 verenigingen/api/anbi_operations.py::generate_anbi_report::1
 verenigingen/api/anbi_operations.py::get_anbi_statistics::1

@@ -14,9 +14,6 @@ scripts/api_maintenance/eboekhouden_mapping_setup.py::get_mapping_summary::missi
 scripts/api_maintenance/eboekhouden_mapping_setup.py::setup_eboekhouden_mapping_fields::missing_security_decorator
 scripts/api_maintenance/fix_eboekhouden_import.py::analyze_import_issues::missing_security_decorator
 scripts/debug/check_scheduler_status.py::check_scheduler_and_dues_schedules::missing_security_decorator
-scripts/debug/debug_chapter_assignment.py::debug_jantje_chapter_assignment::missing_security_decorator
-scripts/debug/debug_dashboard_access.py::debug_dashboard_access::missing_security_decorator
-scripts/debug/debug_volunteer_lookup.py::debug_current_user_volunteer_lookup::missing_security_decorator
 scripts/debug/membership_dues_coverage_debugger.py::create_coverage_fields::missing_security_decorator
 scripts/debug/membership_dues_coverage_debugger.py::quick_coverage_test::missing_security_decorator
 scripts/debug/membership_dues_coverage_debugger.py::run_full_debug::missing_security_decorator
@@ -29,7 +26,6 @@ scripts/membership_dues_poc.py::test_dues_system_poc::missing_security_decorator
 scripts/migration/create_required_items.py::create_eboekhouden_import_item::missing_security_decorator
 scripts/migration/link_ledger_to_accounts.py::check_mapping_status::missing_security_decorator
 scripts/migration/recalculate_opening_balance.py::recalculate_opening_balance_totals::missing_security_decorator
-scripts/monitoring/establish_baseline.py::establish_performance_baseline::missing_security_decorator
 scripts/monitoring/zabbix_integration.py::get_metrics_for_zabbix::missing_security_decorator
 scripts/monitoring/zabbix_integration.py::health_check::missing_security_decorator
 scripts/monitoring/zabbix_integration.py::zabbix_webhook_receiver::missing_security_decorator
@@ -41,11 +37,7 @@ scripts/security/smart_security_audit.py::find_unsecured_functions::missing_secu
 scripts/security/smart_security_audit.py::get_next_batch::missing_security_decorator
 scripts/security/smart_security_audit.py::get_security_summary::missing_security_decorator
 scripts/security/transaction_processing_audit.py::audit_transaction_processing::missing_security_decorator
-scripts/setup/add_chapter_chart.py::add_chapter_specific_chart::missing_security_decorator
-scripts/setup/add_expense_cards.py::add_expense_number_cards::missing_security_decorator
-scripts/setup/create_chapter_dashboard.py::create_chapter_dashboard::missing_security_decorator
 scripts/setup/ensure_cogs_item_group.py::check_inkoop_accounts::missing_security_decorator
 scripts/setup/ensure_cogs_item_group.py::ensure_cogs_item_group::missing_security_decorator
 scripts/setup/ensure_cogs_item_group.py::update_existing_inkoop_items::missing_security_decorator
-scripts/validation/workspace/workspace_validator.py::validate_workspace::missing_security_decorator
 scripts/workspace_reorganization.py::run_workspace_reorganization::missing_security_decorator
