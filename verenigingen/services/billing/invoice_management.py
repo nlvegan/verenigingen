@@ -482,6 +482,10 @@ def cleanup_orphaned_schedules(
                         )
                         schedule_result["action"] = "deleted"
                         results["cleaned_up"] += 1
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # #4598 (maintainer, 2026-12-22): this loop commits once, at the end, so a 1213/1205
+                        # has already thrown away the earlier items. Abort the run, do not report them as done.
+                        raise
                     except Exception as e:
                         schedule_result["action"] = "delete_failed"
                         schedule_result["error"] = str(e)
@@ -503,6 +507,10 @@ def cleanup_orphaned_schedules(
 
                 processed += 1
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4598 (maintainer, 2026-12-22): this loop commits once, at the end, so a 1213/1205
+                # has already thrown away the earlier items. Abort the run, do not report them as done.
+                raise
             except Exception as e:
                 error_msg = f"Error processing orphaned schedule {schedule_data['name']}: {str(e)}"
                 results["errors"].append(error_msg)
@@ -525,6 +533,10 @@ def cleanup_orphaned_schedules(
             )
 
         return OperationResult.ok(results, message=results["message"])
+
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4598 (maintainer, 2026-12-22, as #3002): a lock error is not an OperationResult.fail.
+        raise
 
     except Exception as e:
         frappe.log_error(
@@ -767,6 +779,10 @@ def cleanup_orphaned_member_references(
                         schedule_doc.save(ignore_permissions=True)
                         schedule_result["action"] = "reference_cleared"
                         results["references_cleared"] += 1
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # #4598 (maintainer, 2026-12-22): this loop commits once, at the end, so a 1213/1205
+                        # has already thrown away the earlier items. Abort the run, do not report them as done.
+                        raise
                     except Exception as e:
                         schedule_result["action"] = "clear_failed"
                         schedule_result["error"] = str(e)
@@ -779,6 +795,10 @@ def cleanup_orphaned_member_references(
                 results["processed_schedules"].append(schedule_result)
                 processed += 1
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4598 (maintainer, 2026-12-22): this loop commits once, at the end, so a 1213/1205
+                # has already thrown away the earlier items. Abort the run, do not report them as done.
+                raise
             except Exception as e:
                 error_msg = f"Error processing schedule {schedule_data['name']}: {str(e)}"
                 results["errors"].append(error_msg)
@@ -801,6 +821,10 @@ def cleanup_orphaned_member_references(
             )
 
         return OperationResult.ok(results, message=results["message"])
+
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4598 (maintainer, 2026-12-22, as #3002): a lock error is not an OperationResult.fail.
+        raise
 
     except Exception as e:
         frappe.log_error(

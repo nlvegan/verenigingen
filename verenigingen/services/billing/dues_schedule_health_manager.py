@@ -589,13 +589,6 @@ def comprehensive_dues_schedule_health_check(
                 frappe.logger().warning("Stopping processing due to batch failures (continue_on_error=False)")
                 break
 
-            # ✅ NEW: Memory management - commit periodically
-            if batch_number % 10 == 0:  # Every 10 batches
-                frappe.db.commit()
-                frappe.logger().info(
-                    f"Committed progress after {batch_number} batches ({members_processed} members)"
-                )
-
     # ✅ NEW: Enhanced result reporting
     manager.results["processing_summary"] = {
         "success_rate": (manager.results["members_processed"] - manager.results["transaction_failures"])
@@ -627,6 +620,7 @@ def _process_member_batch(manager, batch_members, fix_issues, continue_on_error,
     frappe.logger().info(f"Processing batch {batch_number} with {len(batch_members)} members")
 
     for member_name in batch_members:
+        counters_before = dict(manager.results)
         try:
             # ✅ NEW: Use transaction-safe processing
             result = manager.process_member_with_transaction(member_name, fix_issues)
@@ -641,6 +635,17 @@ def _process_member_batch(manager, batch_members, fix_issues, continue_on_error,
                     frappe.logger().warning(f"Stopping batch processing due to failure for {member_name}")
                     break
 
+            # Per MEMBER (#4598): a lock error then costs only that member, not every member since
+            # the last commit, and row locks are not held across the batch.
+            frappe.db.commit()
+
+        except NON_RESUMABLE_DB_ERRORS as lock_error:
+            # Maintainer ruling 2026-12-22 (#4598, as #4147): skip the member, roll back, log AFTER
+            # the rollback, count it failed, carry on. A savepoint is not enough: a 1213 kills them.
+            _skip_member_after_lock_error(manager, member_name, lock_error, counters_before, batch_result)
+            if not continue_on_error:
+                break
+
         except Exception as e:
             # This should not happen due to transaction safety, but catch just in case
             error_msg = f"Unexpected error processing {member_name} in batch {batch_number}: {str(e)}"
@@ -654,6 +659,29 @@ def _process_member_batch(manager, batch_members, fix_issues, continue_on_error,
                 break
 
     return batch_result
+
+
+_HEALTH_COUNTERS = (
+    "members_processed",
+    "memberships_reconstructed",
+    "schedules_created",
+    "fields_synchronized",
+)
+
+
+def _skip_member_after_lock_error(manager, member_name, lock_error, counters_before, batch_result):
+    """Roll back the member a 1213/1205 hit, log it AFTER the rollback, count it failed (#4598).
+
+    The manager's tallies are restored: they counted work the rollback just undid."""
+    frappe.db.rollback()
+    for counter in _HEALTH_COUNTERS:
+        manager.results[counter] = counters_before[counter]
+    manager.results["transaction_failures"] += 1
+    error_msg = f"Member {member_name} skipped after a database lock error: {str(lock_error)[:100]}"
+    manager.results["errors"].append(error_msg)
+    batch_result["failed_members"] += 1
+    batch_result["batch_errors"].append(error_msg)
+    frappe.log_error(title="Dues Health Check Lock Error", message=error_msg)
 
 
 @frappe.whitelist()
@@ -766,23 +794,35 @@ def sync_all_member_fields(batch_size=100, max_members=None, continue_on_error: 
         frappe.logger().info(f"Processing sync batch {batch_number} with {len(batch_members)} members")
 
         for member_name in batch_members:
-            # ✅ NEW: Transaction safety for each member
-            from frappe.database.database import savepoint
-
+            # One transaction per member (#4598): committed below, rolled back whole on failure. This
+            # replaces the ``savepoint()`` context manager, which swallows what it catches and, after a
+            # 1213, raises 1305 from its own rollback in place of the real error.
             try:
-                with savepoint():
-                    manager = DuesScheduleHealthManager()
+                manager = DuesScheduleHealthManager()
 
-                    # Sync this member's fields
-                    manager.sync_member_fields(member_name)
+                # Sync this member's fields
+                manager.sync_member_fields(member_name)
+                frappe.db.commit()
 
-                    results["members_processed"] += 1
-                    results["fields_synchronized"] += manager.results["fields_synchronized"]
-                    results["actions_taken"].extend(manager.results["actions_taken"])
-                    batch_successful += 1
+                results["members_processed"] += 1
+                results["fields_synchronized"] += manager.results["fields_synchronized"]
+                results["actions_taken"].extend(manager.results["actions_taken"])
+                batch_successful += 1
+
+            except NON_RESUMABLE_DB_ERRORS as lock_error:
+                # Maintainer ruling 2026-12-22 (#4598, as #4147): skip the member, roll back, log AFTER
+                # the rollback, count it failed, carry on.
+                frappe.db.rollback()
+                results["transaction_failures"] += 1
+                error_msg = (
+                    f"Member {member_name} skipped after a database lock error: {str(lock_error)[:100]}"
+                )
+                results["errors"].append(error_msg)
+                batch_failed += 1
+                frappe.log_error(title="Dues Field Sync Lock Error", message=error_msg)
 
             except Exception as e:
-                # Savepoint context manager handles rollback automatically
+                frappe.db.rollback()
                 results["transaction_failures"] += 1
                 error_msg = f"Transaction failed for member sync {member_name}: {str(e)}"
                 results["errors"].append(error_msg)
@@ -803,11 +843,6 @@ def sync_all_member_fields(batch_size=100, max_members=None, continue_on_error: 
         # Break if continue_on_error is False and we have failures
         if not continue_on_error and batch_failed > 0:
             break
-
-        # Periodic commit for memory management
-        if batch_number % 10 == 0:
-            frappe.db.commit()
-            frappe.logger().info(f"Committed sync progress after {batch_number} batches")
 
     # ✅ NEW: Enhanced summary
     results["processing_summary"] = {
