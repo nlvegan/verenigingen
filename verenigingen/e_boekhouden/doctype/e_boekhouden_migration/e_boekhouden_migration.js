@@ -321,10 +321,12 @@ function setup_action_buttons(frm) {
 				handle_setup_coa(frm);
 			}).addClass('btn-primary');
 
-			// Step 2: Import Transactions
-			frm.add_custom_button(__('2. Import Transactions'), () => {
-				handle_import_transactions(frm);
-			}).addClass('btn-primary');
+			// Step 2: Import Transactions (not while its own job is running, #4492)
+			if (frm.doc.transaction_import_status !== 'In Progress') {
+				frm.add_custom_button(__('2. Import Transactions'), () => {
+					handle_import_transactions(frm);
+				}).addClass('btn-primary');
+			}
 
 			// Opening Balance Import
 			frm.add_custom_button(__('Import Opening Balances'), () => {
@@ -354,6 +356,13 @@ function setup_action_buttons(frm) {
 				frm.reload_doc();
 			});
 		}
+	}
+
+	// #4492: a Step-2 job that died leaves In Progress behind; only a System Manager may reset it
+	if (frm.doc.transaction_import_status === 'In Progress' && frappe.user.has_role('System Manager')) {
+		frm.add_custom_button(__('Reset stuck transaction import'), () => {
+			handle_reset_transaction_import(frm);
+		}).addClass('btn-danger');
 	}
 
 	// Post-migration tools
@@ -805,9 +814,33 @@ function coa_step_status_message(frm) {
 	return null;
 }
 
+function handle_reset_transaction_import(frm) {
+	frappe.confirm(
+		__(
+			'Only reset if the import job is no longer running (for example after a server restart). ' +
+				'Resetting a running import would allow a second one next to it. Reset to Failed?'
+		),
+		() => {
+			frappe.call({
+				method: 'verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration.reset_transaction_import',
+				args: { migration_name: frm.doc.name },
+				freeze: true,
+				callback: () => frm.reload_doc()
+			});
+		}
+	);
+}
+
 function transaction_import_message(frm) {
 	const status = frm.doc.transaction_import_status;
-	if (status === 'Completed') {
+	if (status === 'In Progress') {
+		return {
+			text: __(
+				'Transaction import is running. If the job died, a System Manager can use "Reset stuck transaction import".'
+			),
+			color: 'yellow'
+		};
+	} else if (status === 'Completed') {
 		return { text: 'Transaction import completed successfully.', color: 'green' };
 	} else if (status === 'Partial') {
 		return {
