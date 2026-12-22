@@ -2275,17 +2275,15 @@ function createTestPayment() {
         return;
     }
 
-    // Validate due date if provided (must be between tomorrow and 100 days from now)
+    // Validate due date if provided (must be between tomorrow and 100 days from now, by the SITE
+    // day: the input's min/max and mollie_debug_service use it, not the browser's clock) (#4583)
     if (dueDate) {
         // The input's local day, not UTC midnight (the previous evening west of UTC) (#4513)
         const dueDateObj = verenigingen.utils.parseLocalDate(dueDate);
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        tomorrow.setHours(0, 0, 0, 0);
-
-        const maxDate = new Date();
-        maxDate.setDate(maxDate.getDate() + 100);
-        maxDate.setHours(23, 59, 59, 999);
+        const siteToday = {{ frappe.utils.today()|tojson }};
+        const siteDay = verenigingen.utils.parseLocalDate(siteToday);
+        const tomorrow = verenigingen.utils.parseLocalDate(verenigingen.utils.localDateString(siteDay, 1));
+        const maxDate = verenigingen.utils.parseLocalDate(verenigingen.utils.localDateString(siteDay, 100));
 
         if (dueDateObj < tomorrow) {
             alert('{{ _("Due date must be at least tomorrow") }}');
