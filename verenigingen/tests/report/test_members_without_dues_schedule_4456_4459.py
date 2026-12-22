@@ -44,6 +44,78 @@ class TestCreateScheduleReporting4456And4459(VereningingenTestCase):
         self.assertTrue(result["success"], result)
         return next(r for r in result["results"] if r["member"] == member.name), result
 
+    # ------------------------------------------------------------- #4456
+
+    def test_draft_membership_submitted_by_the_action_is_reported_success(self):
+        monthly = self.create_test_membership_type(is_active=1, billing_period="Monthly")
+        member = self._bare_active_member_4456()
+        draft = self.create_test_membership(member=member.name, membership_type=monthly.name)
+        self.assertEqual(frappe.db.get_value("Membership", draft.name, "docstatus"), 0)
+
+        entry, result = self._entry_4456(member)
+
+        rows = self._schedule_rows_4456(member)
+        self.assertEqual(len(rows), 1, "the membership's on_submit hook builds exactly one schedule")
+        self.assertEqual(rows[0].membership, draft.name)
+        self.assertTrue(entry["success"], entry)
+        self.assertEqual(entry["schedule"], rows[0].name)
+        self.assertEqual(result["success_count"], 1)
+
+    def test_new_membership_created_by_the_action_is_reported_success(self):
+        self.create_test_membership_type(is_active=1, billing_period="Monthly", default_for_new_members=1)
+        member = self._bare_active_member_4456()
+
+        entry, result = self._entry_4456(member)
+
+        membership = frappe.get_doc("Membership", {"member": member.name, "docstatus": 1})
+        rows = self._schedule_rows_4456(member)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].membership, membership.name)
+        self.assertTrue(entry["success"], entry)
+        self.assertEqual(entry["schedule"], rows[0].name)
+        self.assertEqual(result["success_count"], 1)
+
+    def test_schedule_not_created_by_this_submit_is_still_refused(self):
+        """Control: a schedule that belongs to ANOTHER membership (created by someone else
+        between the caller's check and ours) must not be claimed as this action's work.
+
+        Probe shortcut: ``_create_membership_and_schedule`` is called directly with an
+        Active schedule already in place, because the public action's own pre-check
+        returns before reaching it for such a member.
+        """
+        monthly = self.create_test_membership_type(is_active=1, billing_period="Monthly")
+        member = self._bare_active_member_4456()
+        other = self.create_test_membership(member=member.name, membership_type=monthly.name)
+        other.submit()
+        self.track_doc("Membership", other.name)
+        rows = self._schedule_rows_4456(member)
+        self.assertEqual(len(rows), 1, "precondition: the other membership's schedule exists")
+        # The member's active membership is `other`; make the action use a NEW one.
+        frappe.db.set_value("Membership", other.name, "status", "Expired")
+
+        info = report._membership_type_dues_info(monthly.name)
+        entry = report._create_membership_and_schedule(member.name, frappe.get_doc("Member", member.name), info)
+
+        self.assertFalse(entry["success"], entry)
+        self.assertIn("already exists", entry["message"])
+        self.assertEqual(len(self._schedule_rows_4456(member)), 1)
+
+    def test_existing_active_membership_still_gets_its_schedule_from_the_action(self):
+        """Control: no submit happens, so the action's own block builds the schedule."""
+        monthly = self.create_test_membership_type(is_active=1, billing_period="Monthly")
+        member = self._bare_active_member_4456()
+        membership = self.create_test_membership(member=member.name, membership_type=monthly.name)
+        membership.flags.skip_dues_schedule_creation = True
+        membership.submit()
+        self.track_doc("Membership", membership.name)
+        self.assertEqual(self._schedule_rows_4456(member), [])
+
+        entry, _ = self._entry_4456(member)
+
+        self.assertTrue(entry["success"], entry)
+        self.assertIn("Created membership and monthly schedule", entry["message"])
+        self.assertEqual(len(self._schedule_rows_4456(member)), 1)
+
     # ------------------------------------------------------------- #4459
 
     def _custom_type_4459(self, months):

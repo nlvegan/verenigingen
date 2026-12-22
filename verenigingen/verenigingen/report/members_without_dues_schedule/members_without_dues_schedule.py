@@ -460,6 +460,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         )
 
         membership_name = None
+        submitted_here = False
         any_membership = []
         if not existing_membership:
             # Check for any existing membership that could be activated
@@ -488,6 +489,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                     # The membership's on_submit hook would create the schedule we are skipping.
                     membership.flags.skip_dues_schedule_creation = bool(skip_reason)
                     membership.submit()
+                    submitted_here = True
                     membership_name = membership.name
                 except frappe.TimestampMismatchError:
                     return {
@@ -509,6 +511,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                     membership.save()
                     membership.flags.skip_dues_schedule_creation = bool(skip_reason)
                     membership.submit()  # Submit to make docstatus = 1
+                    submitted_here = True
                     membership_name = membership.name
                 except frappe.TimestampMismatchError:
                     return {
@@ -574,6 +577,20 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         )
 
         if existing_schedule:
+            # The membership submitted above builds its own schedule in on_submit, so
+            # finding it linked to that membership is this action's success (#4456).
+            if (
+                submitted_here
+                and frappe.db.get_value("Membership Dues Schedule", existing_schedule, "membership")
+                == membership_name
+            ):
+                return {
+                    "member": member_id,
+                    "membership": membership_name,
+                    "schedule": existing_schedule,
+                    "success": True,
+                    "message": "Created membership; its dues schedule was created by the membership submit",
+                }
             return {
                 "member": member_id,
                 "success": False,
