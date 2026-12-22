@@ -370,6 +370,11 @@ class BulkInvoiceGenerationService(StatefulService):
                     else:
                         filtered_members["business_logic"].append(member_info)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4598 (maintainer, 2026-12-22): this loop commits nothing per item, so a 1213 has
+                # already thrown away the run's earlier work and a rollback here would add nothing.
+                # Abort the run; recording it as one schedule's "business_logic" reason is wrong.
+                raise
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
                 filtered_members["business_logic"].append(
@@ -652,8 +657,8 @@ class BulkInvoiceGenerationService(StatefulService):
                         result.errors.append(error_msg)
 
                 except NON_RESUMABLE_DB_ERRORS:
-                    # 1213/1205: the transaction is gone or half-applied. Stop the run: do not
-                    # record this schedule's failure, run the next one, or commit (#4074).
+                    # 1213/1205: the transaction is gone or half-applied; handled below, once, for
+                    # every step of the schedule (#4074, ruling #4598 2026-12-22).
                     raise
 
                 except frappe.ValidationError as ve:
@@ -671,8 +676,14 @@ class BulkInvoiceGenerationService(StatefulService):
                     frappe.log_error(error_msg, "Invoice Generation Unexpected Error")
                     result.errors.append(f"ERROR: {error_msg}")
 
-            except NON_RESUMABLE_DB_ERRORS:
-                raise  # see the inner handler (#4074)
+            except NON_RESUMABLE_DB_ERRORS as lock_error:
+                # Maintainer ruling 2026-12-22 (#4598, as #4147/#4432): skip this schedule, roll
+                # back, log, carry on. Replaces #4074's stop-the-run; the loop commits per schedule,
+                # so the rollback discards only this schedule's uncommitted work.
+                self._skip_schedule_after_lock_error(
+                    schedule_name, lock_error, result, successful_invoices, invoice_data
+                )
+                continue
 
             except Exception as e:
                 reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
@@ -685,7 +696,14 @@ class BulkInvoiceGenerationService(StatefulService):
             # invoice hook skips it under bulk_invoice_generation, so this is its only writer,
             # and run after the loop a job timeout lost it for every already-committed invoice.
             if invoice_data and invoice_data["member_id"]:
-                self._update_history_for_schedule(invoice_data, history_updated_members, result)
+                try:
+                    self._update_history_for_schedule(invoice_data, history_updated_members, result)
+                except NON_RESUMABLE_DB_ERRORS as lock_error:
+                    # The invoice is still uncommitted here, so it goes with the rollback (#4598).
+                    self._skip_schedule_after_lock_error(
+                        schedule_name, lock_error, result, successful_invoices, invoice_data
+                    )
+                    continue
 
             _commit_schedule_progress()
 
@@ -705,6 +723,24 @@ class BulkInvoiceGenerationService(StatefulService):
             result.rejection_reasons = frappe.local.generation_rejections
 
         return result
+
+    def _skip_schedule_after_lock_error(
+        self, schedule_name, lock_error, result, successful_invoices, invoice_data
+    ):
+        """Roll back the schedule a 1213/1205 hit, log it AFTER the rollback, count it failed (#4598).
+
+        The rollback comes first because the Error Log insert is itself a write on the transaction the
+        error broke. A savepoint would not do: a 1213 destroys savepoints. ``invoice_data`` is set only
+        when the fault came after the invoice was booked into the result (the history step): that
+        invoice went with the rollback, so it is taken back out of the counts."""
+        frappe.db.rollback()
+        if invoice_data:
+            result.generated -= 1
+            result.invoices.remove(invoice_data)
+            successful_invoices.remove(invoice_data)
+        error_msg = f"Schedule {schedule_name} skipped after a database lock error: {str(lock_error)[:100]}"
+        frappe.log_error(title="Invoice Generation Lock Error", message=error_msg)
+        result.errors.append(f"ERROR: {error_msg}")
 
     def _update_history_for_schedule(self, invoice_data: Dict, updated_members: Set[str], result) -> None:
         """Write one schedule's payment history; count each member once, as the post-loop call did."""
@@ -1015,7 +1051,7 @@ def process_invoice_chunk(
                     result.errors.append(error_msg)
 
             except NON_RESUMABLE_DB_ERRORS:
-                raise  # 1213/1205: stop the chunk, do not commit (#4074)
+                raise  # 1213/1205: handled once, below, for every step of the schedule (#4598)
 
             except frappe.ValidationError as ve:
                 recovery_result = schedule._handle_invoice_generation_failure(str(ve))
@@ -1032,8 +1068,11 @@ def process_invoice_chunk(
                 _safe_log_error(f"Chunk {chunk_id} Error", schedule_name, e)
                 result.errors.append(error_msg)
 
-        except NON_RESUMABLE_DB_ERRORS:
-            raise  # see the inner handler (#4074)
+        except NON_RESUMABLE_DB_ERRORS as lock_error:
+            # Maintainer ruling 2026-12-22 (#4598, as #4147/#4432): skip this schedule, roll back,
+            # log, carry on. Replaces #4074's stop-the-chunk; the loop commits per schedule.
+            _skip_chunk_schedule_after_lock_error(schedule_name, lock_error, result, chunk_id)
+            continue
 
         except Exception as outer_e:
             reraise_if_job_timeout(outer_e)  # #2235: never turn an RQ job timeout into a result
@@ -1050,6 +1089,21 @@ def process_invoice_chunk(
     )
 
     return result
+
+
+def _skip_chunk_schedule_after_lock_error(schedule_name, lock_error, result, chunk_id):
+    """Roll back the schedule a 1213/1205 hit, log it AFTER the rollback, count it failed (#4598).
+
+    Mirrors ``BulkInvoiceGenerationService._skip_schedule_after_lock_error``. ``result.invoices`` is only
+    extended once ``generate_invoice`` returned, and the call after that (``_clear_retry_tracking``) can
+    also fault, so the schedule's own entry is taken back out of the counts."""
+    frappe.db.rollback()
+    for invoice_data in [i for i in result.invoices if i["schedule"] == schedule_name]:
+        result.invoices.remove(invoice_data)
+        result.generated -= 1
+    error_msg = f"Schedule {schedule_name} skipped after a database lock error: {str(lock_error)[:100]}"
+    frappe.log_error(title=f"Chunk {chunk_id} Lock Error", message=error_msg)
+    result.errors.append(error_msg)
 
 
 def _commit_schedule_progress():
@@ -1077,6 +1131,11 @@ def _safe_log_error(title: str, schedule_name: str, error: Exception):
             title=title,
             message=f"Schedule: {schedule_name}\n\n{str(error)}\n\n{frappe.get_traceback()}",
         )
+    except frappe.QueryDeadlockError:
+        # #4598 (rule #4329): a 1213 rolled back the whole transaction. Falling back to the file
+        # logger would let the loop run on and _commit_schedule_progress commit over the loss. A 1205
+        # undoes only this Error Log insert, so it keeps the fallback below.
+        raise
     except Exception:
         try:
             frappe.logger().error(f"{title} for {schedule_name}: {str(error)}")
