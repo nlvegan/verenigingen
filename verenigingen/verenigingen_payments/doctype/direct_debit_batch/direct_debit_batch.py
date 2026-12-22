@@ -210,8 +210,9 @@ class DirectDebitBatch(Document):
            adding an already-batched invoice to another batch while that batch is being
            reconciled would otherwise deadlock with it (measured, 1213, the reconciliation
            as victim); with this step they are refused before any lock is taken. The
-           reconciliation can still deadlock with a save only if the invoice is in NO
-           committed batch yet, and then there is nothing to reconcile for it.
+           reconciliation can still deadlock with a save when the holder committed AFTER
+           this transaction's snapshot: step 1 cannot see it, and step 3 then waits on
+           rows the reconciliation holds (shown with two connections in review).
         2. Lock the invoices (SELECT ... FOR UPDATE on the Sales Invoice rows, sorted by
            name so two batches sharing several invoices lock in one order). A competitor
            now waits instead of both taking compatible gap locks and one dying as a

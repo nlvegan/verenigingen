@@ -302,6 +302,9 @@ class TestOptimizerRunSkipsARefusedGroup1222(_CrossBatchBase1222):
             with patch.object(opt, "create_dd_batch_document", side_effect=error):
                 _opt, result = self._run_optimizer_1222([[dict(good)], [dict(other)]])
             self.assertFalse(result["success"], error)
+            # the ORIGINAL error ended the run: a widened handler would catch it and die on
+            # `refusal.holders` instead, which also ends the run but with a different error
+            self.assertEqual(result["error"], str(error))
             self.assertEqual(result["batches_created"], 0)
             self.assertNotIn("already_batched_skipped", result)
             self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
@@ -315,6 +318,8 @@ class TestOptimizerRunSkipsARefusedGroup1222(_CrossBatchBase1222):
         before = frappe.db.count("Direct Debit Batch")
         _opt, result = self._run_optimizer_1222([[dict(good), dict(good)], [dict(other)]])
         self.assertFalse(result["success"], result)
+        self.assertNotIn("holders", result["error"])  # not an AttributeError from a widened handler
+        self.assertIn(good["invoice"], result["error"])  # the within-batch duplicate message itself
         self.assertEqual(result["batches_created"], 0)
         self.assertNotIn("already_batched_skipped", result)
         self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
