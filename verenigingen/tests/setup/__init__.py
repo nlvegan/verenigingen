@@ -769,8 +769,8 @@ def ensure_unrestricted_fiscal_year(target_date, company):
     with ``LIMIT 1`` and no ORDER BY, and appends ``company`` to it when it is restricted.
     Stripping whatever it returned therefore also un-restricted #3898's company-scoped
     ``FY-<company>-<year>`` rows (#4289). So this picks the row itself: an unrestricted
-    one, else a restricted non-fixture one (erpnext restricts the current year to
-    ``_Test Company``), and never a scoped fixture row. The production helper is called
+    one, else a restricted non-fixture one (CI's erpnext may restrict the current year to
+    ``_Test Company``; inherited claim, unverified), and never a scoped fixture row. The production helper is called
     only when nothing covers the date, and the production ordering is left alone.
     """
     from frappe.utils import getdate
@@ -778,6 +778,9 @@ def ensure_unrestricted_fiscal_year(target_date, company):
     from verenigingen.e_boekhouden.utils.consolidated.date_utils import (
         ensure_fiscal_year_exists,
     )
+
+    # Lazy: the factory imports this module at import time.
+    from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
 
     target_date = getdate(target_date)
     covering = frappe.db.sql_list(
@@ -798,20 +801,25 @@ def ensure_unrestricted_fiscal_year(target_date, company):
         # Only scoped fixture rows cover the date. Production would hand one back and
         # append `company` to it; add an unrestricted row beside them instead (the
         # overlap check only rejects two rows that list the SAME company).
-        fy_name = str(target_date.year)
-        if frappe.db.exists("Fiscal Year", fy_name):
-            fy_name = f"{fy_name}-unrestricted"
-        fy = frappe.get_doc(
-            {
-                "doctype": "Fiscal Year",
-                "year": fy_name,
-                "year_start_date": f"{target_date.year}-01-01",
-                "year_end_date": f"{target_date.year}-12-31",
-            }
-        )
-        fy.insert(ignore_permissions=True)
+        # Shared, session-wide master data built lazily from inside a test body: keep the
+        # captured-insert drain from deleting it at that test's teardown (#4289, same
+        # class as #3898/#4076), or every later class in the shard loses its FY.
+        with suspend_insert_capture():
+            fy_name = str(target_date.year)
+            if frappe.db.exists("Fiscal Year", fy_name):
+                fy_name = f"{fy_name}-unrestricted"
+            fy = frappe.get_doc(
+                {
+                    "doctype": "Fiscal Year",
+                    "year": fy_name,
+                    "year_start_date": f"{target_date.year}-01-01",
+                    "year_end_date": f"{target_date.year}-12-31",
+                }
+            )
+            fy.insert(ignore_permissions=True)
     else:
-        fy_name = ensure_fiscal_year_exists(target_date, company)
+        with suspend_insert_capture():
+            fy_name = ensure_fiscal_year_exists(target_date, company)
 
     listed = frappe.get_all("Fiscal Year Company", filters={"parent": fy_name}, pluck="company")
     cleared = 0

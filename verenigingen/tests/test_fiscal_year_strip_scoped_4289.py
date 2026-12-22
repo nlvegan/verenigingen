@@ -52,10 +52,16 @@ def _write_fy_4289(name, companies):
 
 class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
     def setUp(self):
+        # Registered BEFORE anything is disabled (and before super().setUp()), so a crash
+        # part-way through setUp still restores the site's Fiscal Years.
+        self._saved = {}
+        self._names_before = None
+        self.addCleanup(self._cleanup_restore_fiscal_years)
         super().setUp()
         self.owner_company, self.decoy_company = self._two_companies_4289()
         self.scoped = f"FY-{self.owner_company}-{_YEAR}"
         self.shared = f"FY-zzz-4289-{_YEAR}"
+        self._names_before = set(frappe.get_all("Fiscal Year", pluck="name"))
         self._saved = {
             name: (disabled, _fy_companies_4289(name))
             for name, disabled in frappe.db.sql(
@@ -83,7 +89,6 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
             if name in self._saved:
                 frappe.delete_doc("Fiscal Year", name, force=True)
         _write_fy_4289(self.scoped, [self.owner_company])
-        self.addCleanup(self._cleanup_restore_fiscal_years)
 
     def _two_companies_4289(self):
         """Any two companies do: they are only names listed on rows this test writes."""
@@ -95,14 +100,22 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         _write_fy_4289(self.shared, [self.decoy_company])
         self.assertEqual(_fy_companies_4289(self.shared), [self.decoy_company])  # control: restricted
 
+    def _cleanup_assert_created_fy_survived_drains(self, created):
+        survivors = [name for name in created if frappe.db.exists("Fiscal Year", name)]
+        self.assertEqual(
+            sorted(survivors),
+            sorted(created),
+            "the captured-insert drain deleted the shared Fiscal Year the helper built",
+        )
+
     def _cleanup_restore_fiscal_years(self):
         for name in (self.scoped, self.shared):
             if frappe.db.exists("Fiscal Year", name):
                 frappe.delete_doc("Fiscal Year", name, force=True)
-        for extra in frappe.get_all(
-            "Fiscal Year", filters={"name": ["like", f"{_YEAR}-unrestricted"]}, pluck="name"
-        ):
-            frappe.delete_doc("Fiscal Year", extra, force=True)
+        if self._names_before is not None:
+            # every row the code under test created (its name is not known up front)
+            for extra in set(frappe.get_all("Fiscal Year", pluck="name")) - self._names_before:
+                frappe.delete_doc("Fiscal Year", extra, force=True)
         for name, (disabled, companies) in self._saved.items():
             if not frappe.db.exists("Fiscal Year", name):
                 continue
@@ -146,6 +159,11 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
 
         ensure_test_fiscal_year_for_all_companies()
+        created = set(frappe.get_all("Fiscal Year", pluck="name")) - self._names_before - {self.scoped}
+        self.assertTrue(created, "the helper created no Fiscal Year: precondition absent")
+        # Registered after the restore, so it runs BEFORE it (cleanups are LIFO) and AFTER
+        # tearDown's two drains: the row has to survive them (#4289 r2).
+        self.addCleanup(self._cleanup_assert_created_fy_survived_drains, created)
 
         self.assertEqual(_fy_companies_4289(self.scoped), [self.owner_company])
         unrestricted = [
