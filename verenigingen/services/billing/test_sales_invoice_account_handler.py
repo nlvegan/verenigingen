@@ -35,6 +35,7 @@ from verenigingen.services.billing.sales_invoice_account_handler import (
     set_membership_receivable_account,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackupMixin
 
 
 class TestSalesInvoiceAccountHandler(EnhancedTestCase):
@@ -445,6 +446,39 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         self.assertEqual(credit_note.debit_to, self.DUES_RECEIVABLE)
         self.assertEqual(credit_note.is_membership_invoice, 1)
 
+    def test_return_of_dues_invoice_booked_before_account_was_configured_keeps_original_debit_to(self):
+        """N1: a flagged dues invoice submitted while the dues account was EMPTY stays on the
+        company default. Configuring the account afterwards must not move its credit note:
+        ERPNext refuses a return whose debit_to differs from the original's."""
+        from erpnext.controllers.sales_and_purchase_return import make_return_doc
+
+        self._set_dues_account(None)
+        cust = self._make_customer()
+        original = self._build_invoice(cust.name, item_name="Generic Service", is_membership_invoice=1)
+        self._insert_doc(original)
+        self._tracked.append(("Sales Invoice", original.name))
+        original.submit()
+        self.assertEqual(original.debit_to, self.COMPANY_DEFAULT_RECEIVABLE)
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        credit_note = make_return_doc("Sales Invoice", original.name)
+        self._insert_doc(credit_note)
+        self._tracked.insert(0, ("Sales Invoice", credit_note.name))
+        credit_note.submit()
+        self.assertEqual(credit_note.docstatus, 1)
+        self.assertEqual(credit_note.debit_to, original.debit_to)
+
+    def test_hand_made_return_without_return_against_is_not_moved(self):
+        """A return with no return_against keeps the account it was given (the guard keys on
+        is_return, not on return_against)."""
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        cust = self._make_customer()
+        doc = self._build_invoice(cust.name, item_name="Generic Service", is_membership_invoice=1)
+        doc.is_return = 1
+        doc.items[0].qty = -1
+        self._insert_doc(doc)
+        self._tracked.append(("Sales Invoice", doc.name))
+        self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE)
+
     # ==================================================================
     # Direct early-return guard (debit_to unset) — no DB needed
     # ==================================================================
@@ -478,7 +512,7 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
 
 
-class TestSepaDuesInvoiceReceivable4667(EnhancedTestCase):
+class TestSepaDuesInvoiceReceivable4667(CommittingSingletonBackupMixin, EnhancedTestCase):
     """SEPABatchProcessor.create_dues_invoice builds a dues invoice; it must carry the
     app's dues marker so the dues receivable still applies to it (#4667 review R8-F1).
 
@@ -498,24 +532,16 @@ class TestSepaDuesInvoiceReceivable4667(EnhancedTestCase):
         _base_sepa.TestEnhancedSEPAProcessing.create_test_dues_schedule_for_collection
     )
 
+    # create_dues_invoice commits (sepa_batch_processor.py), so the harness rollback cannot
+    # undo the setting this test writes: restore it with a COMMITTING backup (the restore
+    # runs before the EnhancedTestCase drain, which then deletes the rows the method committed).
+    protected_singletons = ["Verenigingen Payments Settings"]
+
     def setUp(self):
         super().setUp()
         self.test_member = self.create_test_member()
         self.test_membership_type = self.create_test_membership_type(amount=20.0)
         self._setup_type_template(self.test_membership_type)
-        self._orig_dues_acct = frappe.db.get_single_value(
-            "Verenigingen Payments Settings", "dues_payments_receivable_account"
-        )
-        self.addCleanup(self._restore_dues_account)
-
-    def _restore_dues_account(self):
-        frappe.db.set_value(
-            "Verenigingen Payments Settings",
-            "Verenigingen Payments Settings",
-            "dues_payments_receivable_account",
-            self._orig_dues_acct,
-        )
-        frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
 
     def test_sepa_batch_dues_invoice_lands_on_dues_receivable(self):
         from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
@@ -548,5 +574,8 @@ class TestSepaDuesInvoiceReceivable4667(EnhancedTestCase):
         self.assertTrue(invoice, "dues invoice must be created")
         self.track_doc("Sales Invoice", invoice.name)
         self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "is_membership_invoice"), 1)
-        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "member"), schedule.member)
+        # No `member` assertion on purpose (#4667 review N2): Sales Invoice.member is
+        # fetch_from customer.member, re-fetched on every save, so it equals the schedule's
+        # member (or None for an unlinked customer) whatever create_dues_invoice assigns.
+        # An assertion on it passes with that assignment removed and cannot be made to fail.
         self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "debit_to"), dues_account)

@@ -38,6 +38,12 @@ def set_membership_receivable_account(doc, method=None):
     if not doc.debit_to:
         return
 
+    # A return keeps the account ERPNext gave it: make_return_doc copies the original's
+    # debit_to and submit refuses any other. Moving it would break a credit note of an
+    # invoice booked before the dues account was configured (#4667 review N1).
+    if doc.get("is_return"):
+        return
+
     # Get Verenigingen Payments Settings
     try:
         from verenigingen.utils.settings_utils import get_payments_settings
