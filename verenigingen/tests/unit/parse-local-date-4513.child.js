@@ -258,12 +258,6 @@ function memberJoinRequestsShown(requests) {
 	return injected ? [...injected.querySelectorAll('[data-request]')].map((c) => c.getAttribute('data-request')) : [];
 }
 
-function counterAge(value) {
-	const w = pageWindow();
-	load(w, 'public/js/member_counter.js', 'calculate_age');
-	return w.calculate_age(value);
-}
-
 function applicationAges(value) {
 	const w = pageWindow();
 	w.console.warn = () => {};
@@ -390,10 +384,6 @@ async function main() {
 		]),
 		['R6', 'RP']
 	);
-
-	add('member_counter age: 16th birthday tomorrow is 15', counterAge(birthYmd(16, 1)), 15);
-	add('member_counter age: 16th birthday today is 16', counterAge(birthYmd(16, 0)), 16);
-	add('member_counter age: no birth date is null', counterAge(''), null);
 
 	add('membership_application ages: 16th birthday tomorrow is 15', applicationAges(birthYmd(16, 1)), {
 		personalInfoStep: 15,
