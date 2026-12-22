@@ -172,7 +172,6 @@ Admin-only endpoints for reviewing and processing membership applications.
 | `get_suspension_preview(member_name)` | Login | `@high_security_api(MEMBER_DATA)` | Returns preview of suspension impact |
 | `bulk_suspend_members(members, suspension_reason, ...)` | Login | -- | Suspends multiple members at once |
 | `get_suspension_status_safe(member_name)` | Guest | `@standard_api(MEMBER_DATA)` | Safe public suspension status check |
-| `test_bank_details_debug()` | Login | -- | Debug endpoint for bank details |
 
 ---
 
@@ -407,10 +406,8 @@ Member-facing payment dashboard endpoints. All require login.
 |---|---|---|---|
 | `get_auto_creation_dashboard()` | Login | `@standard_api(REPORTING)` | Returns auto-creation dashboard data |
 | `update_auto_creation_settings(...)` | Login | -- | Updates donor auto-creation settings |
-| `test_customer_eligibility(customer_name, amount)` | Login | `@high_security_api(MEMBER_DATA)` | Tests whether a customer is eligible for auto-creation |
 | `get_donations_gl_accounts()` | Login | `@standard_api(REPORTING)` | Returns GL accounts used for donations |
 | `get_customer_groups()` | Login | `@standard_api(REPORTING)` | Returns available customer groups |
-| `simulate_auto_creation(customer_name, amount, donations_account)` | Login | `@high_security_api(MEMBER_DATA)` | Simulates auto-creation without persisting |
 | `get_recent_error_logs()` | Login | `@standard_api(UTILITY)` | Returns recent error logs for auto-creation |
 | `check_test_accounts()` | Login | -- | Checks test account configuration |
 | `bulk_process_pending_payments(...)` | Login | -- | Processes pending payments in bulk |
@@ -529,7 +526,6 @@ Note: `daily_batch_optimization()` is a scheduled task (not whitelisted), called
 
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
-| `test_notification_system()` | Login | -- | Tests the SEPA batch notification system |
 
 ---
 
@@ -540,7 +536,6 @@ Note: `daily_batch_optimization()` is a scheduled task (not whitelisted), called
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
 | `create_missing_sepa_mandates(dry_run)` | Login | -- | Creates SEPA mandates for members that lack them |
-| `fix_specific_member_sepa_mandate(member_name)` | Login | -- | Fixes SEPA mandate for a specific member |
 | `periodic_sepa_mandate_child_table_sync()` | Login | -- | Syncs SEPA mandate child table records |
 | `detect_sepa_mandate_inconsistencies()` | Login | -- | Detects inconsistencies in SEPA mandate data |
 
@@ -662,7 +657,6 @@ Note: This module is listed in `whitelist_files.txt` but contains no `@frappe.wh
 |---|---|---|---|
 | `create_comprehensive_email_templates()` | Login | -- | Creates the missing standard email templates; never modifies existing ones |
 | `reset_stock_email_templates()` | Admin | critical | Explicit reset: restores stock content of all standard email templates |
-| `test_email_template(template_name, test_context)` | Login | -- | Tests rendering of an email template |
 
 Note: `send_template_email()` and `get_email_template()` are internal helper functions (not whitelisted).
 

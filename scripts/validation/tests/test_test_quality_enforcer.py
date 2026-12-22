@@ -754,8 +754,13 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # see as a DATABASE MOCK. Both raise on one call and pass through otherwise (the
         # `# Mock justified:` class of #1493). Baseline shrink committed with the code.
         # The enforcer's blindness to those helpers is #4588.
-        self.assertEqual(243, len(self.findings), "finding count moved")
-        self.assertEqual(215, len(tqe.counts_of(self.findings)), "key count moved")
+        # 243 -> 240 findings, 215 -> 212 keys (dead-code removal of the unused debug/test
+        # endpoints): the two DATABASE MOCK keys of TestRunTerminationDiagnostics (a whole
+        # test class that only exercised run_termination_diagnostics) and the PERMISSION BYPASS
+        # key of TestClassifierWhitelistedAPIs._strip_admin_roles went with the tests that
+        # exercised the deleted functions. Their baseline lines went with them; none was added.
+        self.assertEqual(240, len(self.findings), "finding count moved")
+        self.assertEqual(212, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them
