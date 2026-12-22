@@ -925,8 +925,10 @@ class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
         self.assertTrue(frappe.get_doc(self.values_4648(who)).insert().name)
 
     def test_a_submitted_batch_of_a_member_who_later_quit_can_still_be_updated(self):
-        """The check guards the way IN (draft saves and the submit); a batch already with the bank must keep
-        saving, or its processing and reconciliation would break the day a member quits."""
+        """The check guards the way IN (new, draft saves, the submit); a batch already with the bank must keep
+        saving, or its processing and reconciliation would break the day a member quits. (Frappe runs no
+        ``validate`` on an update after submit, so this pins that nobody moves the check into the
+        update-after-submit hook.)"""
         who = self.member_with_dues_invoice_4648("Sent")
         batch = frappe.get_doc(self.values_4648(who)).insert()
         frappe.db.set_value("Direct Debit Batch", batch.name, "docstatus", 1)  # shortcut: as if submitted earlier

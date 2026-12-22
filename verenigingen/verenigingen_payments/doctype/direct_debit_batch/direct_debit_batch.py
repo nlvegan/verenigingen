@@ -95,12 +95,10 @@ class DirectDebitBatch(Document):
         and ``create_sepa_batch_validated`` bypass the loaders. The member is resolved from the row AND from
         the invoice's own dues schedule (the row's member field can be typed over the invoice's).
 
-        Runs only on the way IN: new, and a draft being saved or submitted. A batch already submitted keeps
-        saving (processing, reconciliation) when a member in it quits later.
+        ``validate`` runs for a new batch, a draft save and the submit transition, and NOT for an update after
+        submit, so a batch already with the bank keeps saving (processing, reconciliation) when a member in it
+        quits later.
         """
-        before = self.get_doc_before_save()
-        if before is not None and before.docstatus != 0:
-            return
         for row in self.invoices or []:
             members = self.members_of_row_4648(row)
             statuses = {
