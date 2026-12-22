@@ -2264,6 +2264,14 @@ function handle_import_single_mutation(frm) {
 							message += `Document Type: ${result.document_type || 'None'}<br>`;
 							message += `Document Name: ${result.document_name || 'None'}<br>`;
 
+							// Payments cancelled and booked again by an overwrite, and what that changed
+							if (result.rebook_notes && result.rebook_notes.length > 0) {
+								message += '<br><strong>Payments booked again differently:</strong><br>';
+								result.rebook_notes.forEach((note) => {
+									message += `• ${frappe.utils.escape_html(note)}<br>`;
+								});
+							}
+
 							// Always show debug info if available
 							if (result.debug_info && result.debug_info.length > 0) {
 								message += '<br><strong>Debug Info:</strong><br>';

@@ -15,6 +15,8 @@ from verenigingen.e_boekhouden.utils.migration_error_logger import MigrationErro
 from verenigingen.e_boekhouden.utils.overwrite_rebook import (
     RebookFailed,
     cancel_planned_payments,
+    describe_rebook,
+    invoice_outstanding,
     plan_payment_rebook,
     rebook_planned_payments,
 )
@@ -1169,6 +1171,23 @@ def cleanup_chart_of_accounts(company: str, delete_all_accounts: bool = False):
     return cleanup_impl(company, delete_all_accounts)
 
 
+_AFTER_COMMIT_MARKS = "eb_overwrite_after_commit_marks"
+
+
+def _mark_deferred_jobs(savepoint):
+    """Remember how many after-commit callbacks existed when the overwrite savepoint was taken."""
+    frappe.flags.setdefault(_AFTER_COMMIT_MARKS, {})[savepoint] = len(frappe.db.after_commit)
+
+
+def _drop_deferred_jobs_since(savepoint):
+    """``frappe.delete_doc`` queues ``delete_dynamic_links`` (comments, versions, ToDos of the deleted name)
+    to run after the next commit, and ROLLBACK TO SAVEPOINT does not unqueue it: the document the rollback
+    just brought back would lose them at the next commit. Drop what the unit queued."""
+    mark = frappe.flags.get(_AFTER_COMMIT_MARKS, {}).pop(savepoint, None)
+    if mark is not None:
+        frappe.db.after_commit.cut(mark)
+
+
 def _rollback_overwrite(savepoint, mutation_id):
     """Restore what an overwrite removed. None when restored, else the failure result to return.
 
@@ -1176,6 +1195,7 @@ def _rollback_overwrite(savepoint, mutation_id):
     reporting the plain failure then would claim the old documents are back when they are not.
     """
     if rollback_to_savepoint(savepoint):
+        _drop_deferred_jobs_since(savepoint)
         return None
     frappe.log_error(
         title=f"Overwrite of mutation {mutation_id} could not be rolled back",
@@ -1232,6 +1252,9 @@ def _import_mutation_unit(
     overwrite_savepoint = None
     rebook_plan = []
     rebooked_payments = []
+    rebook_notes = []
+    outstanding = None
+    outstanding_before = 0.0
     previous_defer_flag = frappe.flags.get(DEFER_COMMIT_FLAG)
 
     try:
@@ -1288,6 +1311,7 @@ def _import_mutation_unit(
                 # Read-only: can every document that settles the invoice be booked again? If not, refuse
                 # before anything is touched (#4635).
                 rebook_plan, problems = plan_payment_rebook(docs_to_delete, mutation_id, api)
+                outstanding_before = invoice_outstanding(docs_to_delete)
                 if problems:
                     return {
                         "success": False,
@@ -1318,6 +1342,7 @@ def _import_mutation_unit(
             # Transactions and everything else touched below are restored (#3129 shape).
             overwrite_savepoint = safe_savepoint_name("eb_overwrite", mutation_id)
             frappe.db.savepoint(overwrite_savepoint)
+            _mark_deferred_jobs(overwrite_savepoint)
             # One transaction: no atomic operation inside may commit (a commit clears the savepoint,
             # and with it the only way back). The unit commits once, at its very end.
             frappe.flags[DEFER_COMMIT_FLAG] = True
@@ -1542,6 +1567,9 @@ def _import_mutation_unit(
                         migration_name, payment_id, True, _in_unit=True, _prefetched=payment_mutation
                     ),
                 )
+                rebook_notes, outstanding = describe_rebook(
+                    rebooked_payments, created_doc, outstanding_before
+                )
 
             if not _in_unit:
                 frappe.db.commit()
@@ -1551,6 +1579,7 @@ def _import_mutation_unit(
                 message += "; payments cancelled and booked again: " + ", ".join(
                     f"{row['cancelled']} -> {row['rebooked']}" for row in rebooked_payments
                 )
+                message += "".join(f" {note}" for note in rebook_notes)
             return {
                 "success": True,
                 "mutation_id": mutation_id,
@@ -1559,6 +1588,8 @@ def _import_mutation_unit(
                 "processing_method": processing_method,
                 "debug_info": debug_info,
                 "rebooked_payments": rebooked_payments,
+                "rebook_notes": rebook_notes,
+                "invoice_outstanding": outstanding,
                 "message": message,
             }
         else:

@@ -65,7 +65,14 @@ def _plan_one_payment(payment_name, invoice_mutation_id, existing_docs, api):
     payment = frappe.db.get_value(
         "Payment Entry",
         payment_name,
-        ["docstatus", "eboekhouden_mutation_nr", "unallocated_amount"],
+        [
+            "docstatus",
+            "eboekhouden_mutation_nr",
+            "unallocated_amount",
+            "paid_amount",
+            "posting_date",
+            "party",
+        ],
         as_dict=True,
     )
     label = f"Payment Entry {payment_name}"
@@ -91,7 +98,25 @@ def _plan_one_payment(payment_name, invoice_mutation_id, existing_docs, api):
         "mutation": mutation,
         "bank_lines": bank_lines,
         "old_unallocated": flt(payment.unallocated_amount),
+        "old": _payment_snapshot(payment),
     }, None
+
+
+def _payment_snapshot(payment):
+    """What staff compare a re-booked payment against: amount, date and party."""
+    return {
+        "paid_amount": flt(payment.paid_amount),
+        "posting_date": str(payment.posting_date),
+        "party": payment.party,
+    }
+
+
+def invoice_outstanding(existing_docs):
+    """The outstanding amount of the invoice in ``existing_docs`` (0.0 when there is none)."""
+    for doctype, name in existing_docs:
+        if name and doctype in ("Sales Invoice", "Purchase Invoice"):
+            return flt(frappe.db.get_value(doctype, name, "outstanding_amount"))
+    return 0.0
 
 
 def _other_references(payment_name, invoice_names):
@@ -172,19 +197,67 @@ def rebook_planned_payments(plan, new_invoice, book):
     for item in plan:
         result = book(item["mutation_id"], item["mutation"])
         if not result.get("success") or result.get("document_type") != "Payment Entry":
-            raise RebookFailed(
-                f"payment mutation {item['mutation_id']} could not be booked again: "
-                f"{result.get('error') or 'it produced no Payment Entry'}"
-            )
+            raise RebookFailed(_failure_text(item, new_invoice, result))
         _check_settles_new_invoice(item, result["document_name"], new_invoice)
-        report.append(
-            {
-                "mutation_id": item["mutation_id"],
-                "cancelled": item["payment"],
-                "rebooked": result["document_name"],
-            }
-        )
+        report.append(_report_row(item, result["document_name"]))
     return report
+
+
+def _report_row(item, new_payment_name):
+    new = _payment_snapshot(
+        frappe.db.get_value(
+            "Payment Entry", new_payment_name, ["paid_amount", "posting_date", "party"], as_dict=True
+        )
+    )
+    return {
+        "mutation_id": item["mutation_id"],
+        "cancelled": item["payment"],
+        "rebooked": new_payment_name,
+        "old": item["old"],
+        "new": new,
+        "changed": [f for f in ("paid_amount", "posting_date", "party") if item["old"][f] != new[f]],
+    }
+
+
+def describe_rebook(report, invoice, outstanding_before):
+    """Sentences for staff: each re-booked payment that differs from the cancelled one, and an invoice that
+    ends with an outstanding amount it did not have. Empty when nothing changed."""
+    labels = {"paid_amount": "paid amount", "posting_date": "posting date", "party": "party"}
+    notes = []
+    for row in report:
+        if row["changed"]:
+            differences = "; ".join(f"{labels[f]} {row['old'][f]} -> {row['new'][f]}" for f in row["changed"])
+            notes.append(
+                f"Payment {row['mutation_id']} ({row['cancelled']} -> {row['rebooked']}) differs from the one "
+                f"cancelled, following e-Boekhouden: {differences}."
+            )
+    outstanding_after = flt(frappe.db.get_value(invoice.doctype, invoice.name, "outstanding_amount"))
+    if outstanding_after > outstanding_before + 0.005:
+        notes.append(
+            f"{invoice.doctype} {invoice.name} now has {outstanding_after} outstanding "
+            f"(it had {outstanding_before})."
+        )
+    return notes, {"before": outstanding_before, "after": outstanding_after}
+
+
+def _failure_text(item, new_invoice, result):
+    """Wording only: the decision to refuse was already taken by the booking that failed. A payment larger
+    than what the replacement invoice leaves open is said so; anything else keeps the importer's words."""
+    provider_amount = flt(item["mutation"].get("amount")) or sum(
+        flt(row.get("amount")) for row in item["mutation"].get("rows") or []
+    )
+    open_amount = flt(frappe.db.get_value(new_invoice.doctype, new_invoice.name, "outstanding_amount"))
+    if provider_amount > open_amount + 0.005:
+        return (
+            f"payment mutation {item['mutation_id']}: its payment of {provider_amount} is larger than the "
+            f"{open_amount} that the replacement {new_invoice.doctype} {new_invoice.name} leaves open, so it "
+            "cannot be booked against it. Correct the amount of the invoice or of the payment in "
+            "e-Boekhouden, then overwrite again"
+        )
+    return (
+        f"payment mutation {item['mutation_id']} could not be booked again: "
+        f"{result.get('error') or 'it produced no Payment Entry'}"
+    )
 
 
 def _check_settles_new_invoice(item, payment_name, new_invoice):

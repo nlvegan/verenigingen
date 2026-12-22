@@ -62,6 +62,7 @@ class _EBoekhoudenHTTP:
     def __init__(self, mutations):
         self.mutations = mutations
         self.unrouted = []
+        self.timeouts = set()  # mutation ids whose GET times out (provider down for that call)
 
     def post(self, url, json=None, timeout=None, **kwargs):
         if url.endswith("/v1/session"):
@@ -72,6 +73,10 @@ class _EBoekhoudenHTTP:
     def get(self, url, headers=None, params=None, timeout=None, **kwargs):
         path = url.split("?")[0]
         if "/v1/mutation/" in path:
+            if path.rsplit("/", 1)[1] in self.timeouts:
+                import requests
+
+                raise requests.exceptions.Timeout("provider timed out")
             mutation = self.mutations.get(path.rsplit("/", 1)[1])
             return _FakeResponse(200, mutation) if mutation else _FakeResponse(404, {})
         self.unrouted.append(("GET", url))

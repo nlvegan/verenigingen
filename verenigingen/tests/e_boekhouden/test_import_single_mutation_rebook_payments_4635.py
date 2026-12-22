@@ -217,7 +217,10 @@ class TestOverwriteCancelsAndRebooksPayments(_RebookBase):
         new = self._payment_names_4635(payment_mutations)
         number = str(payment_mutations[0]["id"])
         self.assertEqual(
-            result["rebooked_payments"],
+            [
+                {key: row[key] for key in ("mutation_id", "cancelled", "rebooked")}
+                for row in result["rebooked_payments"]
+            ],
             [{"mutation_id": number, "cancelled": old[number], "rebooked": new[number]}],
             "the result must name the old and the new document",
         )
@@ -318,7 +321,7 @@ class TestRebookAllocationAgainstTheChangedInvoice(_RebookBase):
         result = self._import(invoice_mutation, overwrite_existing=True)
 
         self.assertFalse(result["success"], result)
-        self.assertIn("could not be booked again", result["error"])
+        self.assertIn("is larger than", result["error"])
         self.assertIn(str(payment_mutations[0]["id"]), result["error"])
         self._assert_unrefused_state_unchanged_4635(before, "after a refused over-payment")
 
