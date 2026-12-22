@@ -439,7 +439,6 @@ verenigingen/verenigingen/doctype/member/mixins/expense_mixin.py::ExpenseMixin.u
 verenigingen/verenigingen/doctype/member/mixins/payment_mixin.py::PaymentMixin._load_payment_history_batched::2
 verenigingen/verenigingen/doctype/member/mixins/payment_mixin.py::PaymentMixin._load_payment_history_original::1
 verenigingen/verenigingen/doctype/member/mixins/payment_mixin.py::PaymentMixin.force_full_payment_history_rebuild::1
-verenigingen/verenigingen/doctype/member/mixins/payment_mixin.py::PaymentMixin.refresh_payment_entry::1
 verenigingen/verenigingen/doctype/member/mixins/termination_mixin.py::TerminationMixin.terminate_membership::1
 verenigingen/verenigingen/doctype/member_contact_request/contact_request_automation.py::auto_close_resolved_requests::2
 verenigingen/verenigingen/doctype/member_contact_request/contact_request_automation.py::create_opportunity_from_contact_request::1
