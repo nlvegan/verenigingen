@@ -182,6 +182,7 @@ def cancel_planned_payments(plan):
             bank_line = frappe.get_doc("Bank Transaction", line)
             if bank_line.docstatus == 1:
                 bank_line.cancel()
+            # Security: migration overwrite - protected by @critical_api on import_single_mutation
             frappe.delete_doc("Bank Transaction", line, force=True, ignore_permissions=True)
         payment = frappe.get_doc("Payment Entry", item["payment"])
         payment.cancel()
