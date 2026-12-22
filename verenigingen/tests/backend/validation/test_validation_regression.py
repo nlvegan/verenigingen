@@ -69,21 +69,16 @@ class TestValidationRegression(EnhancedTestCase):
                         # invalid Select option actually raises, otherwise this
                         # regression check is a false green.
                         with self.production_validation():
-                            try:
-                                doc_data = self._get_minimal_doc_data(doctype_name)
-                                doc_data[field_name] = invalid_value
+                            doc_data = self._get_minimal_doc_data(doctype_name)
+                            doc_data[field_name] = invalid_value
 
-                                doc = frappe.get_doc(doc_data)
+                            doc = frappe.get_doc(doc_data)
 
-                                # This should raise a ValidationError
-                                with self.assertRaises(frappe.ValidationError):
-                                    doc.insert()
-
-                            except AssertionError:
-                                raise  # Re-raise assertion errors
-                            except Exception:
-                                # Other exceptions are also acceptable for invalid values
-                                pass
+                            # This should raise a ValidationError. No blanket `except Exception: pass`
+                            # around it (#4202): a build error or a non-ValidationError from insert()
+                            # was swallowed there, so the check could pass without ever validating.
+                            with self.assertRaises(frappe.ValidationError):
+                                doc.insert()
 
     def _get_minimal_doc_data(self, doctype_name):
         """Get minimal data required to create a document"""

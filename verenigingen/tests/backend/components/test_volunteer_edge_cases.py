@@ -697,17 +697,18 @@ class TestVolunteerEdgeCases(EnhancedTestCase):
         ]
 
         for script_name, intl_text, email in intl_test_cases:
-            try:
+            # No `except Exception: print(...)` (#4202): it swallowed the assertions as well.
+            with self.subTest(script=script_name):
                 volunteer = self.create_test_volunteer(
                     volunteer_name=intl_text, email=email, note=f"Notes with {intl_text} characters"
                 )
 
-                self.assertEqual(volunteer.volunteer_name, intl_text)
+                # The factory prefixes/suffixes the name for uniqueness ("TEST <text> 001_<n>"), so the
+                # characters must survive inside it; read back from the DB, not just the in-memory doc.
+                stored_name = frappe.db.get_value("Volunteer", volunteer.name, "volunteer_name")
+                self.assertIn(intl_text, stored_name)
                 self.assertIn(intl_text, volunteer.note or "")
                 print(f"✅ {script_name} characters handled: {intl_text}")
-
-            except Exception as e:
-                print(f"⚠️ {script_name} characters caused issues: {str(e)}")
 
     def test_security_edge_cases(self):
         """Volunteer.note is a Text Editor field, so Frappe's own

@@ -937,8 +937,10 @@ class TestPaymentProcessingIntegration(EnhancedTestCase):
         expected_account = frappe.db.get_value(
             "E-Boekhouden Ledger Mapping", {"ledger_id": 1300}, "erpnext_account"
         )
-        if expected_account:
-            self.assertEqual(party_account, expected_account)
+        # setUp seeds the 1300 mapping; an unconditional assertion so a missing mapping fails here
+        # instead of skipping the check (#4202).
+        self.assertTrue(expected_account, "setUp should have seeded an E-Boekhouden Ledger Mapping for 1300")
+        self.assertEqual(party_account, expected_account)
             
     def test_zero_amount_payment_handling(self):
         """Test handling of zero-amount payments"""
