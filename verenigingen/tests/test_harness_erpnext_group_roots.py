@@ -160,6 +160,31 @@ class GroupRootsAreSeededTest(unittest.TestCase):
                 seeder()
                 self.assertEqual(1, frappe.db.count(doctype, {"name": root}))
 
+    def test_a_group_root_is_recreated_parentless_while_its_children_survive(self):
+        """#4675. Same defect as the Territory root, for the two groups whose
+        controller defaults an empty parent to `get_root_of()` (Customer Group,
+        Supplier Group). Item Group is exempt: erpnext skips that defaulting in tests
+        and only ever picks a group. Control: `survivors` > 0 for every subTest."""
+        from verenigingen.tests.setup import ensure_root_customer_group, ensure_root_supplier_group
+
+        cases = (
+            ("Customer Group", "All Customer Groups", ensure_root_customer_group, "parent_customer_group"),
+            ("Supplier Group", "All Supplier Groups", ensure_root_supplier_group, "parent_supplier_group"),
+        )
+        for doctype, root, seeder, parent_field in cases:
+            with self.subTest(doctype=doctype), rows_deleted(doctype, root):
+                survivors = frappe.db.count(doctype)
+                self.assertGreater(survivors, 0, "control: no children survive, so the bug cannot show")
+                seeder()
+                self.assertFalse(
+                    frappe.db.get_value(doctype, root, parent_field),
+                    f"{root} was inserted as a child of a surviving top-level row",
+                )
+                bounds = frappe.db.get_value(doctype, root, ["lft", "rgt"], as_dict=True)
+                outside = frappe.db.count(doctype, {"name": ["!=", root], "lft": ["<", bounds.lft]})
+                outside += frappe.db.count(doctype, {"name": ["!=", root], "rgt": [">", bounds.rgt]})
+                self.assertEqual(0, outside, "rows are left outside the new root's lft/rgt range")
+
     def test_the_item_group_seeder_makes_a_child_insert_possible(self):
         """The actual regression: #562's write
         (`test_membership_utilities.py:85-88`, an `Item Group` insert under

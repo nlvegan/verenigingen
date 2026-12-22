@@ -130,6 +130,29 @@ class TerritoryRootIsSeededTest(unittest.TestCase):
             self.assertTrue(frappe.db.exists("Territory", ROOT))
             self.assertEqual(1, frappe.db.get_value("Territory", ROOT, "is_group"))
 
+    def test_the_root_seeder_creates_a_parentless_root_that_still_owns_the_tree(self):
+        """#4675. With the root gone and its children still there, erpnext's
+        `set_root_as_default_parent` points the new root at `get_root_of()` -- an
+        arbitrary top-level survivor, `India` on a CI-shaped site (a LEAF, so newer
+        frappe refuses with "Territory India must be a group node"; older frappe
+        accepts it and leaves the root under a leaf). The probe's own state is what
+        makes this reachable, which is why it hit three modules in one shard packing.
+        """
+        from verenigingen.tests.setup import ensure_root_territory
+
+        with _root_deleted():
+            ensure_root_territory()
+            self.assertFalse(
+                frappe.db.get_value("Territory", ROOT, "parent_territory"),
+                "the root was inserted as a child of a surviving top-level row",
+            )
+            root = frappe.db.get_value("Territory", ROOT, ["lft", "rgt"], as_dict=True)
+            outside = frappe.db.count(
+                "Territory", {"name": ["!=", ROOT], "lft": ["<", root.lft]}
+            ) + frappe.db.count("Territory", {"name": ["!=", ROOT], "rgt": [">", root.rgt]})
+            self.assertEqual(0, outside, "rows are left outside the new root's lft/rgt range")
+            self.assertGreater(frappe.db.count("Territory"), 1, "control: children must survive the probe")
+
     def test_the_root_seeder_is_idempotent(self):
         """It runs from every setUp on both harness bases; a second call must not
         raise `DuplicateEntryError` or add a second row."""
