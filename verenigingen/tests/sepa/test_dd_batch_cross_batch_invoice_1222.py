@@ -16,6 +16,7 @@ Fixture shortcuts, stated so nobody builds a claim on them:
 """
 
 import threading
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
@@ -45,6 +46,25 @@ class _CrossBatchBase1222(_DuplicateInvoiceBase):
         email = f"staff-1222-{frappe.generate_hash(length=6)}@example.com"
         self.create_test_user(email, roles=["Verenigingen Staff"])
         return email
+
+    def _two_groups_1222(self):
+        stale = self._member_mandate_row()
+        good = self._member_mandate_row(35.0, "1991-02-02")
+        holder = self._insert_batch_1222([stale])
+        return stale, good, holder
+
+    @contextmanager
+    def _optimizer_inputs_1222(self, groups):
+        """Hand the real optimizer fixed eligibility and groups; everything after is real."""
+        from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
+
+        eligible = [dict(row) for group in groups for row in group]
+        with (
+            patch.object(opt, "get_eligible_invoices_for_batching", return_value=eligible),
+            patch.object(opt, "analyze_invoices_for_optimization", return_value={}),
+            patch.object(opt, "create_optimal_batch_groups", return_value=groups),
+        ):
+            yield
 
     def _refused_message_1222(self, rows):
         with self.assertRaises(frappe.ValidationError) as ctx:
@@ -240,21 +260,10 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
 class TestOptimizerRunSkipsARefusedGroup1222(_CrossBatchBase1222):
     """One group whose invoice another run already batched is skipped, not the whole run."""
 
-    def _two_groups_1222(self):
-        stale = self._member_mandate_row()
-        good = self._member_mandate_row(35.0, "1991-02-02")
-        holder = self._insert_batch_1222([stale])
-        return stale, good, holder
-
     def _run_optimizer_1222(self, groups):
         from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
 
-        eligible = [dict(row) for group in groups for row in group]
-        with (
-            patch.object(opt, "get_eligible_invoices_for_batching", return_value=eligible),
-            patch.object(opt, "analyze_invoices_for_optimization", return_value={}),
-            patch.object(opt, "create_optimal_batch_groups", return_value=groups),
-        ):
+        with self._optimizer_inputs_1222(groups):
             return opt, opt.create_optimal_batches(target_date=add_days(today(), 1))
 
     def test_a_refused_group_is_skipped_and_the_remaining_groups_are_built(self):
@@ -273,12 +282,20 @@ class TestOptimizerRunSkipsARefusedGroup1222(_CrossBatchBase1222):
         self.assertEqual(frappe.db.count("Direct Debit Batch Invoice", {"invoice": stale["invoice"]}), 1)
 
     def test_any_other_failure_still_ends_the_run(self):
-        """Control: only the cross-batch refusal is skipped. A lock wait, a deadlock and an
-        ordinary error end the run as before (nothing after the failing group is built)."""
+        """Control: only the cross-batch refusal is skipped. A lock wait, a deadlock, an ordinary
+        error and a plain `frappe.ValidationError` end the run as before (nothing after the
+        failing group is built). `InvoiceInAnotherOpenBatch` IS a ValidationError, so a handler
+        widened to `except frappe.ValidationError` (or `Exception`) must turn this red."""
         good = self._member_mandate_row()
         other = self._member_mandate_row(35.0, "1991-02-02")
         self.expectErrorLog("DD Batch Optimization Error")
-        for error in (RuntimeError("boom"), frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+        errors = (
+            RuntimeError("boom"),
+            frappe.ValidationError("an ordinary refusal"),
+            frappe.QueryDeadlockError("1213"),
+            frappe.QueryTimeoutError("1205"),
+        )
+        for error in errors:
             before = frappe.db.count("Direct Debit Batch")
             from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
 
@@ -288,6 +305,81 @@ class TestOptimizerRunSkipsARefusedGroup1222(_CrossBatchBase1222):
             self.assertEqual(result["batches_created"], 0)
             self.assertNotIn("already_batched_skipped", result)
             self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
+
+    def test_a_real_within_batch_duplicate_still_ends_the_run(self):
+        """Control with the REAL refusal `validate_no_duplicate_invoices` raises (a
+        ValidationError that is not the cross-batch one): the run ends, nothing is skipped."""
+        good = self._member_mandate_row()
+        other = self._member_mandate_row(35.0, "1991-02-02")
+        self.expectErrorLog("DD Batch Optimization Error")
+        before = frappe.db.count("Direct Debit Batch")
+        _opt, result = self._run_optimizer_1222([[dict(good), dict(good)], [dict(other)]])
+        self.assertFalse(result["success"], result)
+        self.assertEqual(result["batches_created"], 0)
+        self.assertNotIn("already_batched_skipped", result)
+        self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
+
+
+class TestSchedulerReportsSkippedGroups1222(_CrossBatchBase1222):
+    """Staff must be told about a refused group: `already_batched_skipped` alone is read by
+    nothing, and an all-skipped run otherwise falls into the unread "no eligible invoices"
+    `frappe.logger().info` branch (as #627 found for #2716's undeterminable skips)."""
+
+    REPORT_TITLE_1222 = "SEPA Batch Scheduler - Invoices Skipped (Already In Another Open Batch)"
+
+    def _run_scheduler_1222(self, groups):
+        from verenigingen.verenigingen_payments.api import dd_batch_scheduler as sched
+
+        before = frappe.utils.now()
+        with (
+            patch.object(sched, "is_batch_creation_day", return_value=True),
+            patch.object(sched, "should_skip_batch_creation", return_value=False),
+            patch.object(sched, "get_scheduler_config", return_value={"min_invoices_per_batch": 1}),
+            patch.object(
+                sched,
+                "get_payments_settings",
+                return_value=frappe._dict(enable_auto_batch_creation=1, save=lambda: None),
+            ),
+            patch.object(sched, "get_next_business_day", return_value=add_days(today(), 1)),
+            patch("frappe.sendmail"),  # Mock justified: External Service - outgoing mail, not business logic
+            self._optimizer_inputs_1222(groups),
+        ):
+            sched._daily_batch_optimization_impl()
+        for name in frappe.get_all("Direct Debit Batch", filters={"creation": [">=", before]}, pluck="name"):
+            self._track("Direct Debit Batch", name)
+        return before
+
+    def _reports_since_1222(self, before):
+        return frappe.get_all(
+            "Error Log",
+            filters={"creation": [">=", before], "method": self.REPORT_TITLE_1222},
+            pluck="error",
+        )
+
+    def test_a_skipped_group_is_reported_naming_the_invoices_and_the_holding_batches(self):
+        self.expectErrorLog(self.REPORT_TITLE_1222)
+        stale, good, holder = self._two_groups_1222()
+        before = self._run_scheduler_1222([[dict(stale)], [dict(good)]])
+        reports = self._reports_since_1222(before)
+        self.assertEqual(len(reports), 1, reports)
+        self.assertIn(stale["invoice"], reports[0])
+        self.assertIn(holder.name, reports[0])
+        self.assertNotIn(good["invoice"], reports[0])
+
+    def test_a_run_where_every_group_is_skipped_is_still_reported(self):
+        self.expectErrorLog(self.REPORT_TITLE_1222)
+        stale, _good, holder = self._two_groups_1222()
+        before = self._run_scheduler_1222([[dict(stale)]])
+        reports = self._reports_since_1222(before)
+        self.assertEqual(len(reports), 1, reports)
+        self.assertIn(stale["invoice"], reports[0])
+        self.assertIn(holder.name, reports[0])
+
+    def test_control_a_run_that_skips_nothing_makes_no_report(self):
+        good = self._member_mandate_row()
+        before = self._run_scheduler_1222([[dict(good)]])
+        self.assertTrue(frappe.db.exists("Direct Debit Batch Invoice", {"invoice": good["invoice"]}))
+        self.assertEqual(self._reports_since_1222(before), [])
 
 
 class TestOptimizerStaleEligibility1222(_CrossBatchBase1222):
