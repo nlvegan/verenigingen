@@ -104,7 +104,7 @@ class TerminatedMembersBase4648(MailBodyEscapingBase):
         request.reload()
         # execute() opens its own savepoint and commits; keep the harness transaction (as the
         # existing termination tests do)
-        with patch("frappe.db.begin"), patch("frappe.db.commit"), patch("frappe.db.rollback"):
+        with patch("frappe.db.begin"), patch("frappe.db.commit"):
             request.execute_termination()
         request.reload()
         self.assertEqual(request.status, "Executed", f"termination did not execute: {request.as_dict()}")
@@ -236,6 +236,24 @@ class TestReminderSkipsTerminatedMembers4648(TerminatedMembersBase4648):
             plan.send_overdue_notification(1)
             sent = self.mails_to_4648(who.email)
             self.assertEqual(sent, 1 if who_key == "Active" else 0, who_key)
+
+    def test_the_skip_reads_member_status_not_membership_status(self):
+        """Termination cancels the member's Membership, so a check keyed on Membership.status would also
+        pass the tests above. Shortcut: the Membership row is set Active again (``db.set_value``, a row
+        other than the member's status) so only Member.status can explain the skip."""
+        from verenigingen.api.payment_processing import ReminderOutcome, send_payment_reminder_email
+
+        who = self.member_with_dues_invoice_4648("MshipActive")
+        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0)
+        memberships = frappe.get_all("Membership", filters={"member": who.member}, pluck="name")
+        self.assertTrue(memberships)
+        for name in memberships:
+            frappe.db.set_value("Membership", name, "status", "Active")
+        self.mark(who.email)
+        info = {"overdue_count": 1, "total_overdue": 25, "days_overdue": 20}
+        outcome = send_payment_reminder_email(who.member, payment_info=info)
+        self.assertEqual(outcome.status, ReminderOutcome.SKIPPED, repr(outcome))
+        self.assertEqual(self.mails_to_4648(who.email), 0)
 
     def test_a_suspended_member_is_still_reminded(self):
         """Control for the predicate's width: Suspended is not terminated."""
@@ -405,7 +423,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         from verenigingen.api.termination_api import execute_safe_termination
 
         who = self.member_with_dues_invoice_4648("Safe")
-        with patch("frappe.db.begin"), patch("frappe.db.commit"), patch("frappe.db.rollback"):
+        with patch("frappe.db.begin"), patch("frappe.db.commit"):
             result = execute_safe_termination(who.member, "Administrative")
         self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Quit", result)
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2, result)
@@ -424,7 +442,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
                 "cancel_outstanding_invoices": 0,
             }
         ).insert()
-        with patch("frappe.db.begin"), patch("frappe.db.commit"), patch("frappe.db.rollback"):
+        with patch("frappe.db.begin"), patch("frappe.db.commit"):
             execute_safe_termination(who.member, "Administrative", request_name=request.name)
         self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Quit")
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
@@ -495,14 +513,22 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         real_cancel = frappe.model.document.Document.cancel
 
         def cancel_or_fail(doc, *args, **kwargs):
+            result = real_cancel(doc, *args, **kwargs)
             if doc.doctype == "Sales Invoice" and doc.name == who.invoice:
-                frappe.throw("4648 injected: this invoice cannot be cancelled")
-            return real_cancel(doc, *args, **kwargs)
+                # fails AFTER the cancel wrote: only a rollback to the savepoint puts the invoice back
+                frappe.throw("4648 injected: the cancel failed after writing")
+            return result
 
         # Mock justified: fault injection at the one boundary the failure comes from (ERPNext's cancel).
         with patch.object(frappe.model.document.Document, "cancel", cancel_or_fail):
             request = self.terminate_4648(who, "Quit")
 
-        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1, "the failing invoice stays")
+        self.assertEqual(
+            self.invoice_state_4648(who.invoice).docstatus, 1, "the half-cancelled invoice is rolled back"
+        )
+        self.assertFalse(
+            frappe.db.exists("GL Entry", {"voucher_no": who.invoice, "is_cancelled": 1}),
+            "no half-reversed ledger rows may survive",
+        )
         self.assertEqual(self.invoice_state_4648(second).docstatus, 2, "the next invoice is still cancelled")
         self.assertIn(who.invoice, " ".join(d for _a, d in self.audit_4648(request)))
