@@ -504,22 +504,11 @@ doc_events = {
         "on_update": [
             "verenigingen.verenigingen.doctype.member.member_utils.sync_member_counter_with_settings",
             "verenigingen.services.chapter.optimized_chapter_lookup.invalidate_chapter_lookup_cache",
-            # #866/#867: this doctype backs both the SEPA config manager's
-            # cached company_sepa config (frappe.get_single("Verenigingen
-            # Settings")) and the Mollie payment orchestrator's cached bank
-            # config (its company comes from here via
-            # MollieConfigurationService.get_default_company).
-            "verenigingen.verenigingen_payments.utils.sepa_config_manager.clear_cache_on_settings_update",
+            # #867: the Mollie payment orchestrator's cached bank config takes
+            # its company from here (via
+            # MollieConfigurationService.get_default_company). The SEPA config
+            # manager no longer caches settings (#4362), so it needs no hook.
             "verenigingen.verenigingen_payments.services.mollie_payment_orchestrator.reset_payment_orchestrator",
-        ],
-    },
-    "Verenigingen Payments Settings": {
-        # #866: SEPAConfigManager.get_company_sepa_config() also reads this
-        # doctype (via get_payments_settings()) into the same singleton cache
-        # cleared above for "Verenigingen Settings" -- a direct edit here
-        # bypasses update_setting()'s own clear_cache() call.
-        "on_update": [
-            "verenigingen.verenigingen_payments.utils.sepa_config_manager.clear_cache_on_settings_update",
         ],
     },
     "Bank Account": {

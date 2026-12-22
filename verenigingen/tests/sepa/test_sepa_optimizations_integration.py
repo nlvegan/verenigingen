@@ -19,13 +19,9 @@ class TestSEPAOptimizations(EnhancedTestCase):
         # Clear any existing caches to ensure clean test state
         try:
             from verenigingen.verenigingen_payments.utils.sepa_mandate_service import get_sepa_mandate_service
-            from verenigingen.verenigingen_payments.utils.sepa_config_manager import get_sepa_config_manager
             
             mandate_service = get_sepa_mandate_service()
             mandate_service.clear_cache()
-            
-            config_manager = get_sepa_config_manager()
-            config_manager.clear_cache()
         except Exception:
             pass  # Services might not be available in all test environments
     
@@ -147,7 +143,7 @@ class TestSEPAOptimizations(EnhancedTestCase):
     def test_configuration_api_endpoints(self):
         """Test configuration management API endpoints"""
         from verenigingen.verenigingen_payments.utils.sepa_config_manager import (
-            get_sepa_config, validate_sepa_configuration, get_sepa_config_cache_info
+            get_sepa_config, validate_sepa_configuration
         )
         
         # Test configuration retrieval
@@ -163,11 +159,6 @@ class TestSEPAOptimizations(EnhancedTestCase):
         validation = validate_sepa_configuration()
         self.assertIsInstance(validation, dict)
         self.assertIn("valid", validation)
-        
-        # Test cache info endpoint
-        cache_info = get_sepa_config_cache_info()
-        self.assertIsInstance(cache_info, dict)
-        self.assertIn("total_cached_items", cache_info)
     
     def test_mandate_service_api_endpoints(self):
         """Test mandate service API endpoints"""

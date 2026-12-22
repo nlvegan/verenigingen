@@ -7,7 +7,7 @@ all SEPA-related settings, validation rules, and configuration parameters to ens
 consistent and compliant payment processing across the entire system.
 
 Key Features:
-    * Centralized SEPA configuration with intelligent caching
+    * Centralized SEPA configuration, always read fresh from the stored settings
     * Multi-source configuration aggregation and validation
     * Company-specific SEPA parameters and credentials
     * Batch processing configuration and scheduling
@@ -85,15 +85,18 @@ class SEPAConfigManager:
     }
 
     def __init__(self):
-        self._settings_cache = {}
-        self._validation_cache = {}
+        # Only the bank map is cached: it is a pure function of the BIC and the class constant,
+        # never of stored settings. The settings-derived config and the validation verdict are
+        # deliberately NOT cached on this module-level singleton (#4362): per-process state is
+        # never invalidated when Verenigingen (Payments) Settings are saved in another worker,
+        # and no doc_events hook can reach that worker's copy.
         self._bank_config_cache = {}
 
     def get_company_sepa_config(self) -> Dict[str, Any]:
-        """Get SEPA configuration for the company"""
-        if "company_sepa" in self._settings_cache:
-            return self._settings_cache["company_sepa"]
+        """Get SEPA configuration for the company, built fresh from the stored settings.
 
+        Returns a new dict per call, so callers may mutate it freely.
+        """
         # Get general settings (for company reference)
         general_settings = frappe.get_single("Verenigingen Settings")
         # Get payment/SEPA-specific settings
@@ -140,8 +143,6 @@ class SEPAConfigManager:
             "backup_processed_files": getattr(payment_settings, "backup_processed_files", 1),
         }
 
-        # Cache the configuration
-        self._settings_cache["company_sepa"] = config
         return config
 
     def get_bank_specific_config(self, bic_code: str) -> Dict[str, Any]:
@@ -165,9 +166,9 @@ class SEPAConfigManager:
         self._bank_config_cache[bic_code] = bank_config
         return bank_config
 
-    def get_xml_generation_config(self) -> Dict[str, Any]:
+    def get_xml_generation_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Get XML generation configuration with 2019 version defaults"""
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
 
         return {
             "xml_version": config.get("sepa_xml_version", "pain.008.001.08"),
@@ -178,9 +179,9 @@ class SEPAConfigManager:
             "default_address_format": "structured",
         }
 
-    def get_batch_timing_config(self) -> Dict[str, Any]:
+    def get_batch_timing_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Get batch timing and scheduling configuration"""
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
 
         # Parse batch creation days
         creation_days_str = config.get("batch_creation_days", "19,20") or "19,20"
@@ -196,9 +197,9 @@ class SEPAConfigManager:
             "next_processing_date": add_days(today(), config.get("batch_processing_lead_time", 7)),
         }
 
-    def get_notification_config(self) -> Dict[str, Any]:
+    def get_notification_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Get notification configuration"""
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
 
         # Parse email addresses
         email_str = config.get("financial_admin_emails", "") or ""
@@ -212,9 +213,9 @@ class SEPAConfigManager:
             "has_recipients": len(admin_emails) > 0,
         }
 
-    def get_error_handling_config(self) -> Dict[str, Any]:
+    def get_error_handling_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Get error handling and retry configuration"""
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
 
         return {
             "retry_enabled": bool(config.get("enable_retry_mechanism", 1)),
@@ -226,9 +227,9 @@ class SEPAConfigManager:
             "backoff_multiplier": 2.0,  # could be configurable
         }
 
-    def get_processing_config(self) -> Dict[str, Any]:
+    def get_processing_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Get invoice processing and coverage configuration"""
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
 
         return {
             "lookback_days": config.get("invoice_lookback_days", 60),
@@ -238,9 +239,9 @@ class SEPAConfigManager:
             "pagination_enabled": True,
         }
 
-    def get_file_handling_config(self) -> Dict[str, Any]:
+    def get_file_handling_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Get SEPA file handling configuration"""
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
 
         return {
             "xml_version": config.get("sepa_xml_version", "pain.008.001.08"),
@@ -249,12 +250,9 @@ class SEPAConfigManager:
             "file_naming_pattern": "SEPA-{batch_name}-{date}.xml",
         }
 
-    def validate_sepa_config(self) -> Dict[str, Any]:
+    def validate_sepa_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Validate complete SEPA configuration"""
-        if "validation" in self._validation_cache:
-            return self._validation_cache["validation"]
-
-        config = self.get_company_sepa_config()
+        config = config or self.get_company_sepa_config()
         validation_result = {"valid": True, "errors": [], "warnings": [], "missing_optional": []}
 
         # Required fields validation
@@ -296,14 +294,14 @@ class SEPAConfigManager:
                 )
 
         # Notification configuration validation
-        notification_config = self.get_notification_config()
+        notification_config = self.get_notification_config(config)
         if notification_config["notifications_enabled"] and not notification_config["has_recipients"]:
             validation_result["warnings"].append(
                 "Notifications enabled but no admin email addresses configured"
             )
 
         # Batch timing validation
-        timing_config = self.get_batch_timing_config()
+        timing_config = self.get_batch_timing_config(config)
         if timing_config["auto_creation_enabled"] and not timing_config["creation_days"]:
             validation_result["valid"] = False
             validation_result["errors"].append("Auto batch creation enabled but no creation days configured")
@@ -319,20 +317,19 @@ class SEPAConfigManager:
             if not config.get(field):
                 validation_result["missing_optional"].append(description)
 
-        # Cache validation result
-        self._validation_cache["validation"] = validation_result
         return validation_result
 
     def get_complete_config(self) -> Dict[str, Any]:
-        """Get complete SEPA configuration with all sections"""
+        """Get complete SEPA configuration with all sections, from ONE read of the settings"""
+        config = self.get_company_sepa_config()
         return {
-            "company_sepa": self.get_company_sepa_config(),
-            "batch_timing": self.get_batch_timing_config(),
-            "notifications": self.get_notification_config(),
-            "error_handling": self.get_error_handling_config(),
-            "processing": self.get_processing_config(),
-            "file_handling": self.get_file_handling_config(),
-            "validation": self.validate_sepa_config(),
+            "company_sepa": config,
+            "batch_timing": self.get_batch_timing_config(config),
+            "notifications": self.get_notification_config(config),
+            "error_handling": self.get_error_handling_config(config),
+            "processing": self.get_processing_config(config),
+            "file_handling": self.get_file_handling_config(config),
+            "validation": self.validate_sepa_config(config),
         }
 
     def update_setting(self, section: str, key: str, value: Any) -> bool:
@@ -364,9 +361,6 @@ class SEPAConfigManager:
                 setattr(settings, field_name, value)
                 settings.save()
 
-                # Clear cache to force reload
-                self.clear_cache()
-
                 frappe.logger().info(f"Updated SEPA setting {setting_key} = {value}")
                 return True
             else:
@@ -379,20 +373,6 @@ class SEPAConfigManager:
             )
             return False
 
-    def clear_cache(self):
-        """Clear configuration cache"""
-        self._settings_cache.clear()
-        self._validation_cache.clear()
-        frappe.logger().info("SEPA configuration cache cleared")
-
-    def get_cache_info(self) -> Dict[str, Any]:
-        """Get cache information for monitoring"""
-        return {
-            "settings_cache_size": len(self._settings_cache),
-            "validation_cache_size": len(self._validation_cache),
-            "total_cached_items": len(self._settings_cache) + len(self._validation_cache),
-        }
-
 
 # Global configuration manager instance
 _config_manager = None
@@ -404,25 +384,6 @@ def get_sepa_config_manager() -> SEPAConfigManager:
     if _config_manager is None:
         _config_manager = SEPAConfigManager()
     return _config_manager
-
-
-def clear_cache_on_settings_update(doc=None, method=None) -> None:
-    """doc_events hook: clear the SEPAConfigManager singleton's cache.
-
-    get_company_sepa_config() caches every read into self._settings_cache (and
-    validate_sepa_config() into self._validation_cache) with no TTL, and
-    get_sepa_config_manager() returns a module-level singleton that survives
-    for the life of the worker process. update_setting() already clears the
-    cache after writes made *through this manager*, but "Verenigingen
-    Settings" / "Verenigingen Payments Settings" can also be edited directly
-    (Desk UI, another script, doc.save() outside this manager) -- those bypass
-    update_setting() entirely, leaving the cache stale for the rest of the
-    process's life (#866). Wired via hooks/doc_events.py on both doctypes'
-    on_update.
-
-    Signature matches Frappe's doc_events call convention: fn(doc, method=None).
-    """
-    get_sepa_config_manager().clear_cache()
 
 
 @frappe.whitelist()
@@ -462,20 +423,3 @@ def update_sepa_setting(section, key, value):
         return {"success": True, "message": f"Updated {section}.{key} successfully"}
     else:
         return {"success": False, "message": f"Failed to update {section}.{key}"}
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.ADMIN)
-def clear_sepa_config_cache():
-    """API to clear SEPA configuration cache"""
-    manager = get_sepa_config_manager()
-    manager.clear_cache()
-    return {"success": True, "message": "SEPA configuration cache cleared"}
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.REPORTING)
-def get_sepa_config_cache_info():
-    """API to get SEPA configuration cache information"""
-    manager = get_sepa_config_manager()
-    return manager.get_cache_info()
