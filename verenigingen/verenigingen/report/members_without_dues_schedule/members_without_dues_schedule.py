@@ -550,6 +550,11 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         schedule.billing_frequency = (
             schedule_type_info["billing_frequency"] if schedule_type_info else "Monthly"
         )  # Required field
+        if schedule.billing_frequency == "Custom":
+            # The schedule sizes a Custom period by its own number + unit; the type
+            # stores the length in months (#4459).
+            schedule.custom_frequency_number = schedule_type_info["billing_period_in_months"]
+            schedule.custom_frequency_unit = "Months"
         schedule.currency = "EUR"  # Required field
 
         # Use the correct dues rate from the template (already in the right period)
@@ -633,6 +638,16 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         }
 
 
+# billing_period_in_months is what a Custom billing_period is sized by (#4459).
+_TYPE_DUES_FIELDS = [
+    "name",
+    "billing_period",
+    "billing_period_in_months",
+    "dues_schedule_template",
+    "minimum_amount",
+]
+
+
 def _get_default_membership_type_with_dues_info():
     """Get default membership type with correct dues information from template"""
     try:
@@ -640,7 +655,7 @@ def _get_default_membership_type_with_dues_info():
         membership_type = frappe.db.get_value(
             "Membership Type",
             {"is_active": 1, "default_for_new_members": 1},
-            ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+            _TYPE_DUES_FIELDS,
             as_dict=True,
         )
 
@@ -649,7 +664,7 @@ def _get_default_membership_type_with_dues_info():
             membership_type = frappe.db.get_value(
                 "Membership Type",
                 {"is_active": 1},
-                ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+                _TYPE_DUES_FIELDS,
                 as_dict=True,
             )
 
@@ -674,7 +689,7 @@ def _membership_type_dues_info(membership_type_name):
     membership_type = frappe.db.get_value(
         "Membership Type",
         membership_type_name,
-        ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+        _TYPE_DUES_FIELDS,
         as_dict=True,
     )
     return _dues_info_from_type_row(membership_type) if membership_type else None
@@ -702,6 +717,7 @@ def _dues_info_from_type_row(membership_type):
         "billing_period": billing_period,
         # Lifetime has no frequency; callers skip it before using this.
         "billing_frequency": BILLING_PERIOD_TO_FREQUENCY.get(billing_period),
+        "billing_period_in_months": membership_type.get("billing_period_in_months"),
         "dues_rate": float(dues_rate),
         "minimum_amount": float(membership_type.minimum_amount or 0),
     }
