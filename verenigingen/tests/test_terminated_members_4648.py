@@ -271,9 +271,6 @@ class TestReminderSkipsTerminatedMembers4648(TerminatedMembersBase4648):
 class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
     """Part 2: every direct-debit loader leaves out a member who has quit, died or been banned."""
 
-    # execute_payment_retry commits (one record, one transaction)
-    NOTIFICATION_STATE_COMMITS = True
-
     def terminated_people_4648(self):
         people = {"Active": self.member_with_dues_invoice_4648("Ctl")}
         for reaches in TERMINATIONS_4648:
@@ -388,7 +385,11 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
             }
         ).insert()
         before = invoice_batches()
-        execute_payment_retry(retry_record=retry.name)
+        # Mock justified: the retry commits per record; this module must never commit (it would leave its
+        # members, invoices and mandates in the database for every later test), so the harness keeps the
+        # transaction and the class-level rollback removes the fixtures.
+        with patch("frappe.db.commit"):
+            execute_payment_retry(retry_record=retry.name)
         self.assertEqual(invoice_batches(), before, "a retry must not put a terminated member in a batch")
         self.assertNotEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Retried")
 
@@ -396,9 +397,6 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
 class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
     """Part 3: termination cancels the member's OPEN DUES invoices by default, and leaves alone
     what the ruling does not settle (paid, partly paid, in a Direct Debit Batch, not dues), saying why."""
-
-    # execute_safe_termination and the batch fixture commit
-    NOTIFICATION_STATE_COMMITS = True
 
     def audit_4648(self, request):
         request.reload()

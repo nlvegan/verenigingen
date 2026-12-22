@@ -197,10 +197,18 @@ class TestTerminationIntegration(EnhancedTestCase):
         self.assertFalse(ti.update_invoice_safe("NONEXISTENT-INV", "note"))
 
     def test_cancel_outstanding_invoices_safe_cancels_submitted(self):
+        """A submitted, unpaid DUES invoice is cancelled (#4648: dues only).
+
+        This used to build a plain invoice and expect it cancelled; the ruling of 2026-12-22 is about open
+        DUES invoices, and a plain one (donation, general sale) is now left alone, which the next test pins.
+        Probe shortcut: the invoice is made a dues invoice by writing its coverage period
+        (``db.set_value``), the ledger of which running period an invoice discharges.
+        """
         member = self._make_member()
         customer = self._make_customer_for_member(member)
         invoice = self.create_test_sales_invoice(customer)
         invoice.submit()
+        frappe.db.set_value("Sales Invoice", invoice.name, "custom_coverage_start_date", today())
         # ensure it is outstanding/unpaid
         self.assertIn(
             frappe.db.get_value("Sales Invoice", invoice.name, "status"),
@@ -209,6 +217,19 @@ class TestTerminationIntegration(EnhancedTestCase):
         result = ti.cancel_outstanding_invoices_safe(customer, "terminated")
         self.assertEqual(result["invoices_cancelled"], 1)
         self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 2)
+
+    def test_cancel_outstanding_invoices_safe_leaves_a_non_dues_invoice_alone(self):
+        """Control for the test above: the same invoice without a coverage period is not dues."""
+        member = self._make_member()
+        customer = self._make_customer_for_member(member)
+        invoice = self.create_test_sales_invoice(customer)
+        invoice.submit()
+        result = ti.cancel_outstanding_invoices_safe(customer, "terminated")
+        self.assertEqual(result["invoices_cancelled"], 0)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 1)
+        self.assertEqual(
+            result["left_alone"], [{"invoice": invoice.name, "reason": "not a membership dues invoice"}]
+        )
 
     def test_cancel_outstanding_invoices_safe_no_invoices(self):
         member = self._make_member()
