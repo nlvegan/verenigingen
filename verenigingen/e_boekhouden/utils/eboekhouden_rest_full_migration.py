@@ -3329,7 +3329,14 @@ def start_full_rest_import(migration_name, mutation_types=None):
             },
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4359: a 1213/1205 outside the per-type loop (the opening and final progress writes,
+        # the iterator construction) must reach Frappe's execute_job so its lock retry can run
+        # (#3060); as {"success": False} the job wrapper would record Failed and nothing retries.
+        raise
     except Exception as e:
+        if _is_connection_lost(e):
+            raise  # #731: as the per-type handler
         frappe.log_error(title="E-Boekhouden Migration", message=f"Error in start_full_rest_import: {str(e)}")
         return {"success": False, "error": str(e)}
 
