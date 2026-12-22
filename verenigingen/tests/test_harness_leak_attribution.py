@@ -28,6 +28,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.region_fixtures import ensure_test_region
 from verenigingen.tests.harness_logger import get_harness_logger
 from verenigingen.tests.setup import ensure_root_territory
+from verenigingen.tests.support.hand_driven_setup_flags import restore_local_flags_on_cleanup
 from verenigingen.tests.utils.company_orphans import purge_company_orphans
 
 
@@ -1969,6 +1970,8 @@ class ItemGroupSurvivesTheTrackedDrainTest(unittest.TestCase):
     ITEM_GROUP = "ZZ 1073 Control Membership"
 
     def setUp(self):
+        # #3961: the hand-driven EnhancedTestCase setUp() below runs outside any class lifecycle.
+        restore_local_flags_on_cleanup(self)
         # No frappe.db.commit() here (order-dependence ratchet review,
         # #1073 round 2): this class is plain unittest.TestCase, not
         # FrappeTestCase, so nothing wraps it in a transaction to roll back --
@@ -3061,6 +3064,10 @@ class BoardApproverRoleSurvivesTheDrainTest(unittest.TestCase):
     """
 
     ROLE = "Test Board Approver Admin"
+
+    def setUp(self):
+        # #3961: the hand-driven EnhancedTestCase setUp() calls below run outside any class lifecycle.
+        restore_local_flags_on_cleanup(self)
 
     def _seat_default_role_1297(self, case, **kwargs):
         # Unique chapter: a committed seat leaves a board row linking the role, and a
