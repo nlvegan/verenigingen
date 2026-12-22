@@ -175,6 +175,40 @@ class TestCleanReimportOutageAbortsType4584(_ImportPathBase4584):
 
         self.assertEqual(results.get("aborted_types", []), ["Money Paid"], msg=results)
         self.assertEqual(results["failed"], 1)
+        self.assertFalse(results.get("success", True), "an aborted type must not read as a success")
+        joined = "\n".join(results["errors"])
+        self.assertIn("previous data was deleted", joined)
+        self.assertIn("re-import", joined)
+
+    def test_clean_import_all_without_an_outage_is_a_success_control(self):
+        """Control: no aborted type, success True (a wrong always-False fix goes red)."""
+        ok = self._money_paid_4521(EXPENSE_LEDGER_4521)
+
+        def call(manager, types):
+            with patch.object(EBoekhoudenImportManager, "_delete_existing_imports", return_value=0):
+                return manager.clean_import_all(mutation_types=types)
+
+        results = self._import_4584({6: [ok]}, [6], manager_call=call)
+
+        self.assertTrue(results.get("success"), msg=results)
+        self.assertEqual(results["aborted_types"], [])
+
+    def test_failures_before_the_outage_are_not_counted_twice(self):
+        """[404 ledger, ok, outage, never attempted]: every mutation is counted exactly once
+        (imported + failed == 4). Before round 2 the 404 was counted again as 'not imported'."""
+        self.expectErrorLog("Failed to fetch ledger")
+        mutations = [
+            self._money_paid_4521(MISSING_LEDGER_4521),
+            self._money_paid_4521(EXPENSE_LEDGER_4521),
+            self._money_paid_4521(OUTAGE_LEDGER_4521),
+            self._money_paid_4521(EXPENSE_LEDGER_4521),
+        ]
+
+        results = self._import_4584({6: mutations}, [6])
+
+        self.assertEqual(results.get("aborted_types", []), ["Money Paid"], msg=results)
+        self.assertEqual(results["imported"], 1)
+        self.assertEqual(results["imported"] + results["failed"], 4, msg=results)
 
     def test_404_stays_a_per_mutation_failure_control(self):
         """Control: a ledger that does not exist fails ITS mutation; nothing is aborted and the

@@ -79,6 +79,9 @@ class EBoekhoudenImportManager:
         results["failed"] = import_results["failed"]
         results["errors"] = import_results["errors"]
         results["aborted_types"] = import_results["aborted_types"]
+        # An aborted type is empty after step 1 and must be re-imported (#4584), as the migration
+        # reports an import with aborted types as not successful (#3896).
+        results["success"] = not results["aborted_types"]
         results["log"].extend(import_results["log"])
 
         return results
@@ -183,6 +186,7 @@ class EBoekhoudenImportManager:
             type_name = MUTATION_TYPE_PLURAL.get(mutation_type, f"Type {mutation_type}")
             mutations = []
             imported_before = results["imported"]
+            failed_before = results["failed"]
             try:
                 # The iterator takes no date arguments (the REST list endpoint is paged by type),
                 # so the range is applied after the fetch, as start_full_rest_import does (#3924).
@@ -212,12 +216,17 @@ class EBoekhoudenImportManager:
                 # incomplete page fetch, aborts this mutation type. Carrying on would only try every
                 # later mutation against an unreachable e-Boekhouden. What was imported before stays;
                 # the rest of the type counts as failed. The other types still run.
-                not_imported = max(len(mutations) - (results["imported"] - imported_before), 1)
+                # Mutations that already failed one by one are counted; only the rest are added.
+                handled = (results["imported"] - imported_before) + (results["failed"] - failed_before)
+                not_imported = max(len(mutations) - handled, 1)
                 results["failed"] += not_imported
                 results["aborted_types"].append(type_name)
                 results["errors"].append(
-                    f"ABORTED importing mutation type {mutation_type} ({type_name}): "
-                    f"e-Boekhouden unreachable: {outage}"
+                    _(
+                        "ABORTED importing mutation type {0} ({1}): e-Boekhouden unreachable: {2}. "
+                        "This type's previous data was deleted before the import: re-import it once "
+                        "e-Boekhouden is reachable."
+                    ).format(mutation_type, type_name, outage)
                 )
             except Exception as e:
                 results["errors"].append(f"Error fetching mutations type {mutation_type}: {str(e)}")
