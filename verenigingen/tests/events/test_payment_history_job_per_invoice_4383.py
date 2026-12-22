@@ -101,6 +101,9 @@ class TestPaymentHistoryJobPerInvoice4383(EnhancedTestCase):
         self.assertIn(("handle_invoice_updated", invoice.name), surviving)
 
     def test_control_same_event_for_the_same_invoice_stays_one_job(self):
+        # Slot-semantics control: the id for one event+invoice is stable, so a repeat lands in
+        # the SAME rq job hash slot. It does not test deduplicate=True (within one transaction
+        # rq pushes the id twice and the idempotent handler runs twice; review of #4383).
         invoice = self._submit_invoice_4383()
         doc = frappe.get_doc("Sales Invoice", invoice.name)
         ie.emit_invoice_updated_after_submit(doc)
@@ -109,5 +112,5 @@ class TestPaymentHistoryJobPerInvoice4383(EnhancedTestCase):
         frappe.db.after_commit.run()
         updated = [k for k, v in self.queue.job_hash.items() if v["method"].endswith("handle_invoice_updated")]
 
-        self.assertEqual(len(updated), 1, "a repeated emit of the same event+invoice must dedupe to one job")
+        self.assertEqual(len(updated), 1, "a repeated emit of the same event+invoice must map to one job id")
         self.assertEqual(self.queue.job_hash[updated[0]]["kwargs"]["event_data"]["invoice"], invoice.name)

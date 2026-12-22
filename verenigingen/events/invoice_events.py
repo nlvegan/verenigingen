@@ -139,11 +139,12 @@ def _emit_invoice_event(event_name, event_data):
                     # The job_id carries member, event AND invoice. RQ keeps ONE job
                     # hash per job_id and the LAST enqueue's kwargs win (#4383, rq 2.6.1),
                     # so a per-member id silently dropped every earlier invoice's payload
-                    # (and a submitted/updated pair shared one slot). Serialisation of the
-                    # member's rows lives inside the jobs (batch processor queue; FOR UPDATE
-                    # in add_or_update_entry), not in the id. deduplicate=True still collapses
-                    # a repeated emit of the same event+invoice. The subscriber is implied by
-                    # event_name. enqueue_after_commit defers dispatch until commit.
+                    # (and a submitted/updated pair shared one slot). Same-member jobs can
+                    # now run in parallel; they are NOT fully serialised across workers
+                    # (FOR UPDATE + reload can read a stale snapshot, #4597). deduplicate=True
+                    # only skips an id already queued in redis from an earlier commit. The
+                    # subscriber is implied by event_name. enqueue_after_commit defers
+                    # dispatch until commit.
                     enqueue_deduplicated(
                         method=subscriber,
                         queue="short",
