@@ -93,6 +93,11 @@ class _OverwriteBase(_DispatchBase):
         cls._bank_account_for(cls.bank)
         cls.customer = cls._party("Customer", "EBOW Customer", SALES_RELATION)
         cls.supplier = cls._party("Supplier", "EBOW Supplier", PURCHASE_RELATION)
+        cls._create_persist_fixtures()
+
+    @classmethod
+    def _create_persist_fixtures(cls):
+        """The imports under test commit, so the fixtures must outlive a rollback."""
         frappe.db.commit()
 
     @classmethod
