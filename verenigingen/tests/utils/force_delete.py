@@ -21,6 +21,7 @@ caller has to make knowingly.
 import frappe
 
 from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def force_delete(doctype: str, name: str) -> None:
@@ -226,6 +227,10 @@ def _delete_seat_or_report_4392(seat):
     frappe.db.savepoint(savepoint)
     try:
         frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213 has already rolled the whole transaction back, savepoint included, so the rollback
+        # below would raise 1305 and hide the deadlock; a 1205 is not a seat that "stayed". Neither is a leak.
+        raise
     except Exception as error:
         frappe.db.rollback(save_point=savepoint)
         get_harness_logger("force-delete").warning("Could not vacate Chapter Board Member %s: %s", seat, error)
