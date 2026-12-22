@@ -20,6 +20,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
+from verenigingen.utils.transaction_errors import rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
@@ -802,6 +803,11 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
         create_mandate_usage_record,
     )
 
+    # Usage records are written below, BEFORE the insert that can refuse the batch (an invoice
+    # already in another open batch, #1222). They must not outlive a refused batch.
+    savepoint = "dd_batch_document"
+    frappe.db.savepoint(savepoint)
+
     # Add invoices to batch and create mandate usage records
     for invoice, mandate_name, sequence_info in determined:
         batch_doc.append(
@@ -837,7 +843,11 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
                 )
 
     # Save and validate
-    batch_doc.insert()
+    try:
+        batch_doc.insert()
+    except frappe.ValidationError:
+        rollback_to_savepoint(savepoint)
+        raise
 
     # Add batch reference to mandate usage records
     try:

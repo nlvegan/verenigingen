@@ -21,6 +21,7 @@ from verenigingen.verenigingen_payments.utils.mandate_candidates import (
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
+    ROW_RETURNED_CODE,
     batch_status_locks_invoices,
     non_locking_batch_sql_condition,
     stranded_batch_exclusion,
@@ -150,25 +151,57 @@ def get_open_batch_invoice_names(invoice=None):
     `invoice` narrows the lookup to that one name (same predicate, one row at most), for the
     per-invoice gate in `require_invoice_mandate_access` (#1090).
     """
-    rows = frappe.db.sql(
-        f"""
-        SELECT DISTINCT ddi.invoice
-        FROM `tabDirect Debit Batch Invoice` ddi
-        JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
-        WHERE ddi.docstatus != 2
-          AND NOT {non_locking_batch_sql_condition("ddb")}
-          AND NOT (ddi.status = 'Failed' AND ddi.result_code = %(not_in_file)s)
-          AND {stranded_batch_exclusion("ddb")}
-          AND (%(invoice)s IS NULL OR ddi.invoice = %(invoice)s)
-        """,
-        {"today": getdate(today()), "not_in_file": ROW_NOT_IN_FILE_CODE, "invoice": invoice},
-        as_dict=True,
-    )
+    rows = get_open_batch_holders(invoices=[invoice] if invoice else None)
     # Defensive: `ddi.invoice` is a required Link and should never be NULL, but a
     # `None` slipping into a frappe "not in" filter list matches ZERO rows (an
     # empty-result trap, not merely a missed exclusion), so it is filtered here
     # rather than trusted.
     return {row.invoice for row in rows if row.invoice}
+
+
+def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
+    """(invoice, parent) rows of the open batches that hold `invoices` (#1222).
+
+    THE predicate for "is this invoice already in an open Direct Debit Batch". One SQL
+    text, used by `get_open_batch_invoice_names` (the pickers' bulk exclusion) and by
+    `DirectDebitBatch.validate` (the refusal that no caller can skip); do not write another
+    copy. `invoices=None` means every invoice; `exclude_batch` leaves one batch's own rows
+    out (a batch does not conflict with itself).
+
+    A row stops holding its invoice when it is cancelled (docstatus 2), left out of the
+    file (Failed + NOT_IN_FILE) or returned by the bank (Failed + RETURNED, #4005: eligible
+    again at once). A batch stops holding its invoices when Cancelled / Rolled Back / a
+    stranded draft (see `get_open_batch_invoice_names`). A Failed batch still holds them
+    (#2946 ruling 2026-12-01).
+
+    `for_share=True` appends LOCK IN SHARE MODE: a locking read sees the LATEST committed
+    rows, not this transaction's REPEATABLE READ snapshot, which is what a check run after
+    waiting on a competitor's lock needs. The lookup is by the indexed `ddi.invoice`.
+    """
+    if invoices is not None and not invoices:
+        return []
+    return frappe.db.sql(
+        f"""
+        SELECT ddi.invoice, ddi.parent
+        FROM `tabDirect Debit Batch Invoice` ddi
+        JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
+        WHERE ddi.docstatus != 2
+          AND NOT {non_locking_batch_sql_condition("ddb")}
+          AND NOT (ddi.status = 'Failed' AND ddi.result_code IN %(released_codes)s)
+          AND {stranded_batch_exclusion("ddb")}
+          AND (%(no_filter)s = 1 OR ddi.invoice IN %(invoices)s)
+          AND (%(exclude_batch)s IS NULL OR ddi.parent != %(exclude_batch)s)
+        {"LOCK IN SHARE MODE" if for_share else ""}
+        """,
+        {
+            "today": getdate(today()),
+            "released_codes": (ROW_NOT_IN_FILE_CODE, ROW_RETURNED_CODE),
+            "no_filter": 1 if invoices is None else 0,
+            "invoices": tuple(invoices) if invoices else ("",),
+            "exclude_batch": exclude_batch,
+        },
+        as_dict=True,
+    )
 
 
 def set_membership_or_reason(row, membership):
