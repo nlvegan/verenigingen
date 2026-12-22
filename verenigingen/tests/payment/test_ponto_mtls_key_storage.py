@@ -90,12 +90,12 @@ class _PontoKeyTestBase(FrappeTestCase):
         super().setUpClass()
         cls._snapshot = SingletonSnapshot(DT)
         cls._snapshot.backup()
+        # A class cleanup, not tearDownClass: it runs after the class however a test ended and
+        # even when a later line of setUpClass raises. restore() logs a failed restore at ERROR,
+        # which the `>= ERROR` mirror carries to stderr from either phase; the below-ERROR lines
+        # it can emit (a partial or no-op restore) are lost on both routes.
+        cls.addClassCleanup(cls._snapshot.restore)
         cls.cert_pem, cls.key_pem = _generate_cert_and_key()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._snapshot.restore()
-        super().tearDownClass()
 
     def _save_settings(self, record_version=False, **fields):
         settings = frappe.get_single(DT)
