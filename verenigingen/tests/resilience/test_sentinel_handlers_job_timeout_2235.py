@@ -158,6 +158,9 @@ class TestFinancialHistoryManagerSentinels(EnhancedTestCase):
         # add_or_update_entry reloads the doc, which drops unsaved child rows: append per call.
         self.member.set("payment_history", [])
         self.member.append("payment_history", {"invoice": "INV-2235-PROBE"})
+        if name in ("remove", "update_field"):
+            # remove_entry / update_entry_field reload too since #4597: the row must be saved.
+            self.member.update_child_table("payment_history")
         if name == "builder":
             return m.add_or_update_entry("INV-2235-NEW", lambda: (_ for _ in ()).throw(error))
         if name == "update_outer":
