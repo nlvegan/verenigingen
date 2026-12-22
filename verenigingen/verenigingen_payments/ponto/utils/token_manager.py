@@ -95,15 +95,12 @@ class PontoTokenManager:
 
         Uses SecureCertManager for secure certificate file handling. With mTLS switched on and no
         usable certificate and key this RAISES (PontoMTLSConfigurationError): without client
-        certificates the OAuth credentials would go to the plain endpoint. The raise sits outside
-        the try below so it cannot be swallowed.
+        certificates the OAuth credentials would go to the plain endpoint. Neither the flag read nor the
+        raise is inside a try/except, so neither can be swallowed.
         """
-        try:
-            mtls_enabled = bool(frappe.get_single("Ponto Settings").use_ibanity_mtls)
-        except Exception as e:
-            frappe.logger().error(f"Failed to read Ponto mTLS setting for token manager: {e}")
-            return
-        if not mtls_enabled:
+        # No try/except around this read: a setting that cannot be READ is not "mTLS off" (see
+        # PontoClient._setup_mtls). The failure propagates as itself.
+        if not frappe.get_single("Ponto Settings").use_ibanity_mtls:
             return
 
         cert_manager = SecureCertManager()

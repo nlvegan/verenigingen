@@ -123,15 +123,13 @@ class PontoClient:
 
         Uses SecureCertManager for secure certificate file handling. With mTLS switched on and no
         usable certificate and key this RAISES (PontoMTLSConfigurationError) instead of carrying on
-        without client certificates; the raise sits outside the try below so it cannot be swallowed.
+        without client certificates; neither that raise nor the flag read below is inside a try/except.
         """
-        try:
-            settings = frappe.get_single("Ponto Settings")
-            mtls_enabled = bool(settings.use_ibanity_mtls)
-        except Exception as e:
-            frappe.logger().error(f"Failed to read Ponto mTLS setting: {e}")
-            return
-        if not mtls_enabled:
+        # No try/except around this read: a setting that cannot be READ is not "mTLS off", and
+        # carrying on as if it were sent the credentials to the plain endpoint. The failure
+        # propagates as itself (a lock timeout or deadlock included).
+        settings = frappe.get_single("Ponto Settings")
+        if not settings.use_ibanity_mtls:
             return
 
         cert_manager = SecureCertManager()

@@ -31,7 +31,11 @@ import frappe
 import requests
 from frappe.utils import now_datetime
 
-from verenigingen.tests.payment.test_ponto_mtls_key_storage import DT, _PontoKeyTestBase
+from verenigingen.tests.payment.test_ponto_mtls_key_storage import (
+    DT,
+    _PontoKeyTestBase,
+    require_password_key_fields,
+)
 from verenigingen.tests.payment.test_ponto_secure_cert_manager import _generate_cert_and_key
 from verenigingen.tests.sepa.test_ponto_status_poll import _PollBase
 from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient
@@ -252,6 +256,106 @@ class TestUnusableKeyRefusesEveryCaller(_MtlsOnBase):
         self.assertTrue(frappe.get_single(DT).use_ibanity_mtls)
 
 
+class TestUnreadableFlagIsNotOff(_MtlsOnBase):
+    """A failed read of the mTLS flag must not switch mTLS off (review R9).
+
+    The first read of `Ponto Settings` made by `_setup_mtls` fails once. Both constructors used to
+    swallow that and carry on as "mTLS off": the token manager then sent the client-credentials POST,
+    Authorization header and all, to the plain token URL with no certificate, even with a usable key.
+    Now the failure propagates as itself, before any request.
+    """
+
+    FAILURES = (RuntimeError("transient db error"), frappe.QueryDeadlockError("deadlock"), frappe.QueryTimeoutError())
+
+    def _fail_nth_setup(self, nth, error):
+        """A `frappe.get_single` that raises `error` on the `nth` call made from a `_setup_mtls`."""
+        import inspect
+
+        real, seen = frappe.get_single, {"n": 0}
+
+        def flaky(doctype, *args, **kwargs):
+            if doctype == DT and inspect.stack()[1].function == "_setup_mtls":
+                seen["n"] += 1
+                if seen["n"] == nth:
+                    raise error
+            return real(doctype, *args, **kwargs)
+
+        return patch.object(frappe, "get_single", flaky), seen
+
+    def _states(self):
+        return (("usable key", {}), ("unusable key", dict(ibanity_private_key="")))
+
+    def test_token_manager_flag_read_failure_propagates_and_sends_nothing(self):
+        for label, overrides in self._states():
+            self._save_mtls(**overrides)
+            for error in self.FAILURES:
+                with self.subTest(f"{label} / {type(error).__name__}"):
+                    flaky, seen = self._fail_nth_setup(1, error)
+                    with flaky, transport_edge() as edge, self.assertRaises(type(error)):
+                        PontoTokenManager()
+                    self.assertEqual(seen["n"], 1, "the injected failure did not fire where intended")
+                    self.assertEqual(edge.call_count, 0, "a request left after a failed flag read")
+
+    def test_client_flag_read_failure_propagates_and_sends_nothing(self):
+        """Fail the client's own read (the 2nd `_setup_mtls` read when it builds its token manager)."""
+        for label, overrides in self._states():
+            self._save_mtls(**overrides)
+            for error in self.FAILURES:
+                # with an unusable key the client's own token manager refuses first, so the client's read is
+                # only reachable with a usable one
+                if not overrides:
+                    with self.subTest(f"{label} / {type(error).__name__} / own token manager"):
+                        flaky, seen = self._fail_nth_setup(2, error)
+                        with flaky, transport_edge() as edge, self.assertRaises(type(error)):
+                            PontoClient()
+                        self.assertEqual(seen["n"], 2, "the injected failure did not fire where intended")
+                        self.assertEqual(edge.call_count, 0)
+                with self.subTest(f"{label} / {type(error).__name__} / injected token manager"):
+                    flaky, seen = self._fail_nth_setup(1, error)
+                    with flaky, transport_edge() as edge, self.assertRaises(type(error)):
+                        PontoClient(token_manager=MagicMock())
+                    self.assertEqual(seen["n"], 1)
+                    self.assertEqual(edge.call_count, 0)
+
+    def test_control_without_a_failure_a_usable_key_still_connects_with_certificates(self):
+        self._save_mtls()
+        flaky, seen = self._fail_nth_setup(99, RuntimeError("never"))  # counts reads, fails none
+        with flaky, transport_edge() as edge:
+            client = PontoClient(token_manager=MagicMock(get_valid_token=MagicMock(return_value="t")))
+            try:
+                client.get("/accounts")
+            finally:
+                client.__del__()
+        self.assertGreaterEqual(seen["n"], 1, "control: the flaky seam never saw a read")
+        self.assertEqual(edge.call_count, 1)
+        self.assertTrue(edge.call_args.kwargs.get("cert"))
+
+    def test_webhook_flag_read_failure_rejects_instead_of_choosing_the_plain_transport(self):
+        from verenigingen.verenigingen_payments.ponto.exceptions import PontoWebhookError
+        from verenigingen.verenigingen_payments.ponto.utils.webhook_security import PontoWebhookVerifier
+
+        self._save_mtls()
+        real = frappe.get_single
+
+        def flaky(doctype, *args, **kwargs):
+            if doctype == DT:
+                raise RuntimeError("transient db error")
+            return real(doctype, *args, **kwargs)
+
+        import jwt
+
+        token = jwt.encode({"a": 1}, "k", algorithm="HS256", headers={"kid": "kid-1"})
+        plain_client = MagicMock(name="plain PyJWKClient")
+        with patch.object(frappe, "get_single", flaky), transport_edge() as edge, patch.object(
+            PontoWebhookVerifier, "_get_jwks_client", return_value=plain_client
+        ):
+            with self.assertRaises(PontoWebhookError):
+                PontoWebhookVerifier("application-id-for-test")._fetch_signing_key(token)
+        # PyJWKClient fetches with urllib, which the transport stub does not see: assert the branch itself
+        plain_client.get_signing_key_from_jwt.assert_not_called()
+        self.assertEqual(edge.call_count, 0)
+
+
 class TestUsableKeyAndPlainPathAreUnchanged(_MtlsOnBase):
     """Controls: the refusal is not over-broad."""
 
@@ -318,6 +422,7 @@ class TestEntryPointsRefuseVisibly(_PollBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        require_password_key_fields()
         from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 
         # Committing flavour: the poll, the settings saves and the Payment Link submit commit inside
@@ -344,6 +449,7 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         )
 
     def test_scheduled_status_poll_fails_visibly_and_stops_after_three(self):
+        self.expectErrorLog("Ponto status poll failed", "Ponto status poll stopped early")
         self._break_the_key()
         rows = [self._make_poll_request("Pending") for _ in range(6)]
         started = now_datetime()
@@ -424,6 +530,36 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         self.assertIn("mTLS", str(raised.exception))
         self.assertIn("private key", str(raised.exception))
 
+    def _request_creation_message(self, roles):
+        """Run Payment Request creation as a user with `roles`; (user can write settings, message log text)."""
+        self._break_the_key()
+        user = self.create_test_user_with_roles(roles=roles)
+        request = self._make_poll_request("Pending", ponto_id=False)
+        self.expectErrorLog("Ponto payment creation failed")
+        original_user = frappe.session.user
+        self.addCleanup(frappe.set_user, original_user)
+        frappe.set_user(user.name)
+        frappe.local.message_log = []
+        can_write = bool(frappe.has_permission(DT, "write"))
+        with transport_edge() as edge, self.assertRaises(frappe.ValidationError) as raised:
+            request.create_ponto_payment()
+        frappe.set_user(original_user)
+        self.assertEqual(edge.call_count, 0)
+        return can_write, json.dumps(frappe.local.message_log, default=str) + " " + str(raised.exception)
+
+    def test_payment_request_creation_shows_a_generic_message_without_write_on_settings(self):
+        can_write, shown = self._request_creation_message(["Verenigingen Staff", "Accounts Manager"])
+        self.assertFalse(can_write, "precondition: this user can edit Ponto Settings")
+        self.assertIn("temporarily unavailable", shown)
+        for detail in ("mTLS", "certificate", "private key", "use_ibanity_mtls"):
+            self.assertNotIn(detail, shown)
+
+    def test_payment_request_creation_shows_the_detail_with_write_on_settings(self):
+        can_write, shown = self._request_creation_message(["Verenigingen Administrator"])
+        self.assertTrue(can_write, "precondition: this user cannot edit Ponto Settings")
+        self.assertIn("mTLS", shown)
+        self.assertNotIn("temporarily unavailable", shown)
+
     def test_test_connection_button_reports_the_refusal_without_connecting(self):
         self._break_the_key()
         settings = frappe.get_single(DT)
@@ -468,6 +604,7 @@ class TestEntryPointsRefuseVisibly(_PollBase):
             PontoConfigurationService,
         )
 
+        self.expectErrorLog("Ponto transaction import failed")
         self._break_the_key()
         settings = frappe.get_single(DT)
         settings.set("bank_account_mappings", [])

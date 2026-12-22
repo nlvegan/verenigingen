@@ -285,8 +285,9 @@ class PontoOAuth2Service:
         import requests
 
         client_id, client_secret = self._get_credentials()
-        # Before the one-time code_verifier is consumed: a refusal (mTLS on, no usable key) must
-        # leave the authorization session intact so it can be retried once the key is fixed.
+        # Before the one-time code_verifier is consumed: a refusal (mTLS on, no usable key) keeps the
+        # PKCE verifier in the cache. Not the whole session: the callback endpoint has already
+        # consumed the state (verify_state) by now, so the operator starts the authorization again.
         cert_files = self._get_cert_files()
 
         # Get the code_verifier from cache (stored during authorization URL generation)

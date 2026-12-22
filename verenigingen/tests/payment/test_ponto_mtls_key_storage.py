@@ -109,10 +109,26 @@ def _self_signed_cert_for_key_f9(key_pem):
     return cert.public_bytes(serialization.Encoding.PEM).decode()
 
 
+def require_password_key_fields():
+    """Fail with a clear message on a site whose Ponto Settings schema predates the Password key fields.
+
+    These tests only mean something with the key fields stored as Password (in `__Auth`). A site still
+    on the plain `Code` schema fails them for a reason that looks like a product bug; load the branch
+    schema instead: `bench --site <site> reload-doctype "Ponto Settings"`.
+    """
+    fieldtype = frappe.get_meta(DT).get_field("ibanity_private_key").fieldtype
+    if fieldtype != "Password":
+        raise AssertionError(
+            f"Ponto Settings.ibanity_private_key is a {fieldtype} field on this site, not Password: the site "
+            'has not loaded this branch\'s schema. Run `bench --site <site> reload-doctype "Ponto Settings"`.'
+        )
+
+
 class _PontoKeyTestBase(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        require_password_key_fields()
         cls._snapshot = SingletonSnapshot(DT)
         cls._snapshot.backup()
         # A class cleanup, not tearDownClass: it runs after the class however a test ended and
