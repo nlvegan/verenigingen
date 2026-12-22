@@ -142,7 +142,9 @@ class TestInvoiceEventsCoverage(EnhancedTestCase):
 
         self.assertEqual(len(calls), 1, f"expected one enqueue, got {calls}")
         kw = calls[0]
-        self.assertEqual(kw.get("job_id"), f"payment_history_update_{member.name}")
+        self.assertEqual(
+            kw.get("job_id"), f"payment_history_update_{member.name}_invoice_submitted_{invoice.name}"
+        )
         self.assertTrue(kw.get("deduplicate"), "member payment-history job must be deduplicate'd")
         self.assertTrue(kw.get("enqueue_after_commit"), "job must be deferred until commit")
         self.assertTrue(kw.get("method", "").endswith("payment_history_subscriber.handle_invoice_submitted"))
