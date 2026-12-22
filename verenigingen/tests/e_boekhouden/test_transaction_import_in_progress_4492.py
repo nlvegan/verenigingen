@@ -69,7 +69,11 @@ class TestTransactionImportClaim4492(_StartImportBase):
         return frappe.db.get_value(_MIG_4492, doc.name, "transaction_import_status")
 
     def test_a_second_start_while_the_first_job_has_not_finished_is_refused(self):
-        """Nothing runs the job between the two calls, as while a real job is running."""
+        """Nothing runs the job between the two calls, as while a real job is running.
+
+        Note: this second call is refused by the pre-existing early status gate, not by the claim.
+        The claim's own refusal is pinned by test_the_row_lock_serialises_two_simultaneous_claims
+        and test_a_status_that_changed_after_the_early_gate_is_refused_by_the_claim."""
         doc = self._make_migration()
         first, first_enqueue = self._start_4492(doc)
         self.assertTrue(first["success"], first)
@@ -118,6 +122,37 @@ class TestTransactionImportClaim4492(_StartImportBase):
         self.assertEqual(self._status_4492(doc), "Failed")
         self.expectErrorLog("Error starting transaction import")
 
+    def test_a_failed_enqueue_restores_start_time_too(self):
+        doc = self._make_migration()
+        doc.db_set({"transaction_import_status": "Failed", "start_time": "2024-05-06 07:08:09"})
+        self._start_4492(doc, enqueue_side_effect=RuntimeError("redis is down"))
+        self.assertEqual(
+            str(frappe.db.get_value(_MIG_4492, doc.name, "start_time")), "2024-05-06 07:08:09"
+        )
+        self.expectErrorLog("Error starting transaction import")
+
+    def test_a_status_that_changed_after_the_early_gate_is_refused_by_the_claim(self):
+        """N1: the early gate sees Failed (allowed); a concurrent run then finishes Completed before this
+        request claims. The claim must re-apply the whole gate to the locked value and refuse (R2).
+        Simulated by changing the row inside the session-token call (the HTTP seam, which the
+        connection check between the two gates makes)."""
+        doc = self._make_migration()
+        doc.db_set("transaction_import_status", "Failed")
+
+        def other_run_completes(*args, **kwargs):
+            frappe.db.set_value(_MIG_4492, doc.name, "transaction_import_status", "Completed")
+            return "session-token"
+
+        m = _module_4492()
+        with patch(_SESSION_TOKEN_TARGET_4492, side_effect=other_run_completes), patch.object(
+            m.frappe, "enqueue"
+        ) as enqueue:
+            result = m.start_transaction_import(doc.name)
+        self.assertFalse(result["success"], result)
+        self.assertIn("Completed", result["error"])
+        self.assertEqual(enqueue.call_count, 0)
+        self.assertEqual(self._status_4492(doc), "Completed")
+
     def test_the_row_lock_serialises_two_simultaneous_claims(self):
         """A second session holds the row FOR UPDATE and writes In Progress while a claim is waiting
         on it. With the lock the claim waits, then sees In Progress and refuses. Without it the claim
@@ -159,7 +194,9 @@ class TestTransactionImportClaim4492(_StartImportBase):
             thread.join(60)
 
         self.assertEqual(out.get("holder"), "held", out)
-        self.assertIsNone(out.get("claimant"), out)
+        previous, refusal = out.get("claimant")
+        self.assertIsNone(previous, out)
+        self.assertIn("In Progress", refusal)
 
 
 class TestTheJobNeverLeavesInProgress4492(_StartImportBase):

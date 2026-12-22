@@ -1641,19 +1641,9 @@ def start_transaction_import(
             }
         # #4495: Step 2 is gated on its own status, so a Completed Step 1 does not block it.
         import_status = migration.transaction_import_status or "Draft"
-        if import_status == "Completed":
-            # R2 (#3927): a Completed transaction import had nothing fail; it is not re-run.
-            return {
-                "success": False,
-                "error": "The transaction import is Completed; a new migration document is needed "
-                "to import again.",
-            }
-        if import_status != "Draft" and import_status not in RERUNNABLE_STATUSES:
-            return {
-                "success": False,
-                "error": f"The transaction import is {import_status}; it must be Draft, Partial or Failed "
-                "to start again.",
-            }
+        refusal = _transaction_import_start_refusal(import_status)
+        if refusal:
+            return {"success": False, "error": refusal}
 
         # Check if REST API is configured and verify connection
         settings = frappe.get_single("E-Boekhouden Settings")
@@ -1689,13 +1679,9 @@ def start_transaction_import(
 
         # #4492: claim the run before anything is written, so a second click (or a second
         # caller) while the job runs is refused instead of enqueueing a second job.
-        claimed_from = _claim_transaction_import(migration_name)
-        if claimed_from is None:
-            return {
-                "success": False,
-                "error": "The transaction import is already In Progress. If its job died, a System "
-                "Manager can use 'Reset stuck transaction import'.",
-            }
+        claimed_from, refusal = _claim_transaction_import(migration_name)
+        if refusal:
+            return {"success": False, "error": refusal}
 
         try:
             message = _configure_transaction_import(migration, import_type)
@@ -1706,7 +1692,7 @@ def start_transaction_import(
                 "verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration.run_full_rest_import_job",
                 migration_name=migration_name,
                 mutation_types=mutation_types,
-                prior_status=claimed_from,
+                prior_status=claimed_from[0],
                 queue="long",
                 timeout=7200 if import_type == "all" else 3600,  # 2 hours for full, 1 hour for recent
             )
@@ -1751,34 +1737,66 @@ def _configure_transaction_import(migration, import_type):
     return "Full transaction import started via REST API"
 
 
+def _transaction_import_start_refusal(status):
+    """Why a transaction import in `status` may not start, or None if it may.
+
+    One predicate for the early gate in start_transaction_import and for the claim, which
+    re-applies it to the status read under the row lock (a concurrent run may have moved
+    the row since the early read).
+    """
+    if status == "Completed":
+        # R2 (#3927): a Completed transaction import had nothing fail; it is not re-run.
+        return "The transaction import is Completed; a new migration document is needed to import again."
+    if status == "In Progress":
+        return (
+            "The transaction import is already In Progress. If its job died, a System Manager can use "
+            "'Reset stuck transaction import'."
+        )
+    if status != "Draft" and status not in RERUNNABLE_STATUSES:
+        return f"The transaction import is {status}; it must be Draft, Partial or Failed to start again."
+    return None
+
+
 def _claim_transaction_import(migration_name):
-    """Mark the transaction import In Progress, or return None if it already is (#4492).
+    """Mark the transaction import In Progress (#4492); returns (previous, refusal).
+
+    previous is (status, start_time) as they were, for _release_transaction_import.
+
+    refusal is None when the claim succeeded, else the reason it was refused (the status read
+    under the lock fails _transaction_import_start_refusal).
 
     The row lock makes the check-and-write atomic: a concurrent claim waits here, then
-    sees In Progress. The status is read by the locking SELECT itself, because a plain read
-    in this transaction could return the snapshot taken before the lock. Returns the status
-    the run started from (the job needs it to count a Partial run's earlier imports).
+    sees the new status. The status is read by the locking SELECT itself, because a plain read
+    in this transaction could return the snapshot taken before the lock. The job needs the
+    previous status to count a Partial run's earlier imports.
     """
     rows = frappe.db.sql(
         "SELECT transaction_import_status FROM `tabE-Boekhouden Migration` WHERE name = %s FOR UPDATE",
         (migration_name,),
     )
     status = (rows[0][0] if rows else None) or "Draft"
-    if status == "In Progress":
+    refusal = _transaction_import_start_refusal(status)
+    if refusal:
         frappe.db.commit()  # release the row lock; nothing was written
-        return None
+        return None, refusal
+    start_time = frappe.db.get_value("E-Boekhouden Migration", migration_name, "start_time")
     frappe.db.set_value(
         "E-Boekhouden Migration",
         migration_name,
         {"transaction_import_status": "In Progress", "start_time": frappe.utils.now_datetime()},
     )
     frappe.db.commit()
-    return status
+    return (status, start_time), None
 
 
-def _release_transaction_import(migration_name, status):
-    """Put back the status a claim replaced, when no job will run."""
-    frappe.db.set_value("E-Boekhouden Migration", migration_name, "transaction_import_status", status)
+def _release_transaction_import(migration_name, previous):
+    """Put back the (status, start_time) a claim replaced, when no job will run."""
+    status, start_time = previous
+    frappe.db.set_value(
+        "E-Boekhouden Migration",
+        migration_name,
+        {"transaction_import_status": status, "start_time": start_time},
+    )
     frappe.db.commit()
 
 
