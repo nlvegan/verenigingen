@@ -299,12 +299,31 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
         self.assert_only_active_offered_4648(people, offered, "get_eligible_invoices_for_batching")
 
     def test_optimizer_billing_gate(self):
+        """The row is otherwise valid (membership, Active membership status, an Active mandate), so only
+        the member status can refuse it; the Active control proves the row passes."""
         from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
 
         people = self.terminated_people_4648()
+
+        def row(who, member_status):
+            return {
+                "member": who.member,
+                "member_status": member_status,
+                "invoice": who.invoice,
+                "membership": frappe.db.get_value("Membership", {"member": who.member}, "name"),
+                "membership_status": "Active",
+                "payment_method": "SEPA Direct Debit",
+            }
+
+        self.assertTrue(opt.validate_member_eligibility_for_billing(row(people["Active"], "Active")))
         for reaches in TERMINATIONS_4648:
-            row = {"member": people[reaches].member, "member_status": reaches, "invoice": "X"}
-            self.assertFalse(opt.validate_member_eligibility_for_billing(row), reaches)
+            self.assertFalse(
+                opt.validate_member_eligibility_for_billing(row(people[reaches], reaches)), reaches
+            )
+            self.assertTrue(
+                opt.validate_member_eligibility_for_billing(row(people[reaches], "Active")),
+                f"control: the {reaches} member's row passes every other check",
+            )
 
     def test_optimizer_pending_invoice_report_names_terminated_members(self):
         from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
@@ -532,3 +551,58 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         )
         self.assertEqual(self.invoice_state_4648(second).docstatus, 2, "the next invoice is still cancelled")
         self.assertIn(who.invoice, " ".join(d for _a, d in self.audit_4648(request)))
+
+
+class TestPaymentFailureNoticesSkipTerminatedMembers4648(TerminatedMembersBase4648):
+    """The two mails a failed collection sends the debtor ("retry scheduled / failed", and the final
+    "payment failed" notice) are dunning too: a collection submitted before the termination can bounce
+    after it."""
+
+    def setUp(self):
+        super().setUp()
+        self.key("payment_failure_final", "Document-Field")
+
+    def retry_record_4648(self, who, status):
+        return frappe.get_doc(
+            {
+                "doctype": "SEPA Payment Retry",
+                "invoice": who.invoice,
+                "member": who.member,
+                "original_amount": 25,
+                "retry_count": 3,
+                "status": status,
+                "next_retry_date": add_days(today(), 3),
+            }
+        ).insert()
+
+    def people_4648(self):
+        people = {"Active": self.member_with_dues_invoice_4648("Ctl")}
+        for reaches in TERMINATIONS_4648:
+            people[reaches] = self.member_with_dues_invoice_4648(reaches)
+            self.terminate_4648(
+                people[reaches], reaches, cancel_outstanding_invoices=0, cancel_sepa_mandates=0
+            )
+        for who in people.values():
+            self.mark(who.email)
+        return people
+
+    def test_the_final_failure_notice_skips_terminated_members(self):
+        from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
+
+        people = self.people_4648()
+        for key, who in people.items():
+            PaymentRetryManager().send_member_exhaustion_notification(self.retry_record_4648(who, "Failed"))
+            self.assertEqual(self.mails_to_4648(who.email), 1 if key == "Active" else 0, key)
+
+    def test_the_retry_scheduled_and_failed_notices_skip_terminated_members(self):
+        from verenigingen.verenigingen_payments.utils.sepa_notifications import (
+            SEPAMandateNotificationManager,
+        )
+
+        people = self.people_4648()
+        for status in ("Scheduled", "Failed"):
+            for key, who in people.items():
+                record = self.retry_record_4648(who, status)
+                self.mark(who.email)
+                SEPAMandateNotificationManager().send_payment_retry_notification(record)
+                self.assertEqual(self.mails_to_4648(who.email), 1 if key == "Active" else 0, f"{status} {key}")

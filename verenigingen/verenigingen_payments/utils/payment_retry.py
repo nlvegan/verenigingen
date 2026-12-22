@@ -250,7 +250,8 @@ class PaymentRetryManager:
             return
         try:
             member = frappe.get_doc("Member", retry_record.member)
-            if not member.email:
+            # A collection submitted before the termination can still bounce after it (#4648)
+            if not member.email or is_terminated_member_status(member.status):
                 return
             from verenigingen.services.communication.email_service import get_email_service
 
