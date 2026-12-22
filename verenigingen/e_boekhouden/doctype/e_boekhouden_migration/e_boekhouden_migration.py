@@ -627,30 +627,6 @@ class EBoekhoudenMigration(Document):
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    @frappe.whitelist()
-    @high_security_api(operation_type=OperationType.FINANCIAL)
-    def test_group_mappings(self):
-        """Test the group mapping functionality"""
-        try:
-            # Get E-Boekhouden settings
-            settings = frappe.get_single("E-Boekhouden Settings")
-
-            # Parse mappings
-            mappings = self.parse_account_group_mappings(settings)
-
-            return {
-                "success": True,
-                "mappings_count": len(mappings),
-                "mappings": mappings,
-                "balance_sheet_field_exists": hasattr(settings, "balance_sheet_group_mappings"),
-                "pl_field_exists": hasattr(settings, "pl_group_mappings"),
-                "balance_sheet_value": getattr(settings, "balance_sheet_group_mappings", "Field not found"),
-                "pl_value": getattr(settings, "pl_group_mappings", "Field not found"),
-            }
-
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
     def ensure_root_accounts(self, settings):
         """Ensure root accounts exist based on E-boekhouden categories and Dutch accounting standards.
 

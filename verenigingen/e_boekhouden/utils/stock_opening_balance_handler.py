@@ -8,7 +8,6 @@ instead of trying to update stock accounts directly via Journal Entries.
 import frappe
 from frappe.utils import flt, getdate
 
-from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -191,32 +190,3 @@ def _get_or_create_stock_item_for_account(account, company, debug_info):
     except Exception as e:
         debug_info.append(f"Error creating stock item for {account}: {str(e)}")
         return None
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.ADMIN)
-def test_stock_reconciliation():
-    """Test function to verify stock reconciliation creation"""
-    debug_info = []
-
-    # Get company from E-Boekhouden Settings
-    settings = frappe.get_single("E-Boekhouden Settings")
-    company = settings.default_company
-
-    if not company:
-        return {"error": "No company configured in E-Boekhouden Settings", "debug_info": debug_info}
-
-    # Find stock account for the configured company
-    stock_account = frappe.db.get_value(
-        "Account", {"account_number": "30000", "company": company, "account_type": "Stock"}, "name"
-    )
-
-    if not stock_account:
-        return {"error": f"No stock account (30000) found for company {company}", "debug_info": debug_info}
-
-    # Test data with dynamic account lookup
-    stock_accounts_data = [{"account": stock_account, "balance": 1057.06}]
-
-    result = create_stock_reconciliation_for_opening_balance(stock_accounts_data, company, debug_info)
-
-    return {"result": result, "debug_info": debug_info}

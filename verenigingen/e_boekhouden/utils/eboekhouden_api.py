@@ -554,49 +554,6 @@ def get_dashboard_data_api():
 
 
 @frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def fix_account_types():
-    """Fix migrated accounts that have party requirements"""
-    try:
-        # Find migrated accounts that are Receivable/Payable
-        receivable_accounts = frappe.db.get_all(
-            "Account",
-            {"account_type": "Receivable", "account_number": ["!=", ""]},
-            ["name", "account_name", "account_number"],
-        )
-
-        payable_accounts = frappe.db.get_all(
-            "Account",
-            {"account_type": "Payable", "account_number": ["!=", ""]},
-            ["name", "account_name", "account_number"],
-        )
-
-        fixed_accounts = []
-
-        # Fix Receivable accounts
-        for account in receivable_accounts:
-            frappe.db.set_value("Account", account.name, "account_type", "Current Asset")
-            fixed_accounts.append(f"{account.name} (Receivable → Current Asset)")
-
-        # Fix Payable accounts
-        for account in payable_accounts:
-            frappe.db.set_value("Account", account.name, "account_type", "Current Liability")
-            fixed_accounts.append(f"{account.name} (Payable → Current Liability)")
-
-        frappe.db.commit()
-
-        return {
-            "success": True,
-            "message": f"Fixed {len(fixed_accounts)} accounts",
-            "fixed_accounts": fixed_accounts,
-        }
-
-    except Exception as e:
-        frappe.log_error(f"Error fixing account types: {str(e)}")
-        return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def explore_invoice_fields():
     """Explore what fields are available in invoice data"""

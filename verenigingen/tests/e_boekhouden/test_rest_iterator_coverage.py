@@ -17,9 +17,8 @@ This mirrors the sibling ``test_http_client_mixin.py`` pattern: subclass the cli
 inject a fake settings object, and drive responses through the transport seam.
 
 OUT OF SCOPE (genuinely API-required / thin wrappers):
-  * The whitelisted endpoints estimate_mutation_range / fix_crediteuren_accounts --
-    they only instantiate the iterator (needs a live token) and forward to the methods
-    covered here, or mutate live Accounts.
+  * The whitelisted endpoint estimate_mutation_range -- it only instantiates the
+    iterator (needs a live token) and forwards to the methods covered here.
 
 Run with:
     bench --site test_site_1 run-tests --app verenigingen \

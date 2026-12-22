@@ -173,13 +173,6 @@ reset_stuck_migration()
 frappe.call('verenigingen.utils.eboekhouden.eboekhouden_api.preview_chart_of_accounts')
 ```
 
-**Solution 2: Fix Account Mappings**
-
-```python
-# Fix account type assignments
-frappe.call('verenigingen.utils.eboekhouden.eboekhouden_api.fix_account_types')
-```
-
 ### Performance Issues
 
 #### Problem: Slow migration performance
