@@ -78,3 +78,19 @@ class TestPaymentHistoryAlertFailureLog4238(FrappeTestCase):
             frappe.db.count("System Alert", {"message": ("like", f"%({MARKER_COUNT_4238} missing entries)%")}),
             1,
         )
+
+    def test_create_alert_raising_writes_an_error_log_row_with_the_exception_text(self):
+        """Fault injection at the boundary: ``SystemAlert.create_alert`` is made to RAISE (it
+        normally swallows its own failures and returns None, so the outer ``except`` in
+        ``_create_payment_history_alert`` is otherwise unreachable). Everything else runs for real.
+
+        # Mock justified: no natural way to make create_alert raise past its own try/except.
+        """
+        from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
+
+        with patch.object(SystemAlert, "create_alert", side_effect=RuntimeError("create_alert raised 4331b")):
+            _create_payment_history_alert(MARKER_COUNT_4238, 0, 0)
+        rows = _error_log_rows_4238()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("create_alert raised 4331b", rows[0].error)
+

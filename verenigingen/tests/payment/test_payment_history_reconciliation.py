@@ -478,3 +478,41 @@ class TestPaymentHistoryReconciliation(EnhancedTestCase):
         job_ids, _result = self._enqueued_job_ids()
 
         self.assertIn(f"fin_history_payment_{member.name}", job_ids)
+
+    def test_trim_and_validator_resolve_a_rank_tie_the_same_way(self):
+        """Three invoices on one posting date, cap 2: the trim keeps the two highest invoice ids,
+        and the validator skips the dropped one (it ranks below the lowest kept row) but repairs a
+        later, higher-id invoice. Both read `payment_history_rank_key`, so they cannot disagree (#4568)."""
+        import inspect
+
+        from verenigingen.utils import (
+            member_financial_history_manager as manager_module,
+            payment_history_validator as validator_module,
+        )
+        from verenigingen.utils.background_jobs import drain_member_payment_history
+
+        for module, name in ((manager_module.MemberFinancialHistoryManager, "_newest_entries"),
+                             (validator_module, "_drop_unplaceable_missing")):
+            self.assertIn("payment_history_rank_key(", inspect.getsource(getattr(module, name)))
+
+        previous = frappe.db.get_single_value("Verenigingen Settings", "max_payment_history_entries")
+        frappe.db.set_single_value("Verenigingen Settings", "max_payment_history_entries", 2)
+        self.addCleanup(
+            frappe.db.set_single_value, "Verenigingen Settings", "max_payment_history_entries", previous
+        )
+        member = self._make_member_with_customer("c4568tie")
+        invoices = [build_eur_membership_invoice(self, member.customer, 42.0).name for _ in range(3)]
+        drain_member_payment_history(member.name, member.customer)
+        kept = set(
+            frappe.get_all("Member Payment History", filters={"parent": member.name}, pluck="invoice")
+        )
+        self.assertEqual(kept, set(sorted(invoices)[1:]), "the trim must keep the two highest ids of the tie")
+
+        job_ids, _result = self._enqueued_job_ids()
+        self.assertNotIn(f"fin_history_payment_{member.name}", job_ids)
+
+        newer = self._missing_invoice_4568(member, 0)
+        self.assertGreater(newer.name, max(invoices))
+        job_ids, _result = self._enqueued_job_ids()
+        self.assertIn(f"fin_history_payment_{member.name}", job_ids)
+

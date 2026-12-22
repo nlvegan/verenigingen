@@ -14,7 +14,7 @@ Key Features:
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_to_date, getdate, now_datetime, today
+from frappe.utils import add_days, add_to_date, now_datetime, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
@@ -184,6 +184,7 @@ def _drop_unplaceable_missing(missing_rows):
     from verenigingen.utils.member_financial_history_manager import (
         get_max_payment_history_entries,
         payment_history_rank_date,
+        payment_history_rank_key,
     )
 
     members = sorted({row.member_name for row in missing_rows})
@@ -200,7 +201,7 @@ def _drop_unplaceable_missing(missing_rows):
         as_dict=True,
     ):
         kept_keys.setdefault(r.parent, []).append(
-            _history_rank_key(
+            payment_history_rank_key(
                 payment_history_rank_date(r.coverage_end_date, r.posting_date), r.posting_date, r.invoice
             )
         )
@@ -209,18 +210,13 @@ def _drop_unplaceable_missing(missing_rows):
         row
         for row in missing_rows
         if row.member_name not in lowest_kept
-        or _history_rank_key(
+        or payment_history_rank_key(
             payment_history_rank_date(row.custom_coverage_end_date, row.posting_date),
             row.posting_date,
             row.invoice_name,
         )
         > lowest_kept[row.member_name]
     ]
-
-
-def _history_rank_key(rank_date, own_date, invoice):
-    """The trim's sort key (`_newest_entries`): rank date, posting date, then invoice id."""
-    return (getdate(rank_date or "1900-01-01"), getdate(own_date or "1900-01-01"), str(invoice or ""))
 
 
 def _is_stale_row(row):
