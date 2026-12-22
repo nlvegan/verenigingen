@@ -132,24 +132,7 @@ class MemberFinancialHistoryManager:
 
         for attempt in range(max_attempts):
             try:
-                # Lock BEFORE reload to prevent race conditions.
-                #
-                # The table comes from the document, not from this class's name:
-                # the manager is built with whatever doc the caller has, and the
-                # Mollie webhook builds it with a Donor. Hard-coding `tabMember`
-                # meant that lock matched zero rows on that path and silently
-                # took no lock at all -- a FOR UPDATE that matches nothing is not
-                # an error. #424.
-                #
-                # get_value has two shapes that lock nothing just as quietly: a
-                # Single (get_values_from_single ignores for_update) and a doc whose
-                # name EQUALS its doctype (get_values treats that as the Single form
-                # and emits no SQL at all). Neither is reachable from the callers --
-                # every one holds a saved Member or Donor, both series/format-named.
-                frappe.db.get_value(self.doc.doctype, self.doc.name, "name", for_update=True)
-
-                # Reload document to get latest version
-                self.doc.reload()
+                self._lock_and_reload()
 
                 # Get current history list
                 history_list = getattr(self.doc, self.history_field, []) or []
@@ -259,6 +242,8 @@ class MemberFinancialHistoryManager:
             bool: Success status
         """
         try:
+            self._lock_and_reload()
+
             # Get current history list
             history_list = getattr(self.doc, self.history_field, []) or []
 
@@ -323,6 +308,7 @@ class MemberFinancialHistoryManager:
             if field_updates is None:
                 return False
 
+            self._lock_and_reload()
             history_list = getattr(self.doc, self.history_field, []) or []
 
             # Find and update the entry
@@ -354,6 +340,32 @@ class MemberFinancialHistoryManager:
                 "Financial History Field Update Error",
             )
             return False
+
+    def _lock_and_reload(self):
+        """Lock the owner row and re-read it AND its child tables as committed (#4597).
+
+        Every writer of the history table goes through this one helper, before it reads the rows
+        it will rewrite. `update_child_table` deletes every row the in-memory list lacks, so the
+        list must be the latest committed one.
+
+        A plain `SELECT ... FOR UPDATE` on the owner followed by a plain `reload()` is NOT enough.
+        MariaDB runs at REPEATABLE READ and a plain SELECT reads the snapshot fixed by the job's
+        FIRST consistent read; a job whose snapshot predates another job's commit gets the lock
+        but still reloads the old rows, and its write then drops the other job's row. A LOCKING
+        read returns the latest committed version whatever the snapshot, so the reload runs with
+        `flags.for_update`: Frappe then appends FOR UPDATE to the parent read and to every child
+        table read.
+
+        The table comes from the document, not from this class's name: the Mollie webhook builds
+        the manager with a Donor, and a hard-coded `tabMember` lock matched zero rows there and
+        silently locked nothing (#424). Reloading by `doc.doctype` keeps that.
+        """
+        had_flag = self.doc.flags.for_update
+        self.doc.flags.for_update = True
+        try:
+            self.doc.reload()
+        finally:
+            self.doc.flags.for_update = had_flag
 
     def _resolve_child_doctype(self):
         """The child doctype behind `self.history_field`, or None if it is not a table.
