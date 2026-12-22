@@ -53,6 +53,19 @@ def payment_history_rank_date(coverage_end_date, posting_date):
     return coverage_end_date or posting_date
 
 
+def payment_history_rank_key(rank_date, own_date, row_id):
+    """The ONE sort key of a history row: rank date, own date, then id (#4568).
+
+    Used by the trim (`_newest_entries`) and by the validator's skip decision, so a tie is
+    resolved the same way in both. Missing dates rank oldest.
+    """
+    return (
+        getdate(rank_date or "1900-01-01"),
+        getdate(own_date or "1900-01-01"),
+        str(row_id or ""),
+    )
+
+
 def _payment_history_row_rank_date(entry):
     return payment_history_rank_date(
         getattr(entry, "coverage_end_date", None), getattr(entry, "posting_date", None)
@@ -487,11 +500,7 @@ class MemberFinancialHistoryManager:
         def rank(entry):
             own_date = getattr(entry, self.date_field, None)
             ranked_date = self.rank_date_of(entry) if self.rank_date_of else own_date
-            return (
-                getdate(ranked_date or "1900-01-01"),
-                getdate(own_date or "1900-01-01"),
-                str(getattr(entry, self.id_field, None) or ""),
-            )
+            return payment_history_rank_key(ranked_date, own_date, getattr(entry, self.id_field, None))
 
         newest = sorted(history_list, key=rank, reverse=True)[: self.max_entries]
         if self.sort_by_date:
