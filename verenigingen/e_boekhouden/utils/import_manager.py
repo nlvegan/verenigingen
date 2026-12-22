@@ -78,6 +78,7 @@ class EBoekhoudenImportManager:
         results["imported"] = import_results["imported"]
         results["failed"] = import_results["failed"]
         results["errors"] = import_results["errors"]
+        results["aborted_types"] = import_results["aborted_types"]
         results["log"].extend(import_results["log"])
 
         return results
@@ -160,12 +161,18 @@ class EBoekhoudenImportManager:
 
     def _import_mutations(self, from_date=None, to_date=None, mutation_types=None):
         """Import mutations with enhanced data"""
-        from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import _process_single_mutation
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+            MUTATION_TYPE_PLURAL,
+            _process_single_mutation,
+        )
 
-        results = {"imported": 0, "failed": 0, "errors": [], "log": []}
+        results = {"imported": 0, "failed": 0, "errors": [], "log": [], "aborted_types": []}
 
         # Get mutations from E-Boekhouden
-        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+            EBoekhoudenRESTIterator,
+            IncompleteMutationFetchError,
+        )
 
         iterator = EBoekhoudenRESTIterator()
 
@@ -173,6 +180,9 @@ class EBoekhoudenImportManager:
             mutation_types = [1, 2, 3, 4]  # Purchase Invoices, Sales Invoices, Payments
 
         for mutation_type in mutation_types:
+            type_name = MUTATION_TYPE_PLURAL.get(mutation_type, f"Type {mutation_type}")
+            mutations = []
+            imported_before = results["imported"]
             try:
                 # The iterator takes no date arguments (the REST list endpoint is paged by type),
                 # so the range is applied after the fetch, as start_full_rest_import does (#3924).
@@ -191,10 +201,24 @@ class EBoekhoudenImportManager:
                             results["imported"] += 1
                             results["log"].append(f"Imported {doc.doctype} {doc.name}")
 
+                    except IncompleteMutationFetchError:
+                        raise  # #4584: e-Boekhouden is unreachable; aborts this type, handled below
                     except Exception as e:
                         results["failed"] += 1
                         results["errors"].append(f"Mutation {mutation.get('id')}: {str(e)}")
 
+            except IncompleteMutationFetchError as outage:
+                # #4584 (ruling 2026-12-22), as the migration does since #4521/#3896: an outage, or an
+                # incomplete page fetch, aborts this mutation type. Carrying on would only try every
+                # later mutation against an unreachable e-Boekhouden. What was imported before stays;
+                # the rest of the type counts as failed. The other types still run.
+                not_imported = max(len(mutations) - (results["imported"] - imported_before), 1)
+                results["failed"] += not_imported
+                results["aborted_types"].append(type_name)
+                results["errors"].append(
+                    f"ABORTED importing mutation type {mutation_type} ({type_name}): "
+                    f"e-Boekhouden unreachable: {outage}"
+                )
             except Exception as e:
                 results["errors"].append(f"Error fetching mutations type {mutation_type}: {str(e)}")
 
