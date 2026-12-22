@@ -249,9 +249,9 @@ class TestResetStuckTransactionImport4492(_StartImportBase):
             user.send_welcome_email = 0
             user.insert(ignore_permissions=True)
         user = frappe.get_doc("User", email)
-        # A role profile that clears the endpoint's HIGH security decorator (it admits only users with a
+        # A role profile that clears the endpoint's CRITICAL security decorator (it admits only users with a
         # vetted profile), so the System Manager check in the endpoint is what refuses this caller.
-        user.role_profile_name = "Verenigingen Chapter Board Member"
+        user.role_profile_name = "Verenigingen Treasurer"
         user.save(ignore_permissions=True)
         cls.plain_user_4492 = email
 
@@ -309,6 +309,55 @@ class TestResetStuckTransactionImport4492(_StartImportBase):
             self._reset_4492(doc.name)
         self.assertIn("Only System Managers", str(ctx.exception))  # ours, not the decorator's
         self.assertEqual(frappe.db.get_value(_MIG_4492, doc.name, "transaction_import_status"), "In Progress")
+
+    def _user_with_profile_4492(self, email, profile, system_manager):
+        if not frappe.db.exists("User", email):
+            user = frappe.new_doc("User")
+            user.email = email
+            user.first_name = "Tier4492"
+            user.send_welcome_email = 0
+            user.insert(ignore_permissions=True)
+        user = frappe.get_doc("User", email)
+        user.role_profile_name = profile
+        user.save(ignore_permissions=True)
+        if system_manager and "System Manager" not in frappe.get_roles(email):
+            # Not user.add_roles(): it saves the User, and a save re-derives roles from the profile.
+            frappe.get_doc(
+                {
+                    "doctype": "Has Role",
+                    "parent": email,
+                    "parenttype": "User",
+                    "parentfield": "roles",
+                    "role": "System Manager",
+                }
+            ).insert(ignore_permissions=True)
+        frappe.clear_cache(user=email)  # get_roles is cached per user
+        return email
+
+    def test_the_endpoint_is_registered_and_gated_at_the_critical_tier_not_high(self):
+        """#4492 / #2774: ``high_security_api(ADMIN)`` hardcodes HIGH, which admits Verenigingen Staff, so
+        the ADMIN label was not a gate. A System Manager whose only profile is HIGH-tier (Staff) clears
+        the body check, so only the decorator tier can refuse it: this is the discriminating case."""
+        m = _module_4492()
+        frappe.is_whitelisted(m.reset_transaction_import)  # raises PermissionError when not registered
+        doc = self._stuck_4492()
+        staff = self._user_with_profile_4492("staff-sysmgr-4492@example.com", "Verenigingen Staff", True)
+        frappe.set_user(staff)
+        self.assertIn("System Manager", frappe.get_roles())
+        with self.assertRaises(frappe.PermissionError) as ctx:
+            self._reset_4492(doc.name)
+        self.assertNotIn("Only System Managers", str(ctx.exception))  # the decorator's refusal
+        self.assertEqual(frappe.db.get_value(_MIG_4492, doc.name, "transaction_import_status"), "In Progress")
+
+    def test_a_system_manager_with_a_critical_tier_profile_passes_the_decorator(self):
+        """Control: the CRITICAL gate is not simply closed to everyone."""
+        doc = self._stuck_4492()
+        admin = self._user_with_profile_4492(
+            "admin-sysmgr-4492@example.com", "Verenigingen Administrator", True
+        )
+        frappe.set_user(admin)
+        self.assertTrue(self._reset_4492(doc.name)["success"])
+        self.assertEqual(frappe.db.get_value(_MIG_4492, doc.name, "transaction_import_status"), "Failed")
 
     def test_the_refusal_is_the_same_for_an_existing_and_an_unknown_migration(self):
         doc = self._stuck_4492()

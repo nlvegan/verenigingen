@@ -1801,7 +1801,7 @@ def _release_transaction_import(migration_name, previous):
 
 
 @frappe.whitelist(methods=["POST"])
-@high_security_api(operation_type=OperationType.ADMIN)
+@critical_api(operation_type=OperationType.ADMIN)
 def reset_transaction_import(migration_name: str):
     """Admin escape for a Step-2 import stuck In Progress (#4492, maintainer ruling 2026-12-22).
 
