@@ -2,7 +2,7 @@
 The webhook rate limiter must be keyed on the TRUSTED client IP, not on the
 leftmost X-Forwarded-For entry (issue #1764).
 
-Frappe sets ``frappe.local.request_ip`` from the LEFTMOST X-Forwarded-For
+Older frappe set ``frappe.local.request_ip`` from the LEFTMOST X-Forwarded-For
 entry, which the client chooses. Keying the per-IP bucket on it lets an
 attacker mint a fresh bucket per request by varying that header.
 
@@ -88,10 +88,21 @@ class _WebhookRequestCase(VereningingenTestCase):
 
 class TestWebhookLimiterClientIp(_WebhookRequestCase):
 
-    def test_premise_frappe_request_ip_is_the_spoofed_value(self):
-        """Control: without this the rest of the file proves nothing."""
+    def test_premise_the_spoofed_value_is_on_the_request_and_the_trusted_ip_is_not_it(self):
+        """Control: without this the rest of the file proves nothing.
+
+        Version-independent (#4669). Older frappe set ``request_ip`` to the spoofed leftmost
+        entry; frappe 16.68 (a3a4100730) resolves it from the right, so pinning
+        ``request_ip == spoofed`` is false upstream. What the file needs is that the forged
+        value really is carried by the request (so a limiter keyed on the raw leftmost entry
+        WOULD mint it as a bucket) and that the app's trusted resolver ignores it.
+        """
+        from verenigingen.utils.security.client_ip import get_client_ip
+
         self._install_real_webhook_request(xff=f"{_spoofed(1)}, {REAL_CLIENT}")
-        self.assertEqual(frappe.local.request_ip, _spoofed(1))
+        self.assertEqual(frappe.local.request.headers["X-Forwarded-For"].split(",")[0].strip(), _spoofed(1))
+        self.assertEqual(get_client_ip(), REAL_CLIENT)
+        self.assertNotEqual(get_client_ip(), _spoofed(1))
 
     def _assert_charged_to_real_client(self, call):
         self._install_real_webhook_request(xff=f"{_spoofed(1)}, {REAL_CLIENT}")
