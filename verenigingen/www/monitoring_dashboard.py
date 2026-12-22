@@ -22,12 +22,7 @@ from verenigingen.services.monitoring.monitoring_metrics_service import (
     MonitoringMetricsService,
 )
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    high_security_api,
-    standard_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.security.security_monitoring import get_security_monitor
 
 
@@ -448,17 +443,3 @@ def refresh_advanced_dashboard_data():
     except Exception as e:
         frappe.log_error(f"Error refreshing advanced dashboard data: {str(e)}")
         return {"error": str(e)}
-
-
-# ===== DEVELOPMENT UTILITIES =====
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def cleanup_test_data():
-    """Clean up test data created during comprehensive tests."""
-    from verenigingen.tests.integration.test_monitoring_system import (
-        cleanup_test_data as cleanup_impl,
-    )
-
-    return cleanup_impl()

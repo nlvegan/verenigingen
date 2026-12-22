@@ -520,7 +520,6 @@ verenigingen/verenigingen_payments/api/sepa_batch_notifications.py::send_batch_w
 verenigingen/verenigingen_payments/api/sepa_batch_notifications.py::send_critical_batch_notification::1
 verenigingen/verenigingen_payments/api/sepa_batch_notifications.py::send_daily_batch_summary::1
 verenigingen/verenigingen_payments/api/sepa_batch_notifications.py::send_system_error_notification::1
-verenigingen/verenigingen_payments/api/sepa_batch_notifications.py::test_notification_system::1
 verenigingen/verenigingen_payments/api/sepa_batch_ui.py::create_sepa_batch_validated::1
 verenigingen/verenigingen_payments/api/sepa_batch_ui_secure.py::create_sepa_batch_validated_secure::1
 verenigingen/verenigingen_payments/api/sepa_mandate_management.py::periodic_sepa_mandate_child_table_sync::2

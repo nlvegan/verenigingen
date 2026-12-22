@@ -9,14 +9,8 @@ from frappe.utils import get_url_to_form, today
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
-from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
-from verenigingen.utils.security.authorization import (
-    SEPAOperation,
-    SEPAPermissionLevel,
-    require_sepa_permission,
-)
+from verenigingen.utils.security.api_security_framework import high_security_api
 from verenigingen.utils.settings_utils import get_payments_settings
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 NO_RECIPIENTS_LOG_TITLE = "SEPA notification recipients"
@@ -351,59 +345,3 @@ def handle_automated_batch_validation(batch, critical_errors, warnings):
             "Batch Validation Handler",
         )
         return {"action": "error", "requires_intervention": True}
-
-
-@standard_api(operation_type=OperationType.FINANCIAL)
-@require_sepa_permission(SEPAPermissionLevel.ADMIN, SEPAOperation.BATCH_VALIDATE)
-@frappe.whitelist()
-def test_notification_system():
-    """Test the notification system - for development/testing only"""
-    try:
-        # Test email configuration
-        recipients = get_financial_admin_emails("email_template_test")
-        if not recipients:
-            return {"success": False, "error": "No recipients resolved; nothing was sent"}
-
-        subject = "🧪 SEPA Notification System Test"
-
-        # MIGRATED: Use unified EmailService with payment notification template
-        from verenigingen.services.communication.email_service import get_email_service
-
-        email_service = get_email_service()
-
-        context = {
-            "member_name": "System Administrator",
-            "notification_message": "This is a test message to verify the SEPA batch notification system is working correctly.",
-            "payment_reference": f"Test {frappe.utils.now()}",
-            "amount": "N/A",
-            "payment_date": str(frappe.utils.now()),
-            "payment_method": "SEPA Notification Test",
-            "next_steps": f"System Information: Site: {frappe.local.site}, Recipients Found: {len(recipients)}. If you receive this message, the notification system is configured correctly.",
-            "company": get_mollie_config().get_default_company(),
-        }
-
-        result = email_service.send_templated_email(
-            template_name="payment_notification",
-            recipients=recipients,
-            context=context,
-            subject_override=subject,
-            reference_doctype=None,
-            reference_name=None,
-            notification_key="email_template_test",
-        )
-        if not result.success or result.skip_reason:
-            # A skip (cooldown, disabled key, opt-out) or a failure sent nothing (#2178)
-            return {"success": False, "error": result.skip_reason or "Test notification was not queued"}
-
-        return {
-            "success": True,
-            "message": f"Test notification sent to {len(recipients)} recipients",
-            "recipients": recipients,
-        }
-
-    except NON_RESUMABLE_DB_ERRORS:
-        # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
-        raise
-    except Exception as e:
-        frappe.log_error(f"Error testing notification system: {str(e)}", "Notification System")
-        return {"success": False, "error": str(e)}

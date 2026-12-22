@@ -276,7 +276,6 @@ SITES_3002_B3 = (
         SENDERS_B3,
     ),
     ("verenigingen_payments/api/dd_batch_scheduler.py", "send_batch_creation_notification", SENDERS_B3),
-    ("verenigingen_payments/api/sepa_batch_notifications.py", "test_notification_system", SENDERS_B3),
     ("verenigingen_payments/mollie/api/sync.py", "_notify_subscription_status_change", SENDERS_B3),
     ("verenigingen_payments/utils/payment_alert_service.py", "_send_email_alert", SENDERS_B3),
     # outer frames (the guard at the sender is dead without these)

@@ -7,14 +7,9 @@ Health check and performance monitoring endpoints for Mollie integration.
 import frappe
 from frappe import _
 
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    high_security_api,
-    standard_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 
-from ..utils.error_recovery import RetryConfig, error_recovery
+from ..utils.error_recovery import error_recovery
 from ..utils.logging import MollieLogger
 from ..utils.monitoring import get_mollie_health_status, health_checker, performance_monitor
 
@@ -99,63 +94,6 @@ def get_performance_metrics():
         logger = MollieLogger("performance_api")
         logger.error("Failed to get performance metrics", error=e)
         frappe.throw(_("Failed to retrieve performance metrics"))
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def run_health_check():
-    """
-    Manually trigger a comprehensive health check (development only).
-
-    Returns:
-        Dict with health check results
-    """
-    try:
-        logger = MollieLogger("manual_health_check")
-        logger.info("Manual health check triggered")
-
-        health_report = health_checker.run_comprehensive_health_check()
-
-        logger.success(
-            "Manual health check completed",
-            {
-                "overall_status": health_report.get("overall_status"),
-                "total_checks": health_report.get("summary", {}).get("total_checks"),
-            },
-        )
-
-        return health_report
-
-    except Exception as e:
-        logger = MollieLogger("manual_health_check")
-        logger.error("Manual health check failed", error=e)
-        frappe.throw(_("Health check failed"))
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def clear_performance_data():
-    """
-    Clear accumulated performance data (development only).
-
-    Returns:
-        Dict with confirmation
-    """
-    try:
-        logger = MollieLogger("performance_management")
-        logger.info("Clearing performance data")
-
-        # Clear performance metrics
-        performance_monitor.metrics.clear()
-
-        logger.success("Performance data cleared")
-
-        return {"status": "success", "message": "Performance data cleared successfully"}
-
-    except Exception as e:
-        logger = MollieLogger("performance_management")
-        logger.error("Failed to clear performance data", error=e)
-        frappe.throw(_("Failed to clear performance data"))
 
 
 @frappe.whitelist()
@@ -416,90 +354,6 @@ def process_recovery_queues():
         logger = MollieLogger("recovery_queue_admin")
         logger.error("Recovery queue processing failed", error=e)
         frappe.throw(_("Failed to process recovery queues"))
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_error_recovery():
-    """
-    Test endpoint for error recovery mechanisms (development only).
-
-    This endpoint allows testing the error recovery system in a controlled way.
-
-    Returns:
-        Dict with test results
-    """
-    try:
-        logger = MollieLogger("error_recovery_test")
-        logger.info("Error recovery test requested")
-
-        test_results = {"timestamp": frappe.utils.now_datetime(), "tests_run": [], "all_passed": True}
-
-        # Test 1: Retry mechanism
-        try:
-            attempt_count = 0
-
-            def failing_operation():
-                nonlocal attempt_count
-                attempt_count += 1
-                if attempt_count < 3:
-                    raise Exception("Simulated failure")
-                return {"success": True, "attempts": attempt_count}
-
-            result = error_recovery.execute_with_retry(
-                failing_operation, "test_retry_operation", RetryConfig(max_attempts=3)
-            )
-
-            test_results["tests_run"].append(
-                {"test": "retry_mechanism", "status": "passed", "result": result}
-            )
-        except Exception as e:
-            test_results["tests_run"].append({"test": "retry_mechanism", "status": "failed", "error": str(e)})
-            test_results["all_passed"] = False
-
-        # Test 2: Circuit breaker
-        try:
-
-            def successful_operation():
-                return {"success": True}
-
-            result = error_recovery.execute_with_circuit_breaker(successful_operation, "test_circuit_breaker")
-
-            test_results["tests_run"].append(
-                {"test": "circuit_breaker", "status": "passed", "result": result}
-            )
-        except Exception as e:
-            test_results["tests_run"].append({"test": "circuit_breaker", "status": "failed", "error": str(e)})
-            test_results["all_passed"] = False
-
-        # Test 3: Recovery workflow creation
-        try:
-            workflow_id = error_recovery.create_recovery_workflow(
-                "test_workflow",
-                {"operation_type": "test", "test_data": "sample_data", "error_details": {"simulated": True}},
-                "manual_review",
-            )
-
-            test_results["tests_run"].append(
-                {"test": "recovery_workflow", "status": "passed", "workflow_id": workflow_id}
-            )
-        except Exception as e:
-            test_results["tests_run"].append(
-                {"test": "recovery_workflow", "status": "failed", "error": str(e)}
-            )
-            test_results["all_passed"] = False
-
-        logger.success(
-            "Error recovery test completed",
-            {"total_tests": len(test_results["tests_run"]), "all_passed": test_results["all_passed"]},
-        )
-
-        return test_results
-
-    except Exception as e:
-        logger = MollieLogger("error_recovery_test")
-        logger.error("Error recovery test failed", error=e)
-        return {"status": "error", "message": str(e)}
 
 
 def _get_recovery_performance_metrics():

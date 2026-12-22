@@ -12,7 +12,6 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
-from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
     _ensure_staff_only_diagnostics_access,
 )
@@ -29,10 +28,9 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
 
     Args:
         dry_run: If True, only show what would be created without actually creating
-        member_name: Restrict the sweep to one member. `fix_specific_member_sepa_mandate`
-            passes it: without it, "fix this member" ran the whole-site sweep and
-            created mandates for every other eligible member as a side effect, then
-            filtered the report down to the one that was asked about (#605).
+        member_name: Restrict the sweep to one member. Without it, "fix this member" ran the
+            whole-site sweep and created mandates for every other eligible member as a side
+            effect, then filtered the report down to the one that was asked about (#605).
     """
     # Check permissions
     if not frappe.has_permission("SEPA Mandate", "create"):
@@ -139,8 +137,7 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
                 # so submitting it is drift, not a supported lifecycle. Nothing
                 # downstream reads mandate.docstatus -- "is this mandate usable"
                 # is decided by status/is_active everywhere else in this module
-                # (see `existing_active` a few lines below and in
-                # `fix_specific_member_sepa_mandate`).
+                # (see `existing_active` a few lines below).
 
                 # Link mandate to member
                 member_doc = frappe.get_doc("Member", member.name)
@@ -203,88 +200,6 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
         message += f"\n{len(results['errors'])} errors occurred"
 
     return {"success": True, "message": message, "results": results}
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def fix_specific_member_sepa_mandate(member_name: str):
-    """
-    Create SEPA mandate for a specific member
-    """
-    try:
-        # Input validation
-        if not member_name:
-            frappe.throw(_("Member name is required"))
-
-        if not isinstance(member_name, str):
-            frappe.throw(_("Member name must be a string"))
-
-        if not frappe.has_permission("SEPA Mandate", "create"):
-            frappe.throw(_("You don't have permission to create SEPA mandates"))
-
-        # Validate member exists
-        if not DocumentExistenceValidator.check_document_exists("Member", member_name):
-            frappe.throw(_("Member {0} does not exist").format(member_name))
-
-        member = frappe.get_doc("Member", member_name)
-
-        # Validate member has required information
-        if not member.iban:
-            frappe.throw(_("Member does not have an IBAN"))
-
-        if member.payment_method != "SEPA Direct Debit":
-            frappe.throw(_("Member's payment method is not SEPA Direct Debit"))
-
-        # Check if an active MEMBERSHIP mandate already exists (#605). A donation
-        # mandate is not one, and refusing on it left the member without the mandate
-        # this endpoint exists to create.
-        existing_active = frappe.db.exists(
-            "SEPA Mandate",
-            {"member": member_name, "status": "Active", "is_active": 1, "used_for_memberships": 1},
-        )
-
-        if existing_active:
-            return {"success": False, "message": _("Member already has an active SEPA mandate")}
-
-        # Create the mandate -- for THIS member only; see create_missing_sepa_mandates
-        result = create_missing_sepa_mandates(dry_run=False, member_name=member_name)
-
-        # Check if this specific member was processed
-        # Safe extraction of results data
-        results_data = result.get("results")
-        if not results_data or not isinstance(results_data, dict):
-            return {"success": False, "message": "Invalid results format from mandate creation"}
-
-        mandates_list = results_data.get("mandates", [])
-        if not isinstance(mandates_list, list):
-            mandates_list = []
-
-        for mandate_info in mandates_list:
-            if mandate_info.get("member") == member_name:
-                return {
-                    "success": True,
-                    "message": f"SEPA mandate created successfully: {mandate_info.get('mandate_id')}",
-                    "mandate_id": mandate_info.get("mandate_id"),
-                }
-
-        # Check errors
-        errors_list = results_data.get("errors", [])
-        if not isinstance(errors_list, list):
-            errors_list = []
-
-        for error_info in errors_list:
-            if error_info.get("member") == member_name:
-                return {"success": False, "message": f"Error creating mandate: {error_info.get('error')}"}
-
-        return {"success": False, "message": "Member was not processed - please check the criteria"}
-
-    except Exception as e:
-        frappe.log_error(f"Error creating SEPA mandate for member {member_name}: {str(e)}")
-        # Don't expose internal errors to users
-        if hasattr(e, "message"):
-            frappe.throw(e.message)
-        else:
-            frappe.throw(_("Failed to create SEPA mandate. Please check the system logs."))
 
 
 @frappe.whitelist()

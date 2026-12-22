@@ -231,14 +231,3 @@ class TestDDBatchSchedulerEndpoints(EnhancedTestCase):
             settings.flags.ignore_validate = True
             settings.save()
             frappe.db.commit()
-
-    def test_test_batch_scheduler_config_runs_self_tests(self):
-        # This endpoint runs validate_batch_creation_days across a built-in
-        # matrix and reports pass/fail - all built-in cases must pass.
-        result = sched.test_batch_scheduler_config()
-        self.assertTrue(result["success"])
-        self.assertTrue(result["validation_tests"])
-        for case in result["validation_tests"]:
-            self.assertTrue(case["passed"], f"built-in case failed: {case}")
-        self.assertIn("schedule_info", result)
-        self.assertIn("today_check", result)
