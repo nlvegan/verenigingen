@@ -449,7 +449,9 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         )
 
     def test_scheduled_status_poll_fails_visibly_and_stops_after_three(self):
-        self.expectErrorLog("Ponto status poll failed", "Ponto status poll stopped early")
+        self.expectErrorLog(
+            "Ponto status poll failed", "Ponto status poll stopped early", "Ponto status refresh failed"
+        )
         self._break_the_key()
         rows = [self._make_poll_request("Pending") for _ in range(6)]
         started = now_datetime()
