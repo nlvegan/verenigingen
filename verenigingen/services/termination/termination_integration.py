@@ -357,11 +357,14 @@ def cancel_outstanding_invoices_safe(customer_name, termination_reason=None, mem
 
         for invoice_data in candidates:
             reason = _reason_to_leave_invoice_alone(invoice_data, member_name)
-            if not reason:
-                reason = _cancel_one_invoice(invoice_data.name, termination_reason)
             if reason:
                 results["left_alone"].append({"invoice": invoice_data.name, "reason": reason})
             else:
+                try:
+                    _cancel_one_invoice(invoice_data.name, termination_reason)
+                except _InvoiceNotCancelled as not_cancelled:
+                    results["left_alone"].append({"invoice": invoice_data.name, "reason": str(not_cancelled)})
+                    continue
                 results["invoices_cancelled"] += 1
                 frappe.logger().info(
                     f"Cancelled invoice {invoice_data.name} (Amount: {invoice_data.grand_total})"
@@ -404,8 +407,16 @@ def _reason_to_leave_invoice_alone(invoice_data, member_name):
     return None
 
 
+class _InvoiceNotCancelled(Exception):
+    """One invoice could not be cancelled; its message is the reason shown on the termination request."""
+
+
 def _cancel_one_invoice(invoice_name, termination_reason):
-    """Cancel one submitted invoice under its own savepoint; the reason it was NOT cancelled, or None."""
+    """Cancel one submitted invoice under its own savepoint.
+
+    When ERPNext refuses, the invoice is rolled back to how it was and ``_InvoiceNotCancelled`` is raised
+    for the caller to record: one bad invoice never fails the termination.
+    """
     savepoint_name = "termination_cancel_invoice"
     frappe.db.savepoint(savepoint_name)
     try:
@@ -416,7 +427,6 @@ def _cancel_one_invoice(invoice_name, termination_reason):
             )
         invoice.cancel()
         frappe.db.release_savepoint(savepoint_name)
-        return None
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
@@ -425,7 +435,7 @@ def _cancel_one_invoice(invoice_name, termination_reason):
             title="Termination: invoice not cancelled",
             message=f"Invoice {invoice_name}: {e}\n{frappe.get_traceback()}",
         )
-        return f"it could not be cancelled: {e}"
+        raise _InvoiceNotCancelled(f"it could not be cancelled: {e}") from e
 
 
 def cancel_future_invoices_safe(customer_name, termination_date):
