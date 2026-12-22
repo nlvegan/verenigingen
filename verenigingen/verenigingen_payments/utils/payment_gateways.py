@@ -10,6 +10,7 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from verenigingen.services.payment.sepa_mandate_consent import (
+    LIFECYCLE_WRITE_FLAG,
     check_member_consent,
     record_member_consent,
     user_is_staff,
@@ -1003,6 +1004,7 @@ class SEPAGateway(PaymentGateway):
             # Same committing path as the insert: a plain set_value is rolled back with a GET
             # request, leaving the orphan Active. Fields mirror cancel_active_mandates.
             orphan = frappe.get_doc("SEPA Mandate", mandate.name)
+            orphan.flags[LIFECYCLE_WRITE_FLAG] = True  # system compensation, not a direct edit (#3699)
             orphan.status = "Cancelled"
             orphan.is_active = 0
             orphan.cancelled_date = frappe.utils.today()
