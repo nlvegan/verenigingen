@@ -529,9 +529,10 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             )
             result["created_count"] += 1
 
-        except NON_RESUMABLE_DB_ERRORS:
-            # #4147: see the sync handler above; never commit past a lock error
-            raise
+        except NON_RESUMABLE_DB_ERRORS as lock_error:
+            # #4147 (maintainer, 2026-12-22): a lock error on ONE member fails that member and the run
+            # goes on. The inner handlers (templates, field sync) re-raise it to here.
+            _fail_member_on_lock_error(result, f"{member.member_name} ({member.full_name})", lock_error)
         except Exception as e:
             reraise_if_job_timeout(e)
             # NOTE: the SQL row exposes `full_name` (aliased from Member.full_name)
@@ -563,6 +564,27 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             result["errors"].append(f"Error sending email: {str(e)}")
 
     return result
+
+
+def _fail_member_on_lock_error(result, member_label, lock_error):
+    """Fail ONE member on a 1213/1205 and let the caller's loop continue (#4147).
+
+    The rollback comes first: after a 1213 the server already killed the transaction, and after a
+    1205 it discards only this member's uncommitted work (earlier members are committed per member,
+    #2446). The log row is written AFTER the rollback so it is not issued on the dead transaction
+    (Error Log is MyISAM, so a rollback would not remove the row itself). A lock error on that
+    write must not kill the loop either, so it gets one more rollback and no retry.
+    """
+    frappe.db.rollback()
+    result["errors"].append(f"Lock error creating schedule for {member_label}: {lock_error}")
+    result["error_count"] += 1
+    try:
+        frappe.log_error(
+            title="Dues schedule auto-creation: lock error",
+            message=f"{member_label}: {lock_error!r}; the member was rolled back and skipped.",
+        )
+    except NON_RESUMABLE_DB_ERRORS:
+        frappe.db.rollback()
 
 
 def _send_summary_email(result):
@@ -906,9 +928,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             )
             result["created_count"] += 1
 
-        except NON_RESUMABLE_DB_ERRORS:
-            # #4147: see the auto-creator loop; never commit past a lock error
-            raise
+        except NON_RESUMABLE_DB_ERRORS as lock_error:
+            # #4147: as in the auto-creator loop, fail this member and carry on
+            _fail_member_on_lock_error(result, member_name, lock_error)
         except Exception as e:
             reraise_if_job_timeout(e)
             result["errors"].append(f"Error creating schedule for {member_name}: {str(e)}")

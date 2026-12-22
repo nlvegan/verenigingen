@@ -2,21 +2,24 @@
 # For license information, please see license.txt
 
 """
-#4147: the dues-schedule auto-creator must let a 1213/1205 escape its per-member handlers.
+#4147: a 1213/1205 on ONE member must fail that member, not commit past it and not end the run.
 
-The member loop's field-sync handler (``except Exception as sync_error``) and its outer
-``except Exception`` only re-raised a job timeout, so a lock error from Member ``on_update``
-(re-raised since #4122) or from a read was logged, counted as one member's error, and the job
-went on and COMMITTED: a Member whose later hooks never ran (1205) or a dead transaction (1213).
-Rule (#3002, #4017/#4074/#4121): re-raise ``NON_RESUMABLE_DB_ERRORS`` ahead of the broad handler.
-The standing 1205-swallow ruling (#4329) is for best-effort alert writes only; a Member save is
-not one, so 1205 propagates here too.
+The member loop's handlers only re-raised a job timeout, so a lock error from Member ``on_update``
+(re-raised since #4122) or from a read was logged, counted as one member's error, and the job went
+on and COMMITTED half a member (1205) or ran on a dead transaction (1213). Ruling (maintainer,
+2026-12-22, as #4432): roll that member back, log it (Error Log row, counted as failed) and
+CONTINUE; earlier members stay committed per member (#2446). The inner handlers (template reads,
+field sync) re-raise lock errors to the per-member handler; they must not swallow them locally.
 
 Fault injection: ``driver_fault`` (tests/fixtures/driver_lock_fault.py) raises the real MariaDB
-error below ``frappe.db.sql``; nothing in the job is mocked. ``frappe.db.commit`` is replaced
-by a recorder that does not commit, so the test transaction stays rollback-able and the
-"nothing was committed after the fault" claim can be checked. Members, memberships and
-templates are real rows.
+error below ``frappe.db.sql``, ONCE, so the first member to reach the faulted statement is the
+victim (processing order is recorded, and the bystander is asserted to come AFTER it). Nothing in
+the job is mocked.
+
+Commit simulation: the test transaction must stay rollback-able, so ``frappe.db.commit`` is
+replaced by ``SAVEPOINT sim_commit`` and ``frappe.db.rollback`` by ``ROLLBACK TO SAVEPOINT
+sim_commit``; i.e. "committed" means "survives the job's own rollback". Each commit also snapshots
+the schedules that exist at that moment.
 """
 
 import json
@@ -32,6 +35,12 @@ DEADLOCK = 1213
 LOCK_TIMEOUT = 1205
 ORDINARY = 1064  # syntax error: resumable, keeps today's handled path
 SYNC_ERROR_TITLE = "Auto-Creator Field Sync Error"
+LOCK_LOG_TITLE = "Dues schedule auto-creation: lock error"
+SAVEPOINT = "sim_commit"
+
+
+def _is_select_4147(text):
+    return text.lstrip().lower().startswith("select")
 
 
 class _AutoCreatorFixture4147(EnhancedTestCase):
@@ -51,59 +60,99 @@ class _AutoCreatorFixture4147(EnhancedTestCase):
             ):
                 frappe.delete_doc("Membership Dues Schedule", name, force=True, ignore_permissions=True)
             self.members.append(member.name)
-        self.victim = self.members[0]
-        self.bystander = self.members[1]
 
     def _schedules_of_4147(self, member):
         return frappe.get_all("Membership Dues Schedule", filters={"member": member}, pluck="name")
 
-    def _run_job_4147(self, fault_kwargs, run):
-        """Run ``run()`` under a driver fault; returns (firings, raised, commit_snapshots, result).
+    def _run_job_4147(self, faults, run):
+        """Run ``run()`` under ``faults`` (a list of driver_fault kwargs, all installed).
 
-        Commits are recorded, not performed; each snapshot is {member: [schedule names]} at that moment."""
-        snapshots = []
-        raised = result = None
+        Returns a dict: firings (one per fault), raised, snapshots (per commit), result, order (members
+        in processing order)."""
+        order, snapshots, events = [], [], []
+        real_log_error = frappe.log_error
+
+        def spy_log_error(*args, **kwargs):
+            # Spy only (the real call runs): Error Log is MyISAM, so a rollback never removes a row and the
+            # "log AFTER the rollback" rule can only be seen in the order of calls.
+            if kwargs.get("title") == LOCK_LOG_TITLE:
+                events.append("log")
+            return real_log_error(*args, **kwargs)
+
+        real_warn = creator._warn_if_ambiguous_membership_type
+
+        def recording_warn(member, *args, **kwargs):
+            order.append(getattr(member, "member_name", member))
+            return real_warn(member, *args, **kwargs)
+
+        def sim_commit(*args, **kwargs):
+            snapshots.append({m: self._schedules_of_4147(m) for m in self.members})
+            frappe.db.sql(f"SAVEPOINT {SAVEPOINT}")
+
+        def sim_rollback(*args, **kwargs):
+            events.append("rollback")
+            frappe.db.sql(f"ROLLBACK TO SAVEPOINT {SAVEPOINT}")
+
+        out = {"raised": None, "result": None, "snapshots": snapshots, "order": order, "events": events}
+        frappe.db.sql(f"SAVEPOINT {SAVEPOINT}")
         with (
-            patch.object(
-                frappe.db,
-                "commit",
-                side_effect=lambda *a, **k: snapshots.append(
-                    {m: self._schedules_of_4147(m) for m in self.members}
-                ),
-            ),
-            driver_fault(**fault_kwargs) as firings,
+            patch.object(frappe.db, "commit", sim_commit),
+            patch.object(frappe.db, "rollback", sim_rollback),
+            patch.object(creator, "_warn_if_ambiguous_membership_type", recording_warn),
+            patch.object(frappe, "log_error", spy_log_error),
         ):
-            try:
-                result = run()
-            except Exception as e:  # the type is asserted by the callers
-                raised = e
-        return firings, raised, snapshots, result
+            from contextlib import ExitStack
 
-    def _run_auto_creator_4147(self, fault_kwargs):
+            with ExitStack() as stack:
+                out["firings"] = [stack.enter_context(driver_fault(**kw)) for kw in faults]
+                try:
+                    out["result"] = run()
+                except Exception as e:  # the type is asserted by the callers
+                    out["raised"] = e
+        return out
+
+    def _run_auto_creator_4147(self, *faults):
         return self._run_job_4147(
-            fault_kwargs,
+            faults,
             lambda: creator.auto_create_missing_dues_schedules_enhanced(
                 preview_mode=False, send_emails=False
             ),
         )
 
-    def _assert_escapes_4147(self, code, error_class, firings, raised, snapshots):
-        self.assertTrue(firings, "the injected fault never fired")
-        self.assertIsInstance(raised, error_class, f"{code} was swallowed by the loop: {raised!r}")
-        self.assertFalse(
-            any(snap[self.victim] for snap in snapshots),
-            "the faulted member's schedule was committed after the lock error",
+    def _run_selective_4147(self, *faults):
+        return self._run_job_4147(
+            faults, lambda: creator.create_dues_schedules_for_members(json.dumps(self.members))
         )
 
-    def _assert_continues_4147(self, firings, raised, result):
-        self.assertTrue(firings, "the injected fault never fired")
-        self.assertIsNone(raised, f"an ordinary error must not abort the job: {raised!r}")
-        self.assertIn(self.bystander, [s["member"] for s in result["created_schedules"]])
-        self.assertTrue(self._schedules_of_4147(self.bystander))
+    def _lock_log_rows_4147(self, member=None):
+        filters = {"method": LOCK_LOG_TITLE}
+        if member:
+            filters["error"] = ["like", f"%{member}%"]
+        return frappe.db.count("Error Log", filters)
 
-    def _membership_type_read_fault_4147(self, code):
-        # frappe.get_doc("Membership Type") is read by the loop body itself, i.e. the OUTER handler.
-        return dict(code=code, match="FROM `tabMembership Type` WHERE")
+    def _assert_member_failed_run_continued_4147(self, out, fault_index=0):
+        """The faulted (first) member has no schedule, nothing of it was committed, one log row names it,
+        and the bystander processed AFTER it is created."""
+        self.assertTrue(out["firings"][fault_index], "the injected fault never fired")
+        self.assertIsNone(
+            out["raised"], f"a lock error on one member must not end the run: {out['raised']!r}"
+        )
+        victim, bystander = out["order"][0], out["order"][1]
+        self.assertEqual({victim, bystander}, set(self.members), "fixture: both members must be reached")
+        self.assertEqual(self._schedules_of_4147(victim), [], "the faulted member kept a schedule")
+        self.assertEqual(
+            len(self._schedules_of_4147(bystander)), 1, "the member after the fault was not created"
+        )
+        self.assertFalse(
+            any(snap[victim] for snap in out["snapshots"]), "half of the faulted member was committed"
+        )
+        self.assertEqual(
+            self._lock_log_rows_4147(victim), 1, "expected one Error Log row for the faulted member"
+        )
+        result = out["result"]
+        self.assertEqual((result["created_count"], result["error_count"]), (1, 1))
+        self.assertEqual(out["events"], ["rollback", "log"], "the log must be written after the rollback")
+        return victim, bystander
 
     def _set_template_4147(self):
         template = frappe.get_all(
@@ -115,137 +164,201 @@ class _AutoCreatorFixture4147(EnhancedTestCase):
                 "Membership", {"member": member, "docstatus": 1}, "membership_type"
             )
             frappe.db.set_value("Membership Type", membership_type, "dues_schedule_template", template[0])
+            # The shared template's rate is below this type's minimum, which would fail every member in
+            # `_validate_final_dues_rate` and leave no bystander to continue to.
+            frappe.db.set_value("Membership Type", membership_type, "minimum_amount", 0)
         return template[0]
 
-
-class TestAutoCreatorLockErrors4147(_AutoCreatorFixture4147):
+    # faults
     def _member_save_fault_4147(self, code):
-        # Only the real Member.save() inside the field-sync step: its UPDATE on tabMember for the victim.
-        return dict(code=code, frames={"save"}, write_only=True, match=self.victim)
+        # The real Member.save() inside the field-sync step: its UPDATE on tabMember (the first member to get there).
+        return dict(code=code, frames={"save"}, write_only=True, match="Lock4147")
 
-    # -- field-sync handler (member_doc.save()) --
+    def _membership_type_read_fault_4147(self, code):
+        return dict(code=code, match="FROM `tabMembership Type` WHERE")
 
-    def test_deadlock_in_the_member_save_escapes_the_sync_handler(self):
-        out = self._run_auto_creator_4147(self._member_save_fault_4147(DEADLOCK))
-        self._assert_escapes_4147(DEADLOCK, frappe.QueryDeadlockError, out[0], out[1], out[2])
-
-    def test_lock_timeout_in_the_member_save_escapes_the_sync_handler(self):
-        out = self._run_auto_creator_4147(self._member_save_fault_4147(LOCK_TIMEOUT))
-        self._assert_escapes_4147(LOCK_TIMEOUT, frappe.QueryTimeoutError, out[0], out[1], out[2])
-
-    def test_ordinary_error_in_the_member_save_is_logged_and_the_job_continues(self):
-        """Control: a 1064 keeps today's path: an Error Log row (the app passes title and message swapped, so the label lands in `error`), the job goes on, the bystander is created."""
-        before = frappe.db.count("Error Log", {"error": SYNC_ERROR_TITLE})
-        firings, raised, _, result = self._run_auto_creator_4147(self._member_save_fault_4147(ORDINARY))
-        self._assert_continues_4147(firings, raised, result)
-        self.assertGreater(frappe.db.count("Error Log", {"error": SYNC_ERROR_TITLE}), before)
-
-    # -- outer handler --
-
-    def test_deadlock_in_the_loop_body_escapes_the_outer_handler(self):
-        out = self._run_auto_creator_4147(self._membership_type_read_fault_4147(DEADLOCK))
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(
-            out[1], frappe.QueryDeadlockError, f"swallowed by the outer handler: {out[1]!r}"
-        )
-
-    def test_lock_timeout_in_the_loop_body_escapes_the_outer_handler(self):
-        out = self._run_auto_creator_4147(self._membership_type_read_fault_4147(LOCK_TIMEOUT))
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(out[1], frappe.QueryTimeoutError, f"swallowed by the outer handler: {out[1]!r}")
-
-    def test_ordinary_error_in_the_loop_body_is_reported_and_the_job_continues(self):
-        """Control: a 1064 on the first Membership Type read becomes that member's error; the other member is created."""
-        firings, raised, _, result = self._run_auto_creator_4147(
-            self._membership_type_read_fault_4147(ORDINARY)
-        )
-        self.assertTrue(firings, "the injected fault never fired")
-        self.assertIsNone(raised)
-        self.assertEqual(result["error_count"], 1)
-        self.assertEqual(result["created_count"], 1)
-
-    # -- template-read handlers --
-
-    def _template_read_fault_4147(self, code, template):
+    def _template_read_fault_4147(self, code, template, skip=0):
+        """The ``skip``-th (0-based) read of the template: 0 = billing-frequency read, 1 = dues-rate read."""
         return dict(
             code=code,
-            predicate=lambda text, args: text.lstrip().lower().startswith("select")
+            skip=skip,
+            predicate=lambda text, args: _is_select_4147(text)
             and "`tabMembership Dues Schedule`" in text
             and template in str(args),
         )
 
-    def test_deadlock_in_the_template_read_escapes(self):
-        template = self._set_template_4147()
-        out = self._run_auto_creator_4147(self._template_read_fault_4147(DEADLOCK, template))
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(
-            out[1], frappe.QueryDeadlockError, f"swallowed by a template handler: {out[1]!r}"
+
+class TestAutoCreatorLockErrors4147(_AutoCreatorFixture4147):
+    def test_member_save_lock_errors_fail_one_member_and_continue_deadlock(self):
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._member_save_fault_4147(DEADLOCK))
         )
 
-    def test_lock_timeout_in_the_template_read_escapes(self):
-        template = self._set_template_4147()
-        out = self._run_auto_creator_4147(self._template_read_fault_4147(LOCK_TIMEOUT, template))
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(
-            out[1], frappe.QueryTimeoutError, f"swallowed by a template handler: {out[1]!r}"
+    def test_member_save_lock_errors_fail_one_member_and_continue_lock_timeout(self):
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._member_save_fault_4147(LOCK_TIMEOUT))
         )
 
-    def test_the_scheduled_entry_point_propagates_a_lock_error(self):
-        """The whole scheduled job, not only the enhanced function it wraps."""
+    def test_loop_body_lock_errors_fail_one_member_and_continue_deadlock(self):
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._membership_type_read_fault_4147(DEADLOCK))
+        )
+
+    def test_loop_body_lock_errors_fail_one_member_and_continue_lock_timeout(self):
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._membership_type_read_fault_4147(LOCK_TIMEOUT))
+        )
+
+    def test_billing_frequency_template_read_lock_errors_fail_one_member_and_continue_deadlock(self):
+        template = self._set_template_4147()
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._template_read_fault_4147(DEADLOCK, template, skip=0))
+        )
+
+    def test_billing_frequency_template_read_lock_errors_fail_one_member_and_continue_lock_timeout(self):
+        template = self._set_template_4147()
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._template_read_fault_4147(LOCK_TIMEOUT, template, skip=0))
+        )
+
+    def test_dues_rate_template_read_lock_errors_fail_one_member_and_continue_deadlock(self):
+        """The SECOND template read (its own handler): fault only the second read of the first member."""
+        template = self._set_template_4147()
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._template_read_fault_4147(DEADLOCK, template, skip=1))
+        )
+
+    def test_dues_rate_template_read_lock_errors_fail_one_member_and_continue_lock_timeout(self):
+        """The SECOND template read (its own handler): fault only the second read of the first member."""
+        template = self._set_template_4147()
+        self._assert_member_failed_run_continued_4147(
+            self._run_auto_creator_4147(self._template_read_fault_4147(LOCK_TIMEOUT, template, skip=1))
+        )
+
+    def test_the_scheduled_entry_point_completes_and_reports_the_failure(self):
         out = self._run_job_4147(
-            self._member_save_fault_4147(DEADLOCK), creator.auto_create_missing_dues_schedules_scheduled
+            [self._member_save_fault_4147(DEADLOCK)], creator.auto_create_missing_dues_schedules_scheduled
         )
-        self._assert_escapes_4147(DEADLOCK, frappe.QueryDeadlockError, out[0], out[1], out[2])
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(out["raised"])
+        self.assertEqual(out["result"]["errors"], 1)
+        self.assertEqual(out["result"]["created"], 1)
+        self.assertEqual(self._schedules_of_4147(out["order"][0]), [])
+
+    def test_a_lock_error_on_the_log_write_does_not_end_the_run(self):
+        log_write_fault = dict(
+            code=DEADLOCK,
+            persistent=True,
+            write_only=True,
+            predicate=lambda text, args: "`tabError Log`" in text,
+        )
+        out = self._run_auto_creator_4147(self._member_save_fault_4147(DEADLOCK), log_write_fault)
+        self.assertTrue(out["firings"][0] and out["firings"][1], "both faults must fire")
+        self.assertIsNone(out["raised"], f"a lock error on the log write ended the run: {out['raised']!r}")
+        victim, bystander = out["order"][0], out["order"][1]
+        self.assertEqual(self._schedules_of_4147(victim), [])
+        self.assertEqual(len(self._schedules_of_4147(bystander)), 1)
+        self.assertEqual(out["result"]["error_count"], 1)
+
+    # -- ordinary errors keep today's handling --
+
+    def test_ordinary_error_in_the_member_save_is_logged_and_the_job_continues(self):
+        """Control: a 1064 keeps today's path: sync Error Log row (the app passes title and message swapped,
+        so the label lands in `error`), no rollback, the member keeps its schedule, the bystander is created.
+        """
+        before = frappe.db.count("Error Log", {"error": SYNC_ERROR_TITLE})
+        out = self._run_auto_creator_4147(self._member_save_fault_4147(ORDINARY))
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(out["raised"])
+        self.assertEqual(out["result"]["created_count"], 2)
+        for member in self.members:
+            self.assertEqual(len(self._schedules_of_4147(member)), 1)
+        self.assertGreater(frappe.db.count("Error Log", {"error": SYNC_ERROR_TITLE}), before)
+        self.assertEqual(
+            self._lock_log_rows_4147(), 0, "an ordinary error must not be logged as a lock error"
+        )
+
+    def test_ordinary_error_in_the_loop_body_is_reported_and_the_job_continues(self):
+        out = self._run_auto_creator_4147(self._membership_type_read_fault_4147(ORDINARY))
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(out["raised"])
+        self.assertEqual((out["result"]["error_count"], out["result"]["created_count"]), (1, 1))
+        self.assertEqual(self._lock_log_rows_4147(), 0)
+
+    def _ordinary_template_control_4147(self, skip):
+        template = self._set_template_4147()
+        out = self._run_auto_creator_4147(self._template_read_fault_4147(ORDINARY, template, skip=skip))
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(out["raised"])
+        self.assertEqual(out["result"]["created_count"] + out["result"]["error_count"], 2)
+        self.assertEqual(self._lock_log_rows_4147(), 0)
+
+    def test_ordinary_error_in_the_billing_frequency_template_read_keeps_its_behaviour(self):
+        """Control for the first template handler: a 1064 is swallowed, nothing is raised or logged as a lock
+        error, and the run goes on to the other member."""
+        self._ordinary_template_control_4147(skip=0)
+
+    def test_ordinary_error_in_the_dues_rate_template_read_keeps_its_behaviour(self):
+        """Control for the second template handler."""
+        self._ordinary_template_control_4147(skip=1)
 
     def test_a_full_run_creates_both_and_reports_them(self):
         """Control without a fault: both members get a schedule."""
-        with patch.object(frappe.db, "commit"):
-            result = creator.auto_create_missing_dues_schedules_enhanced(
-                preview_mode=False, send_emails=False
-            )
+        out = self._run_auto_creator_4147()
         for member in self.members:
             self.assertEqual(len(self._schedules_of_4147(member)), 1)
-            self.assertIn(member, [s["member"] for s in result["created_schedules"]])
+        self.assertEqual((out["result"]["created_count"], out["result"]["error_count"]), (2, 0))
 
 
 class TestSelectiveCreatorLockErrors4147(_AutoCreatorFixture4147):
-    def _run_selective_4147(self, fault_kwargs):
-        return self._run_job_4147(
-            fault_kwargs, lambda: creator.create_dues_schedules_for_members(json.dumps(self.members))
+    def _assert_selective_continued_4147(self, out):
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(
+            out["raised"], f"a lock error on one member must not end the run: {out['raised']!r}"
+        )
+        victim, bystander = self.members  # the selective loop runs in the order given
+        self.assertEqual(self._schedules_of_4147(victim), [], "the faulted member kept a schedule")
+        self.assertEqual(len(self._schedules_of_4147(bystander)), 1)
+        self.assertFalse(
+            any(snap[victim] for snap in out["snapshots"]), "half of the faulted member was committed"
+        )
+        self.assertEqual(out["events"], ["rollback", "log"], "the log must be written after the rollback")
+        self.assertEqual(self._lock_log_rows_4147(victim), 1)
+        self.assertEqual((out["result"]["created_count"], out["result"]["error_count"]), (1, 1))
+
+    def test_loop_body_lock_errors_fail_one_member_and_continue_deadlock(self):
+        self._assert_selective_continued_4147(
+            self._run_selective_4147(self._membership_type_read_fault_4147(DEADLOCK))
         )
 
-    def test_deadlock_in_the_selective_loop_escapes(self):
-        out = self._run_selective_4147(self._membership_type_read_fault_4147(DEADLOCK))
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(
-            out[1], frappe.QueryDeadlockError, f"swallowed by the selective loop: {out[1]!r}"
+    def test_loop_body_lock_errors_fail_one_member_and_continue_lock_timeout(self):
+        self._assert_selective_continued_4147(
+            self._run_selective_4147(self._membership_type_read_fault_4147(LOCK_TIMEOUT))
         )
 
-    def test_lock_timeout_in_the_selective_loop_escapes(self):
-        out = self._run_selective_4147(self._membership_type_read_fault_4147(LOCK_TIMEOUT))
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(
-            out[1], frappe.QueryTimeoutError, f"swallowed by the selective loop: {out[1]!r}"
+    def test_template_read_lock_errors_fail_one_member_and_continue_deadlock(self):
+        template = self._set_template_4147()
+        self._assert_selective_continued_4147(
+            self._run_selective_4147(self._template_read_fault_4147(DEADLOCK, template))
+        )
+
+    def test_template_read_lock_errors_fail_one_member_and_continue_lock_timeout(self):
+        template = self._set_template_4147()
+        self._assert_selective_continued_4147(
+            self._run_selective_4147(self._template_read_fault_4147(LOCK_TIMEOUT, template))
         )
 
     def test_ordinary_error_in_the_selective_loop_is_reported_and_the_run_continues(self):
-        firings, raised, _, result = self._run_selective_4147(self._membership_type_read_fault_4147(ORDINARY))
-        self.assertTrue(firings, "the injected fault never fired")
-        self.assertIsNone(raised)
-        self.assertEqual(result["error_count"], 1)
-        self.assertEqual(result["created_count"], 1)
+        out = self._run_selective_4147(self._membership_type_read_fault_4147(ORDINARY))
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(out["raised"])
+        self.assertEqual((out["result"]["error_count"], out["result"]["created_count"]), (1, 1))
+        self.assertEqual(self._lock_log_rows_4147(), 0)
 
-    def test_deadlock_in_the_selective_template_read_escapes(self):
+    def test_ordinary_error_in_the_selective_template_read_is_swallowed_as_before(self):
         template = self._set_template_4147()
-        out = self._run_selective_4147(
-            dict(
-                code=DEADLOCK,
-                predicate=lambda text, args: text.lstrip().lower().startswith("select")
-                and "`tabMembership Dues Schedule`" in text
-                and template in str(args),
-            )
-        )
-        self.assertTrue(out[0], "the injected fault never fired")
-        self.assertIsInstance(
-            out[1], frappe.QueryDeadlockError, f"swallowed by a template handler: {out[1]!r}"
-        )
+        out = self._run_selective_4147(self._template_read_fault_4147(ORDINARY, template))
+        self.assertTrue(out["firings"][0], "the injected fault never fired")
+        self.assertIsNone(out["raised"])
+        self.assertEqual(out["result"]["created_count"] + out["result"]["error_count"], 2)
+        self.assertEqual(self._lock_log_rows_4147(), 0)
