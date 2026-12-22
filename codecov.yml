@@ -47,7 +47,6 @@ ignore:
   # request or scheduler path, and not meaningfully unit-testable. Counting it
   # drags the production denominator down and hides real coverage, so excluding
   # it keeps the number honest.
-  - "verenigingen/debug_coverage.py"           # dev-only coverage-analysis diagnostics; no importers
   - "verenigingen/commands/**"                 # bench CLI commands (wired via the `commands` hook, not the request path)
 
 flags:

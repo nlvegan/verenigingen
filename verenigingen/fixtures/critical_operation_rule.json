@@ -4009,21 +4009,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "test_membership_application",
-  "operation_name": "test_membership_application",
-  "operation_type": "admin",
-  "description": "Test membership application workflow functionality and validation",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "Membership application workflow testing ensuring proper functionality before production use",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 50,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard"
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "setup_membership_workflow",
   "operation_name": "setup_membership_workflow",
   "operation_type": "reporting",
@@ -24469,36 +24454,6 @@
   "rate_limit_period_seconds": 3600,
   "rate_limit_scope": "per_user",
   "audit_level": "minimal"
- },
- {
-  "doctype": "Critical Operation Rule",
-  "name": "debug_coverage_analysis",
-  "operation_name": "debug_coverage_analysis",
-  "operation_type": "reporting",
-  "description": "Execute debug coverage analysis operation",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "System debugging and testing operations",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 100,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard"
- },
- {
-  "doctype": "Critical Operation Rule",
-  "name": "debug_coverage_analysis_original",
-  "operation_name": "debug_coverage_analysis_original",
-  "operation_type": "reporting",
-  "description": "Execute debug coverage analysis original operation",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "System debugging and testing operations",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 100,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard"
  },
  {
   "doctype": "Critical Operation Rule",

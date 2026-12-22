@@ -206,8 +206,6 @@
 ./verenigingen/auth_hooks.py
 ./verenigingen/commands/performance_optimization.py
 ./verenigingen/config/dashboard_charts.py
-./verenigingen/debug_api.py
-./verenigingen/debug_coverage.py
 ./verenigingen/doctype/system_alert/system_alert.py
 ./verenigingen/e_boekhouden/api/eboekhouden_account_manager.py
 ./verenigingen/e_boekhouden/api/eboekhouden_clean_reimport.py
