@@ -92,7 +92,7 @@ class TestFixStuckDuesScheduleAPI(VereningingenTestCase):
 
     def test_diagnose_clean_schedule_reports_no_stuck_issue(self):
         sched = self._make_schedule()
-        diag = api.diagnose_stuck_schedule(sched.name)
+        diag = api._diagnose_stuck_schedule(sched.name)
         self.assertEqual(diag["schedule_name"], sched.name)
         self.assertEqual(diag["member"], self.member.name)
         # A freshly created schedule has no last_invoice_date -> not stuck.
@@ -104,7 +104,7 @@ class TestFixStuckDuesScheduleAPI(VereningingenTestCase):
 
     def test_diagnose_detects_stuck_no_invoice(self):
         sched = self._force_stuck(self._make_schedule())
-        diag = api.diagnose_stuck_schedule(sched.name)
+        diag = api._diagnose_stuck_schedule(sched.name)
         self.assertTrue(diag["dates_equal"])
         self.assertIn("STUCK: last_invoice_date equals next_invoice_date", diag["issues_found"])
         # Member has a customer but no invoice on that date -> the "NO INVOICE
@@ -127,7 +127,7 @@ class TestFixStuckDuesScheduleAPI(VereningingenTestCase):
         )
         self.assertEqual(frappe.db.get_value("Sales Invoice", inv.name, "customer"), self.member.customer)
         sched = self._force_stuck(sched, on_date=stuck_date)
-        diag = api.diagnose_stuck_schedule(sched.name)
+        diag = api._diagnose_stuck_schedule(sched.name)
         self.assertIn("STUCK: last_invoice_date equals next_invoice_date", diag["issues_found"])
         # Invoice exists -> the "NO INVOICE EXISTS" branch must NOT fire.
         self.assertNotIn("NO INVOICE EXISTS for the last_invoice_date", diag["issues_found"])

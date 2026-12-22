@@ -83,7 +83,6 @@ critical_operation_rule.json::api_cleanup_orphaned_schedules::1
 critical_operation_rule.json::api_create_bulk_payments::1
 critical_operation_rule.json::api_create_customer_for_member::1
 critical_operation_rule.json::api_delete_document::1
-critical_operation_rule.json::api_diagnose_stuck_schedule::1
 critical_operation_rule.json::api_execute_admin_tool::1
 critical_operation_rule.json::api_find_all_stuck_schedules::1
 critical_operation_rule.json::api_find_chapter_by_postal_code::1
@@ -441,7 +440,6 @@ critical_operation_rule.json::fix_report_config::1
 critical_operation_rule.json::fix_reports_hierarchy::1
 critical_operation_rule.json::fix_security_monitor_initialization::1
 critical_operation_rule.json::fix_stuck_dues_schedule_check_and_notify_stuck_schedules::1
-critical_operation_rule.json::fix_stuck_dues_schedule_diagnose_stuck_schedule::1
 critical_operation_rule.json::fix_stuck_dues_schedule_find_all_stuck_schedules::1
 critical_operation_rule.json::fix_stuck_dues_schedule_fix_stuck_schedule::1
 critical_operation_rule.json::fix_workspace_links::1

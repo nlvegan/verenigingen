@@ -9,7 +9,7 @@ previously located as module-level functions in the Member DocType file.
 
 Modules:
     - sepa_api: SEPA mandate management endpoints
-    - member_id_api: Member ID assignment and debugging endpoints
+    - member_id_api: Member ID assignment endpoints
     - chapter_api: Chapter membership endpoints
     - financial_api: Dues and financial management endpoints
 
@@ -49,13 +49,11 @@ from verenigingen.api.member.general_api import (
     create_donor_from_member,
     create_member_user_account,
     get_linked_donations,
-    test_member_form_functionality,
 )
 
 # Member ID API functions
 from verenigingen.api.member.member_id_api import (
     assign_missing_member_ids,
-    debug_member_id_assignment,
 )
 from verenigingen.api.member.sepa_api import (
     create_and_link_mandate_enhanced,
@@ -74,7 +72,6 @@ __all__ = [
     "validate_mandate_creation",
     # Member ID
     "assign_missing_member_ids",
-    "debug_member_id_assignment",
     # Chapter
     "get_member_current_chapters",
     "get_member_chapter_names",
@@ -88,5 +85,4 @@ __all__ = [
     "check_donor_exists",
     "create_donor_from_member",
     "get_linked_donations",
-    "test_member_form_functionality",
 ]

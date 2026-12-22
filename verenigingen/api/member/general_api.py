@@ -5,14 +5,13 @@
 General Member API - General member management endpoints.
 
 Extracted from member.py module-level functions for better organization.
-Includes account creation, donor management, and testing utilities.
+Includes account creation and donor management.
 
 Functions:
     - create_member_user_account: Create user account for portal access
     - check_donor_exists: Check if donor record exists for member
     - create_donor_from_member: Create donor from member information
     - get_linked_donations: Find linked donor for viewing donations
-    - test_member_form_functionality: Test member form functionality
 """
 
 import frappe
@@ -78,18 +77,6 @@ def create_donor_from_member(member_name: str):
     )
 
     return get_member_donor_integration_service().create_donor_from_member(member_name)
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.UTILITY)
-def test_member_form_functionality(member_name: str):
-    """Delegate to extracted testing utility.
-
-    Note: This is a testing/debugging utility intended for development.
-    """
-    from verenigingen.services.member.testing.member_test_utilities import run_member_form_functionality
-
-    return run_member_form_functionality(member_name)
 
 
 @frappe.whitelist()

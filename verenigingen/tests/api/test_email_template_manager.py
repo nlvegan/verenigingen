@@ -6,7 +6,6 @@ Meaningful test suite for verenigingen/api/email_template_manager.py
 
 Covers the live email-template management API:
   - create_comprehensive_email_templates()  [@frappe.whitelist + @critical_api]
-  - test_email_template(template_name, ...)  [@frappe.whitelist + @standard_api]
   - get_email_template(...)                  (non-whitelisted helper, rendering+fallback)
 
 Decorated endpoints return a SERIALIZED DICT (OperationResult.to_dict(scrub_sensitive=True),
@@ -31,7 +30,6 @@ from verenigingen.api.email_template_manager import (
     create_comprehensive_email_templates,
     get_email_template,
     send_template_email,
-    test_email_template,
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.stock_email_templates import _cleanup_stock_email_templates
@@ -507,31 +505,13 @@ class TestEmailTemplateManager(VereningingenTestCase):
         self.assertEqual(rendered["message"], "This is an automated notification.")
 
     # ------------------------------------------------------------------
-    # test_email_template (whitelisted @standard_api wrapper around get_email_template)
+    # Rendering of the stock templates through get_email_template
     # ------------------------------------------------------------------
-    def test_test_email_template_endpoint_default_context(self):
-        """The reporting endpoint renders a template with its built-in sample context
-        and returns subject/message in the nested data payload."""
-        self._delete_managed_templates()
-        create_comprehensive_email_templates()
-
-        # The built-in sample context is `doc`-shaped (doc.name=TEST-001), which is the shape of
-        # the contact-request template; the expense templates take `expense` (#1984 moved their
-        # seed text to the wording live sites carry), so they do not render from it.
-        result = test_email_template("member_contact_request_received")
-        self.assertIsInstance(result, dict)
-        self.assertTrue(result["success"], f"render failed: {result.get('error')}")
-        data = result["data"]
-        self.assertEqual(data["template_name"], "member_contact_request_received")
-        self.assertIn("TEST-001", data["subject"])
-        self.assertNotIn("{{ doc.name }}", data["subject"])
-
     def test_stock_templates_render_every_variable_they_read_3331(self):
         """Each stock template must render every variable its own text reads.
 
-        The endpoint's built-in `doc` sample context is blank for most of these templates
-        (#3331), so the default-context test above proves nothing about them. The variable
-        names are PARSED from each template's subject + response_html (not hand-listed), each
+        An empty context renders blank for most of these templates (#3331), so a render with
+        no context proves nothing about them. The variable names are PARSED from each template's subject + response_html (not hand-listed), each
         gets a unique sentinel (`a.b` becomes an object with attribute b), and the rendered
         subject+message must contain every sentinel. Names read must be within what callers
         supply (SUPPLIED_CONTEXT_3331), so a rename or a new variable fails on purpose;
@@ -571,20 +551,19 @@ class TestEmailTemplateManager(VereningingenTestCase):
                 else:
                     context[head] = token
 
-            result = test_email_template(template_name, test_context=context)
-            self.assertTrue(result["success"], f"{template_name}: {result.get('error')}")
-            rendered = result["data"]["subject"] + result["data"]["message"]
+            result = get_email_template(template_name, context)
+            rendered = result["subject"] + result["message"]
             missing = [token for token in expected if token not in rendered]
             self.assertEqual(missing, [], f"{template_name} does not render: {missing}")
 
-    def test_test_email_template_endpoint_custom_context(self):
-        """A caller-supplied context is honoured by the endpoint."""
+    def test_get_email_template_honours_a_caller_supplied_context(self):
+        """A caller-supplied context is rendered into the stored template."""
         self._delete_managed_templates()
         create_comprehensive_email_templates()
 
-        result = test_email_template(
+        data = get_email_template(
             "donation_confirmation",
-            test_context={
+            {
                 "donor_name": "Custom Donor",
                 "organization_name": "Custom Org",
                 "earmarking": "General",
@@ -595,22 +574,9 @@ class TestEmailTemplateManager(VereningingenTestCase):
                 "donation_notes": "",
             },
         )
-        self.assertTrue(result["success"], f"render failed: {result.get('error')}")
-        data = result["data"]
         self.assertEqual(data["subject"], "Thank you for your donation - DON-999")
         self.assertIn("Custom Donor", data["message"])
         self.assertIn("42", data["message"])
-
-    def test_test_email_template_missing_returns_fallback_success(self):
-        """Rendering a missing template via the endpoint does NOT error: get_email_template
-        swallows DoesNotExistError and returns a fallback, so the endpoint reports success
-        with the default fallback subject. This documents the (intentional) fallback contract."""
-        result = test_email_template("nonexistent_template_abc")
-        self.assertIsInstance(result, dict)
-        self.assertTrue(result["success"])
-        # Default fallback subject from get_email_template.
-        self.assertEqual(result["data"]["subject"], "Notification - nonexistent_template_abc")
-        self.assertEqual(result["data"]["message"], "This is an automated notification.")
 
     # ------------------------------------------------------------------
     # Frappe-native rendering interplay (latent inconsistency guard)

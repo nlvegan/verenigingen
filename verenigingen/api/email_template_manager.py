@@ -66,14 +66,12 @@ from typing import Any, Dict
 
 import frappe
 from frappe import _
-from frappe.utils import get_url
 
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
-    standard_api,
 )
 
 
@@ -553,52 +551,3 @@ def send_template_email(template_name, recipients, context=None, **kwargs):
     except Exception as e:
         frappe.log_error(f"Failed to send template email '{template_name}': {str(e)}", "Template Email Error")
         return False
-
-
-@frappe.whitelist()
-@standard_api(operation_type=OperationType.REPORTING)
-def test_email_template(template_name: str, test_context=None) -> OperationResult[Dict[str, Any]]:
-    """Test email template rendering with sample context"""
-    try:
-        if test_context is None:
-            # Create sample context for testing
-            test_context = {
-                "doc": frappe._dict(
-                    {
-                        "name": "TEST-001",
-                        "description": "Test expense description",
-                        "amount": 125.50,
-                        "organization_type": "Chapter",
-                    }
-                ),
-                "volunteer_name": "Test Volunteer",
-                "company": "Test Organization",
-                "approver_name": "Test Approver",
-                "required_level": "admin",
-                "formatted_amount": "€125.50",
-                "formatted_date": "2025-01-15",
-                "category_name": "Travel",
-                "organization_name": "Test Chapter",
-                "approval_url": f"{get_url()}/app/volunteer-expense/TEST-001",
-                "dashboard_url": f"{get_url()}/app/expense-approval-dashboard",
-            }
-
-        template = get_email_template(template_name, test_context)
-
-        data = {
-            "template_name": template_name,
-            "subject": template["subject"],
-            "message": template["message"],
-            "context_used": test_context,
-        }
-
-        return OperationResult.ok(data=data, message=_("Email template rendered successfully"))
-
-    except Exception as e:
-        frappe.log_error(
-            title=_("Email Template Test Failed"),
-            message=f"Error testing template '{template_name}': {str(e)}\n{traceback.format_exc()}",
-        )
-        return OperationResult.fail(
-            message=_("Failed to test email template: {0}").format(template_name), errors=[str(e)]
-        )

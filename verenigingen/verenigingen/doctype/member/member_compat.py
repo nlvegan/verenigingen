@@ -45,13 +45,11 @@ from verenigingen.api.member.general_api import (
     create_donor_from_member,
     create_member_user_account,
     get_linked_donations,
-    test_member_form_functionality,
 )
 
 # Member ID API functions
 from verenigingen.api.member.member_id_api import (
     assign_missing_member_ids,
-    debug_member_id_assignment,
 )
 
 # SEPA API functions
@@ -78,10 +76,8 @@ __all__ = [
     "create_donor_from_member",
     "create_member_user_account",
     "get_linked_donations",
-    "test_member_form_functionality",
     # Member ID
     "assign_missing_member_ids",
-    "debug_member_id_assignment",
     # SEPA
     "create_and_link_mandate_enhanced",
     "derive_bic_from_iban",

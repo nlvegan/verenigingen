@@ -3,7 +3,6 @@
 # Regenerate: python scripts/validation/admin_label_tier_validator.py --update-baseline
 verenigingen/api/check_account_types.py::fix_account_type_issues::high_security_api(ADMIN)
 verenigingen/api/member/financial_api.py::refresh_fee_change_history::high_security_api(ADMIN)
-verenigingen/api/member/member_id_api.py::debug_member_id_assignment::high_security_api(ADMIN)
 verenigingen/api/mollie_bulk_run_api.py::request_cancel::high_security_api(ADMIN)
 verenigingen/api/mollie_bulk_run_api.py::resume_bulk_run::high_security_api(ADMIN)
 verenigingen/api/mollie_bulk_run_api.py::start_bulk_run::high_security_api(ADMIN)

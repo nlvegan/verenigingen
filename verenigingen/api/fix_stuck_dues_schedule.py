@@ -19,15 +19,6 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
-def diagnose_stuck_schedule(schedule_name: str):
-    """
-    Diagnose why a dues schedule is not generating invoices
-    """
-    return _diagnose_stuck_schedule(schedule_name)
-
-
 def _diagnose_stuck_schedule(schedule_name: str):
     # Undecorated body: fix_stuck_schedule calls this, so one fix is one audit row and one
     # rate-limit bucket, not two (#2280).

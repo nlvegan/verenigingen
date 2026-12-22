@@ -298,35 +298,7 @@ class TestDonorAutoCreationComprehensive(VereningingenTestCase):
         self.assertGreaterEqual(stats['auto_created_count'], 1)
         self.assertGreaterEqual(stats['total_trigger_amount'], 150.0)
         self.assertIsInstance(stats['recent_creations'], list)
-    
-    def test_api_test_auto_creation_conditions(self):
-        """Test the test_auto_creation_conditions API endpoint"""
-        from verenigingen.services.member.donor.donor_auto_creation import test_auto_creation_conditions
-        
-        customer = self.test_persona.create_eligible_customer(self)
-        
-        # Test conditions that should pass
-        result = test_auto_creation_conditions(customer.name, 150.0)
-        
-        self.assertIsInstance(result, dict)
-        self.assertIn('would_create', result)
-        self.assertIn('conditions', result)
-        
-        self.assertTrue(result['would_create'])
-        self.assertTrue(result['conditions']['auto_creation_enabled'])
-        self.assertTrue(result['conditions']['donations_account_configured'])
-        self.assertTrue(result['conditions']['customer_exists'])
-        self.assertTrue(result['conditions']['customer_group_eligible'])
-        self.assertTrue(result['conditions']['amount_sufficient'])
-        self.assertFalse(result['conditions']['donor_already_exists'])
-        
-        # Test conditions that should fail (amount too low)
-        result_fail = test_auto_creation_conditions(customer.name, 50.0)
-        
-        self.assertFalse(result_fail['would_create'])
-        self.assertFalse(result_fail['conditions']['amount_sufficient'])
-        self.assertIn('failure_reason', result_fail['conditions'])
-    
+
     def test_management_api_get_dashboard(self):
         """Test the management dashboard API"""
         from verenigingen.api.donor_auto_creation_management import get_auto_creation_dashboard

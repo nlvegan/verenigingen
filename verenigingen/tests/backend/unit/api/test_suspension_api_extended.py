@@ -5,8 +5,7 @@ Complements tests/backend/workflows/test_suspension_api.py (which covers the cor
 suspend/unsuspend/preview/bulk happy paths) by exercising the remaining endpoints
 and branches: get_suspension_status_safe
 (own-record / admin / guest / no-member / other-member-denied), can_suspend_member
-without a member_name and its fallback path, _can_suspend_member_fallback directly,
-and test_bank_details_debug.
+without a member_name and its fallback path, and _can_suspend_member_fallback directly.
 
 NO business-logic mocking: members are real fixtures, suspension state is produced
 by the real suspend_member endpoint, and expected values are derived from the data
@@ -21,7 +20,6 @@ from verenigingen.api.suspension_api import (
     can_suspend_member,
     get_suspension_status_safe,
     suspend_member,
-    test_bank_details_debug,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
@@ -231,14 +229,3 @@ class TestSuspensionAPIExtended(EnhancedTestCase):
 
         with self.set_user(user_email):
             self.assertFalse(_can_suspend_member_fallback("MEMBER-DOES-NOT-EXIST-ZZZ"))
-
-    # ------------------------------------------------------------------
-    # test_bank_details_debug
-    # ------------------------------------------------------------------
-    def test_bank_details_debug_returns_session_info(self):
-        result = test_bank_details_debug()
-        self.assertTrue(result["success"], msg=result)
-        data = result["data"]
-        self.assertEqual(data["status"], "working_from_api_file")
-        self.assertEqual(data["user"], frappe.session.user)
-        self.assertIn("form_data", data)

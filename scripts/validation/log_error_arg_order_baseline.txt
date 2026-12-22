@@ -54,8 +54,6 @@ verenigingen/api/donor_auto_creation_management.py::get_auto_creation_dashboard:
 verenigingen/api/donor_auto_creation_management.py::get_customer_groups::1
 verenigingen/api/donor_auto_creation_management.py::get_donations_gl_accounts::1
 verenigingen/api/donor_auto_creation_management.py::get_recent_error_logs::1
-verenigingen/api/donor_auto_creation_management.py::simulate_auto_creation::1
-verenigingen/api/donor_auto_creation_management.py::test_customer_eligibility::1
 verenigingen/api/donor_auto_creation_management.py::update_auto_creation_settings::1
 verenigingen/api/dues_invoice_workflow.py::generate_missing_invoices::1
 verenigingen/api/email_template_manager.py::get_email_template::1
@@ -98,7 +96,6 @@ verenigingen/api/suspension_api.py::can_suspend_member::2
 verenigingen/api/suspension_api.py::get_suspension_preview::2
 verenigingen/api/suspension_api.py::get_suspension_status_safe::1
 verenigingen/api/suspension_api.py::suspend_member::6
-verenigingen/api/suspension_api.py::test_bank_details_debug::1
 verenigingen/api/suspension_api.py::unsuspend_member::6
 verenigingen/api/team_management.py::bulk_apply_team_role_profiles::1
 verenigingen/api/team_management.py::sync_team_with_volunteers::1
