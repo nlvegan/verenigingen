@@ -182,6 +182,8 @@ def process_historical_data(months_back: int = 12, batch_size: int = 250) -> Dic
 
         return result
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error in historical balance transaction processing: {str(e)}",
