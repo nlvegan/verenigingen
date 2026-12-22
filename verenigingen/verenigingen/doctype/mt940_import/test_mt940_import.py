@@ -25,9 +25,8 @@ Controller surface covered:
     - whitelisted: submit_import, create_mollie_bulk_import,
       get_mollie_bulk_import_history
 
-debug_import / debug_duplicates back live "Test/Debug" form buttons
-(mt940_import.js) and run in production; they are intentionally not covered here.
-The dead debug_enhanced_import endpoint was removed (no callers).
+The dead debug_import / debug_duplicates / debug_enhanced_import endpoints were removed
+(they always failed: the functions they imported do not exist).
 """
 
 import frappe

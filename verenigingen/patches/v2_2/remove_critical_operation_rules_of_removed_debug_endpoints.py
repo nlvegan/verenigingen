@@ -32,6 +32,8 @@ DEAD_RULES = [
     "debug_coverage_analysis",
     "debug_coverage_analysis_original",
     "debug_coverage_fields",
+    "debug_duplicates",
+    "debug_import",
     "debug_member_id_assignment",
     "debug_member_status",
     "debug_member_user_link",

@@ -31,7 +31,3 @@
 # diagnostic buttons call a module that was never shipped.
 #
 
-verenigingen.api.member_management_debug.debug_mt940_import	MISSING
-verenigingen.api.member_management_debug.debug_mt940_import_detailed	MISSING
-verenigingen.api.member_management_debug.debug_mt940_import_improved	MISSING
-verenigingen.api.member_management_debug.test_mt940_extraction	MISSING
