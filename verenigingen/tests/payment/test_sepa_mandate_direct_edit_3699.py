@@ -19,7 +19,7 @@ Volunteer, Chapter Board Member row, role profile).
 """
 
 import frappe
-from frappe.utils import add_days, today
+from frappe.utils import add_days, cstr, today
 
 from verenigingen.services.payment import sepa_mandate_consent as consent_module
 from verenigingen.services.payment.sepa_mandate_consent import (
@@ -286,6 +286,120 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
                 with self.assertRaises(frappe.PermissionError):
                     self._as_save_full(self.member_user.name, self.mandate, **{fieldname: value})
                 self.assertEqual(self._stored_3699(self.mandate, fieldname), before)
+
+    def _raw_3699(self, name, fieldname):
+        """The stored value read with raw SQL, so no controller or ORM cast can hide a change."""
+        return frappe.db.sql(f"select `{fieldname}` from `tabSEPA Mandate` where name=%s", name)[0][0]
+
+    def _assert_member_edit_refused_3699(self, fieldname, value):
+        before = self._raw_3699(self.mandate, fieldname)
+        with self.assertRaises(frappe.PermissionError):
+            self._as_save_full(self.member_user.name, self.mandate, **{fieldname: value})
+        self.assertEqual(self._raw_3699(self.mandate, fieldname), before)
+
+    def test_member_text_field_edit_that_only_adds_whitespace_or_case_is_refused(self):
+        """Round 3: the guard judged these 'unchanged' (it stripped and upper-cased both sides) and
+        the RAW new value was stored. A save is 'unchanged' only if what is STORED stays the same.
+        bic and account_holder_name are given a stored value first: an empty stored value would make
+        any non-empty value a plain change and prove nothing about the normaliser."""
+        self._restore_admin_3699()
+        frappe.db.set_value("SEPA Mandate", self.mandate, {"bic": "INGBNL2A", "account_holder_name": "Holder A"})
+        mandate_id = self._raw_3699(self.mandate, "mandate_id")
+        cases = {
+            "mandate_id": [mandate_id + " ", " " + mandate_id, mandate_id + "\n", mandate_id.lower()],
+            "bic": ["ingbnl2a", "INGBNL2A ", "INGB NL2A", " INGBNL2A"],
+            "account_holder_name": [" Holder A", "Holder A ", "holder a"],
+        }
+        for fieldname, values in cases.items():
+            for value in values:
+                with self.subTest(field=fieldname, value=value):
+                    self._assert_member_edit_refused_3699(fieldname, value)
+
+    def test_member_selects_and_link_edit_in_whitespace_or_case_is_refused_or_unchanged(self):
+        """Pin the fields the reviewer saw refused: member, status, scheme, mandate_type, frequency."""
+        cases = {
+            "member": [self.member.name + " ", self.member.name.lower() + "x"],
+            "status": ["active", "Active ", " Active"],
+            "scheme": ["sepa", "SEPA "],
+            "mandate_type": ["rcur", "RCUR "],
+            "frequency": ["monthly", "Monthly "],
+        }
+        for fieldname, values in cases.items():
+            for value in values:
+                before = self._raw_3699(self.mandate, fieldname)
+                with self.subTest(field=fieldname, value=value):
+                    try:
+                        self._as_save_full(self.member_user.name, self.mandate, **{fieldname: value})
+                    except frappe.exceptions.PermissionError:
+                        pass  # refused
+                    except frappe.exceptions.ValidationError:
+                        pass  # refused by another gate (Select/Link validation): also not stored
+                    self.assertEqual(self._raw_3699(self.mandate, fieldname), before)
+
+    def test_every_locked_field_has_a_representation_variant_that_is_refused_or_stored_unchanged(self):
+        """The class sweep: one representation-only variant per MANDATE_MONEY_FIELDS entry. Each must
+        either be refused or leave the stored value (raw SQL) exactly as it was."""
+        mandate = frappe.db.get_value("SEPA Mandate", self.mandate, MANDATE_MONEY_FIELDS, as_dict=True)
+        variants = {
+            "member": mandate.member + " ",
+            "mandate_id": mandate.mandate_id + " ",
+            "status": "Active ",
+            "is_active": "1.0",
+            "mandate_type": "RCUR ",
+            "scheme": "SEPA ",
+            "account_holder_name": mandate.account_holder_name + " ",
+            "iban": IBAN_STORED.lower(),
+            "bic": cstr(mandate.bic).lower(),
+            "sign_date": str(mandate.sign_date),
+            "first_collection_date": "",
+            "expiry_date": "",
+            "cancelled_date": "",
+            "cancellation_reason": " ",
+            "maximum_amount": "0.004",
+            "frequency": "Monthly ",
+            "used_for_memberships": "1",
+            "used_for_donations": "0",
+            "used_for_other": "0",
+        }
+        self.assertEqual(set(variants), set(MANDATE_MONEY_FIELDS))
+        for fieldname, value in variants.items():
+            before = self._raw_3699(self.mandate, fieldname)
+            with self.subTest(field=fieldname, value=value):
+                try:
+                    self._as_save_full(self.member_user.name, self.mandate, **{fieldname: value})
+                except (frappe.PermissionError, frappe.ValidationError):
+                    pass
+                self.assertEqual(self._raw_3699(self.mandate, fieldname), before)
+
+    def test_member_amount_below_field_precision_is_refused_and_not_stored(self):
+        """Round 3: flt(value, precision) rounded the comparison while the raw value was saved."""
+        for value in ("0.004", "0.0049", "0.005", 0.001):
+            with self.subTest(value=value):
+                self._assert_member_edit_refused_3699("maximum_amount", value)
+
+    def test_member_iban_representation_only_variants_still_save_and_store_the_original(self):
+        """Control: validate_iban re-normalises the stored IBAN, so these change nothing stored."""
+        for variant in (IBAN_STORED.lower(), IBAN_STORED, " " + IBAN_STORED, IBAN_STORED[:4] + " " + IBAN_STORED[4:]):
+            with self.subTest(variant=variant):
+                before = self._raw_3699(self.mandate, "iban")
+                self._as_save_full(self.member_user.name, self.mandate, iban=variant, notes="iban variant")
+                self.assertEqual(self._raw_3699(self.mandate, "iban"), before)
+
+    def test_member_noop_variants_of_empty_and_zero_values_still_save(self):
+        """Control: is_active "1", "" for empty text/date (bic is derived from the IBAN, so it is not empty), "0.0" for an amount stored as 0, None."""
+        before = {f: self._raw_3699(self.mandate, f) for f in ("is_active", "maximum_amount", "cancellation_reason", "cancelled_date")}
+        self._as_save_full(
+            self.member_user.name,
+            self.mandate,
+            notes="noop variants",
+            is_active="1",
+            maximum_amount="0.0",
+            cancellation_reason="",
+            cancelled_date="",
+        )
+        for fieldname, value in before.items():
+            self.assertEqual(cstr(self._raw_3699(self.mandate, fieldname)), cstr(value))  # None and "" are one empty value
+        self.assertEqual(self._stored_3699(self.mandate, "notes"), "noop variants")
 
     def test_derived_status_change_is_not_judged_as_the_callers_edit(self):
         """The guard must run before validate derives anything. An Active mandate whose expiry date

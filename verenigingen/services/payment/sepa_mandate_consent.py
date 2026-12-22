@@ -197,7 +197,7 @@ def enforce_money_field_authority(mandate) -> None:
 
     ``frappe.client.set_value`` / ``frappe.client.save`` reach this through ``validate``, so it
     covers every generic write. The value change is judged against the stored row
-    (type-normalised, see ``_money_fields_changed``), so a client posting the whole document back with the locked fields
+    (see ``_money_fields_changed``), so a client posting the whole document back with the locked fields
     untouched still saves. This runs BEFORE ``validate`` derives anything (status from dates,
     ``is_active`` from status, the IBAN's spacing), so only what the CALLER changed counts.
 
@@ -242,16 +242,26 @@ def _money_fields_changed(mandate) -> bool:
 
 
 def _normalised_money_value(mandate, fieldname, value):
+    """Reduce a value to what would be STORED, so "equal" means the stored value stays the same.
+
+    Only a representation Frappe itself casts or the controller rewrites may be treated as equal:
+    a Check/Int as an int, a Date as a date, a Currency/Float as an UNROUNDED float (the raw value
+    is saved, so rounding the comparison would let 0.004 through), and an empty value as "". The
+    IBAN alone is also compared de-spaced and upper-cased, because ``validate_iban`` rewrites the
+    stored IBAN to that canonical form. Every other text field (mandate id, BIC, holder name, the
+    Selects, the Link) is compared exactly: nothing re-normalises them before storage, so a trailing
+    space or a changed case there IS a change.
+    """
     fieldtype = mandate.meta.get_field(fieldname).fieldtype
     if fieldtype in ("Check", "Int"):
         return cint(value)
     if fieldtype in ("Currency", "Float", "Percent"):
-        return flt(value, mandate.precision(fieldname))
+        return flt(value)
     if fieldtype == "Date":
         return str(getdate(value)) if value not in (None, "") else None
-    text = cstr(value).strip()
-    if fieldname in ("iban", "bic"):
-        text = text.replace(" ", "").upper()
+    text = cstr(value)
+    if fieldname == "iban":
+        text = text.strip().replace(" ", "").upper()
     return text
 
 
