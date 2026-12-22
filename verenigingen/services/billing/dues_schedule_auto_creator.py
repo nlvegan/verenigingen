@@ -419,6 +419,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                         billing_frequency = template.billing_frequency
                     if template.currency:
                         schedule_currency = template.currency
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as template_error:
                     reraise_if_job_timeout(template_error)
             dues_schedule.billing_frequency = billing_frequency
@@ -434,6 +436,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                         "Membership Dues Schedule", membership_type_doc.dues_schedule_template
                     )
                     template_dues_rate = _get_template_dues_rate(template)
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as template_error:
                     reraise_if_job_timeout(template_error)
 
@@ -501,6 +505,11 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 )
                 member_doc.save()
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4147: a 1213/1205 from the Member save (or its history write) is not "sync failed,
+                # carry on": 1213 killed the transaction, 1205 left the Member row written with its
+                # later on_update hooks unrun, and the per-member commit below would persist that.
+                raise
             except Exception as sync_error:
                 reraise_if_job_timeout(sync_error)
                 # Don't fail the entire operation if sync fails, just log it
@@ -520,6 +529,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             )
             result["created_count"] += 1
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4147: see the sync handler above; never commit past a lock error
+            raise
         except Exception as e:
             reraise_if_job_timeout(e)
             # NOTE: the SQL row exposes `full_name` (aliased from Member.full_name)
@@ -813,6 +825,8 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                         "Membership Dues Schedule", membership_type_doc.dues_schedule_template
                     )
                     template_dues_rate = _get_template_dues_rate(template)
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as template_error:
                     reraise_if_job_timeout(template_error)
 
@@ -892,6 +906,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             )
             result["created_count"] += 1
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4147: see the auto-creator loop; never commit past a lock error
+            raise
         except Exception as e:
             reraise_if_job_timeout(e)
             result["errors"].append(f"Error creating schedule for {member_name}: {str(e)}")
