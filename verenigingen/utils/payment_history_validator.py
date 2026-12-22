@@ -14,7 +14,7 @@ Key Features:
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_to_date, now_datetime, today
+from frappe.utils import add_days, add_to_date, getdate, now_datetime, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
@@ -64,6 +64,7 @@ def validate_and_repair_payment_history():
                 si.docstatus,
                 si.creation,
                 si.modified,
+                si.custom_coverage_end_date,
                 m.name as member_name,
                 mph.name as history_row,
                 mph.outstanding_amount as history_outstanding,
@@ -165,31 +166,57 @@ def validate_and_repair_payment_history():
 
 
 def _drop_unplaceable_missing(missing_rows):
-    """Drop 'missing' invoices of members already at the history row cap.
+    """Drop 'missing' invoices the trim would drop again (#4568).
 
     A member at the cap (`get_max_payment_history_entries()`, the one cap the trim and
     the rebuild use, #4547) has had its lowest-ranked rows trimmed away on purpose
-    (ranking: payment_history_rank_date, #3240/#4454); draining again only re-trims,
-    so the invoice would be re-reported every hour. The cap is read per call so it
-    always equals the trim's. One grouped query over the members concerned.
+    (ranking: payment_history_rank_date, #3240/#4454). A missing invoice that ranks BELOW
+    the member's lowest kept row would be inserted and trimmed straight away, so it would
+    be re-reported every hour: skip it. One that outranks the lowest kept row is a real
+    loss (a failed drain of the newest invoice) and is kept, because the drain would insert
+    it and trim the lowest row instead. The cap is read per call so it always equals the
+    trim's. One query over the members concerned.
     """
-    from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
+    from verenigingen.utils.member_financial_history_manager import (
+        get_max_payment_history_entries,
+        payment_history_rank_date,
+    )
 
     members = sorted({row.member_name for row in missing_rows})
     if not members:
         return missing_rows
-    at_cap = {
-        r[0]
-        for r in frappe.db.sql(
-            """
-            SELECT parent FROM `tabMember Payment History`
-            WHERE parenttype = 'Member' AND parent IN %s
-            GROUP BY parent HAVING COUNT(*) >= %s
-            """,
-            (members, get_max_payment_history_entries()),
+    cap = get_max_payment_history_entries()
+    kept_keys = {}
+    for r in frappe.db.sql(
+        """
+        SELECT parent, invoice, posting_date, coverage_end_date FROM `tabMember Payment History`
+        WHERE parenttype = 'Member' AND parent IN %s
+        """,
+        (members,),
+        as_dict=True,
+    ):
+        kept_keys.setdefault(r.parent, []).append(
+            _history_rank_key(
+                payment_history_rank_date(r.coverage_end_date, r.posting_date), r.posting_date, r.invoice
+            )
         )
-    }
-    return [row for row in missing_rows if row.member_name not in at_cap]
+    lowest_kept = {m: min(keys) for m, keys in kept_keys.items() if len(keys) >= cap}
+    return [
+        row
+        for row in missing_rows
+        if row.member_name not in lowest_kept
+        or _history_rank_key(
+            payment_history_rank_date(row.custom_coverage_end_date, row.posting_date),
+            row.posting_date,
+            row.invoice_name,
+        )
+        > lowest_kept[row.member_name]
+    ]
+
+
+def _history_rank_key(rank_date, own_date, invoice):
+    """The trim's sort key (`_newest_entries`): rank date, posting date, then invoice id."""
+    return (getdate(rank_date or "1900-01-01"), getdate(own_date or "1900-01-01"), str(invoice or ""))
 
 
 def _is_stale_row(row):

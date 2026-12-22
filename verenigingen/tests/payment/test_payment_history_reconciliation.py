@@ -394,3 +394,87 @@ class TestPaymentHistoryReconciliation(EnhancedTestCase):
             build_eur_membership_invoice(self, member.customer, 42.0)
         self._assert_clean_after_drain(member)
         self.assertEqual(frappe.db.count("Member Payment History", {"parent": member.name}), cap)
+
+    # ---- #4568: a member at the cap is skipped only for invoices the trim would drop ----
+
+    def _at_cap_member_4568(self, suffix, cap=3):
+        """A member whose history holds exactly `cap` rows, posted 30/20/10 days ago.
+
+        Real flow: real invoices, the real drain job, the real trim. The cap is pinned through
+        the setting and read back from the one function the trim uses (#4547).
+        """
+        from verenigingen.utils.background_jobs import drain_member_payment_history
+        from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
+
+        previous = frappe.db.get_single_value("Verenigingen Settings", "max_payment_history_entries")
+        frappe.db.set_single_value("Verenigingen Settings", "max_payment_history_entries", cap)
+        self.addCleanup(
+            frappe.db.set_single_value, "Verenigingen Settings", "max_payment_history_entries", previous
+        )
+        self.assertEqual(get_max_payment_history_entries(), cap, "control: the pinned cap is the trim's")
+        member = self._make_member_with_customer(suffix)
+        for days_ago in (30, 20, 10)[:cap]:
+            build_eur_membership_invoice(
+                self, member.customer, 42.0, posting_date=frappe.utils.add_days(frappe.utils.today(), -days_ago)
+            )
+        drain_member_payment_history(member.name, member.customer)
+        self.assertEqual(frappe.db.count("Member Payment History", {"parent": member.name}), cap)
+        return member
+
+    def _missing_invoice_4568(self, member, days_ago, coverage_end_days_ago=None):
+        """A submitted invoice with no history row, i.e. one a failed drain lost."""
+        invoice = build_eur_membership_invoice(
+            self,
+            member.customer,
+            42.0,
+            posting_date=frappe.utils.add_days(frappe.utils.today(), -days_ago),
+        )
+        frappe.db.delete("Member Payment History", {"invoice": invoice.name})
+        if coverage_end_days_ago is not None:
+            frappe.db.set_value(
+                "Sales Invoice",
+                invoice.name,
+                "custom_coverage_end_date",
+                frappe.utils.add_days(frappe.utils.today(), -coverage_end_days_ago),
+                update_modified=False,
+            )
+        return invoice
+
+    def test_missing_newest_invoice_of_a_member_at_the_cap_is_repaired(self):
+        member = self._at_cap_member_4568("c4568new")
+        self._missing_invoice_4568(member, 0)
+
+        job_ids, _result = self._enqueued_job_ids()
+
+        self.assertIn(
+            f"fin_history_payment_{member.name}",
+            job_ids,
+            "a newest invoice lost by a failed drain was skipped because the member is at the cap (#4568)",
+        )
+
+    def test_missing_middle_invoice_outranking_only_the_lowest_row_is_repaired(self):
+        """Discriminates 'compare against the highest kept row': 15 days ago sits between 30 and 10."""
+        member = self._at_cap_member_4568("c4568mid")
+        self._missing_invoice_4568(member, 15)
+
+        job_ids, _result = self._enqueued_job_ids()
+
+        self.assertIn(f"fin_history_payment_{member.name}", job_ids)
+
+    def test_missing_older_invoice_of_a_member_at_the_cap_stays_skipped(self):
+        """Control: an invoice the trim would drop again is not re-reported every hour."""
+        member = self._at_cap_member_4568("c4568old")
+        self._missing_invoice_4568(member, 50)
+
+        job_ids, _result = self._enqueued_job_ids()
+
+        self.assertNotIn(f"fin_history_payment_{member.name}", job_ids)
+
+    def test_rank_date_is_coverage_end_not_posting_date(self):
+        """Posted long ago but covering a recent period: it ranks by coverage end (#4454), so it is repaired."""
+        member = self._at_cap_member_4568("c4568cov")
+        self._missing_invoice_4568(member, 50, coverage_end_days_ago=1)
+
+        job_ids, _result = self._enqueued_job_ids()
+
+        self.assertIn(f"fin_history_payment_{member.name}", job_ids)
