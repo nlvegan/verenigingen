@@ -22,6 +22,7 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import today
 
+from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
 from verenigingen.utils.constants import Roles
@@ -189,6 +190,7 @@ def cancel_sepa_mandate_safe(mandate_id, reason=None, cancellation_date=None):
             cancellation_date = today()
 
         mandate = frappe.get_doc("SEPA Mandate", mandate_id)
+        mandate.flags[LIFECYCLE_WRITE_FLAG] = True  # termination, not a direct edit (#3699)
 
         # Update mandate status
         mandate.status = "Cancelled"

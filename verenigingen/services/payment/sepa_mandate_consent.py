@@ -30,6 +30,40 @@ CONSENT_FIELDS = ("consent_source", "consent_timestamp", "consent_text", "consen
 SOURCE_MEMBER = "Member consent"
 SOURCE_STAFF = "Staff entered"
 
+# What a direct-debit collection reads, or what decides whether it runs (#3699). On an EXISTING
+# mandate these change only through a lifecycle service or by someone with that authority
+# (see enforce_money_field_authority). ``member`` is here so a mandate cannot be re-pointed at
+# another member's account. ``notes``, ``bank_name``, ``bank_branch``, ``other_purpose_description``
+# and the consent record (own guard above) are not.
+MANDATE_MONEY_FIELDS = (
+    "member",
+    "mandate_id",
+    "status",
+    "is_active",
+    "mandate_type",
+    "scheme",
+    "account_holder_name",
+    "iban",
+    "bic",
+    "sign_date",
+    "first_collection_date",
+    "expiry_date",
+    "cancelled_date",
+    "cancellation_reason",
+    "maximum_amount",
+    "frequency",
+    "used_for_memberships",
+    "used_for_donations",
+    "used_for_other",
+)
+
+# A service that changes MANDATE_MONEY_FIELDS in the session of a user who holds no authority over
+# them (a member's self-service replacement cancelling the old mandate, the IBAN-change flow
+# deactivating a stale one) sets this on the mandate it is about to save. Only server code can: a
+# client request never reaches ``doc.flags``. A writer that already saves with
+# ``ignore_permissions=True`` needs nothing.
+LIFECYCLE_WRITE_FLAG = "sepa_lifecycle_write"
+
 DEFAULT_MANDATE_CONSENT_TEXT = (
     "By signing this mandate form, you authorise (A) the association to send instructions to "
     "your bank to debit your account and (B) your bank to debit your account in accordance with "
@@ -154,3 +188,47 @@ def refuse_consent_record_change(mandate) -> None:
                 _("The consent record of a SEPA mandate cannot be changed."),
                 frappe.PermissionError,
             )
+
+
+def enforce_money_field_authority(mandate) -> None:
+    """On an existing mandate: refuse a change to MANDATE_MONEY_FIELDS by a caller with no authority (#3699).
+
+    ``frappe.client.set_value`` / ``frappe.client.save`` reach this through ``validate``, so it
+    covers every generic write. The value change is judged against the stored row
+    (``has_value_changed``), so a client posting the whole document back with the locked fields
+    untouched still saves. This runs BEFORE ``validate`` derives anything (status from dates,
+    ``is_active`` from status, the IBAN's spacing), so only what the CALLER changed counts.
+
+    Authority: the system (Administrator, ``ignore_permissions``, a service that sets
+    LIFECYCLE_WRITE_FLAG), staff, or an Admin/Financial seat of a chapter the mandate's member
+    belongs to (#1596, as ``has_member_permission``). A member, even on their own mandate, and a
+    Basic seat have none: money fields change through the dedicated flows (#4266).
+
+    A permlevel was not used (as #4478 did for Member): both seats hold the same role, so a
+    permlevel cannot tell a Basic seat from an Admin seat, and it resets a rejected value silently
+    instead of refusing.
+    """
+    if mandate.is_new():
+        return
+    if not any(mandate.has_value_changed(fieldname) for fieldname in MANDATE_MONEY_FIELDS):
+        return
+    if mandate.flags.get("ignore_permissions") or mandate.flags.get(LIFECYCLE_WRITE_FLAG):
+        return
+    if _caller_has_money_field_authority(mandate):
+        return
+    frappe.throw(
+        _("This SEPA mandate's bank and collection details cannot be edited directly."),
+        frappe.PermissionError,
+    )
+
+
+def _caller_has_money_field_authority(mandate) -> bool:
+    user = frappe.session.user
+    if user == "Administrator" or user_is_staff():
+        return True
+    from verenigingen.permissions import _is_member_in_chapters, get_user_member_write_chapters_cached
+
+    # The STORED member: the field is locked, so the caller's in-memory value cannot be trusted.
+    stored_member = frappe.db.get_value("SEPA Mandate", mandate.name, "member")
+    write_chapters = get_user_member_write_chapters_cached(user)
+    return bool(stored_member and write_chapters and _is_member_in_chapters(stored_member, write_chapters))
