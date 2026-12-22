@@ -61,7 +61,7 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         self.owner_company, self.decoy_company = self._two_companies_4289()
         self.scoped = f"FY-{self.owner_company}-{_YEAR}"
         self.shared = f"FY-zzz-4289-{_YEAR}"
-        self._names_before = set(frappe.get_all("Fiscal Year", pluck="name"))
+        self._names_before = set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`"))
         self._saved = {
             name: (disabled, _fy_companies_4289(name))
             for name, disabled in frappe.db.sql(
@@ -84,11 +84,25 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
                     "company": self.decoy_company,
                 }
             ).db_insert()
-        # a leftover scoped row from an earlier run is dropped; it is rebuilt below
-        for name in (self.scoped, self.shared):
-            if name in self._saved:
-                frappe.delete_doc("Fiscal Year", name, force=True)
-        _write_fy_4289(self.scoped, [self.owner_company])
+        # A leftover row of OUR OWN name is dropped; the scoped name, though, can be a
+        # pre-existing #3898 fixture of the shared shard: never delete it. It is in _saved,
+        # so the restore puts back its disabled flag and companies (#4289 r3).
+        if self.shared in self._saved:
+            frappe.delete_doc("Fiscal Year", self.shared, force=True)
+        if self.scoped in self._saved:
+            frappe.db.set_value("Fiscal Year", self.scoped, "disabled", 0, update_modified=False)
+            frappe.db.delete("Fiscal Year Company", {"parent": self.scoped})
+            frappe.get_doc(
+                {
+                    "doctype": "Fiscal Year Company",
+                    "parent": self.scoped,
+                    "parenttype": "Fiscal Year",
+                    "parentfield": "companies",
+                    "company": self.owner_company,
+                }
+            ).db_insert()
+        else:
+            _write_fy_4289(self.scoped, [self.owner_company])
 
     def _two_companies_4289(self):
         """Any two companies do: they are only names listed on rows this test writes."""
@@ -110,11 +124,11 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
 
     def _cleanup_restore_fiscal_years(self):
         for name in (self.scoped, self.shared):
-            if frappe.db.exists("Fiscal Year", name):
+            if name not in self._saved and frappe.db.exists("Fiscal Year", name):
                 frappe.delete_doc("Fiscal Year", name, force=True)
         if self._names_before is not None:
             # every row the code under test created (its name is not known up front)
-            for extra in set(frappe.get_all("Fiscal Year", pluck="name")) - self._names_before:
+            for extra in set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`")) - self._names_before:
                 frappe.delete_doc("Fiscal Year", extra, force=True)
         for name, (disabled, companies) in self._saved.items():
             if not frappe.db.exists("Fiscal Year", name):
@@ -159,7 +173,7 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
 
         ensure_test_fiscal_year_for_all_companies()
-        created = set(frappe.get_all("Fiscal Year", pluck="name")) - self._names_before - {self.scoped}
+        created = set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`")) - self._names_before - {self.scoped}
         self.assertTrue(created, "the helper created no Fiscal Year: precondition absent")
         # Registered after the restore, so it runs BEFORE it (cleanups are LIFO) and AFTER
         # tearDown's two drains: the row has to survive them (#4289 r2).
@@ -192,3 +206,36 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         self.assertEqual(_fy_companies_4289(self.scoped), [self.owner_company])
         self.assertEqual(_fy_companies_4289(self.shared), [])
         self.assertIn(self.shared, cleared)  # control: it did strip something
+
+    def test_when_nothing_covers_today_the_production_helper_builds_a_row_that_survives_the_drains(self):
+        """The ``else`` branch of ensure_unrestricted_fiscal_year: no covering row at all, so
+        the production ensure_fiscal_year_exists builds one (under suspend_insert_capture)."""
+        from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
+
+        # Injected precondition: the scoped row is disabled too, so nothing covers today.
+        frappe.db.set_value("Fiscal Year", self.scoped, "disabled", 1, update_modified=False)
+        ensure_test_fiscal_year_for_all_companies()
+        created = set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`")) - self._names_before - {self.scoped}
+        self.assertTrue(created, "the production helper created no Fiscal Year: precondition absent")
+        # LIFO: runs before the restore, after tearDown's two drains.
+        self.addCleanup(self._cleanup_assert_created_fy_survived_drains, created)
+
+
+class TestPreexistingScopedRowSurvivesTheModuleCycle4289(EnhancedTestCase):
+    """The module's own setUp/restore must not delete a shared #3898 fixture (#4289 r3)."""
+
+    def test_a_preexisting_scoped_row_and_its_company_survive_setup_and_restore(self):
+        inner = TestFiscalYearStripKeepsScopedRows4289("test_unrestrict_current_fiscal_years_keeps_the_scoped_row")
+        owner = inner._two_companies_4289()[0]  # the company the module's setUp picks
+        name = f"FY-{owner}-{_YEAR}"
+        if not frappe.db.exists("Fiscal Year", name):
+            _write_fy_4289(name, [owner])  # seed: the shared-fixture shape
+        before = (frappe.db.get_value("Fiscal Year", name, "disabled"), _fy_companies_4289(name))
+        self.assertEqual(before[1], [owner], "control: the row is scoped to the picked company")
+
+        inner.setUp()
+        inner.doCleanups()
+
+        self.assertTrue(frappe.db.exists("Fiscal Year", name), "the module deleted a pre-existing scoped row")
+        after = (frappe.db.get_value("Fiscal Year", name, "disabled"), _fy_companies_4289(name))
+        self.assertEqual(after, before)

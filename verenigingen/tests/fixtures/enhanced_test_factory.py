@@ -2675,7 +2675,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # CURRENT-YEAR FISCAL YEAR: ensure the FY covering today() applies to ALL
         # companies, once per test session. erpnext's global test setup
         # (make_test_records("Company") in before_test_setup, which runs AFTER our
-        # before_tests hook) restricts the current FY to _Test Company, so any test
+        # before_tests hook) restricts the current FY to _Test Company (inherited claim, unverified), so any test
         # posting a dated document against another company (e.g. _Test Company 2)
         # fails with "Date <today> is not in any active Fiscal Year". That global
         # setup runs once, so one committed clear here (after it) sticks for the
