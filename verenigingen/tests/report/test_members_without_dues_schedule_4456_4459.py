@@ -167,3 +167,30 @@ class TestCreateScheduleReporting4456And4459(VereningingenTestCase):
         row = self._schedule_rows_4456(member)[0]
         self.assertEqual(row.billing_frequency, "Quarterly")
         self.assertFalse(row.custom_frequency_number)
+
+    # ------------------------------------------------------ r2: truthful result (#4450)
+
+    def _draft_entry_4456(self, billing_period):
+        membership_type = self.create_test_membership_type(is_active=1, billing_period=billing_period)
+        member = self._bare_active_member_4456()
+        self.create_test_membership(member=member.name, membership_type=membership_type.name)
+        entry, _result = self._entry_4456(member)
+        return entry, self._schedule_rows_4456(member)[0]
+
+    def test_quarterly_draft_built_as_annual_by_the_hook_says_so(self):
+        entry, schedule = self._draft_entry_4456("Quarterly")
+
+        self.assertTrue(entry["success"], entry)
+        self.assertEqual(schedule.billing_frequency, "Annual", "precondition: the #4450 template frequency")
+        self.assertTrue(entry.get("warning"), entry)
+        self.assertIn("Annual", entry["message"])
+        self.assertIn("Quarterly", entry["message"])
+        self.assertIn("#4450", entry["message"])
+
+    def test_annual_draft_built_by_the_hook_carries_no_warning(self):
+        entry, schedule = self._draft_entry_4456("Annual")
+
+        self.assertTrue(entry["success"], entry)
+        self.assertEqual(schedule.billing_frequency, "Annual")
+        self.assertFalse(entry.get("warning"), entry)
+        self.assertNotIn("#4450", entry["message"])

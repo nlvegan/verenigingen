@@ -112,3 +112,19 @@ class TestCreateScheduleUsesDraft4458(VereningingenTestCase):
             "membership_type",
         )
         self.assertEqual(new_membership, default_type.name)
+
+    def test_with_two_drafts_the_newest_is_submitted_and_the_older_is_named(self):
+        self.create_test_membership_type(is_active=1, billing_period="Monthly", default_for_new_members=1)
+        membership_type = self.create_test_membership_type(is_active=1, billing_period="Annual")
+        member = self._member_4458()
+        older = self.create_test_membership(member=member.name, membership_type=membership_type.name)
+        newer = self.create_test_membership(member=member.name, membership_type=membership_type.name)
+        frappe.db.set_value("Membership", older.name, "creation", "2020-01-01 00:00:00")
+
+        result = report.fix_member_schedule_issues([member.name])
+
+        entry = next(r for r in result["results"] if r["member"] == member.name)
+        self.assertEqual(frappe.db.get_value("Membership", newer.name, "docstatus"), 1, entry)
+        self.assertEqual(frappe.db.get_value("Membership", older.name, "docstatus"), 0)
+        self.assertIn(older.name, entry["message"])
+        self.assertNotIn(newer.name, entry["message"])

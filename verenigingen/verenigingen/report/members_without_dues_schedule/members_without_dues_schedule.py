@@ -470,8 +470,10 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 filters={"member": member_id, "docstatus": 0},
                 fields=["name", "status", "docstatus", "membership_type"],
                 order_by="creation desc",
-                limit=1,
             )
+        # The newest draft is used; any older ones are left untouched and named in the result.
+        leftover_drafts = [m.name for m in draft_membership[1:]]
+        draft_membership = draft_membership[:1]
         skip_reason = _lifetime_skip_reason(
             existing_membership or draft_membership, default_membership_type_info
         )
@@ -527,7 +529,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 "membership": membership_name,
                 "success": False,
                 "skipped": True,
-                "message": f"{member_id}: {skip_reason}",
+                "message": f"{member_id}: {skip_reason}" + _leftover_drafts_note(leftover_drafts),
             }
 
         # An existing membership (active or draft) keeps its own type, frequency and
@@ -585,13 +587,9 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 and frappe.db.get_value("Membership Dues Schedule", existing_schedule, "membership")
                 == membership_name
             ):
-                return {
-                    "member": member_id,
-                    "membership": membership_name,
-                    "schedule": existing_schedule,
-                    "success": True,
-                    "message": "Created membership; its dues schedule was created by the membership submit",
-                }
+                return _submit_built_schedule_result(
+                    member_id, membership_name, existing_schedule, schedule_type_info, leftover_drafts
+                )
             return {
                 "member": member_id,
                 "success": False,
@@ -645,7 +643,8 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             "membership": membership_name,
             "schedule": schedule.name,
             "success": True,
-            "message": f"Created membership and {schedule.billing_frequency.lower()} schedule ({display_text})",
+            "message": f"Created membership and {schedule.billing_frequency.lower()} schedule ({display_text})"
+            + _leftover_drafts_note(leftover_drafts),
         }
 
     except Exception as e:
@@ -654,6 +653,43 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             "success": False,
             "message": f"Failed to create membership/schedule: {str(e)}",
         }
+
+
+def _leftover_drafts_note(leftover_drafts):
+    """Older drafts the action did not touch (only the newest draft is submitted)."""
+    if not leftover_drafts:
+        return ""
+    return " " + _("Older draft membership(s) left unsubmitted: {0}").format(", ".join(leftover_drafts))
+
+
+def _submit_built_schedule_result(
+    member_id, membership_name, schedule_name, schedule_type_info, leftover_drafts
+):
+    """Success entry for a schedule the membership's own on_submit built (#4456).
+
+    That hook always uses the type's template, which is Annual (#4450), so say
+    plainly when the schedule's frequency is not the membership type's.
+    """
+    schedule_frequency = frappe.db.get_value("Membership Dues Schedule", schedule_name, "billing_frequency")
+    type_frequency = schedule_type_info.get("billing_frequency") if schedule_type_info else None
+    entry = {
+        "member": member_id,
+        "membership": membership_name,
+        "schedule": schedule_name,
+        "success": True,
+    }
+    if type_frequency and schedule_frequency != type_frequency:
+        entry["warning"] = True
+        entry["message"] = _(
+            "Created membership; its dues schedule {0} was created by the membership submit as {1}, "
+            "but the membership type is {2}: check this schedule (#4450)"
+        ).format(schedule_name, schedule_frequency, type_frequency)
+    else:
+        entry["message"] = _(
+            "Created membership; its {0} dues schedule was created by the membership submit"
+        ).format(schedule_frequency)
+    entry["message"] += _leftover_drafts_note(leftover_drafts)
+    return entry
 
 
 # billing_period_in_months is what a Custom billing_period is sized by (#4459).
