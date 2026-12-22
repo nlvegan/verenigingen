@@ -461,16 +461,17 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
 
         membership_name = None
         submitted_here = False
-        any_membership = []
+        draft_membership = []
         if not existing_membership:
-            # Check for any existing membership that could be activated
-            any_membership = frappe.get_all(
+            # A DRAFT is the pending membership, so it wins over an expired/non-active
+            # submitted one; a new membership is created only when there is no draft (#4458).
+            draft_membership = frappe.get_all(
                 "Membership",
-                filters={"member": member_id, "docstatus": ["!=", 2]},
+                filters={"member": member_id, "docstatus": 0},
                 fields=["name", "status", "docstatus", "membership_type"],
+                order_by="creation desc",
                 limit=1,
             )
-        draft_membership = [m for m in any_membership if m.docstatus == 0]
         skip_reason = _lifetime_skip_reason(
             existing_membership or draft_membership, default_membership_type_info
         )
@@ -478,10 +479,10 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         if existing_membership:
             membership_name = existing_membership[0].name
         else:
-            if any_membership and any_membership[0].docstatus == 0:
+            if draft_membership:
                 # Update and submit existing draft membership
                 try:
-                    membership = frappe.get_doc("Membership", any_membership[0].name)
+                    membership = frappe.get_doc("Membership", draft_membership[0].name)
                     membership.status = "Active"
                     membership.start_date = today()
                     membership.renewal_date = add_months(today(), 12)
