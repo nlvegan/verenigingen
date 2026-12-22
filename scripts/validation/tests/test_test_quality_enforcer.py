@@ -1582,9 +1582,36 @@ class DbAttrHelperDetectionTest(unittest.TestCase):
         self.assertEqual(["DATABASE MOCK"], [x.kind for x in f])
 
     def test_a_non_literal_name_is_not_statically_knowable(self):
-        """Known gap, pinned like test_the_known_gaps_are_still_gaps."""
-        f = self._db('    with patch_db_attr(NAME, a):\n        pass\n')
+        """Known gap, pinned. The variable is literally NAMED `get_value` but holds a
+        different string, so a mutant that resolved variables by name would flag it."""
+        f = self._db('    get_value = "unrelated"\n    with patch_db_attr(get_value, a):\n        pass\n')
         self.assertEqual([], f)
+
+    def test_the_keyword_forms_are_resolved(self):
+        for call in (
+            'swap_db_attr(name="get_value", replacement=a)',
+            'swap_db_attr(replacement=a, name="get_value")',
+            'swap_db_attr("get_value", replacement=a)',
+        ):
+            self.assertEqual(["DATABASE MOCK"], [x.kind for x in self._db(f"    {call}\n")], call)
+        self.assertEqual([], self._db('    swap_db_attr(name=NAME, replacement=a)\n'))
+
+    def test_the_unaliased_dotted_import_is_resolved(self):
+        head = "import verenigingen.tests.support.attr_patching\n"
+        f = self._db('    verenigingen.tests.support.attr_patching.swap_db_attr("get_value", a)\n', head)
+        self.assertEqual(["DATABASE MOCK"], [x.kind for x in f])
+        other = "import some.other.attr_patching_x\n"
+        self.assertEqual([], self._db('    some.other.attr_patching_x.swap_db_attr("get_value", a)\n', other))
+
+    def test_the_security_tier_sees_the_helpers_too(self):
+        """Tier 3 has its own check (`_check_all_mocks_blocked`); `frappe.db.get_value = f`
+        was flagged there but the helper form was not."""
+        body = '    with patch_db_attr("get_value", a):\n        pass\n'
+        src = self._IMPORT + "def test_x(self):\n" + body
+        name = "test_thing_security.py"
+        self.assertEqual(["MOCK"], [k for k in _kinds(src, name) if k == "MOCK"])
+        marked = self._IMPORT + "def test_x(self):\n    # Mock justified: fault injection\n" + body
+        self.assertEqual([], [k for k in _kinds(marked, name) if k == "MOCK"])
 
     def test_a_same_named_helper_from_another_module_is_not_reported(self):
         head = "from some.other.module import patch_db_attr\n"

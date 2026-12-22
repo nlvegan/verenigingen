@@ -341,8 +341,10 @@ def _db_attr_helper_names(tree) -> Tuple[Dict[str, str], set]:
                     modules.add(a.asname or a.name)
         elif isinstance(node, ast.Import):
             for a in node.names:
-                if a.name.split(".")[-1] == _DB_ATTR_HELPER_MODULE and a.asname:
-                    modules.add(a.asname)
+                if a.name.split(".")[-1] == _DB_ATTR_HELPER_MODULE:
+                    # `import a.b.attr_patching` binds `a`, but the call reads
+                    # `a.b.attr_patching.fn(...)`: match on the full dotted name.
+                    modules.add(a.asname or a.name)
     return names, modules
 
 
@@ -375,8 +377,10 @@ def _db_attr_helper_targets(content: str) -> List[Tuple[int, str]]:
         elif (
             isinstance(func, ast.Attribute)
             and func.attr in _DB_ATTR_HELPERS
-            and isinstance(func.value, ast.Name)
-            and func.value.id in modules
+            and (
+                (isinstance(func.value, ast.Name) and func.value.id in modules)
+                or _dotted_name(func.value) in modules
+            )
         ):
             helper = func.attr
         if helper is None:
@@ -384,10 +388,14 @@ def _db_attr_helper_targets(content: str) -> List[Tuple[int, str]]:
         idx = _DB_ATTR_HELPERS[helper]
         if idx is None:
             attr = "rollback"
-        elif len(node.args) > idx and isinstance(node.args[idx], ast.Constant) and isinstance(node.args[idx].value, str):
-            attr = node.args[idx].value
         else:
-            continue
+            # positional, or the keyword form `name="get_value"`
+            arg = node.args[idx] if len(node.args) > idx else next(
+                (k.value for k in node.keywords if k.arg == "name"), None
+            )
+            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                continue
+            attr = arg.value
         out.append((node.lineno, f"frappe.db.{attr}"))
     return out
 
@@ -1278,7 +1286,9 @@ class TestQualityEnforcer:
         # already resolved the full dotted target from the AST, not from raw
         # text -- so the target is wrapped exactly as the patterns above expect
         # to see one and run through the SAME infrastructure-allowlist check.
-        for line_num, target in _reassign_targets(content):
+        # #4588: the attr_patching helpers stub `frappe.db.<m>` the same way and get
+        # the same allowlist and per-site marker (`frappe.db.` is infrastructure).
+        for line_num, target in _reassign_targets(content) + _db_attr_helper_targets(content):
             synthetic_target = f'patch("{target}")'
             is_infrastructure = any(
                 re.search(p, synthetic_target, re.IGNORECASE) for p in infrastructure_for_security
