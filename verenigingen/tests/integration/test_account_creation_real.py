@@ -456,12 +456,15 @@ class TestAccountCreationRealIntegration(EnhancedTestCase):
             fields=["name", "data"]
         )
 
-        # Version history depends on track_changes setting
-        # If enabled, should have version history for status changes
-        # If disabled, this is still a valid configuration
-        if len(versions) > 0:
-            # Verify version history exists when tracking is enabled
-            self.assertGreater(len(versions), 0)
+        # Version history depends on the doctype's track_changes setting. The old
+        # `if len(versions) > 0: assertGreater(len(versions), 0)` could never fail (#4202);
+        # assert the real relationship in both directions instead.
+        track_changes = bool(frappe.get_meta("Account Creation Request").track_changes)
+        self.assertEqual(
+            len(versions) > 0,
+            track_changes,
+            f"Version rows should exist exactly when track_changes is on (track_changes={track_changes})",
+        )
 
     def test_account_creation_background_job_integration(self):
         """Test integration with background job processing"""

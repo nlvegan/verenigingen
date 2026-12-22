@@ -584,16 +584,34 @@ class TestVolunteerApplication(VereningingenTestCase):
 
     def test_guest_become_member_does_not_link_to_unrelated_member(self):
         # Guest sets become_member=1 but supplies an email that belongs to NO
-        # member. The volunteer must not be linked to anyone else's member.
-        payload = self._valid_payload(become_member=1)
+        # member, while an UNRELATED member (other email) exists. The volunteer must
+        # not be linked to that other member. The address is complete so the staged
+        # membership application succeeds: without it the submit fails on "Missing
+        # required fields" and no link is ever attempted (#4202: the former
+        # `if vol.member:` guard was skipped on develop for exactly that reason).
+        unrelated = self.create_test_member(
+            first_name="Unrelated",
+            last_name="Bystander",
+            email=f"unrelated.{self._uniq}@example.com",
+        )
+        payload = self._valid_payload(
+            become_member=1,
+            address_line1="Hoofdstraat 1",
+            city="Amsterdam",
+            postal_code="1011 AB",
+            country="Netherlands",
+        )
         result = self._track_created_volunteer(self._submit_as_guest(payload))
         self.assertTrue(self._ok(result), self._error_message(result))
+        self.assertIsNone(self._data(result).get("membership_application_error"))
         vol = frappe.get_doc("Volunteer", self._data(result)["volunteer_name"])
-        # If a member was created it must be tied to THIS application's email,
-        # never to a pre-existing unrelated member.
-        if vol.member:
-            member_email = frappe.db.get_value("Member", vol.member, "email")
-            self.assertEqual(member_email, payload["email"])
+        self.assertFalse(vol.member, "the volunteer must not be linked to any member")
+        self.assertNotEqual(vol.member, unrelated.name)
+        self.assertFalse(frappe.db.exists("Volunteer", {"member": unrelated.name}))
+        self.assertTrue(frappe.db.exists("Member", unrelated.name), "control: the unrelated member exists")
+        rows = frappe.get_all("Membership Application Submission", {"email": payload["email"]}, ["name"])
+        self.assertEqual(len(rows), 1, "the applicant's own membership application was staged")
+        self.track_doc("Membership Application Submission", rows[0].name)
 
     def test_become_member_links_to_existing_member_with_same_email(self):
         # If a Member already exists with the applicant's email and they opt in

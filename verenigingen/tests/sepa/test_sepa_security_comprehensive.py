@@ -458,21 +458,23 @@ class TestSecurityEdgeCases(EnhancedTestCase):
                 success=True
             )
 
+        # log_sepa_event returns None when the audit write fails; that must not skip the checks.
+        self.assertIsNotNone(audit_result, "Mandate creation audit log should have been written")
+
         # Verify IBAN is masked in the audit details
-        if audit_result:
-            audit_doc = frappe.get_doc("SEPA Audit Log", audit_result.name)
-            import json
-            details = json.loads(audit_doc.details) if audit_doc.details else {}
+        audit_doc = frappe.get_doc("SEPA Audit Log", audit_result.name)
+        import json
+        details = json.loads(audit_doc.details) if audit_doc.details else {}
 
-            # IBAN should be masked (first 4 + **** + last 4)
-            masked_iban = details.get("iban_masked", "")
-            self.assertNotEqual(masked_iban, test_iban, "IBAN should be masked")
-            self.assertIn("****", masked_iban, "Masked IBAN should contain ****")
-            self.assertTrue(masked_iban.startswith("NL91"), "Masked IBAN should show first 4 chars")
-            self.assertTrue(masked_iban.endswith("4300"), "Masked IBAN should show last 4 chars")
+        # IBAN should be masked (first 4 + **** + last 4)
+        masked_iban = details.get("iban_masked", "")
+        self.assertNotEqual(masked_iban, test_iban, "IBAN should be masked")
+        self.assertIn("****", masked_iban, "Masked IBAN should contain ****")
+        self.assertTrue(masked_iban.startswith("NL91"), "Masked IBAN should show first 4 chars")
+        self.assertTrue(masked_iban.endswith("4300"), "Masked IBAN should show last 4 chars")
 
-            # Sensitive data flag should be set
-            self.assertTrue(audit_doc.sensitive_data, "Mandate creation should flag sensitive data")
+        # Sensitive data flag should be set
+        self.assertTrue(audit_doc.sensitive_data, "Mandate creation should flag sensitive data")
 
     def test_authorization_denial_creates_audit_trail(self):
         """
