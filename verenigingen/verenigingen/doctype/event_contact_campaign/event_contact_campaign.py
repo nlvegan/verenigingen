@@ -142,8 +142,6 @@ class EventContactCampaign(Document):
 def _admits_owning_team_member(chapter=None, campaign=None, **_ignored) -> bool:
     """Tier bypass for ``get_contactable_members``: ONLY an active member of the team that owns the
     running campaign named, for that campaign's own chapter. Anyone else is judged by the tier."""
-    if not (isinstance(chapter, str) and isinstance(campaign, str)):
-        return False
     return _caller_is_on_owning_team(campaign, chapter)
 
 
@@ -164,6 +162,8 @@ def get_contactable_members(chapter: str, campaign: str | None = None) -> list[d
     """
     if not chapter:
         frappe.throw(_("Please select a chapter first"))
+    if not _is_plain_name(chapter):
+        return []  # a chapter name that cannot be a chapter lists nobody, like an unknown one
 
     # Raw SQL never reaches permission_query_conditions: only members the caller may read (#965).
     # A chapter the caller has no seat on lists nobody, exactly like an unknown chapter.
@@ -461,13 +461,28 @@ def _is_chapter_board_member(volunteer: str, chapter: str) -> bool:
     return volunteer_has_active_board_seat(volunteer, chapter)
 
 
+def _is_plain_name(value) -> bool:
+    """A document name that can be looked up: a string the database driver can encode.
+
+    Anything else (another type, a lone surrogate) cannot name a record, so callers treat it as
+    "no such record" before any lookup instead of letting the driver raise.
+    """
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _caller_is_on_owning_team(campaign: str | None, chapter: str) -> bool:
     """Is the session user an ACTIVE member of the team that owns the RUNNING ``campaign``, for its chapter?
 
     Anything else (no campaign, an unknown one, a chapter- or unowned campaign, a Draft, Completed or
     Cancelled one, another chapter, a user on no team or on another team) is False, so the caller falls back to the ordinary row scope.
     """
-    if not campaign:
+    if not (campaign and _is_plain_name(campaign) and _is_plain_name(chapter)):
         return False
     row = frappe.db.get_value(
         "Event Contact Campaign",

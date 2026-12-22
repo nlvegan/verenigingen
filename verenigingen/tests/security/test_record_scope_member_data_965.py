@@ -1218,6 +1218,55 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
             frappe.db.count("Error Log", {"method": "API alternative admission check failed"}), errors_before + 1
         )
 
+    # A name that cannot be encoded (a lone surrogate) is refused like an unknown name, before any lookup.
+    MALFORMED_NAME_965 = "\ud800"
+
+    def _malformed_vs_unknown_965(self, user, **fixed):
+        """Refusal signatures (outcome, message_log, Error Log rows added) for a malformed and an unknown campaign."""
+        path = self.ECC_MOD_965 + "get_contactable_members"
+        unknown = self._refusal_signature(user, path, campaign="ECC-NO-SUCH-CAMPAIGN-965", **fixed)
+        malformed = self._refusal_signature(user, path, campaign=self.MALFORMED_NAME_965, **fixed)
+        return malformed, unknown
+
+    def test_a_malformed_campaign_name_is_refused_like_an_unknown_one_and_is_not_logged(self):
+        """Caller without tier access: the admission check must not raise (and so not log) on bad input."""
+        user, _team, _row = self._plain_team_volunteer_965()
+        malformed, unknown = self._malformed_vs_unknown_965(user, chapter=self.chapter_b.name)
+        self.assertEqual(unknown[0][0], "raised", unknown)  # control: the unknown name is refused
+        self.assertEqual(unknown[2], 0, "control: an unknown name writes no Error Log row")
+        self.assertEqual(malformed, unknown)
+
+    def test_a_malformed_campaign_name_reads_like_an_unknown_one_for_a_caller_who_clears_the_tier(self):
+        """The endpoint body's own team check shares the lookup: no 500 for a caller the tier admits."""
+        malformed, unknown = self._malformed_vs_unknown_965(self._staff_user_965(), chapter=self.chapter_b.name)
+        self.assertEqual(unknown[0][0], "returned", unknown)  # control: staff get a list for an unknown name
+        self.assertEqual(malformed, unknown)
+
+    def test_a_malformed_chapter_name_reads_like_an_unknown_one(self):
+        user, team, _row = self._plain_team_volunteer_965()
+        campaign = self._campaign_965("Team", team.name)
+        path = self.ECC_MOD_965 + "get_contactable_members"
+        for who in (user, self._staff_user_965()):
+            with self.subTest(who=who):
+                unknown = self._refusal_signature(who, path, chapter="No Such Chapter 965", campaign=campaign.name)
+                malformed = self._refusal_signature(
+                    who, path, chapter=self.MALFORMED_NAME_965, campaign=campaign.name
+                )
+                self.assertEqual(malformed, unknown)
+
+    def test_a_name_of_the_wrong_type_is_not_admitted_by_the_owning_team_rule(self):
+        from verenigingen.verenigingen.doctype.event_contact_campaign import event_contact_campaign as ecc
+
+        user, team, _row = self._plain_team_volunteer_965()
+        campaign = self._campaign_965("Team", team.name)
+        with self.as_user(user):
+            self.assertTrue(ecc._admits_owning_team_member(chapter=self.chapter_b.name, campaign=campaign.name))
+            for bad in (["x"], {"name": campaign.name}, 5, b"x", self.MALFORMED_NAME_965):
+                with self.subTest(bad=repr(bad)):
+                    self.assertFalse(ecc._admits_owning_team_member(chapter=self.chapter_b.name, campaign=bad))
+                    self.assertFalse(ecc._caller_is_on_owning_team(bad, self.chapter_b.name))
+                    self.assertFalse(ecc._caller_is_on_owning_team(campaign.name, bad))
+
     def test_a_database_deadlock_in_the_predicate_propagates(self):
         user = self._member_only_965("Dead")
         with self.as_user(user):
