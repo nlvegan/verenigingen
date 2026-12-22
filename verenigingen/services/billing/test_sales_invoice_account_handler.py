@@ -12,9 +12,12 @@ left the actual account-override body — the bulk of the module — uncovered).
 
 What set_membership_receivable_account does:
   When a Sales Invoice's debit_to equals the Company default receivable account
-  AND the invoice looks membership-related (membership item group, membership
-  item name, customer linked to a Member, or membership remarks), it overrides
-  debit_to with Verenigingen Payments Settings.dues_payments_receivable_account
+  AND the invoice IS a dues invoice, it overrides debit_to with
+  Verenigingen Payments Settings.dues_payments_receivable_account.
+  A dues invoice is one the app marked ``is_membership_invoice`` when it generated
+  it, or (hand-made / imported invoices) one whose item name, item group or remarks
+  contain a ``Verenigingen Payments Settings.dues_keywords`` keyword. Being a
+  Member's customer is NOT a signal (maintainer ruling 2026-12-22, #4667)
   — but ONLY when that account belongs to the same company (company-mismatch
   guard added to avoid GL errors in multi-company setups / tests).
 
@@ -47,6 +50,9 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         self._orig_dues_acct = frappe.db.get_single_value(
             "Verenigingen Payments Settings", "dues_payments_receivable_account"
         )
+        self._orig_dues_keywords = frappe.db.get_single_value(
+            "Verenigingen Payments Settings", "dues_keywords"
+        )
 
     def tearDown(self):
         # Restore Settings.
@@ -55,6 +61,12 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
             "Verenigingen Payments Settings",
             "dues_payments_receivable_account",
             self._orig_dues_acct,
+        )
+        frappe.db.set_value(
+            "Verenigingen Payments Settings",
+            "Verenigingen Payments Settings",
+            "dues_keywords",
+            self._orig_dues_keywords,
         )
         frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
         for doctype, name in reversed(self._tracked):
@@ -114,6 +126,15 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         )
         frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
 
+    def _set_dues_keywords(self, keywords):
+        frappe.db.set_value(
+            "Verenigingen Payments Settings",
+            "Verenigingen Payments Settings",
+            "dues_keywords",
+            keywords,
+        )
+        frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
+
     def _make_customer(self, with_member=False):
         cust = frappe.new_doc("Customer")
         cust.customer_name = f"SIAH Cust {frappe.generate_hash(length=8)}"
@@ -141,6 +162,7 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         item_group="Services",
         remarks=None,
         debit_to=None,
+        is_membership_invoice=0,
     ):
         """Build (not insert) a Sales Invoice draft for _Test Company.
 
@@ -162,6 +184,7 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
                 "posting_date": nowdate(),
                 "due_date": nowdate(),
                 "remarks": remarks,
+                "is_membership_invoice": is_membership_invoice,
                 "items": [
                     {
                         "item_name": item_name,
@@ -178,56 +201,144 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         return doc
 
     # ==================================================================
-    # Positive override paths (the previously-uncovered module body)
+    # Positive override paths: the invoice IS a dues invoice
     # ==================================================================
-    def test_override_applied_for_membership_item_group(self):
-        """A non-default-debtors membership invoice gets its debit_to flipped to
-        the dues receivable account when item_group is a membership group."""
+    def test_override_applied_for_app_generated_dues_invoice_flag(self):
+        """The app marks every dues invoice it generates with is_membership_invoice=1
+        (invoice generator, application approval, Mollie dues processor). That flag
+        alone moves the invoice, whatever its item, group or remarks say."""
         self._set_dues_account(self.DUES_RECEIVABLE)
+        self._set_dues_keywords("contributie")
         cust = self._make_customer()
-        doc = self._build_invoice(cust.name, item_name="Annual Fee", item_group="Membership")
+        doc = self._build_invoice(
+            cust.name, item_name="Generic Service", item_group="Services", is_membership_invoice=1
+        )
         self._insert_doc(doc)  # runs the validate hook
         self._tracked.append(("Sales Invoice", doc.name))
         self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
 
-    def test_override_applied_for_membership_item_name_keyword(self):
-        """Item NAME containing a membership keyword (e.g. 'dues') triggers the
-        override even when item_group is generic."""
+    def test_override_applied_for_invoice_from_real_dues_generator(self):
+        """An invoice produced by the app's own generator (real Membership Dues
+        Schedule, InvoiceGenerationOrchestrator) lands on the dues receivable, read
+        back from the GL after submit, not only from the in-memory doc."""
+        from verenigingen.services.billing.invoice_generation_orchestrator import (
+            InvoiceGenerationOrchestrator,
+        )
+
         self._set_dues_account(self.DUES_RECEIVABLE)
+        member = self.create_test_member(first_name="Recv4667", last_name="Gen", birth_date="1982-11-11")
+        self.link_member_to_customer(member)
+        self.create_test_membership(member_name=member.name, membership_type_name="Regular Member")
+        schedule_name = frappe.get_all(
+            "Membership Dues Schedule", filters={"member": member.name, "status": "Active"}, pluck="name"
+        )[0]
+        schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
+        schedule.test_mode = 0
+        result = InvoiceGenerationOrchestrator(schedule).generate(force=True)
+        self.assertTrue(result.success, f"generate failed: {result.error_message}")
+        invoice = result.data
+        self._tracked.append(("Sales Invoice", invoice.name))
+        self.assertEqual(invoice.is_membership_invoice, 1)
+        self.assertEqual(invoice.debit_to, self.DUES_RECEIVABLE)
+        if invoice.docstatus == 0:
+            invoice.submit()
+        gl_accounts = frappe.get_all(
+            "GL Entry",
+            filters={"voucher_type": "Sales Invoice", "voucher_no": invoice.name, "debit": [">", 0]},
+            pluck="account",
+        )
+        self.assertEqual(gl_accounts, [self.DUES_RECEIVABLE])
+
+    def test_override_applied_for_hand_made_invoice_with_dues_keyword_item_group(self):
+        """A hand-made invoice (no app flag) is a dues invoice when its item group
+        contains a configured dues keyword. The keyword comes from the setting."""
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        self._set_dues_keywords("contributie")
         cust = self._make_customer()
-        doc = self._build_invoice(cust.name, item_name="Membership Dues Q1", item_group="Services")
+        doc = self._build_invoice(cust.name, item_name="Annual Fee", item_group="Contributie")
         self._insert_doc(doc)
         self._tracked.append(("Sales Invoice", doc.name))
         self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
 
-    def test_override_applied_when_customer_linked_to_member(self):
-        """A plain (non-membership) item still triggers the override when the
-        customer is linked to a Member record (detection Method 2)."""
+    def test_override_applied_for_hand_made_invoice_with_configured_keyword_in_item_name(self):
+        """The keyword is the CONFIGURED one: 'ledenbijdrage' is not in any literal list."""
         self._set_dues_account(self.DUES_RECEIVABLE)
-        cust = self._make_customer(with_member=True)
-        doc = self._build_invoice(cust.name, item_name="Generic Service", item_group="Services")
+        self._set_dues_keywords("ledenbijdrage")
+        cust = self._make_customer()
+        doc = self._build_invoice(cust.name, item_name="V7 Ledenbijdrage 2027", item_group="Services")
         self._insert_doc(doc)
         self._tracked.append(("Sales Invoice", doc.name))
         self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
 
-    def test_override_applied_via_remarks_keyword(self):
-        """Remarks mentioning membership trigger the override (detection Method 3)
-        when neither items nor customer match."""
+    def test_override_applied_via_configured_keyword_in_remarks(self):
+        """Remarks containing a configured dues keyword mark a hand-made invoice."""
         self._set_dues_account(self.DUES_RECEIVABLE)
+        self._set_dues_keywords("ledenbijdrage, contributie")
         cust = self._make_customer()
         doc = self._build_invoice(
             cust.name,
             item_name="Generic Service",
             item_group="Services",
-            remarks="Payment for lidmaatschap 2026",
+            remarks="Betaling Ledenbijdrage 2026",
         )
         self._insert_doc(doc)
         self._tracked.append(("Sales Invoice", doc.name))
         self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
 
     # ==================================================================
-    # Negative paths — override must NOT happen
+    # Negative paths: not a dues invoice, so no override (#4667)
     # ==================================================================
+    def test_no_override_for_non_dues_invoice_of_member_customer(self):
+        """Maintainer ruling 2026-12-22 (#4667): the dues receivable applies to dues
+        invoices only. A plain invoice to a customer linked to a Member stays on the
+        company default. This replaces the old test that pinned 'customer is a
+        Member' (detection Method 2) as a reason to move the invoice.
+
+        CONTROL: the customer really is linked to a Member (asserted), so the old
+        rule would have moved this invoice and this test would fail if it came back.
+        """
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        self._set_dues_keywords("contributie")
+        cust = self._make_customer(with_member=True)
+        self.assertTrue(frappe.db.exists("Member", {"customer": cust.name}))
+        for item_name, item_group in (
+            ("Generic Service", "Services"),
+            ("Donation", "Services"),
+            ("Consulting Service", "Consulting"),
+        ):
+            doc = self._build_invoice(cust.name, item_name=item_name, item_group=item_group)
+            self._insert_doc(doc)
+            self._tracked.append(("Sales Invoice", doc.name))
+            self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE, item_name)
+
+    def test_member_customer_dues_invoice_still_moves(self):
+        """Pair of the control above: same member customer, but a dues invoice moves,
+        so the member link is irrelevant in BOTH directions."""
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        cust = self._make_customer(with_member=True)
+        doc = self._build_invoice(cust.name, item_name="Generic Service", is_membership_invoice=1)
+        self._insert_doc(doc)
+        self._tracked.append(("Sales Invoice", doc.name))
+        self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
+
+    def test_hard_coded_literals_no_longer_decide(self):
+        """The literals (membership / lidmaatschap / dues, item groups Membership /
+        Lidmaatschap) are gone: with dues_keywords='contributie' they do not move an
+        unflagged invoice. Only the configured keywords do."""
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        self._set_dues_keywords("contributie")
+        cust = self._make_customer()
+        for item_name, item_group, remarks in (
+            ("Membership Dues Q1", "Services", None),
+            ("Annual Fee", "Membership", None),
+            ("Annual Fee", "Lidmaatschap", None),
+            ("Generic Service", "Services", "Payment for lidmaatschap 2026"),
+        ):
+            doc = self._build_invoice(cust.name, item_name=item_name, item_group=item_group, remarks=remarks)
+            self._insert_doc(doc)
+            self._tracked.append(("Sales Invoice", doc.name))
+            self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE, (item_name, item_group, remarks))
+
     def test_no_override_for_non_membership_invoice(self):
         """A purely generic invoice (no membership signal anywhere) keeps the
         company default receivable account."""
@@ -249,7 +360,7 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         doc = self._build_invoice(
             cust.name,
             item_name="Annual Fee",
-            item_group="Membership",
+            is_membership_invoice=1,
             debit_to="Advance Received - _TC",
         )
         self._insert_doc(doc)
@@ -261,7 +372,7 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         membership invoice keeps the company default (early-return guard)."""
         self._set_dues_account(None)
         cust = self._make_customer()
-        doc = self._build_invoice(cust.name, item_name="Annual Fee", item_group="Membership")
+        doc = self._build_invoice(cust.name, item_name="Annual Fee", is_membership_invoice=1)
         self._insert_doc(doc)
         self._tracked.append(("Sales Invoice", doc.name))
         self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE)
@@ -279,7 +390,7 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         self.assertTrue(other_acct, "need a receivable account in another company for this test")
         self._set_dues_account(other_acct)
         cust = self._make_customer()
-        doc = self._build_invoice(cust.name, item_name="Annual Fee", item_group="Membership")
+        doc = self._build_invoice(cust.name, item_name="Annual Fee", is_membership_invoice=1)
         self._insert_doc(doc)
         self._tracked.append(("Sales Invoice", doc.name))
         # Override skipped -> still the company default.
