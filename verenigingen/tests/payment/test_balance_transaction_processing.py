@@ -25,6 +25,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, today
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.verenigingen_payments.api import balance_transaction_processing as api
@@ -522,6 +523,62 @@ class TestBalanceTransactionProcessingAPI(EnhancedTestCase):
         self.assertEqual(result["errors"], 0, result["error_details"])
         self.assertEqual(result["processed"], 1)
         self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": ref}))
+
+    def _fetch_recent_4090(self, transactions):
+        """Run the endpoint with the Mollie client stubbed to return ``transactions``."""
+        with patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+            return_value=_make_balance(balance_id="bal_PRIMARY"),
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=transactions,
+        ):
+            return api.fetch_recent_transactions_for_search(limit=50)
+
+    def test_fetch_recent_counts_skipped_fee_and_zero_amount_as_skipped_not_errors_4090(self):
+        """4009b's skipped_fee / skipped_zero_amount results are neither processed nor errors:
+        they get their own `skipped` count. Control: a real booking still counts as processed
+        and a real processor refusal still counts as an error, so the bucket split is exercised."""
+        fee = _make_balance_transaction(
+            tx_id="baltr_4090FEE", tx_type="payment-fee", initial_value="-0.30", result_value="-0.30",
+            context={"paymentId": "tr_4090FEE"},
+        )
+        zero = _make_balance_transaction(
+            tx_id="baltr_4090ZERO", tx_type="balance-correction", initial_value="0.00", result_value="0.00",
+            context={},
+        )
+        booked = _make_balance_transaction(tx_id="baltr_4090OK", context={})
+        result = self._fetch_recent_4090([fee, zero, booked])
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["skipped"], 2, result)
+        self.assertEqual(result["errors"], 0, result["error_details"])
+        self.assertEqual(result["processed"], 1, result)
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": ["like", "%4090FEE%"]}))
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": ["like", "%4090ZERO%"]}))
+        self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": "baltr_4090OK"}))
+
+    def test_fetch_recent_call_site_exception_leaves_an_error_log_row_4090(self):
+        """An exception raised at the endpoint's own call site (the shape of #4073's TypeError) is
+        still counted as an error for that transaction, the loop goes on, AND an Error Log row
+        names it. FAULT INJECTED below frappe.db.sql (shared driver_fault fixture, no business
+        method mocked): a 1205 on the first SELECT issued under find_mollie_bank_transaction, i.e.
+        for the first transaction only; the second is processed for real."""
+        self.expectErrorLog("Fetch recent transactions: call-site error")
+        boom_id = "baltr_4090BOOM"
+        boom = _make_balance_transaction(tx_id=boom_id, context={})
+        ok = _make_balance_transaction(tx_id="baltr_4090AFTER", context={})
+        with driver_fault(1205, frames={"find_mollie_bank_transaction"}) as fired:
+            result = self._fetch_recent_4090([boom, ok])
+        self.assertTrue(fired, "the injected driver fault never fired")
+        self.assertEqual(result["errors"], 1, result)
+        self.assertEqual(result["processed"], 1, result)
+        self.assertTrue(result["error_details"][0].startswith(boom_id), result)
+        rows = frappe.get_all(
+            "Error Log",
+            filters={"method": ["like", "%Fetch recent transactions%"], "error": ["like", f"%{boom_id}%"]},
+            fields=["name", "error"],
+        )
+        self.assertEqual(len(rows), 1, rows)
 
     def test_fetch_recent_unresolvable_mollie_account_is_reported_as_error(self):
         """Control: when the processor itself refuses (no resolvable Mollie account), the
