@@ -136,15 +136,22 @@ def _emit_invoice_event(event_name, event_data):
                 members = [{"name": member_name}] if member_name else []
 
                 for member in members:
-                    # Use a member-specific job_id to serialize updates: the
-                    # deduplicate flag ensures only one job per member is queued
-                    # at a time, and enqueue_after_commit defers dispatch until
-                    # the enclosing transaction actually commits.
+                    # The job_id carries member, event AND invoice. RQ keeps ONE job
+                    # hash per job_id and the LAST enqueue's kwargs win (#4383, rq 2.6.1),
+                    # so a per-member id silently dropped every earlier invoice's payload
+                    # (and a submitted/updated pair shared one slot). Same-member jobs can
+                    # now run in parallel; they are NOT fully serialised across workers
+                    # (FOR UPDATE + reload can read a stale snapshot, #4597). deduplicate=True
+                    # only skips an id already queued in redis from an earlier commit. The
+                    # subscriber is implied by event_name. enqueue_after_commit defers
+                    # dispatch until commit.
                     enqueue_deduplicated(
                         method=subscriber,
                         queue="short",
-                        job_id=f"payment_history_update_{member['name']}",
-                        # deduplicate=True is set by enqueue_deduplicated: one job per member
+                        job_id=(
+                            f"payment_history_update_{member['name']}_{event_name}_{event_data.get('invoice')}"
+                        ),
+                        # deduplicate=True is set by enqueue_deduplicated: one job per member+event+invoice
                         enqueue_after_commit=True,  # Defer dispatch until the transaction commits
                         timeout=300,  # 5 minutes timeout
                         **{  # Separate method arguments from enqueue parameters
