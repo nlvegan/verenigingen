@@ -27,6 +27,10 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_status import REC
 _floating_point_fix_lock = threading.Lock()
 
 
+class _NothingBooked(Exception):
+    """The internal booking returned None: raised inside the atomic block so that it rolls back."""
+
+
 class PaymentEntryHandler:
     """
     Handles creation of Payment Entries from E-Boekhouden mutations.
@@ -105,7 +109,15 @@ class PaymentEntryHandler:
         # the migration aborts the batch and a rerun skips imported mutations.
         try:
             with atomic_migration_operation("payment_processing"):
-                return self._process_payment_mutation_internal(mutation)
+                payment_name = self._process_payment_mutation_internal(mutation)
+                if payment_name is None:
+                    # Leaving the block normally COMMITS (#4635, reviewer finding D1): whatever the
+                    # failed booking had written, a new party for instance, was persisted, and an
+                    # enclosing overwrite lost its savepoint. Raising makes the block roll back.
+                    raise _NothingBooked()
+                return payment_name
+        except _NothingBooked:
+            return None  # already logged by _process_payment_mutation_internal
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             error_str = str(e)

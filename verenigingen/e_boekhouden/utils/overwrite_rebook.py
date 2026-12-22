@@ -1,0 +1,209 @@
+"""Cancel and re-book the payments of an invoice that an e-Boekhouden overwrite replaces (#4635).
+
+Maintainer ruling 2026-12-22: overwriting a paid invoice cancels the payments that settle it,
+replaces the invoice and books each payment again from ITS OWN mutation, as one operation.
+
+This module holds the three steps around the invoice replacement that ``import_single_mutation``
+performs, none of which commits (the caller owns the single transaction and its savepoint):
+
+* ``plan_payment_rebook``: read-only. Decides, before anything is touched, whether every document that
+  settles the invoice can be booked again from the provider, and fetches each payment mutation.
+* ``cancel_planned_payments``: deletes the importer's bank line of each payment and cancels it.
+* ``rebook_planned_payments``: books each payment again from the mutation fetched up front and checks
+  that it really settles the NEW invoice.
+"""
+
+import json
+
+import frappe
+from frappe.utils import flt
+
+from verenigingen.e_boekhouden.utils.import_manager import settling_vouchers
+
+# Only these mutation types produce an invoice-settling Payment Entry (customer / supplier payment).
+PAYMENT_MUTATION_TYPES = (3, 4)
+
+
+class RebookFailed(Exception):
+    """A payment could not be booked again against the replacement invoice; the caller rolls the unit back."""
+
+
+def plan_payment_rebook(existing_docs, invoice_mutation_id, api):
+    """``(plan, problems)`` for the invoice in ``existing_docs``. Nothing is written.
+
+    ``plan`` has one entry per settling Payment Entry; ``problems`` is empty exactly when every settling
+    document can be booked again. Each problem names the document and says why it cannot.
+    """
+    plan, problems = [], []
+    for doctype, name in existing_docs:
+        if name and doctype in ("Sales Invoice", "Purchase Invoice"):
+            problems.extend(_credit_note_problems(doctype, name))
+    for voucher_type, voucher in settling_vouchers(existing_docs):
+        if voucher_type != "Payment Entry":
+            problems.append(
+                f"{voucher_type} {voucher} (not a payment of the importer: there is no mutation to re-import)"
+            )
+            continue
+        item, problem = _plan_one_payment(voucher, invoice_mutation_id, existing_docs, api)
+        if problem:
+            problems.append(problem)
+        else:
+            plan.append(item)
+    return plan, problems
+
+
+def _credit_note_problems(doctype, name):
+    return [
+        f"{doctype} {note} (a credit note against the invoice; its allocation would be lost)"
+        for note in frappe.get_all(
+            doctype, filters={"return_against": name, "docstatus": ["in", (0, 1)]}, pluck="name"
+        )
+    ]
+
+
+def _plan_one_payment(payment_name, invoice_mutation_id, existing_docs, api):
+    payment = frappe.db.get_value(
+        "Payment Entry",
+        payment_name,
+        ["docstatus", "eboekhouden_mutation_nr", "unallocated_amount"],
+        as_dict=True,
+    )
+    label = f"Payment Entry {payment_name}"
+    if payment.docstatus != 1:
+        return None, f"{label} (a draft: its allocation would be lost)"
+    number = str(payment.eboekhouden_mutation_nr or "")
+    if not number:
+        return None, f"{label} (made by hand: there is no mutation to re-import)"
+    if number == str(invoice_mutation_id):
+        return None, f"{label} (carries the invoice's own mutation number)"
+    other = _other_references(payment_name, {name for _doctype, name in existing_docs})
+    if other:
+        return None, f"{label} (also settles {', '.join(other)}: booking it again re-allocates all of them)"
+    bank_lines, problem = _importer_bank_lines(payment_name, number)
+    if problem:
+        return None, f"{label} ({problem})"
+    mutation, problem = _fetch_payment_mutation(api, number)
+    if problem:
+        return None, f"{label} ({problem})"
+    return {
+        "payment": payment_name,
+        "mutation_id": number,
+        "mutation": mutation,
+        "bank_lines": bank_lines,
+        "old_unallocated": flt(payment.unallocated_amount),
+    }, None
+
+
+def _other_references(payment_name, invoice_names):
+    references = frappe.get_all(
+        "Payment Entry Reference",
+        filters={"parent": payment_name},
+        fields=["reference_doctype", "reference_name"],
+    )
+    return sorted(
+        {
+            f"{ref.reference_doctype} {ref.reference_name}"
+            for ref in references
+            if ref.reference_name not in invoice_names
+        }
+    )
+
+
+def _importer_bank_lines(payment_name, mutation_number):
+    """The bank lines linked to the payment, provided each is the importer's own (reference ``EB-<mutation>``,
+    linked to this payment only). Booking the payment again creates a new one; a line imported from a bank
+    statement or reconciled with other documents would be un-reconciled by the cancel, so it refuses."""
+    lines = sorted(
+        set(
+            frappe.get_all(
+                "Bank Transaction Payments", filters={"payment_entry": payment_name}, pluck="parent"
+            )
+        )
+    )
+    for line in lines:
+        reference = frappe.db.get_value("Bank Transaction", line, "reference_number")
+        linked = frappe.get_all("Bank Transaction Payments", filters={"parent": line}, pluck="payment_entry")
+        if reference != f"EB-{mutation_number}" or set(linked) != {payment_name}:
+            return (
+                None,
+                f"Bank Transaction {line} is not the importer's own bank line; cancelling the payment would un-reconcile it",
+            )
+    return lines, None
+
+
+def _fetch_payment_mutation(api, mutation_number):
+    result = api.make_request(f"v1/mutation/{mutation_number}")
+    if not result or not result.get("success") or result.get("status_code") != 200:
+        return None, f"e-Boekhouden no longer returns mutation {mutation_number}"
+    try:
+        mutation = json.loads(result.get("data", "{}"))
+    except ValueError:
+        mutation = None
+    if not isinstance(mutation, dict) or str(mutation.get("id")) != mutation_number:
+        return None, f"e-Boekhouden returned something else for mutation {mutation_number}"
+    if mutation.get("type") not in PAYMENT_MUTATION_TYPES:
+        return (
+            None,
+            f"mutation {mutation_number} is no longer a payment in e-Boekhouden (type {mutation.get('type')})",
+        )
+    return mutation, None
+
+
+def cancel_planned_payments(plan):
+    """Delete each payment's own bank line and cancel the payment. A failure propagates: the caller's
+    savepoint puts every document back."""
+    for item in plan:
+        for line in item["bank_lines"]:
+            bank_line = frappe.get_doc("Bank Transaction", line)
+            if bank_line.docstatus == 1:
+                bank_line.cancel()
+            frappe.delete_doc("Bank Transaction", line, force=True, ignore_permissions=True)
+        payment = frappe.get_doc("Payment Entry", item["payment"])
+        payment.cancel()
+
+
+def rebook_planned_payments(plan, new_invoice, book):
+    """Book every planned payment again and return the report.
+
+    ``book(mutation_id, mutation)`` imports the mutation fetched before anything was deleted (replacing
+    the cancelled document that still holds its unique mutation number) and returns the import result.
+    """
+    report = []
+    for item in plan:
+        result = book(item["mutation_id"], item["mutation"])
+        if not result.get("success") or result.get("document_type") != "Payment Entry":
+            raise RebookFailed(
+                f"payment mutation {item['mutation_id']} could not be booked again: "
+                f"{result.get('error') or 'it produced no Payment Entry'}"
+            )
+        _check_settles_new_invoice(item, result["document_name"], new_invoice)
+        report.append(
+            {
+                "mutation_id": item["mutation_id"],
+                "cancelled": item["payment"],
+                "rebooked": result["document_name"],
+            }
+        )
+    return report
+
+
+def _check_settles_new_invoice(item, payment_name, new_invoice):
+    """The re-booked payment must be submitted and allocated to the replacement invoice, with nothing more
+    left unallocated than before. Anything else is an over-payment or a payment that no longer matches the
+    invoice (the provider changed the amount or the party), which must not be booked silently."""
+    payment = frappe.get_doc("Payment Entry", payment_name)
+    allocated = [ref for ref in payment.references if ref.reference_name == new_invoice.name]
+    stray = sorted(
+        {ref.reference_name for ref in payment.references if ref.reference_name != new_invoice.name}
+    )
+    if (
+        payment.docstatus != 1
+        or not allocated
+        or stray
+        or flt(payment.unallocated_amount) > item["old_unallocated"] + 0.005
+    ):
+        raise RebookFailed(
+            f"payment mutation {item['mutation_id']} no longer fits {new_invoice.doctype} {new_invoice.name}: "
+            f"booked again it would leave {flt(payment.unallocated_amount)} unallocated "
+            f"(it had {item['old_unallocated']}) because the invoice or the payment changed in e-Boekhouden"
+        )

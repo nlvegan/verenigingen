@@ -10,12 +10,16 @@ from frappe.utils import getdate
 
 from verenigingen.e_boekhouden.services.account_migration_service import AccountMigrationService
 from verenigingen.e_boekhouden.services.migration_data_quality_service import MigrationDataQualityService
-from verenigingen.e_boekhouden.utils.import_manager import (
-    _REPLACEMENT_DOCTYPES,
-    payments_booked_by_other_mutations,
-)
+from verenigingen.e_boekhouden.utils.import_manager import _REPLACEMENT_DOCTYPES
 from verenigingen.e_boekhouden.utils.migration_error_logger import MigrationErrorLogger
+from verenigingen.e_boekhouden.utils.overwrite_rebook import (
+    RebookFailed,
+    cancel_planned_payments,
+    plan_payment_rebook,
+    rebook_planned_payments,
+)
 from verenigingen.e_boekhouden.utils.security_helper import (
+    DEFER_COMMIT_FLAG,
     migration_context,
     validate_and_insert,
     validate_and_save,
@@ -1193,17 +1197,42 @@ def _cancelled_note(existing_docs):
     return ""
 
 
+def _overwrite_refusal_message(mutation_id, existing_doc, problems):
+    return (
+        f"Mutation {mutation_id} was not overwritten: {existing_doc} is settled by documents that cannot be "
+        f"booked again from e-Boekhouden: {'; '.join(problems)}. Deal with them yourself first (cancel them), "
+        "then overwrite the invoice, then re-import each payment mutation with 'Overwrite if exists' to book "
+        "it again."
+    )
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def import_single_mutation(migration_name: str, mutation_id: str, overwrite_existing: bool = False):
     """Import a single mutation by ID for testing purposes.
 
     ``overwrite_existing`` is OFF by default (maintainer ruling 2026-12-22): replacing a booked
-    document is a deliberate act. An invoice that other mutations have payments on is never
-    overwritten, see ``payments_booked_by_other_mutations``.
+    document is a deliberate act. Overwriting an invoice that importer-created payments settle cancels
+    those payments, replaces the invoice and books each payment again from its own mutation, all in one
+    transaction (#4635); when any settling document cannot be booked again nothing is touched.
+    """
+    return _import_mutation_unit(migration_name, mutation_id, overwrite_existing)
+
+
+def _import_mutation_unit(
+    migration_name, mutation_id, overwrite_existing=False, _in_unit=False, _prefetched=None
+):
+    """The body of ``import_single_mutation``.
+
+    ``_in_unit``: called from the overwrite unit of an invoice, which re-books its payments through here
+    and commits once at the end, so this call must not commit. ``_prefetched``: the mutation, fetched
+    before anything of the unit was deleted.
     """
     debug_info = []  # Initialize early to avoid UnboundLocalError
     overwrite_savepoint = None
+    rebook_plan = []
+    rebooked_payments = []
+    previous_defer_flag = frappe.flags.get(DEFER_COMMIT_FLAG)
 
     try:
         # Get migration record
@@ -1239,42 +1268,42 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                 f"{_cancelled_note(docs_to_delete)}. Enable 'Overwrite if exists' to replace it.",
             }
 
-        if existing_doc and overwrite_existing:
-            blocking = payments_booked_by_other_mutations(docs_to_delete)
-            if blocking:
-                return {
-                    "success": False,
-                    "error": f"Mutation {mutation_id} was not overwritten: {existing_doc} has payments "
-                    f"booked against it ({', '.join(blocking)}) and replacing it would detach them. "
-                    "Cancel those payments yourself first, then overwrite the invoice, then re-import "
-                    "each payment mutation with 'Overwrite if exists' to book it again.",
-                }
-
         # Fetch the mutation BEFORE anything is deleted: a failed fetch or a missing cost center
         # used to return after the old document was already gone, and the request still committed.
         from verenigingen.e_boekhouden.utils.eboekhouden_api import EBoekhoudenAPI
 
-        try:
-            settings = frappe.get_single("E-Boekhouden Settings")
-            api = EBoekhoudenAPI(settings)
-        except ValueError as e:
-            return {
-                "success": False,
-                "error": f"E-Boekhouden API configuration error: {str(e)}. Please check the E-Boekhouden Settings.",
-            }
+        if _prefetched is not None:
+            mutation_data = _prefetched
+        else:
+            try:
+                settings = frappe.get_single("E-Boekhouden Settings")
+                api = EBoekhoudenAPI(settings)
+            except ValueError as e:
+                return {
+                    "success": False,
+                    "error": f"E-Boekhouden API configuration error: {str(e)}. Please check the E-Boekhouden Settings.",
+                }
 
-        result = api.make_request(f"v1/mutation/{mutation_id}")
+            if existing_doc and overwrite_existing:
+                # Read-only: can every document that settles the invoice be booked again? If not, refuse
+                # before anything is touched (#4635).
+                rebook_plan, problems = plan_payment_rebook(docs_to_delete, mutation_id, api)
+                if problems:
+                    return {
+                        "success": False,
+                        "error": _overwrite_refusal_message(mutation_id, existing_doc, problems),
+                    }
 
-        if not result or not result.get("success") or result.get("status_code") != 200:
-            return {
-                "success": False,
-                "error": f"Failed to fetch mutation {mutation_id} from eBoekhouden API: {result.get('error', 'Unknown error')}",
-            }
+            result = api.make_request(f"v1/mutation/{mutation_id}")
 
-        # Parse mutation data
-        import json
+            if not result or not result.get("success") or result.get("status_code") != 200:
+                return {
+                    "success": False,
+                    "error": f"Failed to fetch mutation {mutation_id} from eBoekhouden API: {result.get('error', 'Unknown error')}",
+                }
 
-        mutation_data = json.loads(result.get("data", "{}"))
+            # Parse mutation data
+            mutation_data = json.loads(result.get("data", "{}"))
 
         # Get cost center for the company
         company = migration.company
@@ -1289,6 +1318,10 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
             # Transactions and everything else touched below are restored (#3129 shape).
             overwrite_savepoint = safe_savepoint_name("eb_overwrite", mutation_id)
             frappe.db.savepoint(overwrite_savepoint)
+            # One transaction: no atomic operation inside may commit (a commit clears the savepoint,
+            # and with it the only way back). The unit commits once, at its very end.
+            frappe.flags[DEFER_COMMIT_FLAG] = True
+            cancel_planned_payments(rebook_plan)
 
             # First, check for orphaned Bank Transactions (not linked to any Payment Entry)
             # These can be left over from failed imports or legacy processing
@@ -1426,6 +1459,20 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                         any(indicator in line for indicator in skip_indicators) for line in processor_debug
                     )
 
+                    if was_intentionally_skipped and overwrite_savepoint:
+                        # The overwrite already deleted the existing document and the skip books no
+                        # replacement: committing here lost it (found in the step-one review). Put it back.
+                        unrestored = _rollback_overwrite(overwrite_savepoint, mutation_id)
+                        if unrestored:
+                            return unrestored
+                        return {
+                            "success": False,
+                            "error": f"Mutation {mutation_id} was not overwritten: the importer treats it as a "
+                            "payment gateway adjustment and books nothing for those, so the existing "
+                            "document was kept.",
+                            "debug_info": debug_info,
+                        }
+
                     if was_intentionally_skipped:
                         debug_info.append(
                             f"✅ Mutation {mutation_id} intentionally skipped by new processors "
@@ -1434,7 +1481,8 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                         processing_method = "new_processors"
                         # Don't fall back to legacy - this was intentional
                         # Return success with no document created
-                        frappe.db.commit()
+                        if not _in_unit:
+                            frappe.db.commit()
                         return {
                             "success": True,
                             "mutation_id": mutation_id,
@@ -1486,8 +1534,23 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
             doc_type = created_doc.doctype
             doc_name = created_doc.name
 
-            frappe.db.commit()
+            if rebook_plan:
+                rebooked_payments = rebook_planned_payments(
+                    rebook_plan,
+                    created_doc,
+                    lambda payment_id, payment_mutation: _import_mutation_unit(
+                        migration_name, payment_id, True, _in_unit=True, _prefetched=payment_mutation
+                    ),
+                )
 
+            if not _in_unit:
+                frappe.db.commit()
+
+            message = f"Successfully imported mutation {mutation_id} as {doc_type} {doc_name} (via {processing_method})"
+            if rebooked_payments:
+                message += "; payments cancelled and booked again: " + ", ".join(
+                    f"{row['cancelled']} -> {row['rebooked']}" for row in rebooked_payments
+                )
             return {
                 "success": True,
                 "mutation_id": mutation_id,
@@ -1495,7 +1558,8 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                 "document_name": doc_name,
                 "processing_method": processing_method,
                 "debug_info": debug_info,
-                "message": f"Successfully imported mutation {mutation_id} as {doc_type} {doc_name} (via {processing_method})",
+                "rebooked_payments": rebooked_payments,
+                "message": message,
             }
         else:
             if overwrite_savepoint:  # the replaced document comes back
@@ -1510,6 +1574,14 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
 
     except NON_RESUMABLE_DB_ERRORS:
         raise  # #3061: do not turn a lock error into {"success": False}
+    except RebookFailed as e:
+        unrestored = _rollback_overwrite(overwrite_savepoint, mutation_id)
+        if unrestored:
+            return unrestored
+        return {
+            "success": False,
+            "error": f"Mutation {mutation_id} was not overwritten, the books are as they were: {str(e).rstrip('.')}.",
+        }
     except Exception as e:
         if overwrite_savepoint:
             unrestored = _rollback_overwrite(overwrite_savepoint, mutation_id)
@@ -1523,6 +1595,11 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
             "success": False,
             "error": f"Unexpected error importing mutation {mutation_id}: {str(e)}",
         }
+    finally:
+        if previous_defer_flag is None:
+            frappe.flags.pop(DEFER_COMMIT_FLAG, None)
+        else:
+            frappe.flags[DEFER_COMMIT_FLAG] = previous_defer_flag
 
 
 def run_full_rest_import_job(migration_name, mutation_types=None):

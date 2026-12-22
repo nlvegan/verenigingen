@@ -288,31 +288,37 @@ class TestOverwriteKeepsPaymentsOfOtherMutations(_OverwriteBase):
         self.assertEqual(self._doc(doctype, invoice_mutation).outstanding_amount, 0)
         self.assertEqual(self._doc("Payment Entry", payment_mutation).docstatus, 1)
 
-    def test_overwrite_of_a_paid_sales_invoice_is_refused_and_nothing_is_cancelled(self):
+    def test_overwrite_of_a_paid_sales_invoice_cancels_and_rebooks_the_payment(self):
+        """Step one REFUSED this; the maintainer ruled on 2026-12-22 (#4635) that the overwrite cancels the
+        payment and books it again as one operation. The full proof is in
+        test_import_single_mutation_rebook_payments_4635; this keeps the outcome next to the old refusal."""
         invoice_mutation, payment_mutation, doctype, invoice, payment = self._book_invoice_and_payment()
 
         result = self._import(invoice_mutation, overwrite_existing=True)
 
-        self.assertFalse(result["success"], result)
-        self.assertIn(payment.name, result["error"], "the refusal must name the payments it protects")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["rebooked_payments"][0]["cancelled"], payment.name)
         after_invoice = self._doc(doctype, invoice_mutation)
-        self.assertEqual(after_invoice.name, invoice.name, "the invoice must be the same document")
         self.assertEqual(after_invoice.docstatus, 1)
-        self.assertEqual(flt(after_invoice.outstanding_amount), 0.0)
+        self.assertEqual(flt(after_invoice.outstanding_amount), 0.0, "the invoice is paid again")
+        self.assertEqual(
+            frappe.db.count("Payment Entry", {"eboekhouden_mutation_nr": str(payment_mutation["id"])}),
+            1,
+            "one payment for the mutation, no cancelled leftover",
+        )
         self.assertEqual(self._doc("Payment Entry", payment_mutation).docstatus, 1)
 
-    def test_overwrite_of_a_paid_purchase_invoice_is_refused_and_nothing_is_cancelled(self):
+    def test_overwrite_of_a_paid_purchase_invoice_cancels_and_rebooks_the_payment(self):
         invoice_mutation, payment_mutation, doctype, invoice, payment = self._book_invoice_and_payment(
             sales=False
         )
 
         result = self._import(invoice_mutation, overwrite_existing=True)
 
-        self.assertFalse(result["success"], result)
-        self.assertIn(payment.name, result["error"])
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["rebooked_payments"][0]["cancelled"], payment.name)
         after_invoice = self._doc(doctype, invoice_mutation)
-        self.assertEqual((after_invoice.name, after_invoice.docstatus), (invoice.name, 1))
-        self.assertEqual(flt(after_invoice.outstanding_amount), 0.0)
+        self.assertEqual((after_invoice.docstatus, flt(after_invoice.outstanding_amount)), (1, 0.0))
         self.assertEqual(self._doc("Payment Entry", payment_mutation).docstatus, 1)
 
     def test_overwrite_of_an_unpaid_invoice_still_replaces_it(self):
@@ -433,13 +439,11 @@ class TestOverwriteOtherSettlements(_OverwriteBase):
             "the draft keeps its allocation",
         )
 
-    def test_the_recovery_the_refusal_describes_ends_with_the_invoice_paid(self):
-        """refused -> cancel the payment -> overwrite the invoice -> re-import the payment with overwrite."""
+    def test_the_manual_sequence_the_refusals_describe_still_ends_with_the_invoice_paid(self):
+        """cancel the payment by hand -> overwrite the invoice -> re-import the payment with overwrite. The
+        refusal messages for what cannot be booked again (a Journal Entry, a hand-made payment) still tell
+        staff to do exactly this."""
         invoice_mutation, payment_mutation, doctype, invoice, payment = self._book_invoice_and_payment()
-        refused = self._import(invoice_mutation, overwrite_existing=True)
-        self.assertFalse(refused["success"])
-        self.assertIn("re-import each payment mutation", refused["error"])
-
         frappe.get_doc("Payment Entry", payment.name).cancel()
         self.assertTrue(self._import(invoice_mutation, overwrite_existing=True)["success"])
         self.assertTrue(self._import(payment_mutation, overwrite_existing=True)["success"])
@@ -455,6 +459,17 @@ class TestOverwriteOtherSettlements(_OverwriteBase):
         self.assertEqual(
             frappe.db.count("Payment Entry", {"eboekhouden_mutation_nr": str(payment_mutation["id"])}), 1
         )
+
+    def test_the_journal_entry_refusal_tells_staff_the_manual_sequence(self):
+        invoice_mutation = self._sales_invoice_mutation(f"EBOW-{self._new_id()}")
+        self.assertTrue(self._import(invoice_mutation, overwrite_existing=False)["success"])
+        invoice = self._doc("Sales Invoice", invoice_mutation)
+        self._settle_with_journal_entry(invoice.name)
+
+        result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertFalse(result["success"], result)
+        self.assertIn("re-import each payment mutation", result["error"])
 
     def _settle_with_journal_entry(self, invoice_name):
         je = frappe.new_doc("Journal Entry")

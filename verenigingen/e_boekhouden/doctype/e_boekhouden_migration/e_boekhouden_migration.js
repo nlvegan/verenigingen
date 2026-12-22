@@ -2198,7 +2198,7 @@ function handle_import_single_mutation(frm) {
 				label: __('Overwrite if exists'),
 				default: 0,
 				description: __(
-					'Replace the document already imported for this mutation. Refused when other mutations have payments booked against it.'
+					'Replace the document already imported for this mutation. Payments of other mutations booked against an invoice are cancelled and booked again from e-Boekhouden in the same step; refused (nothing changed) when one of them cannot be.'
 				)
 			}
 		],
