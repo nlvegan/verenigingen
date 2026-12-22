@@ -2196,8 +2196,10 @@ function handle_import_single_mutation(frm) {
 				fieldtype: 'Check',
 				fieldname: 'overwrite_existing',
 				label: __('Overwrite if exists'),
-				default: 1,
-				description: __('Delete existing journal entry if it already exists')
+				default: 0,
+				description: __(
+					'Replace the document already imported for this mutation. Refused when other mutations have payments booked against it.'
+				)
 			}
 		],
 		primary_action(values) {

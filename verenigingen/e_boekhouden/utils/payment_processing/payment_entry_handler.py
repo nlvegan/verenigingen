@@ -78,8 +78,17 @@ class PaymentEntryHandler:
         existing_payment = frappe.db.get_value(
             "Payment Entry",
             {"eboekhouden_mutation_nr": str(mutation_id)},
-            ["name", "payment_type", "party", "paid_amount"],
+            ["name", "payment_type", "party", "paid_amount", "docstatus"],
         )
+
+        if existing_payment and existing_payment[4] == 2:
+            # Returning a cancelled payment reported the mutation as imported while the invoice
+            # stayed unpaid (audit M1-03). Its mutation number is unique, so it cannot be booked
+            # again beside it either: say so instead.
+            frappe.throw(
+                f"Payment Entry {existing_payment[0]} for mutation {mutation_id} is cancelled, so the payment "
+                "is not booked. Re-import the mutation with 'Overwrite if exists' to replace it."
+            )
 
         if existing_payment:
             self._log(f"Payment Entry already exists for mutation {mutation_id}: {existing_payment[0]}")
