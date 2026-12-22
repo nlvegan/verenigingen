@@ -490,12 +490,15 @@ def _activate_volunteer_if_requested(member, activate_as_volunteer):
             frappe.logger().info(
                 f"Activated volunteer record for {member.name} during approval (full activation)"
             )
-        except Exception as e:
-            safe_log_error(
-                "Volunteer activation failed",
-                f"Failed to activate volunteer record for {member.name}: {str(e)}",
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213 rolled the whole transaction back: carrying on would approve against lost writes.
+            raise
+        except Exception:  # swallow-ok: the approval stands with a warning (ruling #3051, 2026-11-27)
+            frappe.log_error(
+                title="Volunteer activation failed",
+                message=f"Member {member.name}:\n{frappe.get_traceback()}",
             )
-            # Continue with approval - this is not critical
+            member.flags.volunteer_activation_failed = True
     elif has_volunteer_interest:
         # Interest-only: volunteer record exists but no full activation requested
         frappe.logger().info(
@@ -527,6 +530,10 @@ def _create_user_account_safe(member, should_activate_volunteer):
         user_creation_result = create_secure_user_account_for_member(
             member, activate_as_volunteer=should_activate_volunteer
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # 1213/1205 (#4443, #3002): the approval's transaction is gone or half-applied, so the approval
+        # fails (maintainer ruling 2026-12-18); only ordinary errors let it continue.
+        raise
     except Exception as e:
         safe_log_error(
             "User account creation failed", f"User account creation failed for {member.name}: {str(e)}"
@@ -636,7 +643,14 @@ def _request_mandate_signature_safe(member):
         return False
 
 
-def _build_approval_response(member, invoice, billing_amount, user_creation_result, invoice_requested=False):
+def _build_approval_response(
+    member,
+    invoice,
+    billing_amount,
+    user_creation_result,
+    invoice_requested=False,
+    volunteer_activation_failed=False,
+):
     """Build approval response dict with 5-way user account status branching.
 
     invoice_requested: the caller asked for an invoice. With no invoice then, the response
@@ -703,11 +717,18 @@ def _build_approval_response(member, invoice, billing_amount, user_creation_resu
                     user_account_error_code
                 )
 
+    # Volunteer activation is a follow-on step: when it fails the approval stands, with this warning (#3051).
+    if volunteer_activation_failed:
+        message += _(
+            " Note: the volunteer could NOT be activated. See the Error Log, then activate the volunteer manually."
+        )
+
     response = {
         "success": True,
         "message": message,
         "invoice": invoice.name if invoice else None,
         "invoice_failed": invoice_failed,
+        "volunteer_activation_failed": volunteer_activation_failed,
         "amount": billing_amount,
         "user_account": user_creation_result,
         "user_account_status": user_account_status,
@@ -873,7 +894,12 @@ def _approve_membership_application_locked(
     )
 
     return _build_approval_response(
-        member, invoice, billing_amount, user_creation_result, invoice_requested=create_invoice
+        member,
+        invoice,
+        billing_amount,
+        user_creation_result,
+        invoice_requested=create_invoice,
+        volunteer_activation_failed=bool(member.flags.get("volunteer_activation_failed")),
     )
 
 
@@ -1797,6 +1823,8 @@ def update_payment_history_for_invoice(member_name: str, invoice_name: str):
                 message=f"Failed to update payment history for member {member_name} with invoice {invoice_name}",
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # 1213/1205 must reach the job runner, not become an Error Log row (#4313)
     except Exception as e:
         frappe.log_error(
             title="Payment History Update Error",

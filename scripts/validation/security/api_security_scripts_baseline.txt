@@ -10,8 +10,6 @@ scripts/admin/role_cleanup.py::validate_role_cleanup::security_decorator_require
 scripts/admin/role_renamer.py::get_current_role_status::security_decorator_required
 scripts/admin/role_renamer.py::verify_rename_success::security_decorator_required
 scripts/api_maintenance/fix_eboekhouden_import.py::analyze_import_issues::security_decorator_required
-scripts/debug/debug_chapter_assignment.py::debug_jantje_chapter_assignment::security_decorator_required
-scripts/debug/debug_dashboard_access.py::debug_dashboard_access::security_decorator_required
 scripts/debug/membership_dues_coverage_debugger.py::create_coverage_fields::security_decorator_required
 scripts/debug/membership_dues_coverage_debugger.py::quick_coverage_test::security_decorator_required
 scripts/debug/membership_dues_coverage_debugger.py::run_full_debug::security_decorator_required
@@ -35,4 +33,3 @@ scripts/performance/performance_measurement_script.py::measure_payment_history_p
 scripts/performance/performance_measurement_script.py::measure_payment_history_performance::sql_injection_risk
 scripts/performance/performance_measurement_script.py::measure_test_suite_performance::security_decorator_required
 scripts/performance/performance_measurement_script.py::run_comprehensive_performance_analysis::security_decorator_required
-scripts/validation/workspace/workspace_validator.py::validate_workspace::security_decorator_required

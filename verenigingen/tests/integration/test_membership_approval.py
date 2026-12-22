@@ -31,7 +31,6 @@ import time
 
 from verenigingen.api.membership_application_review import _approve_membership_application_locked
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.harness_logger import get_harness_logger
 import unittest
 
 
@@ -268,8 +267,8 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
             frappe.logger().info("No account creation request generated - this may be expected in test environment")
             self.skipTest("Account creation system not triggered in test environment")
         
-        if len(account_requests) > 0:
-            self.assertEqual(len(account_requests), 1)
+        # Unconditional (#4202): the next line indexes [0], and develop always has the request
+        self.assertEqual(len(account_requests), 1)
         account_request = account_requests[0]
         self.assertEqual(account_request["email"], member.email)
         self.assertEqual(account_request["request_type"], "Member")
@@ -436,41 +435,34 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
             chapter=self.chapter.name
         )
         
-        # Test approval with missing membership type
+        # #3711: the old body swallowed every exception as "expected". It also patched
+        # frappe.db.get_single_value to return an email address for EVERY setting, which fed
+        # the str 'admin@example.com' to the dues-rate ceiling comparison
+        # (`dues_rate > max_reasonable_dues_rate`) and made schedule creation fail with
+        # "'>' not supported between 'float' and 'str'". With real settings an empty
+        # membership type falls back to a resolvable one and the approval succeeds
+        # (measured: success, invoice created). Assert that, with no swallow.
         with self.as_user(self.admin_user.email):
             # Mock justified: External email service, not business logic
             with patch('frappe.sendmail'):
-                # Mock justified: External service configuration, not business logic
-                with patch('frappe.db.get_single_value') as mock_settings:
-                    mock_settings.return_value = 'admin@example.com'
-                    
-                    # Test validation error for missing membership type
-                    # Real business logic may handle this differently
-                    try:
-                        result = approve_core(
-                            member_name=member.name,
-                            membership_type="",  # Invalid empty membership type
-                            create_invoice=True
-                        )
-                        # If no error is raised, check if the result indicates failure
-                        if result.get('success'):
-                            frappe.logger().info("Approval succeeded with empty membership type - real business logic behavior")
-                        else:
-                            frappe.logger().info(f"Approval failed as expected: {result.get('error', 'Unknown error')}")
-                    except Exception as e:
-                        # WARNING via get_harness_logger, NOT frappe.logger().info (#485): this
-                        # handler swallows ANY exception, so an unexpected one must be visible.
-                        get_harness_logger("membership-approval").warning(f"Exception raised as expected: {str(e)}")
-                        # This is the expected behavior - validation worked
-        
-        # Check member status after validation test
+                result = approve_core(
+                    member_name=member.name,
+                    membership_type="",  # Empty membership type falls back to a resolvable one
+                    create_invoice=True,
+                )
+
+        self.assertTrue(result.get("success"), result)
         member.reload()
-        # Real business logic may have different validation behavior
-        if member.application_status == "Approved":
-            frappe.logger().info("Real business logic approved member despite empty membership type - more robust than expected")
-        else:
-            self.assertEqual(member.application_status, "Pending")
-            self.assertEqual(member.status, "Pending")
+        self.assertEqual(member.application_status, "Approved")
+        # Control: the schedule really exists, and creation did not log a failure for this member.
+        self.assertTrue(
+            frappe.db.exists("Membership Dues Schedule", {"member": member.name}),
+            "approval succeeded but no dues schedule was created",
+        )
+        self.assertFalse(
+            frappe.db.exists("Error Log", {"method": f"Dues Schedule Creation Failed: {member.name}"}),
+            "dues schedule creation logged a failure during a successful approval",
+        )
 
     def test_approval_workflow_account_creation_integration(self):
         """Test integration between approval workflow and account creation system"""
@@ -643,13 +635,15 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
         
         # Should not create invoice
         member2.reload()
-        if member2.customer:  # Customer might still be created
-            no_invoices = frappe.get_all(
-                "Sales Invoice",
-                filters={"customer": member2.customer, "docstatus": 1}
-            )
-            # Either no customer or no invoices for this test
-            self.assertEqual(len(no_invoices), 0)
+        # Approval creates the customer even without an invoice (#4202: this was guarded
+        # by `if member2.customer:`, which is always true on develop), so the control
+        # "no invoice was generated" has a real customer to look at.
+        self.assertTrue(member2.customer, "approval should still create the customer")
+        no_invoices = frappe.get_all(
+            "Sales Invoice",
+            filters={"customer": member2.customer, "docstatus": 1}
+        )
+        self.assertEqual(len(no_invoices), 0)
 
 
     def test_approval_dict_result_handling(self):
@@ -692,6 +686,10 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         # configured defaults so the age check passes.
                         ("Verenigingen Settings", "minimum_membership_age"): 16,
                         ("Verenigingen Settings", "minimum_volunteer_age"): 16,
+                        # #4032: the consent and warning bands are settings too; an unlisted key reads
+                        # None here and AgeValidator refuses with "not configured".
+                        ("Verenigingen Settings", "parental_consent_below_age"): 16,
+                        ("Verenigingen Settings", "warn_below_age"): 18,
                         ("Global Defaults", "default_company"): "Test Company",
                     }.get((doctype, field))
 
@@ -773,6 +771,10 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         # configured defaults so the age check passes.
                         ("Verenigingen Settings", "minimum_membership_age"): 16,
                         ("Verenigingen Settings", "minimum_volunteer_age"): 16,
+                        # #4032: the consent and warning bands are settings too; an unlisted key reads
+                        # None here and AgeValidator refuses with "not configured".
+                        ("Verenigingen Settings", "parental_consent_below_age"): 16,
+                        ("Verenigingen Settings", "warn_below_age"): 18,
                         ("Global Defaults", "default_company"): "Test Company",
                     }.get((doctype, field))
 
@@ -833,6 +835,10 @@ class TestMembershipApprovalRealIntegration(EnhancedTestCase):
                         # configured defaults so the age check passes.
                         ("Verenigingen Settings", "minimum_membership_age"): 16,
                         ("Verenigingen Settings", "minimum_volunteer_age"): 16,
+                        # #4032: the consent and warning bands are settings too; an unlisted key reads
+                        # None here and AgeValidator refuses with "not configured".
+                        ("Verenigingen Settings", "parental_consent_below_age"): 16,
+                        ("Verenigingen Settings", "warn_below_age"): 18,
                         ("Global Defaults", "default_company"): "Test Company",
                     }.get((doctype, field))
 

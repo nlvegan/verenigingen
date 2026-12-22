@@ -52,6 +52,12 @@ class Repo:
         (self.dir / "verenigingen/tests").mkdir(parents=True)
         shutil.copy(ROOT / SCANNER_REL, self.dir / SCANNER_REL)
         shutil.copy(ROOT / GATE_REL, self.dir / GATE_REL)
+        # the step's unchanged-scanner branch is the per-key helper (#4223)
+        shutil.copy(ROOT / "scripts/validation/baseline_growth_gate.py",
+                    self.dir / "scripts/validation/baseline_growth_gate.py")
+        # The gate imports the shared base-probe sibling (#4504).
+        shutil.copy(ROOT / "scripts/validation/baseline_base_probe.py",
+                    self.dir / "scripts/validation/baseline_base_probe.py")
 
     def write(self, rel, text):
         (self.dir / rel).write_text(text)
@@ -165,7 +171,10 @@ class ScannerEditGateTests(unittest.TestCase):
         self.repo.regen_baseline()
         r = self._commit_and_gate()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("grew from", r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("test_b.py", out)  # the helper named the grown key
+        self.assertIn("COMMIT tests/test_b.py: 0 -> 1", out)
+        self.assertNotIn("failed closed", out)
 
 
 class WiringTests(unittest.TestCase):

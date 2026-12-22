@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import frappe
 from frappe.utils import add_months, flt, fmt_money, getdate, now_datetime, today
 
+from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.constants import (
     SQLFilters,
     build_billing_frequency_multiplier_sql,
@@ -825,9 +826,14 @@ def build_filter_conditions(filters):
         params.append(filters["membership_type"])
 
     if filters.get("age_group"):
-        age_condition = get_age_group_condition(filters["age_group"])
-        if age_condition:
-            conditions.append(age_condition)
+        age_group_names = get_age_group_member_names(filters["age_group"])
+        if age_group_names is not None:
+            conditions.append(
+                "m.name IN ({})".format(", ".join(["%s"] * len(age_group_names)))
+                if age_group_names
+                else "1 = 0"
+            )
+            params.extend(age_group_names)
 
     if filters.get("region"):
         conditions.append(
@@ -838,18 +844,32 @@ def build_filter_conditions(filters):
     return (filter_conditions, params)
 
 
-def get_age_group_condition(age_group):
-    """Get SQL condition for age group"""
-    conditions = {
-        "Under 20": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) < 20",
-        "20-25": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 20 AND 25",
-        "25-34": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 25 AND 34",
-        "35-44": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 35 AND 44",
-        "45-54": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 45 AND 54",
-        "55-64": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 55 AND 64",
-        "65+": "TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) >= 65",
-    }
-    return conditions.get(age_group)
+# Inclusive (min, max) age per filter band; None is open-ended. The AGE is the owner's.
+AGE_FILTER_BANDS = {
+    "Under 20": (None, 19),
+    "20-25": (20, 25),
+    "25-34": (25, 34),
+    "35-44": (35, 44),
+    "45-54": (45, 54),
+    "55-64": (55, 64),
+    "65+": (65, None),
+}
+
+
+def get_age_group_member_names(age_group):
+    """Names of members in an age filter band, aged by the age owner on the site clock (#3832).
+
+    Returns None for an unknown band (no filter), else a list (possibly empty).
+    """
+    if age_group not in AGE_FILTER_BANDS:
+        return None
+    lowest, highest = AGE_FILTER_BANDS[age_group]
+    names = []
+    for row in frappe.get_all("Member", filters={"birth_date": ["is", "set"]}, fields=["name", "birth_date"]):
+        age = calculate_member_age(row.birth_date)
+        if age is not None and (lowest is None or age >= lowest) and (highest is None or age <= highest):
+            names.append(row.name)
+    return names
 
 
 def get_region_condition(region):
@@ -986,95 +1006,75 @@ def get_region_segmentation(year, filter_conditions):
     return results
 
 
+# Inclusive upper bound -> label, in band order. Labels are the page's contract (#4434).
+AGE_SEGMENT_BANDS = (
+    (14, "<15"),
+    (20, "15-20"),
+    (25, "21-25"),
+    (30, "26-30"),
+    (35, "31-35"),
+    (40, "36-40"),
+    (45, "41-45"),
+    (50, "46-50"),
+    (55, "51-55"),
+    (60, "56-60"),
+    (65, "61-65"),
+    (70, "66-70"),
+)
+AGE_SEGMENT_ORDER = [label for _, label in AGE_SEGMENT_BANDS] + [">70", "Unknown"]
+
+
+def get_age_segment_label(age):
+    """Band label for a completed-years age (None -> 'Unknown')."""
+    if age is None:
+        return "Unknown"
+    for highest, label in AGE_SEGMENT_BANDS:
+        if age <= highest:
+            return label
+    return ">70"
+
+
 def get_age_segmentation(year, filter_conditions, filter_params=None):
     """Get member distribution by age group for a specific year
 
-    Age is calculated as of the end of the specified year.
+    Age is calculated as of the end of the specified year, by the age owner
+    (member_age_service, #4434, one formula everywhere #672). Members are aged in
+    Python, so every member passing the SQL filters is loaded, one row each.
     Uses 5-year age bands from <15 to >70.
     """
-    # Ensure year is an integer
     year = int(year)
     year_start = f"{year}-01-01"
     year_end = f"{year}-12-31"
 
-    # For age segmentation, the TIMESTAMPDIFF function is complex enough
-    # that using raw SQL is cleaner than fighting with query builder
-    query = f"""
+    rows = frappe.db.sql(
+        f"""
         SELECT
-            CASE
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) < 15 THEN '<15'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 15 AND 20 THEN '15-20'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 21 AND 25 THEN '21-25'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 26 AND 30 THEN '26-30'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 31 AND 35 THEN '31-35'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 36 AND 40 THEN '36-40'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 41 AND 45 THEN '41-45'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 46 AND 50 THEN '46-50'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 51 AND 55 THEN '51-55'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 56 AND 60 THEN '56-60'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 61 AND 65 THEN '61-65'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 66 AND 70 THEN '66-70'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) > 70 THEN '>70'
-                ELSE 'Unknown'
-            END as name,
-            COUNT(*) as total_members,
-            AVG(COALESCE(m.dues_rate,
+            m.birth_date,
+            COALESCE(m.dues_rate,
                 (SELECT minimum_amount FROM `tabMembership Type` mt
                  JOIN `tabMembership` ms ON ms.membership_type = mt.name
                  WHERE ms.member = m.name AND ms.status = 'Active'
-                 LIMIT 1), 0)) as avg_fee
+                 LIMIT 1), 0) as fee
         FROM `tabMember` m
         WHERE m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
             AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
             AND birth_date IS NOT NULL {filter_conditions}
-        GROUP BY
-            CASE
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) < 15 THEN '<15'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 15 AND 20 THEN '15-20'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 21 AND 25 THEN '21-25'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 26 AND 30 THEN '26-30'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 31 AND 35 THEN '31-35'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 36 AND 40 THEN '36-40'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 41 AND 45 THEN '41-45'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 46 AND 50 THEN '46-50'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 51 AND 55 THEN '51-55'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 56 AND 60 THEN '56-60'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 61 AND 65 THEN '61-65'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) BETWEEN 66 AND 70 THEN '66-70'
-                WHEN TIMESTAMPDIFF(YEAR, birth_date, %s) > 70 THEN '>70'
-                ELSE 'Unknown'
-            END
-    """
-
-    # Build params: 13 year_end refs in SELECT CASE + year_end + year_start in WHERE + 13 year_end refs in GROUP BY CASE
-    query_params = (
-        [year_end] * 13  # SELECT CASE branches
-        + [year_end, year_start]  # WHERE clause date bounds
-        + list(filter_params or [])  # User-supplied filter params
-        + [year_end] * 13  # GROUP BY CASE branches
+    """,
+        tuple([year_end, year_start] + list(filter_params or [])),
+        as_dict=True,
     )
 
-    results = frappe.db.sql(query, tuple(query_params), as_dict=True)
+    fees_by_label = {}
+    for row in rows:
+        age = calculate_member_age(row.birth_date, reference_date=year_end)
+        fees_by_label.setdefault(get_age_segment_label(age), []).append(row.fee)
 
-    # Sort results in the proper age order
-    age_order = [
-        "<15",
-        "15-20",
-        "21-25",
-        "26-30",
-        "31-35",
-        "36-40",
-        "41-45",
-        "46-50",
-        "51-55",
-        "56-60",
-        "61-65",
-        "66-70",
-        ">70",
-        "Unknown",
+    results = [
+        {"name": label, "total_members": len(fees), "avg_fee": sum(fees) / len(fees)}
+        for label, fees in fees_by_label.items()
     ]
-    results.sort(key=lambda x: age_order.index(x["name"]) if x["name"] in age_order else len(age_order))
+    results.sort(key=lambda x: AGE_SEGMENT_ORDER.index(x["name"]))
 
     return results
 
@@ -1428,6 +1428,7 @@ def _get_monthly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_date.strftime("%Y-%m"), check_date),
@@ -1504,6 +1505,7 @@ def _get_quarterly_cohorts(earliest_date):
                     FROM `tabMember` m
                     WHERE member_since >= %s
                     AND member_since < DATE_ADD(%s, INTERVAL 3 MONTH)
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date >= %s)
                     """,
                     (quarter_start, quarter_start, end_of_check_quarter),
@@ -1562,6 +1564,7 @@ def _get_yearly_cohorts(earliest_date):
                     SELECT COUNT(*)
                     FROM `tabMember` m
                     WHERE YEAR(member_since) = %s
+                    AND status != 'Rejected'
                     AND (member_end_date IS NULL OR member_end_date > %s)
                     """,
                     (cohort_year, end_of_check_year),

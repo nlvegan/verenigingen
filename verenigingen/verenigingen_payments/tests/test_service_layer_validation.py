@@ -110,7 +110,7 @@ class TestServiceLayerValidation(unittest.TestCase):
             for fieldname, value in configured.items():
                 frappe.db.set_single_value(doctype, fieldname, value, update_modified=False)
 
-            settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+            settings = sepa_config_service.get_sepa_settings()
 
             self.assertEqual(settings["batch_size_limit"], 42)
             self.assertTrue(settings["allow_zero_amounts"])
@@ -121,7 +121,6 @@ class TestServiceLayerValidation(unittest.TestCase):
         finally:
             for fieldname, value in original.items():
                 frappe.db.set_single_value(doctype, fieldname, value, update_modified=False)
-            sepa_config_service.refresh_settings_cache()
 
     def test_sepa_configuration_service_falls_back_when_unconfigured(self):
         """#535, the case the previous test could not distinguish from the bug.
@@ -150,7 +149,7 @@ class TestServiceLayerValidation(unittest.TestCase):
                     frappe.db.set_single_value(
                         doctype, "sepa_batch_size_limit", unset, update_modified=False
                     )
-                    settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+                    settings = sepa_config_service.get_sepa_settings()
                     self.assertEqual(settings["batch_size_limit"], 1000)
 
                     limits = sepa_config_service.get_batch_processing_limits()
@@ -159,7 +158,6 @@ class TestServiceLayerValidation(unittest.TestCase):
             frappe.db.set_single_value(
                 doctype, "sepa_batch_size_limit", original, update_modified=False
             )
-            sepa_config_service.refresh_settings_cache()
 
     def test_sepa_configuration_service_zero_amount_limit_has_a_control(self):
         """The min-amount-per-transaction check
@@ -174,14 +172,13 @@ class TestServiceLayerValidation(unittest.TestCase):
             frappe.db.set_single_value(
                 doctype, "allow_zero_amount_transactions", 0, update_modified=False
             )
-            sepa_config_service.get_sepa_settings(force_refresh=True)
+            sepa_config_service.get_sepa_settings()
             limits = sepa_config_service.get_batch_processing_limits()
             self.assertEqual(limits["min_amount_per_transaction"], 0.01)
         finally:
             frappe.db.set_single_value(
                 doctype, "allow_zero_amount_transactions", original, update_modified=False
             )
-            sepa_config_service.refresh_settings_cache()
 
     def test_sepa_configuration_service_dropped_dead_strict_validation_key(self):
         """#535: ``enable_strict_validation`` read a field
@@ -191,7 +188,7 @@ class TestServiceLayerValidation(unittest.TestCase):
         line). It is dead in both directions, so the fix removes the key
         entirely rather than wiring it to a field nothing reads.
         """
-        settings = sepa_config_service.get_sepa_settings(force_refresh=True)
+        settings = sepa_config_service.get_sepa_settings()
         self.assertNotIn("enable_strict_validation", settings)
 
     def test_batch_validation_service_validation_result_class(self):
@@ -359,21 +356,6 @@ class TestServiceLayerValidation(unittest.TestCase):
         for key in expected_keys:
             self.assertIn(key, limits)
             self.assertIsInstance(limits[key], (int, float))
-
-    def test_sepa_configuration_service_caching(self):
-        """Test settings caching functionality"""
-        # Get settings twice
-        settings1 = sepa_config_service.get_sepa_settings()
-        settings2 = sepa_config_service.get_sepa_settings()
-
-        # Should be the same object (cached)
-        self.assertEqual(settings1, settings2)
-
-        # Force refresh
-        settings3 = sepa_config_service.get_sepa_settings(force_refresh=True)
-
-        # Should still be equal but potentially different object
-        self.assertEqual(settings1, settings3)
 
     def test_batch_validation_service_date_validation(self):
         """Test collection date validation logic"""

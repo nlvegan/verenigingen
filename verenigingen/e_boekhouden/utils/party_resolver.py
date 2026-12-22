@@ -4,7 +4,6 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 import frappe
-from frappe.utils import now
 
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.services.supplier_group_resolver import resolve_non_group_supplier_group
@@ -53,7 +52,6 @@ class EBoekhoudenPartyResolver:
 
     def __init__(self):
         self.settings = frappe.get_single("E-Boekhouden Settings")
-        self.enrichment_queue = []
 
     def resolve_customer(self, relation_id, debug_info=None, raise_on_ambiguous=False):
         """
@@ -214,13 +212,25 @@ class EBoekhoudenPartyResolver:
         return adopted
 
     def fetch_relation_details(self, relation_id, debug_info=None):
-        """Fetch relation details from E-Boekhouden REST API"""
+        """Fetch relation details from E-Boekhouden REST API
+
+        Returns the relation data, or None when the relation does not exist (404).
+
+        Raises:
+            IncompleteMutationFetchError: any other failure (no credentials, timeout or other
+                exception, 5xx, 401/403, other non-200). Returning None for those would be read
+                as "relation not found" when e-Boekhouden merely had an outage (#4435; siblings
+                #3896, #3923).
+        """
         if debug_info is None:
             debug_info = []
 
-        try:
-            from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+            EBoekhoudenRESTIterator,
+            IncompleteMutationFetchError,
+        )
 
+        try:
             iterator = EBoekhoudenRESTIterator()
 
             # Call the relation detail endpoint
@@ -263,13 +273,19 @@ class EBoekhoudenPartyResolver:
             elif response.status_code == 404:
                 debug_info.append(f"Relation {relation_id} missing from e-boekhouden database")
                 return None
-            else:
-                debug_info.append(f"API error fetching relation {relation_id}: {response.status_code}")
-                return None
 
+            message = f"Failed to fetch relation {relation_id}: {response.status_code}"
+            debug_info.append(f"API error fetching relation {relation_id}: {response.status_code}")
+            frappe.log_error(title="E-Boekhouden Relation Fetch", message=message)
+            raise IncompleteMutationFetchError(message)
+
+        except IncompleteMutationFetchError:
+            raise
         except Exception as e:
+            message = f"Error fetching relation {relation_id}: {str(e)}"
             debug_info.append(f"Exception fetching relation {relation_id}: {str(e)}")
-            return None
+            frappe.log_error(title="E-Boekhouden Relation Fetch", message=message)
+            raise IncompleteMutationFetchError(message) from e
 
     def _extract_party_name_and_type(
         self, relation_details: Dict, party_type: str, debug_info: List
@@ -673,36 +689,6 @@ class EBoekhoudenPartyResolver:
         """REMOVED: Generic supplier creation disabled to prevent data corruption."""
         return self._get_default_party("Supplier")
 
-    def add_to_enrichment_queue(self, doctype, docname, relation_id, debug_info=None):
-        """Add party to enrichment queue for later processing"""
-        if debug_info is None:
-            debug_info = []
-
-        # Check if already in queue
-        existing = frappe.db.exists(
-            "Party Enrichment Queue",
-            {"party_doctype": doctype, "party_name": docname, "status": ["in", ["Pending", "In Progress"]]},
-        )
-
-        if existing:
-            debug_info.append(f"Party already in enrichment queue: {docname}")
-            return existing
-
-        # Create queue entry
-        queue_entry = frappe.new_doc("Party Enrichment Queue")
-        queue_entry.party_doctype = doctype
-        queue_entry.party_name = docname
-        queue_entry.eboekhouden_relation_id = str(relation_id)
-        queue_entry.status = "Pending"
-        queue_entry.priority = "High"
-        queue_entry.creation_date = now()
-        queue_entry.retry_count = 0
-
-        queue_entry.insert()
-        debug_info.append(f"Added to enrichment queue: {docname}")
-
-        return queue_entry.name
-
     def create_contact(self, party, relation_details, debug_info=None):
         """Create contact for customer/supplier"""
         if debug_info is None:
@@ -812,100 +798,6 @@ class EBoekhoudenPartyResolver:
     def add_supplier_address(self, supplier, relation_details, debug_info=None):
         """Add address to supplier"""
         self._add_party_address(supplier, relation_details, debug_info)
-
-    def enrich_provisional_parties(self, limit=50):
-        """Process enrichment queue to enhance provisional parties"""
-        # Get pending enrichment entries
-        queue_entries = frappe.get_all(
-            "Party Enrichment Queue",
-            filters={"status": "Pending"},
-            fields=["name", "party_doctype", "party_name", "eboekhouden_relation_id"],
-            order_by="priority desc, creation_date",
-            limit=limit,
-        )
-
-        results = {"processed": 0, "enriched": 0, "failed": 0}
-
-        for entry in queue_entries:
-            try:
-                # Update status to in progress
-                frappe.db.set_value("Party Enrichment Queue", entry.name, "status", "In Progress")
-                frappe.db.commit()
-
-                debug_info = []
-
-                # Try to fetch relation details
-                relation_details = self.fetch_relation_details(entry.eboekhouden_relation_id, debug_info)
-
-                if relation_details:
-                    # Enrich the party
-                    self.enrich_party(entry.party_doctype, entry.party_name, relation_details, debug_info)
-
-                    # Mark as completed
-                    frappe.db.set_value(
-                        "Party Enrichment Queue",
-                        entry.name,
-                        {
-                            "status": "Completed",
-                            "completion_date": now(),
-                            "notes": "; ".join(debug_info[-5:]),  # Last 5 debug messages
-                        },
-                    )
-                    results["enriched"] += 1
-                else:
-                    # Mark as failed
-                    frappe.db.set_value(
-                        "Party Enrichment Queue",
-                        entry.name,
-                        {
-                            "status": "Failed",
-                            "completion_date": now(),
-                            "notes": "Could not fetch relation details from API",
-                        },
-                    )
-                    results["failed"] += 1
-
-                results["processed"] += 1
-
-            except Exception as e:
-                # Mark as failed
-                frappe.db.set_value(
-                    "Party Enrichment Queue",
-                    entry.name,
-                    {"status": "Failed", "completion_date": now(), "notes": f"Error: {str(e)}"},
-                )
-                results["failed"] += 1
-                results["processed"] += 1
-
-        frappe.db.commit()
-        return results
-
-    def enrich_party(self, doctype, docname, relation_details, debug_info=None):
-        """Enrich existing party with relation details"""
-        if debug_info is None:
-            debug_info = []
-
-        party = frappe.get_doc(doctype, docname)
-        name_field = "customer_name" if doctype == "Customer" else "supplier_name"
-
-        # Update name if it was provisional
-        current_title = party.get_title()
-        if "E-Boekhouden" in current_title or "eBoekhouden" in current_title:
-            if relation_details.get("bedrijfsnaam"):
-                setattr(party, name_field, relation_details["bedrijfsnaam"])
-
-        # Add contact details
-        if relation_details.get("email") and not party.get("email_id"):
-            party.email_id = relation_details["email"]
-
-        if relation_details.get("telefoon") and not party.get("mobile_no"):
-            party.mobile_no = relation_details["telefoon"]
-
-        if relation_details.get("btwNummer") and not party.get("tax_id"):
-            party.tax_id = relation_details["btwNummer"]
-
-        party.save()
-        debug_info.append(f"Enriched {doctype} {docname} with API data")
 
 
 # Convenience functions for backward compatibility

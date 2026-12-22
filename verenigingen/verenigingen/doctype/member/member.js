@@ -3050,7 +3050,8 @@ function display_chapter_join_requests(frm) {
 
 					// For approved requests, only show if approved within the last week
 					if (request.review_date) {
-						const reviewDate = new Date(request.review_date);
+						// A Date field: its local day, not UTC midnight (the day before west of UTC) (#4513)
+						const reviewDate = verenigingen.utils.parseLocalDate(request.review_date);
 						return reviewDate >= oneWeekAgo;
 					}
 

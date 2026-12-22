@@ -17,6 +17,13 @@ later class, and the uncommitted restore cannot undo it. The helper does not com
 that; it notices the commit at cleanup and fails the test, so the leak is loud instead of silent.
 """
 
+import os
+import signal
+import sys
+import threading
+import traceback
+from contextlib import contextmanager
+
 import frappe
 
 DOCTYPE = "Verenigingen Email Configuration"
@@ -101,3 +108,84 @@ def _restore_notification_rows(snapshot, master, committed=()):
             "notification rows and master switch are now permanent for later tests; remove the "
             "commit from the test (or the code it calls) rather than from this check"
         )
+
+
+LOCK_WAIT_SECONDS = 5
+
+
+def _connection_id():
+    """Server-side id of the current ``frappe.db`` connection, or None when there is none."""
+    try:
+        return frappe.db.sql("select connection_id()")[0][0]
+    except Exception:
+        return None
+
+
+def _open_fresh_connection(abandon_id=None):
+    """Point ``frappe.db`` at a new connection with a short lock wait and drop the old one.
+
+    ``abandon_id`` is the old connection's server id. Its open transaction may hold the very row
+    locks the restore needs (a nested caller's uncommitted write), and it cannot be rolled back
+    from the handler without touching it, so the new connection KILLs it: the server rolls the
+    transaction back and the locks go. The process is about to die, so nothing needs that connection.
+    """
+    frappe.connect(set_admin_as_user=False)
+    frappe.db.sql(f"set session innodb_lock_wait_timeout = {LOCK_WAIT_SECONDS}")
+    if abandon_id:
+        try:
+            frappe.db.sql(f"kill {int(abandon_id)}")
+        except Exception:
+            traceback.print_exc(file=sys.stderr)  # not fatal: the restore may still get its locks
+
+
+@contextmanager
+def restore_on_termination(restore):
+    """Run ``restore`` if the process is told to stop (SIGTERM, SIGINT) while the block is open (#4405).
+
+    For a test that COMMITS a canary state: ``addCleanup`` never runs when a ``timeout`` or a tool
+    deadline terminates the run, so the committed canary (master switch 0, every cooldown 7777)
+    stays on the site and every later run there sees mails silently skipped. Measured on
+    test_site_23: SIGTERM during ``test_notification_seed_leak_2053`` left the master switch at 0
+    and 112 of 114 cooldowns at 7777.
+
+    The handler fires while the main connection may be in the middle of a query, so it must not
+    use it (a restore on that connection raised and was swallowed; reviewer-measured, random kill
+    63 s into a real run). It ignores further SIGTERM/SIGINT (a second signal must not re-run the
+    restore), opens a FRESH connection (``frappe.connect`` replaces ``frappe.local.db``; the old
+    one is KILLed by id so its open transaction cannot hold the locks the restore needs), sets
+    ``innodb_lock_wait_timeout`` to ``LOCK_WAIT_SECONDS``, runs ``restore`` (which must commit) on
+    it, and prints any failure to stderr. It then re-delivers the signal with its default action (unittest swallows
+    ``SystemExit``), so the run still dies as the sender asked.
+
+    Residual windows, not covered here: SIGKILL (uncatchable); a restore that cannot get the row
+    locks another process holds within ``LOCK_WAIT_SECONDS`` (it times out, the error is printed, the
+    canary stays). Measured without the KILL: a nested caller's uncommitted write made the restore
+    time out 5 s after the signal and master stayed 0 (kill at 45 s into a real run). Both are
+    healed by the NEXT run of the owning test (``heal_leaked_canary`` in ``test_notification_seed_leak_2053``). Off the main thread signals
+    cannot be hooked, so the block runs unguarded there.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    main_connection_id = _connection_id()  # read now: the handler must not touch this connection
+
+    def _restore_then_die(signum, frame):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            _open_fresh_connection(main_connection_id)
+            restore()
+        except BaseException:
+            traceback.print_exc(file=sys.stderr)
+            print("restore_on_termination: the restore FAILED, the site keeps the canary state", file=sys.stderr)
+        finally:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    previous = {sig: signal.signal(sig, _restore_then_die) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)

@@ -421,7 +421,6 @@ def _use_default_pattern():
         "Verenigingen Payments Settings", None, "sepa_mandate_naming_pattern", PATTERN, update_modified=False
     )
     frappe.clear_cache(doctype="Verenigingen Payments Settings")
-    sepa_mandate_identity_service.clear_settings_cache()
 
 
 class TestEveryWriterFlowGetsAPatternId(VereningingenTestCase):

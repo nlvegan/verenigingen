@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional
 
 import frappe
 
-from verenigingen.utils.bank_account_creation import create_party_bank_account
+from verenigingen.utils.bank_account_creation import create_party_bank_account, find_bank_account_by_iban
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
 
 from .payment_context_resolver import PaymentContext
@@ -554,7 +554,7 @@ class DonationPaymentProcessor(AbstractPaymentProcessor):
         """
         try:
             # Check if Bank Account already exists for this IBAN
-            existing = frappe.db.exists("Bank Account", {"iban": iban})
+            existing = find_bank_account_by_iban(iban)
             if existing:
                 # Check if it's linked to the right customer
                 existing_party = frappe.db.get_value(

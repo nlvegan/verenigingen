@@ -10,6 +10,7 @@ attribute rather than by mocking the unit under test: the Member insert, the
 import frappe
 
 import verenigingen.services.member.approval.application_payments as approval_payments
+from verenigingen.tests.support.attr_patching import swap_db_attr
 
 BROKEN_CUSTOMER_GROUP = "No Such Customer Group ZZZ"
 
@@ -50,12 +51,10 @@ def break_customer_group_after_eating_the_savepoints(testcase):
         taken.append(save_point)
         return real_savepoint(save_point)
 
-    frappe.local.db.savepoint = _recording_savepoint
-    # Resolved at cleanup time, not here: `frappe.local.db` can be replaced
-    # mid-test (a reconnect after a lost connection), and popping from the dead
-    # object would leave the live one carrying this wrapper for the rest of the
-    # shard.
-    testcase.addCleanup(lambda: frappe.local.db.__dict__.pop("savepoint", None))
+    # `swap_db_attr` resolves the live `frappe.local.db` at cleanup time: it can be replaced
+    # mid-test (a reconnect after a lost connection), and popping from the dead object would
+    # leave the live one carrying this wrapper for the rest of the shard.
+    testcase.addCleanup(swap_db_attr("savepoint", _recording_savepoint))
 
     original = approval_payments.resolve_non_group_customer_group
 

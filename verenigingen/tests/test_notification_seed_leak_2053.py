@@ -7,14 +7,20 @@ in a nested unittest run and the notification state is read in this same process
 """
 
 import io
+import sys
 import unittest
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from verenigingen.tests.utils.notification_state import restore_notification_rows, snapshot_notification_rows
+from verenigingen.tests.utils.notification_state import (
+    restore_notification_rows,
+    restore_on_termination,
+    snapshot_notification_rows,
+)
 
 DOCTYPE = "Verenigingen Email Configuration"
+CANARY_COOLDOWN = 7777  # a value no caller writes
 
 # (module, class, method or None): every class that used to call ``allow_reminder_sends`` or hand-roll
 # the restore. ``None`` runs the class's first two tests (its setUp seeds). ``send_renewal_reminders``
@@ -22,7 +28,7 @@ DOCTYPE = "Verenigingen Email Configuration"
 # that caller is pinned to the test that reaches it.
 CALLERS = [
     ("verenigingen.tests.test_operationresult_callers_2177", "TestOperationResultCallers2177", None),
-    ("verenigingen.tests.chapter.test_chapter_join_request_second_profile_2286", "TestChapterJoinRequestSecondProfile2286", None),
+    ("verenigingen.tests.chapter.test_chapter_join_request_recipients_2255", "TestChapterJoinRequestRecipients2255", None),
     ("verenigingen.tests.backend.components.test_payment_processing_api", "TestPaymentProcessingAPI", None),
     ("verenigingen.tests.backend.components.test_payment_processing_api_real", "TestPaymentProcessingAPIReal", None),
     ("verenigingen.tests.integration.test_payment_processing_api_integration", "TestPaymentProcessingAPIIntegration", None),
@@ -90,11 +96,34 @@ def _create_canary_state():
     """
     frappe.db.set_single_value(DOCTYPE, "master_email_enabled", 0)
     frappe.db.sql(
-        "update `tabEmail Notification Type` set enabled = 1, cooldown_minutes = 7777 where parent = %s",
-        DOCTYPE,
+        "update `tabEmail Notification Type` set enabled = 1, cooldown_minutes = %s where parent = %s",
+        (CANARY_COOLDOWN, DOCTYPE),
     )
     frappe.db.commit()
     frappe.clear_document_cache(DOCTYPE, DOCTYPE)
+
+
+def heal_leaked_canary():
+    """Put the site right if an earlier run of THIS module died holding its canary (#4405).
+
+    The canary is committed, so a SIGKILL (or a restore that timed out on a lock) leaves master 0 and
+    every cooldown 7777 for the next run to snapshot as "the original" and faithfully restore.
+    The signature is both together; sane values come from the registry seed. Returns True if it healed.
+    """
+    from verenigingen.notification_registry import DEFAULT_COOLDOWN_MINUTES, NOTIFICATION_KEYS
+
+    frappe.clear_document_cache(DOCTYPE, DOCTYPE)
+    rows = snapshot_notification_rows()
+    if frappe.db.get_single_value(DOCTYPE, "master_email_enabled") or not rows:
+        return False
+    if any(row["cooldown_minutes"] != CANARY_COOLDOWN for row in rows):
+        return False
+    for row in rows:
+        meta = NOTIFICATION_KEYS.get(row["notification_key"], {})
+        row["cooldown_minutes"] = meta.get("cooldown_minutes", DEFAULT_COOLDOWN_MINUTES)
+    _cleanup_site_state(1, rows)  # rows byte for byte but for the cooldown, master switch on, committed
+    print("test_notification_seed_leak_2053: healed a canary left by an earlier killed run", file=sys.stderr)
+    return True
 
 
 def _cleanup_site_state(master, rows):
@@ -105,20 +134,23 @@ def _cleanup_site_state(master, rows):
 
 class TestNotificationSeedLeak2053(FrappeTestCase):
     def test_no_caller_leaves_notification_state_behind(self):
+        heal_leaked_canary()  # before the snapshot: a leaked canary must not be recorded as the original
         master, rows = notification_state()
         self.addCleanup(_cleanup_site_state, master, rows)
-        for module, class_name, method in CALLERS:
-            with self.subTest(caller=class_name):
-                _create_canary_state()  # per caller: an earlier leak must not blind the later ones
-                before = notification_state()
-                ran, problems, expected = run_two_tests(module, class_name, method)
-                self.assertEqual(ran, expected, f"control: {class_name} must really run")
-                self.assertEqual(problems, [], f"control: {class_name} must pass on its own")
-                after = notification_state()
-                self.assertEqual(after[0], before[0], f"{class_name} left the master switch changed")
-                self.assertEqual(
-                    _row_summary(after[1]),
-                    _row_summary(before[1]),
-                    f"{class_name} changed registry rows or cooldowns",
-                )
-                self.assertEqual(after, before, f"{class_name} replaced rows (names or stamps differ)")
+        # A terminated run never reaches the cleanup above; the canary is committed (#4405).
+        with restore_on_termination(lambda: _cleanup_site_state(master, rows)):
+            for module, class_name, method in CALLERS:
+                with self.subTest(caller=class_name):
+                    _create_canary_state()  # per caller: an earlier leak must not blind the later ones
+                    before = notification_state()
+                    ran, problems, expected = run_two_tests(module, class_name, method)
+                    self.assertEqual(ran, expected, f"control: {class_name} must really run")
+                    self.assertEqual(problems, [], f"control: {class_name} must pass on its own")
+                    after = notification_state()
+                    self.assertEqual(after[0], before[0], f"{class_name} left the master switch changed")
+                    self.assertEqual(
+                        _row_summary(after[1]),
+                        _row_summary(before[1]),
+                        f"{class_name} changed registry rows or cooldowns",
+                    )
+                    self.assertEqual(after, before, f"{class_name} replaced rows (names or stamps differ)")

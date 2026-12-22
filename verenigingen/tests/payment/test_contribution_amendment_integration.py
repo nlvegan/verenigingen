@@ -302,13 +302,3 @@ class TestContributionAmendmentIntegration(EnhancedTestCase):
         self.assertIn("Amendment Impact Preview", preview["html"])
         
         print(f"✅ Impact preview generated successfully for {amendment.name}")
-
-
-if __name__ == "__main__":
-    import unittest
-    # Enable test mode
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    # Run the tests
-    unittest.main()

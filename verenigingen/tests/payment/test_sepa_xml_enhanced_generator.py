@@ -15,12 +15,10 @@ failure) by exercising the UNcovered branches:
   * the optional XML-emission branches (postal address, amendment indicator
     with original creditor scheme id + original debtor agent, purpose code,
     BIC derived from IBAN, debtor with no derivable BIC),
-  * the module-level factory / helper functions
-    (``create_sepa_transaction_from_invoice``, ``_resolve_batch_sequence_type``,
-    ``_resolve_batch_local_instrument``),
-  * ``generate_enhanced_sepa_xml`` (an in-process function, not whitelisted; driven
-    through a REAL ``Direct Debit Batch`` built via SEPATestDataFactory) and the
-    whitelisted ``validate_sepa_xml_compliance``.
+  * the whitelisted ``validate_sepa_xml_compliance``.
+
+(``generate_enhanced_sepa_xml`` and its helpers were a second pain.008 builder that only
+the rulebook endpoint used; removed in #3936, which now validates the adapter's XML.)
 
 The generator is essentially pure XML construction over dataclasses, so most
 assertions parse the produced XML with ElementTree and assert real structure
@@ -32,13 +30,9 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-import frappe
 from frappe.utils import getdate
 
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.utils.error_handling import SEPAError
-from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import (
     EnhancedSEPAXMLGenerator,
     SEPACreditor,
@@ -48,10 +42,6 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPAPaymentInfo,
     SEPASequenceType,
     SEPATransaction,
-    _resolve_batch_local_instrument,
-    _resolve_batch_sequence_type,
-    create_sepa_transaction_from_invoice,
-    generate_enhanced_sepa_xml,
     validate_sepa_xml_compliance,
 )
 
@@ -399,68 +389,6 @@ class TestBicValidation(unittest.TestCase):
         self.assertTrue(self.gen._validate_bic("abnanl2a"))
 
 
-class TestSEPAFactoryHelpers(unittest.TestCase):
-    """Module-level factory / resolution helpers."""
-
-    def test_create_sepa_transaction_from_invoice(self):
-        tx = create_sepa_transaction_from_invoice(
-            {
-                "invoice": "INV-2024-001",
-                "amount": "42.50",
-                "currency": "EUR",
-                "member_name": "Piet Klaassen",
-                "iban": DEBTOR_IBAN,
-                "bic": "INGBNL2A",
-                "mandate_reference": "MAND-XYZ",
-                "mandate_date": "2024-02-01",
-            },
-            SEPASequenceType.FRST,
-        )
-        self.assertEqual(tx.end_to_end_id, build_end_to_end_id("INV-2024-001"))
-        self.assertEqual(tx.amount, Decimal("42.50"))
-        self.assertEqual(tx.debtor.name, "Piet Klaassen")
-        self.assertEqual(tx.mandate.mandate_id, "MAND-XYZ")
-        self.assertEqual(tx.mandate.date_of_signature, date(2024, 2, 1))
-        self.assertEqual(tx.sequence_type, SEPASequenceType.FRST)
-
-    def test_create_sepa_transaction_from_invoice_defaults(self):
-        # Missing fields fall back to defaults (amount 0, today() mandate date).
-        tx = create_sepa_transaction_from_invoice({}, SEPASequenceType.RCUR)
-        self.assertEqual(tx.amount, Decimal("0"))
-        self.assertEqual(tx.currency, "EUR")
-        self.assertEqual(tx.debtor.name, "Unknown")
-
-    def test_resolve_batch_sequence_type_from_sequence_field(self):
-        self.assertEqual(_resolve_batch_sequence_type({"sequence_type": "FRST"}), SEPASequenceType.FRST)
-
-    def test_resolve_batch_sequence_type_legacy_batch_type_fallback(self):
-        # Pre-split batches stored the sequence in batch_type.
-        self.assertEqual(
-            _resolve_batch_sequence_type({"sequence_type": None, "batch_type": "FNAL"}),
-            SEPASequenceType.FNAL,
-        )
-
-    def test_resolve_batch_sequence_type_defaults_rcur(self):
-        # batch_type holding a scheme value (CORE) is not a sequence -> default RCUR.
-        self.assertEqual(_resolve_batch_sequence_type({"batch_type": "CORE"}), SEPASequenceType.RCUR)
-
-    def test_sequence_resolver_and_generator_are_not_http_endpoints_2897(self):
-        # #2897: the whitelist/critical_api decorators had drifted onto the private
-        # resolver (a helper insertion split them from their function). Ruling: no
-        # first-party HTTP caller, so neither is exposed. validate_sepa_xml_compliance
-        # is the CONTROL: still whitelisted, so this cannot pass because nothing is.
-        self.assertNotIn(_resolve_batch_sequence_type, frappe.whitelisted)
-        self.assertNotIn(generate_enhanced_sepa_xml, frappe.whitelisted)
-        self.assertIn(validate_sepa_xml_compliance, frappe.whitelisted)
-
-    def test_resolve_batch_local_instrument_from_batch_type(self):
-        self.assertEqual(_resolve_batch_local_instrument({"batch_type": "B2B"}), SEPALocalInstrument.B2B)
-
-    def test_resolve_batch_local_instrument_defaults_core(self):
-        # A sequence value (RCUR) in batch_type has no scheme meaning -> CORE.
-        self.assertEqual(_resolve_batch_local_instrument({"batch_type": "RCUR"}), SEPALocalInstrument.CORE)
-
-
 class TestValidateSepaXmlCompliance(unittest.TestCase):
     """Coverage of the validate_sepa_xml_compliance whitelisted API."""
 
@@ -494,84 +422,6 @@ class TestValidateSepaXmlCompliance(unittest.TestCase):
         self.assertFalse(result["is_valid"])
         self.assertEqual(result["compliance_score"], 0)
         self.assertTrue(any("parsing error" in e for e in result["errors"]))
-
-
-class TestGenerateEnhancedSepaXMLIntegration(EnhancedTestCase):
-    """
-    Integration coverage of generate_enhanced_sepa_xml(batch_name) driving a
-    REAL Direct Debit Batch document through the full generator pipeline.
-
-    The generator only reads ``batch.invoices`` rows, so we build a minimal
-    batch with a synthetic invoice row directly (no submitted Sales Invoice
-    required) to keep the test fast and deterministic.
-    """
-
-    def setUp(self):
-        super().setUp()
-        # The generator builds its creditor from Verenigingen Payments Settings
-        # (company IBAN/BIC/creditor_id/account_holder). We do NOT mutate that
-        # shared Single; if it is not configured on this site, skip the
-        # integration test rather than poison global state.
-        settings = frappe.get_single("Verenigingen Payments Settings")
-        if not (settings.company_iban and settings.creditor_id and settings.company_account_holder):
-            self.skipTest("Verenigingen Payments Settings not configured with a SEPA creditor")
-        self.sepa = SEPATestDataFactory(
-            seed=frappe.generate_hash(length=4).__hash__() & 0xFFFF, use_faker=True
-        )
-
-    def test_generate_enhanced_sepa_xml_real_batch(self):
-        # The factory builds a REAL batch with real submitted Sales Invoices and
-        # SEPA mandates (the Direct Debit Batch validates the invoice Link), with
-        # CORE scheme / FRST sequence (first use of fresh mandates).
-        batch = self.sepa.create_test_direct_debit_batch(invoice_count=2)
-        first_invoice = batch.invoices[0].invoice
-        expected_total = sum(row.amount for row in batch.invoices)
-
-        result = generate_enhanced_sepa_xml(batch.name)
-
-        self.assertTrue(result["success"], f"generation failed: {result.get('error')}")
-        self.assertIsNotNone(result["xml_content"])
-        self.assertEqual(result["statistics"]["transactions"], 2)
-        self.assertAlmostEqual(result["statistics"]["total_amount"], float(expected_total))
-
-        root = ET.fromstring(result["xml_content"])
-        # SeqTp comes from the batch sequence_type (FRST), LclInstrm from scheme.
-        self.assertEqual(root.find(".//sepa:PmtTpInf/sepa:SeqTp", NS).text, "FRST")
-        self.assertEqual(root.find(".//sepa:PmtTpInf/sepa:LclInstrm/sepa:Cd", NS).text, "CORE")
-        # End-to-end id derives from invoice name via the shared builder (#4002).
-        e2e_ids = [e.text for e in root.findall(".//sepa:PmtId/sepa:EndToEndId", NS)]
-        self.assertIn(build_end_to_end_id(first_invoice), e2e_ids)
-        self.assertEqual(len(e2e_ids), 2)
-
-    def test_generate_enhanced_sepa_xml_blank_currency_row_fails(self):
-        """#1464: this function's transaction-building loop used to default a
-        blank/missing `invoice_data.currency` to "EUR"
-        (`invoice_data.currency or "EUR"`), which is fail-open on a money path.
-        `Direct Debit Batch Invoice.currency` is `reqd: 1` with no
-        `ignore_mandatory` call site on this path, so a blank value is not
-        reachable through the normal insert route; force it directly via
-        db_set on the already-inserted child row, matching how the race-
-        condition-manager tests flip Sales Invoice.currency the same way.
-        With the default removed, the blank value reaches
-        `_validate_transaction` (currency != "EUR") and generation must
-        refuse -- not silently emit a batch stamped EUR regardless of what it
-        actually collects.
-        """
-        batch = self.sepa.create_test_direct_debit_batch(invoice_count=1)
-        row_name = batch.invoices[0].name
-        frappe.db.set_value("Direct Debit Batch Invoice", row_name, "currency", "", update_modified=False)
-
-        result = generate_enhanced_sepa_xml(batch.name)
-
-        self.assertFalse(result["success"])
-        self.assertIn("EUR currency is supported", result["error"])
-
-    def test_generate_enhanced_sepa_xml_missing_batch(self):
-        # Nonexistent batch -> caught -> structured failure dict (not a raise).
-        result = generate_enhanced_sepa_xml("DDB-DOES-NOT-EXIST-XYZ")
-        self.assertFalse(result["success"])
-        self.assertIsNone(result["xml_content"])
-        self.assertIn("error", result)
 
 
 if __name__ == "__main__":

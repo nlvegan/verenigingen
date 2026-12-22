@@ -347,10 +347,20 @@ class TestEBoekhoudenMigration(EnhancedTestCase):
 
     def test_start_transaction_import_rejects_non_draft(self):
         doc = self._make_migration(migration_name="TxnImport NonDraft")
-        frappe.db.set_value("E-Boekhouden Migration", doc.name, "migration_status", "Completed")
+        frappe.db.set_value("E-Boekhouden Migration", doc.name, "migration_status", "In Progress")
         result = start_transaction_import(doc.name)
         self.assertFalse(result["success"])
-        self.assertEqual(result["error"], "Migration must be in Draft status to start")
+        self.assertIn("In Progress", result["error"])
+
+    def test_start_transaction_import_rejects_completed_with_its_own_message_3927(self):
+        """#3927 R2: Partial/Failed may run again; Completed (nothing failed) may not. The
+        test above used Completed as its non-draft example; it now uses In Progress.
+        #4495: the Completed that refuses is the transaction import's own status."""
+        doc = self._make_migration(migration_name="TxnImport Completed")
+        frappe.db.set_value("E-Boekhouden Migration", doc.name, "transaction_import_status", "Completed")
+        result = start_transaction_import(doc.name)
+        self.assertFalse(result["success"])
+        self.assertIn("Completed", result["error"])
 
     # ======================================================================
     # cleanup_chart_of_accounts()  --  delegation to cleanup_utils

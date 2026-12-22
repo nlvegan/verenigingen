@@ -22,7 +22,6 @@ import contextlib
 import io
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import frappe
 
@@ -86,25 +85,26 @@ class ExceptHandlerLoggerRatchetTest(unittest.TestCase):
 
 
 class SwallowedFailureReachesStderrTest(unittest.TestCase):
-    def test_membership_approval_validation_test_reports_the_exception_it_swallows(self):
-        """Real flow: `test_approval_workflow_validation_errors` catches whatever
-        `approve_core` raises. FAULT INJECTED: `approve_core` is patched, in the test
-        module, to raise a canary; everything else (member, chapter, tearDown) is the
-        real test. The canary must reach stderr, not only logs/frappe.log.
+    def test_chapter_assignment_helper_reports_the_exception_it_swallows(self):
+        """Real flow: `_create_board_membership` in the chapter-assignment suite catches
+        whatever its first step raises and returns None, so its `get_harness_logger` call
+        is the only record. The carrier is that helper, called directly on an instance
+        (no setUpClass fixtures needed). FAULT INJECTED: a chapter name that does not exist
+        and carries a canary, so the real `frappe.get_doc("Chapter", ...)` raises
+        DoesNotExist. The canary must reach stderr, not only logs/frappe.log.
+
+        (Carrier changed from `test_approval_workflow_validation_errors` by #3711, which
+        removed that test's swallow-all `except`.)
         """
-        from verenigingen.tests.integration import test_membership_approval as module
+        from verenigingen.tests.backend.comprehensive import test_chapter_assignment_comprehensive as module
 
         canary = f"canary-485-{frappe.generate_hash(length=8)}"
-        suite = unittest.TestSuite(
-            [module.TestMembershipApprovalRealIntegration("test_approval_workflow_validation_errors")]
+        carrier = module.TestChapterAssignmentComprehensive(
+            "test_01_basic_assignment_no_existing_memberships"
         )
         captured = io.StringIO()
-        with patch.object(module, "approve_core", side_effect=RuntimeError(canary)):
-            with contextlib.redirect_stderr(captured):
-                result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+        with contextlib.redirect_stderr(captured):
+            returned = carrier._create_board_membership("no-such-member", canary)
 
-        self.assertTrue(
-            result.wasSuccessful(),
-            f"the swallow path must still swallow: {result.errors + result.failures}",
-        )
+        self.assertIsNone(returned, "the helper must still swallow and return None")
         self.assertIn(canary, captured.getvalue())

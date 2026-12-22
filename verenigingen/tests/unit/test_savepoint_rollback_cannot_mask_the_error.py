@@ -42,6 +42,7 @@ from scripts.validation.savepoint_rollback_validator import (
     offenders as _shared_offenders,
     production_files as _shared_production_files,
 )
+from verenigingen.tests.support.attr_patching import swap_db_attr
 from verenigingen.tests.support.non_resumable_errors import deadlock, lock_wait_timeout
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
@@ -106,8 +107,7 @@ class TestRollbackToSavepoint(VereningingenTestCase):
         def _boom(*, save_point=None, chain=False):
             raise RuntimeError("connection went away")
 
-        frappe.local.db.rollback = _boom
-        self.addCleanup(frappe.local.db.__dict__.pop, "rollback", None)
+        self.addCleanup(swap_db_attr("rollback", _boom))
 
         with self.assertRaises(RuntimeError):
             rollback_to_savepoint("whatever")
@@ -156,8 +156,7 @@ class TestAPollingRowAbandonsOnANonResumableError(VereningingenTestCase):
             taken.append(save_point)
             return real(save_point)
 
-        frappe.local.db.savepoint = _recording
-        self.addCleanup(frappe.local.db.__dict__.pop, "savepoint", None)
+        self.addCleanup(swap_db_attr("savepoint", _recording))
         return taken
 
     def test_an_ordinary_row_failure_is_still_swallowed_so_the_batch_continues(self):

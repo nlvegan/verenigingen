@@ -84,7 +84,7 @@ def resolve_membership_type(member, membership_type=None):
 def _find_history_row_for_iban(member):
     """The member's history rows (oldest first) and the first one whose IBAN equals the member's,
     compared normalised: a legacy unspaced stored IBAN must match its spaced history row."""
-    from verenigingen.verenigingen.doctype.member.mixins.payment_mixin import _normalise_iban
+    from verenigingen.utils.validation.iban_validator import normalize_iban
 
     rows = frappe.get_all(
         "Member IBAN History",
@@ -92,8 +92,8 @@ def _find_history_row_for_iban(member):
         fields=["name", "iban", "change_reason"],
         order_by="idx asc",
     )
-    wanted = _normalise_iban(member.iban)
-    match = next((r for r in rows if _normalise_iban(r.iban) == wanted), None)
+    wanted = normalize_iban(member.iban)
+    match = next((r for r in rows if normalize_iban(r.iban) == wanted), None)
     return rows, match
 
 

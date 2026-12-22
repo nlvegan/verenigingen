@@ -16,6 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
     utility_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 @frappe.whitelist()
@@ -447,6 +448,8 @@ def check_and_notify_stuck_schedules():
             "critical_schedule_names": critical_names,
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         error_msg = f"Error in scheduled stuck schedule check: {str(e)}\n\n{frappe.get_traceback()}"
         frappe.log_error(error_msg, "Stuck Schedule Check Error")
@@ -462,6 +465,8 @@ def check_and_notify_stuck_schedules():
                 notification_type="Alert",
                 document_type="Membership Dues Schedule",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except:
             pass  # Don't let notification failure prevent error logging
 

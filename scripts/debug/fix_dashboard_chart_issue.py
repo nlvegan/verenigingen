@@ -61,10 +61,3 @@ def fix_dashboard_chart_issue():
 
     except Exception as e:
         return {"success": False, "error": str(e)}
-
-
-if __name__ == "__main__":
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    result = fix_dashboard_chart_issue()
-    print("Fix result:", result)

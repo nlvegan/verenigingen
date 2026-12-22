@@ -7,7 +7,6 @@ import frappe
 from frappe.utils import today, add_days
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.validation.iban_validator import generate_test_iban
-from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import sepa_mandate_identity_service
 import unittest
 
 
@@ -57,8 +56,6 @@ class TestSEPAMandateNaming(EnhancedTestCase):
         frappe.db.commit()
         # Clear singleton cache so next get_single() fetches fresh values
         frappe.clear_cache(doctype="Verenigingen Payments Settings")
-        # Also clear the SEPA identity service's internal cache
-        sepa_mandate_identity_service.clear_settings_cache()
 
         # Create a test member for SEPA mandate creation
         # Factory automatically adds unique suffix to prevent Customer name collisions
@@ -108,7 +105,6 @@ class TestSEPAMandateNaming(EnhancedTestCase):
         payments_settings.save()
         # Clear caches to ensure new settings take effect
         frappe.clear_cache(doctype="Verenigingen Payments Settings")
-        sepa_mandate_identity_service.clear_settings_cache()
 
         try:
             # Create SEPA mandate
@@ -151,7 +147,6 @@ class TestSEPAMandateNaming(EnhancedTestCase):
         payments_settings.save()
         # Clear caches to ensure new settings take effect
         frappe.clear_cache(doctype="Verenigingen Payments Settings")
-        sepa_mandate_identity_service.clear_settings_cache()
 
         try:
             # Create first mandate with this pattern

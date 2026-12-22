@@ -510,7 +510,10 @@ def _check_chapter_board_access(user, target_member_name, include_pending=False)
         frappe.logger().debug(f"User {user} has no Member record linked via user")
         return False
 
-    board_chapters = _get_board_chapters_for_member(user_member)
+    from verenigingen.services.chapter.chapter_utils import get_active_seat_chapters
+
+    # A seat on a deactivated Chapter Role confers nothing (#3286, #3183 class)
+    board_chapters = get_active_seat_chapters(user_member)
     if not board_chapters:
         frappe.logger().debug(f"User {user} is not an active board member in any chapter")
         return False
@@ -1108,17 +1111,28 @@ def refuse_unknown_run_doc_method_target():
     guarded doctypes only, asks Frappe the permission question for the posted document with its
     ``owner`` dropped, which is what a stored row owned by somebody else looks like to it: the same 403
     with the same message a real forbidden id gets (a posted owner would make ``has_unforged_owner``
-    answer instead, with another message). A caller who passes that check falls through to Frappe, and
-    a posted ``__islocal`` is left to Frappe's own not-stored branch, which already refuses."""
-    if not _is_run_doc_method_dispatch() or not _frappe_loads_run_doc_method_target_by_name():
+    answer instead, with another message). A caller who passes that check falls through to Frappe.
+
+    A posted ``__islocal`` (#3848) does NOT exempt the request: Frappe treats it as "unsaved" and then
+    still asks the stored-row question for an id that exists (v1 ``has_permission(read, name)``, v2
+    ``write``) but a different one for an id that does not (v1 checks the posted dict, v2 asks ``create``),
+    so a forged and an unknown id got different messages, and on v2 403 against 200. The client controls
+    ``__islocal``, so it must not choose which question is asked: the guarded doctypes get the one
+    owner-less question whatever the name, which refuses a caller holding only if_owner grants the same
+    way for both. A desk form on an unsaved document is unaffected for staff (the question passes and
+    Frappe runs as before) and was already refused for an if_owner-only caller by ``has_unforged_owner``."""
+    if not _is_run_doc_method_dispatch():
         return
     posted = _posted_run_doc_method_document()
     doctype = posted.get("doctype") if posted else None
-    if doctype not in _RUN_DOC_METHOD_GUARDED_DOCTYPES or cint(posted.get("__islocal")):
+    if doctype not in _RUN_DOC_METHOD_GUARDED_DOCTYPES:
         return
-    name = posted.get("name")
-    if isinstance(name, str) and name and frappe.db.exists(doctype, name):
-        return  # a stored row: Frappe loads it and the has_permission hook judges it
+    if not cint(posted.get("__islocal")):
+        if not _frappe_loads_run_doc_method_target_by_name():
+            return
+        name = posted.get("name")
+        if isinstance(name, str) and name and frappe.db.exists(doctype, name):
+            return  # a stored row: Frappe loads it and the has_permission hook judges it
     is_v2_write = "/api/v2/" in frappe.request.path and frappe.request.method != "GET"
     unowned = frappe.get_doc({k: v for k, v in posted.items() if k != "owner"})
     frappe.has_permission(doctype, "write" if is_v2_write else "read", doc=unowned, throw=True)
@@ -1127,11 +1141,16 @@ def refuse_unknown_run_doc_method_target():
 def has_donation_permission(doc, user=None, ptype=None):
     """Direct permission check for Donation doctype
 
-    Grants access to:
-    - Admins (System Manager, Verenigingen Staff, Verenigingen Administrator)
+    Donations are staff/admin-only (#1567). Grants access to:
+    - Admin roles (Roles.ADMIN_ROLES) - True from this hook
     - Service accounts (Webhooks) - Defer to standard DocPerm
-    - Chapter Board Members (for donations linked to donors/members in their chapters)
-    - Members (for their own donation records)
+
+    Verenigingen Staff counts as admin here, but Donation's DocPerm does not list Staff, so
+    Frappe refuses Staff before this hook runs; only a direct call of this function sees True.
+
+    Everyone else is refused. Chapter board members and members used to have branches
+    here, but no base DocPerm grants either role read on Donation and a controller hook
+    can only deny, so those branches never granted anything; they were deleted.
     """
     if not user:
         user = frappe.session.user
@@ -1147,104 +1166,7 @@ def has_donation_permission(doc, user=None, ptype=None):
     if service_result is not None:
         return service_result
 
-    # Get donation's donor and member
-    if isinstance(doc, str):
-        if not DocumentExistenceValidator.check_document_exists("Donation", doc):
-            return False
-        donor_name = frappe.db.get_value("Donation", doc, "donor")
-    else:
-        donor_name = getattr(doc, "donor", None)
-
-    if not donor_name:
-        return False
-
-    # Get the member linked to this donor
-    donor_member = frappe.db.get_value("Donor", donor_name, "member")
-    if not donor_member:
-        return False
-
-    # Chapter Board Members can access donations for members in their chapters
-    if Roles.CHAPTER_BOARD_MEMBER in user_roles:
-        try:
-            if _check_chapter_board_access(user, donor_member):
-                return True
-        except Exception as e:
-            frappe.logger().error(f"Error checking chapter board member donation permission: {str(e)}")
-
-    # For regular members, check if donation is linked to their donor record
-    if Roles.VERENIGINGEN_MEMBER in user_roles:
-        try:
-            user_member = get_member_name_for_board_access(user)
-            if not user_member:
-                return False
-
-            return donor_member == user_member
-
-        except Exception as e:
-            frappe.logger().error(f"Error checking donation permission for user {user}: {str(e)}")
-            return False
-
     return False
-
-
-def get_donation_permission_query(user):
-    """Permission query for Donation doctype - limits records to those the user can access
-
-    Filters for:
-    - Admins: All records (no filter)
-    - Chapter Board Members: Donations for members in their chapters
-    - Members: Only their own donation records
-    """
-    if not user:
-        user = frappe.session.user
-
-    user_roles = frappe.get_roles(user)
-
-    # Admin roles get access to all records (org-wide)
-    if _has_admin_access(user_roles):
-        return ""  # No filter needed
-
-    conditions = []
-
-    # Chapter Board Members can see donations for members in their chapters.
-    # #1546: board access resolved strictly (Member.user only), separately
-    # from the own-record lookup below.
-    if Roles.CHAPTER_BOARD_MEMBER in user_roles:
-        board_member = get_member_name_for_board_access(user)
-        if board_member:
-            board_chapters = _get_board_chapters_for_member(board_member)
-            if board_chapters:
-                chapter_names = [frappe.db.escape(ch) for ch in board_chapters]
-                conditions.append(
-                    f"""
-                    `tabDonation`.donor IN (
-                        SELECT d.name
-                        FROM `tabDonor` d
-                        JOIN `tabChapter Member` cm ON cm.member = d.member
-                        WHERE cm.parent IN ({','.join(chapter_names)})
-                          AND cm.status = 'Active'
-                    )
-                """
-                )
-
-    # For regular members, limit to donations linked to their donor records
-    if Roles.VERENIGINGEN_MEMBER in user_roles:
-        user_member = get_member_name_for_board_access(user)
-        if user_member:
-            conditions.append(
-                f"""
-                `tabDonation`.donor IN (
-                    SELECT name FROM `tabDonor`
-                    WHERE member = {frappe.db.escape(user_member)}
-                )
-            """
-            )
-
-    if conditions:
-        return f"({' OR '.join(conditions)})"
-
-    # Users without proper roles see no records
-    return "1=0"
 
 
 def has_address_permission(doc, user=None, ptype=None):
@@ -1857,25 +1779,21 @@ def can_terminate_member(member_name, user=None):
     except Exception as e:
         frappe.logger().error(f"Permission evaluation query failed for member {member_doc.name}: {str(e)}")
         return False
-    for member_chapter in member_chapters:
-        try:
-            chapter_doc = frappe.get_doc("Chapter", member_chapter.parent)
-            if chapter_doc.is_board_member(member_name=requesting_member):
-                frappe.logger().debug(
-                    f"User {user} has board access in member's chapter {member_chapter.parent}"
-                )
-                return True
-        except Exception as e:
-            frappe.logger().error(f"Error checking chapter board access: {str(e)}")
+    # Seats on a deactivated Chapter Role confer nothing (#3286, #3183 class), which
+    # Chapter.is_board_member does not look at.
+    from verenigingen.services.chapter.chapter_utils import get_active_seat_chapters
+
+    # A failing lookup raises: the caller is refused by the error, not by a swallowed False.
+    seat_chapters = set(get_active_seat_chapters(requesting_member))
+    if seat_chapters.intersection(mc.parent for mc in member_chapters):
+        return True
 
     # Check if user is a board member of the national chapter (if configured)
     try:
         settings = frappe.get_single("Verenigingen Settings")
-        if hasattr(settings, "national_board_chapter") and settings.national_board_chapter:
-            national_chapter_doc = frappe.get_doc("Chapter", settings.national_board_chapter)
-            if national_chapter_doc.is_board_member(member_name=requesting_member):
-                frappe.logger().debug(f"User {user} has board access in national chapter")
-                return True
+        if getattr(settings, "national_board_chapter", None) in seat_chapters:
+            frappe.logger().debug(f"User {user} has board access in national chapter")
+            return True
     except Exception as e:
         frappe.logger().debug(f"No national chapter configured or error checking: {str(e)}")
 

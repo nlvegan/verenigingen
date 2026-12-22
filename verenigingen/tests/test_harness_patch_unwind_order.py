@@ -17,6 +17,10 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.hand_driven_setup_flags import (
+    restore_local_flags_on_cleanup,
+    restoring_local_flags,
+)
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 SENDMAIL = "frappe.sendmail"
@@ -99,14 +103,18 @@ class TestHarnessPatchUnwindOrder(unittest.TestCase):
         self._assert_all_real(targets)
         before = {t: _current_binding_at(t) for t in targets}
         probe = case_class("step_noop")
-        try:
-            probe.setUp()
-        finally:
-            probe.tearDown()
-        stuck = [t for t in targets if _current_binding_at(t) is not before[t]]
-        # Unwind whatever a failing run left behind so later modules are not polluted
-        # by THIS test's own red.
-        probe.doCleanups()
+        # #3961: no setUpClass ran, so Frappe's class cleanup that restores frappe.local.flags
+        # never will; without this window skip_volunteer_account_creation stayed True for every
+        # later module in the shard.
+        with restoring_local_flags():
+            try:
+                probe.setUp()
+            finally:
+                probe.tearDown()
+            stuck = [t for t in targets if _current_binding_at(t) is not before[t]]
+            # Unwind whatever a failing run left behind so later modules are not polluted
+            # by THIS test's own red.
+            probe.doCleanups()
         return stuck
 
     def test_hand_driven_enhanced_setup_teardown_leaves_no_mock_bound(self):
@@ -116,6 +124,29 @@ class TestHarnessPatchUnwindOrder(unittest.TestCase):
     def test_hand_driven_vereningingen_setup_teardown_leaves_no_mock_bound(self):
         stuck = self._hand_driven_leaves(_VtNestsNothing, VT_TARGETS)
         self.assertEqual(stuck, [], f"a hand-driven setUp/tearDown pair leaked mocks: {stuck}")
+
+    def _flags_before_and_after_hand_driven(self, case_class, targets):
+        """#3961: ``frappe.local.flags`` around a hand-driven pair, from a known starting point.
+
+        ``EnhancedTestCase.setUp`` sets ``skip_volunteer_account_creation``. Frappe restores
+        the flags only in a class cleanup, which a hand-driven ``setUp()`` never reaches, so
+        the flag used to stay True for every later module in the shard. Start it at False so
+        "True afterwards" can only be this pair's doing; the cleanup puts the process back.
+        """
+        restore_local_flags_on_cleanup(self)
+        frappe.flags.skip_volunteer_account_creation = False
+        before = dict(frappe.local.flags)
+        self._hand_driven_leaves(case_class, targets)
+        return before, dict(frappe.local.flags)
+
+    def test_hand_driven_enhanced_setup_restores_the_flags_it_changed(self):
+        before, after = self._flags_before_and_after_hand_driven(_NestsNothing, HARNESS_TARGETS)
+        self.assertEqual(before["skip_volunteer_account_creation"], False, "the control start state moved")
+        self.assertEqual(after, before, "a hand-driven EnhancedTestCase setUp left frappe.flags changed")
+
+    def test_hand_driven_vereningingen_setup_restores_the_flags_it_changed(self):
+        before, after = self._flags_before_and_after_hand_driven(_VtNestsNothing, VT_TARGETS)
+        self.assertEqual(after, before, "a hand-driven VereningingenTestCase setUp left frappe.flags changed")
 
     def _assert_all_real(self, targets):
         """Each test checks its own starting state, so a leaked mock fails it cleanly."""

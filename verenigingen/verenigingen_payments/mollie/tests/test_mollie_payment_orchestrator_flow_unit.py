@@ -29,6 +29,7 @@ db-integration test module which exercises get_processing_status against real Do
 import unittest
 from types import SimpleNamespace
 
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
     MolliePaymentOrchestrator,
     PaymentProcessingResult,
@@ -220,17 +221,11 @@ class TestCreateBankTransaction(unittest.TestCase):
         self.assertEqual(bt.create_calls, [])
 
     def test_create_passes_party_when_member_has_customer(self):
-        import frappe
-
         bt = _FakeBTCreator(bt_name="BT-OK")
         orch = _make_orchestrator(bt=bt)
         # Monkeypatch frappe.db.get_value just for the customer lookup (DB boundary)
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: "CUST-1"
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: "CUST-1"):
             out = orch._create_bank_transaction(_payment(), "Mem-1")
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out, "BT-OK")
         self.assertEqual(bt.create_calls[0]["party_type"], "Customer")
         self.assertEqual(bt.create_calls[0]["party"], "CUST-1")
@@ -261,34 +256,22 @@ class TestResolveInvoice(unittest.TestCase):
         self.assertTrue(any("Matched invoice SINV-7" in a for a in result.actions_taken))
 
     def test_cached_invoice_still_payable_is_reused(self):
-        import frappe
-
         orch = _make_orchestrator()
         result = PaymentProcessingResult(payment_id="tr_1")
         status = ProcessingStatus(payment_id="tr_1", sales_invoice="SINV-CACHED")
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: 25.0  # still outstanding
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: 25.0):  # still outstanding
             out = orch._resolve_invoice(status, "Mem-1", None, 25.0, False, result)
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out, "SINV-CACHED")
 
     def test_cached_invoice_now_paid_falls_back_to_fresh(self):
-        import frappe
-
         orch = _make_orchestrator()
         orch.find_matching_invoice = lambda **kw: SimpleNamespace(
             found=True, invoice_name="SINV-NEW", match_type="amount", overlap_warning=None, ambiguous_candidates=None
         )
         result = PaymentProcessingResult(payment_id="tr_1")
         status = ProcessingStatus(payment_id="tr_1", sales_invoice="SINV-PAID")
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: 0.0  # fully paid now
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: 0.0):  # fully paid now
             out = orch._resolve_invoice(status, "Mem-1", None, 25.0, False, result)
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out, "SINV-NEW")
         self.assertTrue(any("now fully paid" in a for a in result.actions_taken))
 
@@ -377,44 +360,26 @@ class TestProcessOrphanedPayment(unittest.TestCase):
         self.assertEqual(out.bank_transaction, "BT-EXISTING")
 
     def test_unpaid_payment_skipped(self):
-        import frappe
-
         orch = _make_orchestrator()
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: None  # no existing BT
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: None):  # no existing BT
             out = orch.process_orphaned_payment("tr_1", payment=_payment(status="failed"))
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out.status, "skipped")
 
     def test_anonymous_disallowed_no_customer_id_errors(self):
-        import frappe
-
         orch = _make_orchestrator()
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: None
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: None):
             out = orch.process_orphaned_payment(
                 "tr_1", payment=_payment(customer_id=None), allow_anonymous=False
             )
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out.status, "error")
         self.assertIn("anonymous", out.error.lower())
 
     def test_anonymous_payment_creates_unlinked_bt(self):
-        import frappe
-
         bt = _FakeBTCreator(bt_name="BT-ANON")
         orch = _make_orchestrator(bt=bt)
-        original = frappe.db.get_value
         # First call: existing-BT check -> None. _get_bank_account_config uses bt.get_mollie...
-        frappe.db.get_value = lambda *a, **k: None
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: None):
             out = orch.process_orphaned_payment("tr_1", payment=_payment(customer_id=None))
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out.status, "success")
         self.assertEqual(out.bank_transaction, "BT-ANON")
         self.assertTrue(any("Anonymous payment" in a for a in out.actions_taken))
@@ -429,20 +394,12 @@ class TestProcessBtOnlyPayment(unittest.TestCase):
         self.assertEqual(out.status, "already_processed")
 
     def test_unpaid_skipped(self):
-        import frappe
-
         orch = _make_orchestrator()
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: None
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: None):
             out = orch.process_bt_only_payment("tr_1", payment=_payment(status="open"))
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out.status, "skipped")
 
     def test_member_resolved_and_bt_created_with_customer(self):
-        import frappe
-
         dues = _FakeDuesProcessor(payment_type="dues", member="Mem-1")
         bt = _FakeBTCreator(bt_name="BT-BTONLY")
         orch = _make_orchestrator(dues=dues, bt=bt)
@@ -451,12 +408,8 @@ class TestProcessBtOnlyPayment(unittest.TestCase):
             # the Member.customer lookup (the existing-BT check goes through the creator)
             return "CUST-1"
 
-        original = frappe.db.get_value
-        frappe.db.get_value = fake_get_value
-        try:
+        with patch_db_attr("get_value", fake_get_value):
             out = orch.process_bt_only_payment("tr_1", payment=_payment())
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out.status, "success")
         self.assertEqual(out.member, "Mem-1")
         self.assertEqual(bt.create_calls[0]["party"], "CUST-1")
@@ -464,16 +417,10 @@ class TestProcessBtOnlyPayment(unittest.TestCase):
 
 class TestFindOrCreateCustomerFromMollie(unittest.TestCase):
     def test_existing_customer_short_circuits(self):
-        import frappe
-
         orch = _make_orchestrator()
         result = PaymentProcessingResult(payment_id="tr_1")
-        original = frappe.db.get_value
-        frappe.db.get_value = lambda *a, **k: "CUST-EXISTING"
-        try:
+        with patch_db_attr("get_value", lambda *a, **k: "CUST-EXISTING"):
             out = orch._find_or_create_customer_from_mollie("cst_1", _payment(), result)
-        finally:
-            frappe.db.get_value = original
         self.assertEqual(out, "CUST-EXISTING")
         self.assertTrue(any("Found existing Customer" in a for a in result.actions_taken))
 

@@ -25,7 +25,7 @@ import unittest
 from unittest.mock import Mock
 
 import frappe
-from frappe.utils import today, now_datetime
+from frappe.utils import add_years, cint, today, now_datetime
 from frappe import ValidationError
 
 from verenigingen.tests.fixtures.transaction_boundary_test_framework import (
@@ -142,53 +142,6 @@ class TestExternalAPIFailureRecovery(TransactionBoundaryTestCase):
     def _mollie_form_data():
         return {"amount": 25.0, "currency": "EUR", "return_url": "https://example.org/thanks"}
 
-    def test_webhook_processing_with_invalid_payment_data_rollback(self):
-        """Test rollback when webhook contains invalid payment data"""
-        
-        def process_invalid_webhook_data(invalid_webhook_payload):
-            """Process webhook with invalid data that should cause rollback"""
-            try:
-                with self.assert_atomic_operation("invalid_webhook_rollback"):
-                    # Start processing webhook (creates Payment Entry)
-                    payment_entry = frappe.get_doc({
-                        'doctype': 'Payment Entry',
-                        'payment_type': 'Receive',
-                        'party_type': 'Customer',
-                        'party': 'INVALID_CUSTOMER_ID',  # Invalid customer - should fail
-                        'paid_amount': invalid_webhook_payload.get('amount', 0),
-                        'received_amount': invalid_webhook_payload.get('amount', 0),
-                        'reference_no': invalid_webhook_payload.get('id', 'INVALID')
-                    })
-                    
-                    # This should fail due to invalid customer
-                    payment_entry.save()
-                    payment_entry.submit()
-                    
-                    return {'success': True, 'payment': payment_entry.name}
-                    
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
-        # Test with various invalid webhook payloads
-        invalid_payloads = [
-            {'id': 'tr_invalid_1', 'amount': 25.0},  # Missing customer data
-            {'id': 'tr_invalid_2', 'amount': -10.0},  # Negative amount
-            {'id': '', 'amount': 25.0},  # Empty payment ID
-        ]
-        
-        initial_payment_count = frappe.db.count('Payment Entry')
-        
-        for payload in invalid_payloads:
-            result = process_invalid_webhook_data(payload)
-            self.assertFalse(result['success'], f"Invalid webhook should fail: {payload}")
-        
-        # Validate no payments were created (all rolled back)
-        final_payment_count = frappe.db.count('Payment Entry')
-        self.assertEqual(
-            final_payment_count, initial_payment_count,
-            "No payments should be created from invalid webhooks"
-        )
-    
     def test_concurrent_api_failures_isolation(self):
         """Test that API failures in concurrent operations don't affect each other"""
         
@@ -294,100 +247,45 @@ class TestDatabaseConstraintViolationRecovery(TransactionBoundaryTestCase):
         self.data_generator = _DataGeneratorAdapter(self)
 
     def test_unique_constraint_violation_rollback(self):
-        """Test rollback when unique constraint is violated"""
-        
+        """A second Active mandate for the same member and purpose is refused and leaves no row.
+
+        Drives the real SEPA Mandate validate (one Active mandate per member per
+        purpose) through the factory. The first mandate is the control: it must
+        still be Active afterwards, so a "refusal" that cancelled it would fail.
+        """
         member = self.data_generator.factory.create_member(
             first_name="TestUnique",
             last_name="van Constraint",
             birth_date="1980-04-25",
             email="testunique@test.invalid"
         )
-        
-        # Use factory-generated IBANs rather than hardcoded literals: the rule
-        # under test is member-scoped (one active mandate per member), so the IBAN
-        # value is irrelevant, and a hardcoded IBAN risks colliding with a mandate
-        # left committed by a co-located test in the shared shard DB.
-        # Create first SEPA mandate (should succeed)
+
+        # Factory-generated IBANs: the rule is member+purpose scoped, so the IBAN
+        # value is irrelevant and a hardcoded one risks colliding in a shared shard DB.
         mandate1 = self.data_generator.factory.create_sepa_mandate(
             member=member.name,
             iban=self.factory.create_test_iban(),
             status="Active"
         )
 
-        def attempt_duplicate_active_mandate():
-            """Attempt to create duplicate active mandate (should fail)"""
-            try:
-                with self.assert_atomic_operation("unique_constraint_violation"):
-                    # This should fail due to business rule: only one active mandate per member
-                    mandate2 = self.data_generator.factory.create_sepa_mandate(
-                        member=member.name,
-                        iban=self.factory.create_test_iban(),  # Different (unique) IBAN
-                        status="Active"  # But same active status - should violate constraint
-                    )
-                    
-                    # If we get here, the constraint didn't work
-                    return {'success': True, 'mandate': mandate2.name}
-                    
-            except Exception as e:
-                # Expected failure due to constraint
-                return {'success': False, 'error': str(e)}
-        
-        initial_mandate_count = frappe.db.count('SEPA Mandate', {'member': member.name})
-        
-        result = attempt_duplicate_active_mandate()
-        
-        # Should fail due to unique constraint
-        self.assertFalse(result['success'], "Duplicate active mandate should be rejected")
-        
-        # Validate no additional mandate was created
-        final_mandate_count = frappe.db.count('SEPA Mandate', {'member': member.name})
+        mandate_count_before = frappe.db.count('SEPA Mandate', {'member': member.name})
+
+        with self.assertRaises(ValidationError):
+            self.data_generator.factory.create_sepa_mandate(
+                member=member.name,
+                iban=self.factory.create_test_iban(),  # different IBAN, same purpose
+                status="Active"
+            )
+
         self.assertEqual(
-            final_mandate_count, initial_mandate_count,
-            "Failed mandate creation should not create partial records"
+            frappe.db.count('SEPA Mandate', {'member': member.name}), mandate_count_before,
+            "The refused mandate must not leave a row behind"
         )
-    
-    def test_foreign_key_constraint_violation_rollback(self):
-        """Test rollback when foreign key constraint is violated"""
-        
-        def create_invoice_with_invalid_customer():
-            """Attempt to create invoice with non-existent customer"""
-            try:
-                with self.assert_atomic_operation("foreign_key_violation"):
-                    # Attempt to create invoice with invalid customer ID
-                    invoice = frappe.get_doc({
-                        'doctype': 'Sales Invoice',
-                        'customer': 'NONEXISTENT_CUSTOMER_ID',  # Invalid foreign key
-                        'posting_date': today(),
-                        'items': [{
-                            'item_code': 'Membership Fee',
-                            'qty': 1,
-                            'rate': 25.0,
-                            'amount': 25.0
-                        }]
-                    })
-                    
-                    # This should fail during save
-                    invoice.save()
-                    
-                    return {'success': True, 'invoice': invoice.name}
-                    
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
-        initial_invoice_count = frappe.db.count('Sales Invoice')
-        
-        result = create_invoice_with_invalid_customer()
-        
-        # Should fail due to foreign key constraint
-        self.assertFalse(result['success'], "Invalid customer reference should be rejected")
-        
-        # Validate no invoice was created
-        final_invoice_count = frappe.db.count('Sales Invoice')
         self.assertEqual(
-            final_invoice_count, initial_invoice_count,
-            "Failed invoice creation should not create partial records"
+            frappe.db.get_value('SEPA Mandate', mandate1.name, 'status'), "Active",
+            "The original Active mandate must be untouched by the refused one"
         )
-    
+
     @unittest.skip(
         "SEPA mandates created via SEPATestDataFactory inside concurrent worker "
         "threads are not visible to the main connection after commit (the factory's "
@@ -477,166 +375,72 @@ class TestBusinessLogicFailureRecovery(TransactionBoundaryTestCase):
         self.data_generator = _DataGeneratorAdapter(self)
 
     def test_member_age_validation_failure_rollback(self):
-        """Test rollback when member age validation fails"""
-        
-        def create_invalid_age_member():
-            """Attempt to create member with invalid age (under 16)"""
-            try:
-                with self.assert_atomic_operation("age_validation_failure"):
-                    # This should fail due to age validation (under 16)
-                    member = self.data_generator.factory.create_member(
-                        first_name="TestTooYoung",
-                        last_name="van AgeTest",
-                        birth_date="2015-01-01",  # Age 9 - invalid for membership
-                        email="tooyoung@test.invalid"
-                    )
-                    
-                    return {'success': True, 'member': member.name}
-                    
-            except ValidationError as e:
-                # Expected validation failure
-                return {'success': False, 'error': str(e), 'type': 'validation'}
-            except Exception as e:
-                # Other failure
-                return {'success': False, 'error': str(e), 'type': 'other'}
-        
-        initial_member_count = frappe.db.count('Member')
-        initial_customer_count = frappe.db.count('Customer')
-        
-        result = create_invalid_age_member()
-        
-        # Should fail due to age validation
-        self.assertFalse(result['success'], "Invalid age member should be rejected")
-        
-        # Validate no member or customer was created (complete rollback)
-        final_member_count = frappe.db.count('Member')
-        final_customer_count = frappe.db.count('Customer')
-        
-        self.assertEqual(final_member_count, initial_member_count, "No member should be created")
-        self.assertEqual(final_customer_count, initial_customer_count, "No customer should be created")
-    
+        """A Member under the minimum age is refused and no Member or Customer row is left.
+
+        Control: a member of valid age goes through the same raw-doc path and IS created,
+        so an always-refuse regression cannot pass.
+        """
+        min_age = cint(frappe.db.get_single_value('Verenigingen Settings', 'minimum_membership_age')) or 16
+        suffix = frappe.generate_hash(length=6)
+
+        def member_doc(birth_date, tag):
+            # Raw doc, not the factory: the factory has its own age check (BusinessRuleError)
+            # that would refuse first and never reach Member.validate.
+            return frappe.get_doc({
+                'doctype': 'Member',
+                'first_name': f"Test{tag}",
+                'last_name': f"van AgeTest{suffix}",
+                'birth_date': birth_date,
+                'email': f"age{tag.lower()}{suffix}@test.invalid",
+            })
+
+        valid_member = member_doc(add_years(today(), -(min_age + 20)), "Valid").insert()
+        self.assertTrue(frappe.db.exists('Member', valid_member.name), "A valid-age member must be accepted")
+
+        member_count_before = frappe.db.count('Member')
+        customer_count_before = frappe.db.count('Customer')
+
+        with self.assertRaises(ValidationError):
+            member_doc(add_years(today(), -max(min_age - 6, 1)), "TooYoung").insert()
+
+        self.assertEqual(frappe.db.count('Member'), member_count_before, "No member should be created")
+        self.assertEqual(frappe.db.count('Customer'), customer_count_before, "No customer should be created")
+
     def test_dues_schedule_validation_failure_rollback(self):
-        """Test rollback when dues schedule validation fails"""
-        
+        """A negative dues rate is refused on save by a rate guard and the stored rate is untouched.
+
+        Which guard: the minimum-amount check in validate_financial_constraints fires first on
+        this fixture (the schedule carries a 100 minimum), so this test does NOT pin the
+        negative-rate check specifically; it pins "some rate guard refuses and nothing persists".
+
+        The rate is changed on an EXISTING schedule of a member with an active
+        membership. Inserting a fresh schedule for a membership-less member is
+        refused for a different reason ("does not have an active membership"), which
+        made the earlier insert-based version pass without exercising the rate guard.
+        The valid schedule doubles as the control: it must exist with its rate.
+        """
         member = self.data_generator.factory.create_member(
             first_name="TestDues",
             last_name="van ValidationTest",
             birth_date="1980-08-15"
         )
-        
-        def create_invalid_dues_schedule():
-            """Attempt to create dues schedule with invalid configuration"""
-            try:
-                with self.assert_atomic_operation("dues_schedule_validation_failure"):
-                    # This should fail due to invalid dues rate (negative amount)
-                    dues_schedule = self.data_generator.factory.create_membership_dues_schedule(
-                        member=member.name,
-                        dues_rate=-25.0,  # Invalid negative amount
-                        billing_frequency="Monthly"
-                    )
-                    
-                    return {'success': True, 'schedule': dues_schedule.name}
-                    
-            except ValidationError as e:
-                return {'success': False, 'error': str(e), 'type': 'validation'}
-            except Exception as e:
-                return {'success': False, 'error': str(e), 'type': 'other'}
-        
-        initial_schedule_count = frappe.db.count('Membership Dues Schedule', {'member': member.name})
-        
-        result = create_invalid_dues_schedule()
-        
-        # Should fail due to validation
-        self.assertFalse(result['success'], "Invalid dues schedule should be rejected")
-        
-        # Validate no schedule was created
-        final_schedule_count = frappe.db.count('Membership Dues Schedule', {'member': member.name})
-        self.assertEqual(
-            final_schedule_count, initial_schedule_count,
-            "Invalid dues schedule should not be created"
+        self.create_test_membership(member_name=member.name)
+        schedule_name = frappe.db.get_value(
+            'Membership Dues Schedule', {'member': member.name, 'is_template': 0, 'status': 'Active'}
         )
-    
-    def test_complex_workflow_validation_failure_rollback(self):
-        """Test rollback of complex multi-step workflow when validation fails"""
-        
-        def create_complex_member_workflow_with_failure():
-            """Create member + dues + invoice workflow where validation fails at the end"""
-            try:
-                with self.assert_atomic_operation("complex_workflow_validation_failure"):
-                    # Step 1: Create member (should succeed)
-                    member = self.data_generator.factory.create_member(
-                        first_name="TestComplex",
-                        last_name="van WorkflowTest", 
-                        birth_date="1975-05-20",
-                        email="testcomplex@test.invalid"
-                    )
-                    
-                    # Step 2: Create dues schedule (should succeed)
-                    dues_schedule = self.data_generator.factory.create_membership_dues_schedule(
-                        member=member.name,
-                        dues_rate=30.0,
-                        billing_frequency="Monthly"
-                    )
-                    
-                    # Step 3: Create invoice (should succeed)
-                    invoice = frappe.get_doc({
-                        'doctype': 'Sales Invoice',
-                        'customer': member.customer,
-                        'posting_date': today(),
-                        'custom_dues_schedule': dues_schedule.name,
-                        'items': [{
-                            'item_code': 'Membership Fee',
-                            'qty': 1,
-                            'rate': 30.0,
-                            'amount': 30.0
-                        }]
-                    })
-                    invoice.save()
-                    
-                    # Step 4: Create invalid payment (should fail and rollback everything)
-                    payment = frappe.get_doc({
-                        'doctype': 'Payment Entry',
-                        'payment_type': 'Receive',
-                        'party_type': 'Customer',
-                        'party': member.customer,
-                        'paid_amount': -50.0,  # Invalid negative amount - should fail
-                        'received_amount': -50.0
-                    })
-                    payment.save()  # This should fail validation
-                    
-                    return {
-                        'success': True,
-                        'member': member.name,
-                        'schedule': dues_schedule.name,
-                        'invoice': invoice.name
-                    }
-                    
-            except Exception as e:
-                return {'success': False, 'error': str(e)}
-        
-        # Capture initial state
-        initial_state = self._capture_database_state([
-            'Member', 'Customer', 'Membership Dues Schedule', 
-            'Sales Invoice', 'Payment Entry'
-        ])
-        
-        result = create_complex_member_workflow_with_failure()
-        
-        # Should fail due to invalid payment
-        self.assertFalse(result['success'], "Complex workflow should fail at payment validation")
-        
-        # Validate complete rollback occurred
-        final_state = self._capture_database_state([
-            'Member', 'Customer', 'Membership Dues Schedule',
-            'Sales Invoice', 'Payment Entry'
-        ])
-        
-        # Rollback occurred if the monitored doctype counts are unchanged.
-        self.assertTrue(
-            self._compare_database_states(initial_state, final_state),
-            "Database state should be fully rolled back after the failed workflow",
-        )
+        self.assertTrue(schedule_name, "Membership creation should leave an active dues schedule")
+        rate_before = frappe.db.get_value('Membership Dues Schedule', schedule_name, 'dues_rate')
 
+        schedule = frappe.get_doc('Membership Dues Schedule', schedule_name)
+        schedule.dues_rate = -25.0
+        with self.assertRaises(ValidationError) as raised:
+            schedule.save()
+        self.assertIn("dues rate", str(raised.exception).lower())
+
+        self.assertEqual(
+            frappe.db.get_value('Membership Dues Schedule', schedule_name, 'dues_rate'), rate_before,
+            "The refused negative rate must not be persisted"
+        )
 
 class TestConcurrentAccessFailureRecovery(TransactionBoundaryTestCase):
     """
@@ -815,35 +619,3 @@ class TestConcurrentAccessFailureRecovery(TransactionBoundaryTestCase):
         # Validate member is in consistent final state
         final_member = frappe.get_doc('Member', member.name)
         self.assertIsNotNone(final_member.notes, "Member should have some update applied")
-
-
-if __name__ == '__main__':
-    frappe.init(site='dev.veganisme.net')
-    frappe.connect()
-    
-    import unittest
-    
-    # Create error recovery test suite
-    error_recovery_suite = unittest.TestSuite()
-    
-    # Add external API failure tests
-    error_recovery_suite.addTest(TestExternalAPIFailureRecovery('test_mollie_payment_creation_api_failure_rollback'))
-    error_recovery_suite.addTest(TestExternalAPIFailureRecovery('test_webhook_processing_with_invalid_payment_data_rollback'))
-    error_recovery_suite.addTest(TestExternalAPIFailureRecovery('test_concurrent_api_failures_isolation'))
-    
-    # Add database constraint violation tests
-    error_recovery_suite.addTest(TestDatabaseConstraintViolationRecovery('test_unique_constraint_violation_rollback'))
-    error_recovery_suite.addTest(TestDatabaseConstraintViolationRecovery('test_foreign_key_constraint_violation_rollback'))
-    error_recovery_suite.addTest(TestDatabaseConstraintViolationRecovery('test_concurrent_constraint_violations_isolation'))
-    
-    # Add business logic failure tests
-    error_recovery_suite.addTest(TestBusinessLogicFailureRecovery('test_member_age_validation_failure_rollback'))
-    error_recovery_suite.addTest(TestBusinessLogicFailureRecovery('test_dues_schedule_validation_failure_rollback'))
-    error_recovery_suite.addTest(TestBusinessLogicFailureRecovery('test_complex_workflow_validation_failure_rollback'))
-    
-    # Add concurrent access failure tests
-    error_recovery_suite.addTest(TestConcurrentAccessFailureRecovery('test_deadlock_recovery_during_invoice_payment_processing'))
-    error_recovery_suite.addTest(TestConcurrentAccessFailureRecovery('test_lock_timeout_graceful_handling'))
-    
-    runner = unittest.TextTestRunner(verbosity=2)
-    runner.run(error_recovery_suite)

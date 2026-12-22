@@ -741,8 +741,21 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # 255 -> 248 findings, 225 -> 219 keys (#2787): deleting the dead test_volunteer_journey.py
         # removed its 6 PERMISSION BYPASS keys (7 findings). Totals re-derived from
         # `test_quality_enforcer.py --update-baseline` output after merging develop (#1493).
-        self.assertEqual(248, len(self.findings), "finding count moved")
-        self.assertEqual(219, len(tqe.counts_of(self.findings)), "key count moved")
+        # 248 -> 247 findings, 219 -> 218 keys (#1080): deleting the manual script
+        # scripts/validation/features/test_member_portal_fix.py removed its one
+        # PERMISSION BYPASS key (1 finding); its baseline line went with it.
+        # 247 -> 246 findings, 218 -> 217 keys (#3883, PR #4336): removing the dead
+        # `frappe.init/connect("dev.veganisme.net")` __main__ block from
+        # test_per_type_minimum_period.py removed its one `<module>` PERMISSION BYPASS
+        # key (1 finding); its baseline line went with it.
+        # 246 -> 243 findings, 217 -> 215 keys (#4232): two fault-injection call-through
+        # stubs (`_break_membership_tag_write`, 1; DeleteAuditControl.test_5, 2) moved from
+        # `frappe.db.<m> = stub` to swap_db_attr/patch_db_attr, which this enforcer does not
+        # see as a DATABASE MOCK. Both raise on one call and pass through otherwise (the
+        # `# Mock justified:` class of #1493). Baseline shrink committed with the code.
+        # The enforcer's blindness to those helpers is #4588.
+        self.assertEqual(243, len(self.findings), "finding count moved")
+        self.assertEqual(215, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them
@@ -1627,6 +1640,132 @@ class SecurityTierManualMonkeypatchTest(unittest.TestCase):
             "        frappe.has_permission = lambda *a, **k: True\n"
         )
         self.assertNotIn("MOCK", _kinds(src, "test_thing.py"))
+
+
+class SecurityTierJustificationBindingTest(unittest.TestCase):
+    """#1601: a Tier-3 justification comment counts only for the site it is
+    attached to (trailing on it, or in the comment block directly above it),
+    not for any unrelated mock that merely sits within 3 lines of it."""
+
+    def test_a_comment_for_the_next_patch_cannot_exempt_an_earlier_reassignment(self):
+        """The measured shape (test_admin_tools_security.py:393-396): an
+        uncommented `frappe.session.user = ...` two lines above a patch that
+        carries its own comment."""
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            '        frappe.session.user = "unauthorized@example.com"\n'
+            "\n"
+            "        # Mock justified: Infrastructure - not the boundary under test\n"
+            "        with patch('frappe.get_roles', return_value=['Guest']):\n"
+            "            pass\n"
+        )
+        findings = _findings(src, "test_thing_security.py")
+        self.assertEqual([("MOCK", 3)], [(f.kind, f.lineno) for f in findings])
+
+    def test_a_comment_for_a_patch_cannot_exempt_a_later_reassignment(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        with patch('frappe.get_roles', return_value=['Guest']):  # Mock justified: plumbing\n"
+            "            pass\n"
+            "        frappe.session.user = 'x@example.com'\n"
+        )
+        findings = _findings(src, "test_thing_security.py")
+        self.assertEqual([("MOCK", 5)], [(f.kind, f.lineno) for f in findings])
+
+    def test_a_comment_inside_a_string_is_not_a_justification(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            '        note = "# Mock justified: not a comment"\n'
+            "        frappe.session.user = 'x@example.com'\n"
+        )
+        self.assertEqual(["MOCK"], _kinds(src, "test_thing_security.py"))
+
+    def test_a_blank_line_between_comment_and_code_detaches_the_comment(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        # Mock justified: act as guest\n"
+            "\n"
+            "        frappe.session.user = 'x@example.com'\n"
+        )
+        self.assertEqual(["MOCK"], _kinds(src, "test_thing_security.py"))
+
+    def test_a_marker_inside_a_docstring_does_not_count(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            '        """\n'
+            "        # Mock justified: inside a docstring\n"
+            '        """\n'
+            "        frappe.session.user = 'x@example.com'\n"
+        )
+        self.assertEqual(["MOCK"], _kinds(src, "test_thing_security.py"))
+
+    def test_a_marker_not_starting_the_comment_does_not_count(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        frappe.session.user = 'x@example.com'  # prose # Infrastructure\n"
+        )
+        self.assertEqual(["MOCK"], _kinds(src, "test_thing_security.py"))
+
+    def test_a_tokenize_error_fails_closed(self):
+        """Unterminated source: the marker above the patch was already tokenized
+        before the error, and must still NOT exempt anything."""
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        # Mock justified: plumbing\n"
+            "        with patch('frappe.get_roles', return_value=[]):\n"
+            "            pass\n"
+            '        x = """never closed\n'
+        )
+        self.assertEqual(["MOCK"], _kinds(src, "test_thing_security.py"))
+
+    def test_a_marker_trailing_the_last_line_of_a_multiline_statement_is_flagged(self):
+        """Pins the deliberately strict behaviour: only the site's own line counts."""
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        frappe.session.user = (\n"
+            "            'x@example.com'\n"
+            "        )  # Mock justified: act as guest\n"
+        )
+        self.assertEqual(["MOCK"], _kinds(src, "test_thing_security.py"))
+
+    def test_control_trailing_comment_on_the_site_is_honoured(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        frappe.session.user = 'x@example.com'  # Mock justified: act as guest\n"
+        )
+        self.assertEqual([], _kinds(src, "test_thing_security.py"))
+
+    def test_control_multi_line_comment_block_above_the_site_is_honoured(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        # Mock justified: act as guest so the\n"
+            "        # permission path runs\n"
+            "        with patch('frappe.get_roles', return_value=['Guest']):\n"
+            "            pass\n"
+        )
+        self.assertEqual([], _kinds(src, "test_thing_security.py"))
+
+    def test_control_external_service_and_infrastructure_markers_still_count(self):
+        src = (
+            "class TestThing:\n"
+            "    def test_it(self):\n"
+            "        # External service: HTTP client\n"
+            "        with patch('frappe.get_roles', return_value=[]):\n"
+            "            pass\n"
+            "        # Infrastructure: session plumbing\n"
+            "        frappe.session.user = 'x@example.com'\n"
+        )
+        self.assertEqual([], _kinds(src, "test_thing_security.py"))
 
 
 class SecurityTierFlagsAndConfAllowlistTest(unittest.TestCase):

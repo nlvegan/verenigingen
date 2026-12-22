@@ -125,7 +125,8 @@ function add_migration_guide(frm) {
 				<strong>💡 Tips:</strong>
 				<ul style="margin: 5px 0; padding-left: 20px;">
 					<li>Complete Step 1 first - you need accounts before importing transactions</li>
-					<li>You can run transaction imports multiple times - duplicates are prevented</li>
+					<li>A transaction import that ends as <strong>Partial</strong> or <strong>Failed</strong> can be run again on this same document: nothing already in the books is booked twice (the counts may include re-processed zero-amount and opening-balance items)</li>
+					<li>A transaction import that ended <strong>Completed</strong> cannot run again; create a new migration document</li>
 				</ul>
 			</div>
 
@@ -755,27 +756,74 @@ function clear_migration_progress(frm) {
 }
 
 function set_status_message(frm) {
-	if (frm.doc.migration_status === 'Draft' && frm.doc.docstatus === 0) {
-		// Don't show intro if guide is already displayed
-		if (!frm.guide_wrapper) {
-			frm.set_intro(
-				'<strong>Welcome to E-Boekhouden Migration!</strong><br>' +
-					'Follow the guide above to import your data.',
-				'blue'
-			);
+	// #4495: Step 1 (migration_status) and the transaction import (transaction_import_status)
+	// each keep their own outcome, and frm.set_intro shows ONE message, so both are joined
+	// into it; the colour is the most severe of the two.
+	const parts = [coa_step_status_message(frm), transaction_import_message(frm)].filter(Boolean);
+	if (!parts.length) {
+		return;
+	}
+	const severity = ['red', 'yellow', 'orange', 'green', 'blue'];
+	const color = severity.find((c) => parts.some((part) => part.color === c));
+	frm.set_intro(parts.map((part) => part.text).join('<br>'), color);
+}
+
+function coa_step_status_message(frm) {
+	const status = frm.doc.migration_status;
+	if (status === 'Draft' && frm.doc.docstatus === 0) {
+		// Don't show the welcome if the guide is already displayed
+		if (frm.guide_wrapper) {
+			return null;
 		}
-	} else if (frm.doc.migration_status === 'In Progress') {
-		frm.set_intro('Migration is running. Progress updates automatically.', 'yellow');
-	} else if (frm.doc.migration_status === 'Completed') {
-		frm.set_intro(
-			'Migration completed successfully! ' +
+		return {
+			text:
+				'<strong>Welcome to E-Boekhouden Migration!</strong><br>' +
+				'Follow the guide above to import your data.',
+			color: 'blue'
+		};
+	} else if (status === 'In Progress') {
+		return { text: 'Migration is running. Progress updates automatically.', color: 'yellow' };
+	} else if (status === 'Completed') {
+		return {
+			text:
+				'Migration completed successfully! ' +
 				'Account types have been set automatically based on usage. ' +
 				'Use the Review button only if you notice any issues.',
-			'green'
-		);
-	} else if (frm.doc.migration_status === 'Failed') {
-		frm.set_intro('Migration failed. Check the error log below for details.', 'red');
+			color: 'green'
+		};
+	} else if (status === 'Partial') {
+		// Only rows written before #4495, when the transaction import shared this field
+		return {
+			text:
+				`Migration partly failed: ${frm.doc.failed_records || 0} failure(s) recorded, ` +
+				'the rest was imported. Check the error log below.',
+			color: 'orange'
+		};
+	} else if (status === 'Failed') {
+		return { text: 'Migration failed. Check the error log below for details.', color: 'red' };
 	}
+	return null;
+}
+
+function transaction_import_message(frm) {
+	const status = frm.doc.transaction_import_status;
+	if (status === 'Completed') {
+		return { text: 'Transaction import completed successfully.', color: 'green' };
+	} else if (status === 'Partial') {
+		return {
+			text:
+				`Transaction import partly failed: ${frm.doc.failed_records || 0} failure(s) recorded, ` +
+				'the rest was imported. Check the error log below, then run "2. Import Transactions" again; ' +
+				'nothing already in the books is booked twice.',
+			color: 'orange'
+		};
+	} else if (status === 'Failed') {
+		return {
+			text: 'Transaction import failed. Check the error log below, then run "2. Import Transactions" again.',
+			color: 'red'
+		};
+	}
+	return null;
 }
 
 function set_migration_defaults(frm) {

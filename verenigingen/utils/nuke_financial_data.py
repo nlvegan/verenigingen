@@ -5,18 +5,35 @@ WARNING: This will delete ALL financial data - use with extreme caution!
 """
 
 import frappe
+from frappe import _
 from frappe.utils import now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 
 
+def require_existing_company(company):
+    """Refuse an empty or unknown company before anything is deleted or previewed (#4543).
+
+    The destructive utilities act on ONE company's books, so the caller must name it: there is
+    deliberately no default (not the E-Boekhouden Settings company, not a hardcoded name), which
+    would point a delete at whichever company's books happen to be configured.
+    """
+    company = (company or "").strip() if isinstance(company, str) else ""
+    if not company:
+        frappe.throw(_("A company is required: name the company whose financial data is affected."))
+    if not frappe.db.exists("Company", company):
+        frappe.throw(_("Company {0} does not exist.").format(company))
+    return company
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.ADMIN)
-def nuke_all_financial_data(confirm="NO"):
+def nuke_all_financial_data(company, confirm="NO"):
     """
-    Delete all financial transactions, GL entries, and related data
+    Delete all financial transactions, GL entries, and related data of ONE company
 
     Args:
+        company: The company whose financial data is deleted. Required, no default.
         confirm: Must be "YES_DELETE_ALL_FINANCIAL_DATA" to proceed
     """
 
@@ -27,7 +44,7 @@ def nuke_all_financial_data(confirm="NO"):
             "warning": "This will permanently delete ALL financial data!",
         }
 
-    company = "Ned Ver Vegan"
+    company = require_existing_company(company)
     deleted_counts = {}
     errors = []
 
@@ -409,10 +426,14 @@ def nuke_gl_entries_older_than(minutes=30, confirm="NO"):
 
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
-def check_financial_data_status():
-    """Check current status of financial data before deletion"""
+def check_financial_data_status(company):
+    """Check current status of ONE company's financial data before deletion
 
-    company = "Ned Ver Vegan"
+    Takes the same required ``company`` as ``nuke_all_financial_data``, so it shows exactly
+    what that call would target.
+    """
+
+    company = require_existing_company(company)
 
     counts = {}
 

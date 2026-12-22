@@ -22,15 +22,48 @@ from contextlib import contextmanager
 import frappe
 
 
+def swap_db_attr(name, replacement):
+    """Install `replacement` as `frappe.db.<name>`; return a callable that undoes it.
+
+    `commit`, `get_value`, `rollback`, ... are CLASS attributes of `Database`. Restoring with
+    `frappe.db.<name> = original` writes an INSTANCE attribute that outlives the test and shadows the
+    class for the rest of the process (it disarms SingletonSnapshot's commit detector, #4232, and
+    zeroes query counters, #4231). So the restorer deletes the attribute unless the connection
+    already carried its own before the swap, in which case it puts that one back.
+
+    The live `frappe.local.db` is resolved when the restorer runs: a reconnect mid-test replaces the
+    object, and popping from the dead one would leave the live connection wrapped.
+    """
+    db = frappe.local.db
+    had_own = name in db.__dict__
+    own_value = db.__dict__.get(name)
+    setattr(db, name, replacement)
+
+    def restore():
+        live = frappe.local.db
+        if live is db and had_own:
+            setattr(live, name, own_value)
+        else:
+            live.__dict__.pop(name, None)
+
+    return restore
+
+
 @contextmanager
-def patch_db_rollback(replacement):
-    """Swap `frappe.db.rollback` for the duration of the block."""
-    original = frappe.db.rollback
-    frappe.db.rollback = replacement
+def patch_db_attr(name, replacement):
+    """Swap `frappe.db.<name>` for the duration of the block; see `swap_db_attr`."""
+    restore = swap_db_attr(name, replacement)
     try:
         yield
     finally:
-        frappe.db.rollback = original
+        restore()
+
+
+@contextmanager
+def patch_db_rollback(replacement):
+    """Swap `frappe.db.rollback` for the duration of the block."""
+    with patch_db_attr("rollback", replacement):
+        yield
 
 
 @contextmanager

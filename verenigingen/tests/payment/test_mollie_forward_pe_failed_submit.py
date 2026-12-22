@@ -30,6 +30,7 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
 from verenigingen.tests.support import forward_refusal as refusal
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
+    pin_mollie_settings_bank_account,
     pin_verenigingen_settings,
 )
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
@@ -45,6 +46,9 @@ class TestForwardPaymentEntryFailedSubmit(_RefundFixtureMixin, EnhancedTestCase)
         self.income_account = self._ensure_income_account()
         self.bank_account = self._ensure_bank_account(self.clearing_account)
         _ensure_mollie_named_bank_account()
+        # Blank the bank-account setting so the by-name "Mollie" route is the one
+        # taken; a leaked value (#4307) would otherwise redirect the booking (#4308).
+        pin_mollie_settings_bank_account(self, "")
         self.receivable = frappe.get_value(
             "Account", {"company": COMPANY, "account_type": "Receivable", "is_group": 0}, "name"
         )

@@ -12,7 +12,7 @@ recipient got exactly TWO mails: B is the red (suppressed on develop); the repea
 the cooldown still works (a unique-per-call scope or ``bypass_cooldown`` would give three).
 
 Stand-ins (stated, per the probe-shortcut rule): the join-request BOARD recipient list is replaced
-(``_chapter_profile_holder_emails``); team / chapter / termination / contact-request / board-lifecycle
+(``_national_recipient_emails``); team / chapter / termination / contact-request / board-lifecycle
 senders get ``SimpleNamespace`` docs carrying only what the sender reads; the chapter-manager member-facing
 mails get a stand-in Email Template row because those templates are not installed on every site.
 
@@ -113,7 +113,7 @@ class TestMemberBoardCooldownScope2383(EnhancedTestCase):
             first_name="Other", last_name=f"D{frappe.generate_hash(length=6)}", birth_date="1991-01-01"
         )
         holder = self.holder
-        with patch.object(ChapterJoinRequest, "_chapter_profile_holder_emails", lambda self: [holder]):
+        with patch.object(ChapterJoinRequest, "_national_recipient_emails", lambda self: [holder]):
             first = self._join_request_2383(self.member, chapter)
             first.submit()
             self.assertEqual(self._mails_to_2383(self.holder), 1)

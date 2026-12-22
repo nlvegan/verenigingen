@@ -114,6 +114,11 @@ class _PartyClusterBase(EnhancedTestCase):
         ensure_company_scoped_fiscal_year(COMPANY)
         frappe.db.commit()
 
+    def setUp(self):
+        super().setUp()
+        # #4435: a failed relation fetch (no api_token on test sites) logs an Error Log row.
+        self.expectErrorLog("Relation Fetch")
+
     # ---- bootstrap helpers ----
 
     @classmethod

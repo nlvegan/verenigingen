@@ -448,12 +448,3 @@ class TestTeamRoleDataRecovery(EnhancedTestCase):
                 repair_count += 1
         
         return repair_count
-
-
-if __name__ == "__main__":
-    # Enable test mode
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-    
-    # Run the tests
-    unittest.main()

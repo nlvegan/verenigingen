@@ -11,6 +11,7 @@ test_bank_transaction_reference_writers). The control tests pin that an ACTIVE d
 still refused: the fix must narrow the guard to non-cancelled rows, not remove it.
 """
 
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -178,7 +179,10 @@ class TestCancelledBankTransactionFreesItsKey(_BankTxnFixtureMixin, EnhancedTest
         # happens). The real part is the Bank Transaction rows the existence check reads.
         processor = self._settlement_processor()
         settlement_id = f"stl_{frappe.generate_hash(length=10)}"
-        settlement = SimpleNamespace(id=settlement_id, reference="1234.5678.90", amount=None, settled_at=today())
+        # A real amount: the old fixture had amount=None, which encoded "a missing amount books" and
+        # is refused since #4273. This test is about a cancelled row freeing the key (#2626).
+        amount = SimpleNamespace(value="100.00", currency="EUR", decimal_value=Decimal("100.00"))
+        settlement = SimpleNamespace(id=settlement_id, reference="1234.5678.90", amount=amount, settled_at=today())
         processor._get_settlement = MagicMock(return_value=settlement)
         processor._reconcile_settlement_from_object = MagicMock(return_value={})
         processor._validate_configuration = MagicMock(
@@ -193,6 +197,25 @@ class TestCancelledBankTransactionFreesItsKey(_BankTxnFixtureMixin, EnhancedTest
         result = processor.process_settlement_deposit(settlement_id=settlement_id)
         self.assertNotEqual(result["status"], "already_processed", result)
         processor.bank_tx_creator.create_from_settlement.assert_called_once()
+        self.assertEqual(processor.bank_tx_creator.create_from_settlement.call_args.kwargs["settlement_amount"], 100.0)
+
+    def test_process_settlement_deposit_still_reports_a_live_row_as_processed(self):
+        # Control for the test above: with a LIVE row the booking must NOT be reached.
+        processor = self._settlement_processor()
+        settlement_id = f"stl_{frappe.generate_hash(length=10)}"
+        amount = SimpleNamespace(value="100.00", currency="EUR", decimal_value=Decimal("100.00"))
+        settlement = SimpleNamespace(id=settlement_id, reference="1234.5678.90", amount=amount, settled_at=today())
+        processor._get_settlement = MagicMock(return_value=settlement)
+        processor._reconcile_settlement_from_object = MagicMock(return_value={})
+        processor._validate_configuration = MagicMock(
+            return_value={"status": "ok", "bank_account": self.bank_account, "company": COMPANY}
+        )
+        processor.bank_tx_creator = MagicMock()
+        live = self._make_submitted(settlement_id)
+        result = processor.process_settlement_deposit(settlement_id=settlement_id)
+        self.assertEqual(result["status"], "already_processed", result)
+        self.assertEqual(result["bank_transaction"], live.name)
+        processor.bank_tx_creator.create_from_settlement.assert_not_called()
 
     def test_settlement_status_api_does_not_report_a_cancelled_row_as_processed(self):
         from verenigingen.verenigingen_payments.api import settlement_processing
