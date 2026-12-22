@@ -396,6 +396,55 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         # Override skipped -> still the company default.
         self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE)
 
+    def test_no_override_when_customer_name_contains_keyword(self):
+        """The keyword is matched against item name, item group and remarks ONLY, not
+        the customer: a customer NAMED 'Contributie ...' with a plain item stays on the
+        default. The customer name really contains the keyword (asserted)."""
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        self._set_dues_keywords("contributie")
+        cust = self._make_customer()
+        frappe.db.set_value("Customer", cust.name, "customer_name", "Contributie Fonds BV")
+        self.assertIn("contributie", frappe.db.get_value("Customer", cust.name, "customer_name").lower())
+        doc = self._build_invoice(cust.name, item_name="Generic Service", item_group="Services")
+        self._insert_doc(doc)
+        self._tracked.append(("Sales Invoice", doc.name))
+        self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE)
+
+    def test_blank_dues_keywords_never_match_everything(self):
+        """A whitespace-only or ', ' dues_keywords must not turn into the empty keyword
+        (which is a substring of every text and would move every invoice). Whitespace-only
+        is truthy, so it does not fall back to the default either: nothing matches."""
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        cust = self._make_customer()
+        for keywords in ("   ", ", "):
+            self._set_dues_keywords(keywords)
+            doc = self._build_invoice(
+                cust.name, item_name="Contributie 2027", item_group="Contributie", remarks="contributie"
+            )
+            self._insert_doc(doc)
+            self._tracked.append(("Sales Invoice", doc.name))
+            self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE, repr(keywords))
+
+    def test_return_made_from_dues_invoice_mirrors_dues_receivable(self):
+        """Pins today's behaviour for a credit note made with ERPNext's make_return_doc
+        from a submitted, flagged dues invoice: the return mirrors the original's
+        debit_to and its dues flag, so it stays on the dues receivable."""
+        from erpnext.controllers.sales_and_purchase_return import make_return_doc
+
+        self._set_dues_account(self.DUES_RECEIVABLE)
+        cust = self._make_customer()
+        original = self._build_invoice(cust.name, item_name="Generic Service", is_membership_invoice=1)
+        self._insert_doc(original)
+        self._tracked.append(("Sales Invoice", original.name))
+        original.submit()
+        self.assertEqual(original.debit_to, self.DUES_RECEIVABLE)
+        credit_note = make_return_doc("Sales Invoice", original.name)
+        self._insert_doc(credit_note)
+        self._tracked.insert(0, ("Sales Invoice", credit_note.name))
+        self.assertEqual(credit_note.is_return, 1)
+        self.assertEqual(credit_note.debit_to, self.DUES_RECEIVABLE)
+        self.assertEqual(credit_note.is_membership_invoice, 1)
+
     # ==================================================================
     # Direct early-return guard (debit_to unset) — no DB needed
     # ==================================================================
@@ -427,3 +476,77 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         set_membership_receivable_account(doc)
         # Untouched — bailed out at the company lookup.
         self.assertEqual(doc.debit_to, self.DUES_RECEIVABLE)
+
+
+class TestSepaDuesInvoiceReceivable4667(EnhancedTestCase):
+    """SEPABatchProcessor.create_dues_invoice builds a dues invoice; it must carry the
+    app's dues marker so the dues receivable still applies to it (#4667 review R8-F1).
+
+    Drives the real method and reads debit_to back from the saved row. Fixtures are the
+    SEPA suite's, borrowed as functions (as test_invoice_price_list_2810 does).
+    """
+
+    from verenigingen.tests.backend.components import test_enhanced_sepa_processing as _base_sepa
+
+    _setup_type_template = _base_sepa.TestEnhancedSEPAProcessing._setup_type_template
+    _ensure_active_membership = _base_sepa.TestEnhancedSEPAProcessing._ensure_active_membership
+    _cancel_auto_schedules = _base_sepa.TestEnhancedSEPAProcessing._cancel_auto_schedules
+    _ensure_sepa_payment_terms_template = (
+        _base_sepa.TestEnhancedSEPAProcessing._ensure_sepa_payment_terms_template
+    )
+    create_test_dues_schedule_for_collection = (
+        _base_sepa.TestEnhancedSEPAProcessing.create_test_dues_schedule_for_collection
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.test_member = self.create_test_member()
+        self.test_membership_type = self.create_test_membership_type(amount=20.0)
+        self._setup_type_template(self.test_membership_type)
+        self._orig_dues_acct = frappe.db.get_single_value(
+            "Verenigingen Payments Settings", "dues_payments_receivable_account"
+        )
+        self.addCleanup(self._restore_dues_account)
+
+    def _restore_dues_account(self):
+        frappe.db.set_value(
+            "Verenigingen Payments Settings",
+            "Verenigingen Payments Settings",
+            "dues_payments_receivable_account",
+            self._orig_dues_acct,
+        )
+        frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
+
+    def test_sepa_batch_dues_invoice_lands_on_dues_receivable(self):
+        from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
+
+        processor = SEPABatchProcessor()
+        self.assertTrue(processor.company, "precondition: SEPA config names a company")
+        company = processor.company.name
+        default = frappe.db.get_value("Company", company, "default_receivable_account")
+        dues_account = frappe.db.get_value(
+            "Account",
+            {
+                "company": company,
+                "account_type": "Receivable",
+                "is_group": 0,
+                "name": ["!=", default],
+                "account_currency": frappe.db.get_value("Account", default, "account_currency"),
+            },
+            "name",
+        )
+        self.assertTrue(dues_account, "precondition: a second receivable account in the SEPA company")
+        frappe.db.set_value(
+            "Verenigingen Payments Settings",
+            "Verenigingen Payments Settings",
+            "dues_payments_receivable_account",
+            dues_account,
+        )
+        frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
+        schedule = self.create_test_dues_schedule_for_collection()
+        invoice = processor.create_dues_invoice(schedule, frappe.utils.today())
+        self.assertTrue(invoice, "dues invoice must be created")
+        self.track_doc("Sales Invoice", invoice.name)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "is_membership_invoice"), 1)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "member"), schedule.member)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "debit_to"), dues_account)
