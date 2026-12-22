@@ -13,6 +13,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.status_transition_guard import (
     TERMINATION_REQUEST_PROTECTED,
     refuse_unowned_status_change,
@@ -430,6 +431,7 @@ def get_member_termination_status(member: str):
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
 def get_member_termination_history(member: str):
     """Get termination history for a member"""
+    require_record_permission("Member", member)  # #965: tier is not ownership
     try:
         # Get all termination requests for this member
         termination_requests = frappe.get_all(

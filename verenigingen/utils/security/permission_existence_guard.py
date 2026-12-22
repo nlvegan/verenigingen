@@ -52,7 +52,10 @@ regardless of ``name`` -- a subsequent ``frappe.get_doc`` still surfaces the
 ordinary "not found" for a truly unknown id if the caller goes on to load it.
 """
 
+import re
+
 import frappe
+from frappe import _
 
 
 def permission_allowed_without_oracle(doctype: str, ptype: str, name) -> bool:
@@ -74,3 +77,50 @@ def permission_allowed_without_oracle(doctype: str, ptype: str, name) -> bool:
     finally:
         del frappe.message_log[log_len:]
     return allowed
+
+
+def require_record_permission(doctype: str, name, ptype: str = "read", message: str | None = None) -> None:
+    """Refuse unless the caller holds ``ptype`` on the one record ``name`` (#965).
+
+    The security-tier decorators only ask what KIND of user the caller is. This asks whether the
+    caller may touch THIS record, through ``frappe.has_permission(doctype, ptype, name)``: the form
+    that reaches the row-level rules in ``permissions.py`` (own record, own chapter's board, staff).
+    The doctype-level form without a name only asks for a blanket grant, which a board member of ANY
+    chapter holds.
+
+    An unknown ``name`` and a forbidden one end in the same PermissionError, message and
+    message_log, via ``permission_allowed_without_oracle``. The record is not loaded here, so a
+    caller that goes on to load it keeps its own not-found handling for the one user who can get
+    that far (Administrator, whom ``has_permission`` lets through unconditionally).
+    """
+    if not name or not permission_allowed_without_oracle(doctype, ptype, name):
+        frappe.throw(message or _("You do not have permission to access this record"), frappe.PermissionError)
+
+
+def require_doctype_permission(doctype: str, ptype: str = "read", message: str | None = None) -> None:
+    """Refuse unless the caller holds ``ptype`` on ``doctype`` through the doctype's own DocPerm rows (#965).
+
+    For endpoints that return rows of a doctype the roles were never granted (Donation is
+    staff/admin-only, #1567) and that a security tier alone would hand to any board member.
+    No record name is involved, so there is no existence oracle to close.
+    """
+    if not frappe.has_permission(doctype, ptype):
+        frappe.throw(message or _("You do not have permission to access this data"), frappe.PermissionError)
+
+
+def scope_condition_for_alias(doctype: str, alias: str) -> str:
+    """SQL fragment limiting a raw-SQL read of ``doctype`` to the rows the session user may read (#965).
+
+    ``frappe.get_list`` applies ``permission_query_conditions``; ``frappe.db.sql`` never does. This runs
+    the same hooks for the session user and re-points their ``tab<DocType>.col`` references at the alias
+    the query gave that table. Returns "" for an unrestricted user (admin roles): callers append
+    ``AND <fragment>`` only when it is non-empty. Fails closed: a hook that raises propagates, and a
+    user the hook matches to no rows gets its ``1=0``.
+    """
+    table = re.escape(f"`tab{doctype}`")
+    parts = []
+    for method in frappe.get_hooks("permission_query_conditions", {}).get(doctype, []):
+        condition = frappe.get_attr(method)(frappe.session.user)
+        if condition:
+            parts.append(re.sub(table + r"\.", f"`{alias}`.", condition))
+    return " AND ".join(f"({part})" for part in parts)

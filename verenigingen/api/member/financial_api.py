@@ -21,6 +21,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 
 
 @frappe.whitelist()
@@ -59,6 +60,7 @@ def sync_member_dues_rate(member_name: str):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_current_dues_schedule_details(member: str):
     """Get current dues schedule details for a member"""
+    require_record_permission("Member", member)  # #965: tier is not ownership
     try:
         # Get active dues schedule using repository
         repo = DuesScheduleRepository()

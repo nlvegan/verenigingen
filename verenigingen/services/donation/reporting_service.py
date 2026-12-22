@@ -47,6 +47,7 @@ from frappe.utils import flt, getdate
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.permission_existence_guard import require_doctype_permission
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -470,7 +471,10 @@ def validate_report_dates(*dates) -> None:
 def _report_operation_result(
     operation: str, params: Dict[str, Any], call, ok_message, failure_message: str
 ) -> OperationResult:
-    """Run one service report and wrap it in an OperationResult (never raises)."""
+    """Run one service report and wrap it in an OperationResult (never raises, except to refuse)."""
+    # #965: the tier is not a grant on Donation. One gate for every report built on this runner;
+    # it is not a record lookup, so the refusal cannot say which chapter or campaign exists.
+    require_doctype_permission("Donation", "read")
     context = {"operation": operation, "params": params}
     try:
         validate_report_dates(params.get("from_date"), params.get("to_date"))

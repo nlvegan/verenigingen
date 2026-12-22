@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import scope_condition_for_alias
 
 
 class EventContactCampaign(Document):
@@ -117,8 +118,13 @@ def get_contactable_members(chapter: str) -> list[dict]:
     if not chapter:
         frappe.throw(_("Please select a chapter first"))
 
+    # Raw SQL never reaches permission_query_conditions: only members the caller may read (#965).
+    # A chapter the caller has no seat on lists nobody, exactly like an unknown chapter.
+    member_scope = scope_condition_for_alias("Member", "m")
+    scope_filter = f"AND {member_scope}" if member_scope else ""
+
     members = frappe.db.sql(
-        """
+        f"""
         SELECT DISTINCT
             m.name as member,
             m.full_name as member_name,
@@ -132,6 +138,7 @@ def get_contactable_members(chapter: str) -> list[dict]:
             AND cm.enabled = 1
             AND m.status = 'Active'
             AND (m.accepts_optional_communications = 1 OR m.accepts_optional_communications IS NULL)
+            {scope_filter}
         ORDER BY m.full_name
         """,
         {"chapter": chapter},
