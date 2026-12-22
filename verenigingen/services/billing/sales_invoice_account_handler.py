@@ -41,7 +41,7 @@ def set_membership_receivable_account(doc, method=None):
     # A return keeps the account ERPNext gave it: make_return_doc copies the original's
     # debit_to and submit refuses any other. Moving it would break a credit note of an
     # invoice booked before the dues account was configured (#4667 review N1).
-    if doc.get("is_return"):
+    if getattr(doc, "is_return", 0):
         return
 
     # Get Verenigingen Payments Settings
