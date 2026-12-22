@@ -4792,9 +4792,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Use the actual test company to avoid company mismatch errors
             test_company = self._get_test_company()
 
-            from verenigingen.e_boekhouden.utils.consolidated.date_utils import (
-                ensure_fiscal_year_exists,
-            )
+            from verenigingen.tests.setup import ensure_unrestricted_fiscal_year
 
             # Ensure an UNRESTRICTED Fiscal Year covers the current and next year so
             # dated documents for ANY company submit. Delegate to the single
@@ -4812,13 +4810,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             for year_offset in [0, 1]:
                 target = date(current_date.year + year_offset, 6, 15)
                 # Unguarded. The un-restriction and its commit run only after
-                # `ensure_fiscal_year_exists` returns, so a swallow here could
+                # `ensure_unrestricted_fiscal_year` returns, so a swallow here could
                 # leave a company-RESTRICTED FY behind -- worse than none, and
                 # the cause of the order-dependent "Posting Date ... not in any
                 # active Fiscal Year" cascade described above (#309).
-                fy_name = ensure_fiscal_year_exists(target, test_company)
-                if frappe.db.exists("Fiscal Year Company", {"parent": fy_name}):
-                    frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+                ensure_unrestricted_fiscal_year(target, test_company)
                 frappe.db.commit()
 
             # Don't set default fiscal year on company - ERPNext handles this automatically

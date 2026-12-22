@@ -1,0 +1,176 @@
+"""#4289: the harness's Fiscal Year un-restriction must not strip #3898's company-scoped rows.
+
+``EnhancedTestCase._ensure_master_data`` and ``ensure_test_fiscal_year_for_all_companies``
+used to call the production ``ensure_fiscal_year_exists`` (first covering row, ``LIMIT 1``,
+no ORDER BY) and then delete every ``Fiscal Year Company`` row of whatever it returned.
+When that was a ``FY-<company>-<year>`` row, the scoped fixture became a shared one.
+
+Each test drives the REAL function. The one injected precondition is the Fiscal Year table
+itself: every Fiscal Year covering today is disabled for the duration (a site's own rows
+would otherwise decide which row the unordered lookup returns), then a scoped fixture row
+``S`` and a shared row ``U`` restricted to a decoy company (the CI shape: erpnext restricts
+the current year to ``_Test Company``) are written, and everything is restored afterwards.
+``U`` is named to sort AFTER ``S`` so the unordered lookup returns ``S`` first.
+"""
+
+import frappe
+from frappe.utils import getdate, nowdate
+
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+
+_YEAR = getdate().year
+
+
+def _fy_companies_4289(name):
+    return sorted(frappe.get_all("Fiscal Year Company", filters={"parent": name}, pluck="company"))
+
+
+def _write_fy_4289(name, companies):
+    """Insert a current-year Fiscal Year row below the overlap check (a polluted site holds
+    several rows that already overlap) with exactly ``companies`` listed."""
+    fy = frappe.get_doc(
+        {
+            "doctype": "Fiscal Year",
+            "year": name,
+            "year_start_date": f"{_YEAR}-01-01",
+            "year_end_date": f"{_YEAR}-12-31",
+        }
+    )
+    fy.flags.ignore_validate = True
+    fy.insert()  # tests run as Administrator
+    for company in companies:
+        frappe.get_doc(
+            {
+                "doctype": "Fiscal Year Company",
+                "parent": name,
+                "parenttype": "Fiscal Year",
+                "parentfield": "companies",
+                "company": company,
+            }
+        ).db_insert()
+
+
+class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        self.owner_company, self.decoy_company = self._two_companies_4289()
+        self.scoped = f"FY-{self.owner_company}-{_YEAR}"
+        self.shared = f"FY-zzz-4289-{_YEAR}"
+        self._saved = {
+            name: (disabled, _fy_companies_4289(name))
+            for name, disabled in frappe.db.sql(
+                """SELECT name, disabled FROM `tabFiscal Year`
+                WHERE %s BETWEEN year_start_date AND year_end_date""",
+                (nowdate(),),
+            )
+        }
+        for name in self._saved:
+            frappe.db.set_value("Fiscal Year", name, "disabled", 1, update_modified=False)
+            # erpnext's overlap check ignores `disabled`: restrict the disabled rows to the decoy
+            # so a new unrestricted row (the fix's fallback) does not collide with them.
+            frappe.db.delete("Fiscal Year Company", {"parent": name})
+            frappe.get_doc(
+                {
+                    "doctype": "Fiscal Year Company",
+                    "parent": name,
+                    "parenttype": "Fiscal Year",
+                    "parentfield": "companies",
+                    "company": self.decoy_company,
+                }
+            ).db_insert()
+        # a leftover scoped row from an earlier run is dropped; it is rebuilt below
+        for name in (self.scoped, self.shared):
+            if name in self._saved:
+                frappe.delete_doc("Fiscal Year", name, force=True)
+        _write_fy_4289(self.scoped, [self.owner_company])
+        self.addCleanup(self._cleanup_restore_fiscal_years)
+
+    def _two_companies_4289(self):
+        """Any two companies do: they are only names listed on rows this test writes."""
+        companies = frappe.get_all("Company", pluck="name", order_by="name asc", limit=2)
+        self.assertEqual(len(companies), 2, "needs two companies: precondition absent")
+        return companies
+
+    def _add_shared_row(self):
+        _write_fy_4289(self.shared, [self.decoy_company])
+        self.assertEqual(_fy_companies_4289(self.shared), [self.decoy_company])  # control: restricted
+
+    def _cleanup_restore_fiscal_years(self):
+        for name in (self.scoped, self.shared):
+            if frappe.db.exists("Fiscal Year", name):
+                frappe.delete_doc("Fiscal Year", name, force=True)
+        for extra in frappe.get_all(
+            "Fiscal Year", filters={"name": ["like", f"{_YEAR}-unrestricted"]}, pluck="name"
+        ):
+            frappe.delete_doc("Fiscal Year", extra, force=True)
+        for name, (disabled, companies) in self._saved.items():
+            if not frappe.db.exists("Fiscal Year", name):
+                continue
+            frappe.db.set_value("Fiscal Year", name, "disabled", disabled, update_modified=False)
+            frappe.db.delete("Fiscal Year Company", {"parent": name})
+            for company in companies:
+                frappe.get_doc(
+                    {
+                        "doctype": "Fiscal Year Company",
+                        "parent": name,
+                        "parenttype": "Fiscal Year",
+                        "parentfield": "companies",
+                        "company": company,
+                    }
+                ).db_insert()
+        # The functions under test commit, so the restore has to as well: the per-test
+        # rollback would otherwise throw the restore away and leave the site disabled.
+        frappe.db.commit()
+        frappe.cache().delete_key("fiscal_years")
+
+    def test_session_setup_helper_keeps_the_scoped_row_and_unrestricts_the_shared_one(self):
+        from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
+
+        self._add_shared_row()
+
+        ensure_test_fiscal_year_for_all_companies()
+
+        self.assertEqual(_fy_companies_4289(self.scoped), [self.owner_company])
+        # control: the strip still happens on the shared row it exists for
+        self.assertEqual(_fy_companies_4289(self.shared), [])
+
+    def test_ensure_master_data_keeps_the_scoped_row_and_unrestricts_the_shared_one(self):
+        self._add_shared_row()
+
+        self._ensure_master_data()
+
+        self.assertEqual(_fy_companies_4289(self.scoped), [self.owner_company])
+        self.assertEqual(_fy_companies_4289(self.shared), [])
+
+    def test_when_only_a_scoped_row_covers_today_an_unrestricted_row_is_added(self):
+        from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
+
+        ensure_test_fiscal_year_for_all_companies()
+
+        self.assertEqual(_fy_companies_4289(self.scoped), [self.owner_company])
+        unrestricted = [
+            name
+            for name in frappe.get_all(
+                "Fiscal Year",
+                filters={
+                    "disabled": 0,
+                    "year_start_date": ["<=", nowdate()],
+                    "year_end_date": [">=", nowdate()],
+                },
+                pluck="name",
+            )
+            if name != self.scoped and not _fy_companies_4289(name)
+        ]
+        self.assertTrue(unrestricted, "no unrestricted Fiscal Year covers today")
+
+    def test_unrestrict_current_fiscal_years_keeps_the_scoped_row(self):
+        """The four e-Boekhouden test helpers that looped over EVERY covering row."""
+        from verenigingen.tests.setup import unrestrict_current_fiscal_years
+
+        self._add_shared_row()
+
+        cleared = unrestrict_current_fiscal_years()
+
+        self.assertEqual(_fy_companies_4289(self.scoped), [self.owner_company])
+        self.assertEqual(_fy_companies_4289(self.shared), [])
+        self.assertIn(self.shared, cleared)  # control: it did strip something
