@@ -35,6 +35,7 @@ import io  # noqa: E402
 import json  # noqa: E402
 import random  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 from contextlib import contextmanager  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
@@ -780,25 +781,49 @@ def _run_in_flight_elsewhere(doctype, import_doc_name):
     site = frappe.local.site
     lock_name = import_run_lock_name(doctype, import_doc_name)
     held, release = threading.Event(), threading.Event()
+    acquired = []
 
     def other_worker():
         frappe.init(site=site, force=True)
         frappe.connect()
         try:
-            frappe.db.sql("SELECT GET_LOCK(%s, 0)", (lock_name,))
+            acquired.append(frappe.db.sql("SELECT GET_LOCK(%s, 0)", (lock_name,))[0][0])
             held.set()
             release.wait(30)
+            # Release explicitly: closing the connection returns before the server has dropped its
+            # named locks, so an immediate IS_USED_LOCK still saw it held (#4673: 221 of 2000 probes).
+            frappe.db.sql("SELECT RELEASE_LOCK(%s)", (lock_name,))
         finally:
+            held.set()
             frappe.destroy()
 
     thread = threading.Thread(target=other_worker)
     thread.start()
-    held.wait(10)
+    if not held.wait(10) or acquired != [1]:
+        release.set()
+        thread.join(30)
+        raise AssertionError(f"the stand-in worker did not take the run lock (GET_LOCK result: {acquired})")
     try:
         yield
     finally:
         release.set()
         thread.join(30)
+        if thread.is_alive():
+            raise AssertionError("the stand-in worker did not exit within 30s")
+        _wait_until_run_lock_is_free(lock_name)
+
+
+def _wait_until_run_lock_is_free(lock_name, timeout=5.0):
+    """Fail loudly if the stand-in worker's lock is still held, instead of letting the next call refuse."""
+    from verenigingen.utils.db_advisory_lock import is_lock_held
+
+    deadline = time.monotonic() + timeout
+    while is_lock_held(lock_name):
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"run lock {lock_name} still held {timeout}s after the stand-in worker exited"
+            )
+        time.sleep(0.05)
 
 
 _IMPORT_ENTRY_POINTS = (
@@ -905,6 +930,16 @@ class TestConcurrentImportRuns(_BaseMijnroodPipelineTest):
 
         self.assertTrue(result["success"])
         self.assertEqual(enqueue.call_count, 1)
+
+    def test_the_stand_in_worker_leaves_the_run_lock_free_the_moment_it_exits(self):
+        """#4673: the helper's exit must mean "lock free". Closing a connection returned before the
+        server dropped its named locks, so ~1 exit in 9 still read as held. 150 cycles make a
+        regression of that kind (no explicit release, no wait) near-certain to show."""
+        for cycle in range(150):
+            name = f"MEMBER-IMPORT-4673-{cycle}"
+            with _run_in_flight_elsewhere("Mijnrood CSV Import", name):
+                self.assertTrue(is_import_running("Mijnrood CSV Import", name))
+            self.assertFalse(is_import_running("Mijnrood CSV Import", name), f"cycle {cycle}")
 
     def test_every_importer_entry_point_is_guarded(self):
         import importlib
