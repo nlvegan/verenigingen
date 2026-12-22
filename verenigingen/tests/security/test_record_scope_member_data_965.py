@@ -50,14 +50,14 @@ class RecordScopeBase965(EnhancedTestCase):
         self.board_own = self.create_test_board_member(
             self.chapter_b.name, "Admin", role_name=f"Test 965 own {self.uid[:6]}"
         )
-        self.staff_user = self._staff_user()
-        self.admin_user = self._admin_user()
+        self.staff_user = self._staff_user_965()
+        self.admin_user = self._admin_user_965()
         self.volunteer_user = self.create_test_user(
             f"vol965-{self.uid[:8]}0@example.com",
             roles=["Verenigingen Member", "Verenigingen Volunteer"],
         ).name
 
-    def _staff_user(self):
+    def _staff_user_965(self):
         email = f"staff965-{self.uid[:8]}0@example.com"
         self.create_test_user(email, roles=["Verenigingen Member", "Verenigingen Staff"])
         from verenigingen.setup.role_profile_setup import assign_role_profile_to_user
@@ -65,7 +65,7 @@ class RecordScopeBase965(EnhancedTestCase):
         assign_role_profile_to_user(email, "Verenigingen Staff")
         return email
 
-    def _admin_user(self):
+    def _admin_user_965(self):
         """Verenigingen Administrator: the role Donation / MijnRood Sync Event DocPerms name."""
         email = f"admin965-{self.uid[:8]}0@example.com"
         self.create_test_user(email, roles=["Verenigingen Member", "Verenigingen Administrator"])
@@ -86,7 +86,7 @@ class RecordScopeBase965(EnhancedTestCase):
             except Exception:
                 return None
 
-    def _assert_scoped(self, path, marker, attackers=None, control=None, **kwargs):
+    def _assert_scoped_965(self, path, marker, attackers=None, control=None, **kwargs):
         """Attackers never see `marker`; the control (own-chapter board) does."""
         control_user = control or self.board_own.user
         got = self._blob(control_user, path, **kwargs)
@@ -226,7 +226,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
     # ---- member-keyed reads ---------------------------------------------------------------
     def test_get_member_termination_status(self):
         request = self._seed_termination()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "member.member_utils.get_member_termination_status",
             request.name,
             member=self.victim.name,
@@ -234,7 +234,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_member_termination_history(self):
         request = self._seed_termination()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD
             + "membership_termination_request.membership_termination_request.get_member_termination_history",
             request.name,
@@ -244,7 +244,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
     def test_get_member_invoice_info(self):
         customer = self._seed_customer()
         self._seed_schedule()
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.api.manual_invoice_generation.get_member_invoice_info",
             customer.name,
             member_name=self.victim.name,
@@ -252,7 +252,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_current_dues_schedule_details(self):
         schedule = self._seed_schedule()
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.api.member.financial_api.get_current_dues_schedule_details",
             schedule.name,
             member=self.victim.name,
@@ -260,7 +260,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_active_sepa_mandate(self):
         mandate = self._seed_mandate()
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.api.member.sepa_api.get_active_sepa_mandate",
             mandate.iban,
             member=self.victim.name,
@@ -268,7 +268,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_check_mandate_iban_mismatch(self):
         mandate = self._seed_mandate()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "member.member_utils.check_mandate_iban_mismatch",
             mandate.iban,
             member=self.victim.name,
@@ -278,7 +278,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
     def test_get_member_chapter_join_requests(self):
         # The victim (a member of chapter B) asks to join a third chapter.
         request = self._seed_join_request(self.victim, self.create_test_chapter())
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "chapter_join_request.chapter_join_request.get_member_chapter_join_requests",
             request.name,
             member_name=self.victim.name,
@@ -286,7 +286,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_member_pending_contribution_amendments(self):
         amendment = self._seed_amendment()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD
             + "contribution_amendment_request.contribution_amendment_request."
             + "get_member_pending_contribution_amendments",
@@ -296,7 +296,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_member_expulsion_history(self):
         entry = self._seed_expulsion()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "expulsion_report_entry.expulsion_report_entry.get_member_expulsion_history",
             entry.name,
             member_id=self.victim.name,
@@ -310,7 +310,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         invoice.db_set(
             {"custom_coverage_start_date": add_days(today(), -30), "custom_coverage_end_date": today()}
         )
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.verenigingen.report.membership_dues_coverage_analysis."
             "membership_dues_coverage_analysis.get_coverage_timeline_data",
             invoice.name,
@@ -321,7 +321,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         customer = self._seed_customer()
         invoice = self.create_test_sales_invoice(customer.name, grand_total=45.0)
         membership = self._seed_membership()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "membership.membership.show_all_invoices",
             invoice.name,
             membership_name=membership.name,
@@ -338,7 +338,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         frappe.db.sql(
             "UPDATE `tabTermination Audit Entry` SET docstatus = 1 WHERE parent = %s", request.name
         )
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.verenigingen.report.termination_audit_report.termination_audit_report."
             "get_audit_trail_details",
             f"Det965 {self.uid[:6]}",
@@ -347,7 +347,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_diagnose_stuck_schedule(self):
         schedule = self._seed_schedule()
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.api.fix_stuck_dues_schedule.diagnose_stuck_schedule",
             self.victim.name,
             schedule_name=schedule.name,
@@ -355,7 +355,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_fix_stuck_schedule(self):
         schedule = self._seed_schedule()
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.api.fix_stuck_dues_schedule.fix_stuck_schedule",
             self.victim.name,
             schedule_name=schedule.name,
@@ -364,7 +364,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_member_comparison_data(self):
         event = self._seed_mijnrood_event()
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD.replace("verenigingen.verenigingen.doctype.", "verenigingen.mijnrood_sync.doctype.")
             + "mijnrood_sync_event.mijnrood_sync_event.get_member_comparison_data",
             self.victim.first_name,
@@ -374,7 +374,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_get_donor_summary(self):
         donor, donation = self._seed_donation()
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.utils.donation_history_manager.get_donor_summary",
             "total_amount",
             control=self.admin_user,
@@ -388,7 +388,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
     # ---- donation reports (Donation is staff/admin-only, #1567) ----------------------------
     def test_get_donations_by_chapter(self):
         donor, donation = self._seed_donation(chapter=self.chapter_b.name)
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.services.donation.reporting_service.get_donations_by_chapter",
             donation.name,
             control=self.admin_user,
@@ -401,7 +401,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
 
     def test_create_donation_allocation_report(self):
         donor, donation = self._seed_donation(chapter=self.chapter_b.name)
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.services.donation.reporting_service.create_donation_allocation_report",
             donation.name,
             control=self.admin_user,
@@ -418,7 +418,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         )
         applicant.db_set("status", "Active")
         request = self._seed_join_request(applicant, self.chapter_b)
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "chapter_join_request.chapter_join_request.get_chapter_join_requests",
             request.name,
             attackers=(("board of another chapter", self.board_other.user),),
@@ -426,7 +426,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         )
 
     def test_get_contactable_members(self):
-        self._assert_scoped(
+        self._assert_scoped_965(
             MEMBER_MOD + "event_contact_campaign.event_contact_campaign.get_contactable_members",
             self.victim.email,
             attackers=(("board of another chapter", self.board_other.user),),
@@ -507,7 +507,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         # A Mollie customer id and an unsupported interval: a permitted caller is stopped by the interval
         # check (no gateway call), so the only thing that differs between callers is the permission gate.
         frappe.db.set_value("Member", self.victim.name, "mollie_customer_id", "cst_965test")
-        self._assert_scoped(
+        self._assert_scoped_965(
             "verenigingen.verenigingen_payments.utils.payment_gateways.create_member_subscription",
             "Unsupported subscription interval",
             member_id=self.victim.name,
