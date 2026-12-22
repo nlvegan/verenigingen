@@ -35,6 +35,7 @@ import frappe
 import verenigingen.services.member.approval.application_payments as approval_payments
 import verenigingen.utils.application_payments as application_payments_shim
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import swap_db_attr
 from verenigingen.tests.support.customer_creation_faults import (
     BROKEN_CUSTOMER_GROUP,
     break_customer_group,
@@ -119,8 +120,7 @@ class TestCustomerCreationFailureSurvivesMemberInsert(EnhancedTestCase):
             taken.append(save_point)
             return real_savepoint(save_point)
 
-        frappe.local.db.savepoint = _recording_savepoint
-        self.addCleanup(frappe.local.db.__dict__.pop, "savepoint", None)
+        self.addCleanup(swap_db_attr("savepoint", _recording_savepoint))
 
         original = approval_payments.insert_customer_with_duplicate_retry
 
@@ -146,8 +146,7 @@ class TestCustomerCreationFailureSurvivesMemberInsert(EnhancedTestCase):
                 rolled_back.append(save_point)
             return real_rollback(save_point=save_point, chain=chain)
 
-        frappe.local.db.rollback = _recording_rollback
-        self.addCleanup(frappe.local.db.__dict__.pop, "rollback", None)
+        self.addCleanup(swap_db_attr("rollback", _recording_rollback))
         return rolled_back
 
     def _error_log_watch(self):

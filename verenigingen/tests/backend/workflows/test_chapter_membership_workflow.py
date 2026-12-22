@@ -433,39 +433,3 @@ class TestChapterMembershipWorkflow(EnhancedTestCase):
         test_active = next((m for m in active_members if m["member"] == member.name), None)
         self.assertIsNotNone(test_active, "Should find active member in filter")
         self.assertEqual(test_active["status"], "Active", "Status should be Active")
-
-
-def run_tests():
-    """Run the chapter membership workflow tests"""
-    frappe.init(site="dev.veganisme.net")
-    frappe.connect()
-
-    try:
-        # Run the test suite
-        suite = unittest.TestLoader().loadTestsFromTestCase(TestChapterMembershipWorkflow)
-        runner = unittest.TextTestRunner(verbosity=2)
-        result = runner.run(suite)
-
-        print("\n=== TEST RESULTS ===")
-        print(f"Tests run: {result.testsRun}")
-        print(f"Failures: {len(result.failures)}")
-        print(f"Errors: {len(result.errors)}")
-
-        if result.failures:
-            print("\nFAILURES:")
-            for test, traceback in result.failures:
-                print(f"- {test}: {traceback}")
-
-        if result.errors:
-            print("\nERRORS:")
-            for test, traceback in result.errors:
-                print(f"- {test}: {traceback}")
-
-        return result.wasSuccessful()
-
-    finally:
-        frappe.destroy()
-
-
-if __name__ == "__main__":
-    run_tests()

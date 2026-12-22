@@ -62,8 +62,17 @@ class EBoekhoudenDashboard(Document):
             # Get migration counts
             total_migrations = frappe.db.count("E-Boekhouden Migration")
             active_migrations = frappe.db.count("E-Boekhouden Migration", {"migration_status": "In Progress"})
-            failed_migrations = frappe.db.count(
-                "E-Boekhouden Migration", {"migration_status": ["in", ["Failed", "Partial"]]}
+            # #4495: a failure of Step 1 / opening balances OR of the transaction import
+            # (which has its own status since then) makes the document a failed migration.
+            failed_migrations = len(
+                frappe.get_all(
+                    "E-Boekhouden Migration",
+                    or_filters={
+                        "migration_status": ["in", ["Failed", "Partial"]],
+                        "transaction_import_status": ["in", ["Failed", "Partial"]],
+                    },
+                    pluck="name",
+                )
             )
 
             self.total_migrations = total_migrations

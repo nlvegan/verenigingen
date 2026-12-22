@@ -23,7 +23,10 @@ import unittest
 
 import frappe
 
+from verenigingen.tests.support.attr_patching import patch_db_attr
+
 SELFTEST_ENV_VAR = "DELETE_AUDIT_SELFTEST"
+CI_ALWAYS_SKIPS = "every test is skipUnless DELETE_AUDIT_SELFTEST, which only scripts/testing/delete_audit/selftest.sh sets"
 
 
 def _territory(prefix):
@@ -153,11 +156,8 @@ class DeleteAuditControl(unittest.TestCase):
                 raise RuntimeError("planted: creation read failed")
             return real_get_value(*a, **kw)
 
-        frappe.db.get_value = exploding_get_value
-        try:
+        with patch_db_attr("get_value", exploding_get_value):
             frappe.delete_doc("Territory", victim.name, force=True, ignore_permissions=True)
-        finally:
-            frappe.db.get_value = real_get_value
 
         # Rolled back, so the row comes back and the checker has something to verdict on.
         frappe.db.rollback()

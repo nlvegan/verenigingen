@@ -36,6 +36,7 @@ Both patches are restored via ``addCleanup``.
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import swap_db_attr
 from verenigingen.tests.support.non_resumable_errors import deadlock
 from verenigingen.tests.support.procurios_import_stubs import _create_stub_import_doc
 from verenigingen.utils.csv.procurios_membership_validator import ProcuriosMembershipRow
@@ -75,8 +76,7 @@ def _break_membership_tag_write(testcase, exc=None):
             raise error
         return real_set_value(dt, dn, field, *args, **kwargs)
 
-    frappe.db.set_value = _boom
-    testcase.addCleanup(setattr, frappe.db, "set_value", real_set_value)
+    testcase.addCleanup(swap_db_attr("set_value", _boom))
 
 
 def _break_active_submit(testcase, exc=None):

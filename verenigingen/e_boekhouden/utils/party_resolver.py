@@ -212,13 +212,25 @@ class EBoekhoudenPartyResolver:
         return adopted
 
     def fetch_relation_details(self, relation_id, debug_info=None):
-        """Fetch relation details from E-Boekhouden REST API"""
+        """Fetch relation details from E-Boekhouden REST API
+
+        Returns the relation data, or None when the relation does not exist (404).
+
+        Raises:
+            IncompleteMutationFetchError: any other failure (no credentials, timeout or other
+                exception, 5xx, 401/403, other non-200). Returning None for those would be read
+                as "relation not found" when e-Boekhouden merely had an outage (#4435; siblings
+                #3896, #3923).
+        """
         if debug_info is None:
             debug_info = []
 
-        try:
-            from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import (
+            EBoekhoudenRESTIterator,
+            IncompleteMutationFetchError,
+        )
 
+        try:
             iterator = EBoekhoudenRESTIterator()
 
             # Call the relation detail endpoint
@@ -261,13 +273,19 @@ class EBoekhoudenPartyResolver:
             elif response.status_code == 404:
                 debug_info.append(f"Relation {relation_id} missing from e-boekhouden database")
                 return None
-            else:
-                debug_info.append(f"API error fetching relation {relation_id}: {response.status_code}")
-                return None
 
+            message = f"Failed to fetch relation {relation_id}: {response.status_code}"
+            debug_info.append(f"API error fetching relation {relation_id}: {response.status_code}")
+            frappe.log_error(title="E-Boekhouden Relation Fetch", message=message)
+            raise IncompleteMutationFetchError(message)
+
+        except IncompleteMutationFetchError:
+            raise
         except Exception as e:
+            message = f"Error fetching relation {relation_id}: {str(e)}"
             debug_info.append(f"Exception fetching relation {relation_id}: {str(e)}")
-            return None
+            frappe.log_error(title="E-Boekhouden Relation Fetch", message=message)
+            raise IncompleteMutationFetchError(message) from e
 
     def _extract_party_name_and_type(
         self, relation_details: Dict, party_type: str, debug_info: List

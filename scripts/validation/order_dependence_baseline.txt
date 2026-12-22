@@ -358,6 +358,7 @@ COMMIT_EXEMPT tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_parsing.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_ui_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_create_custom_fields_coverage.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_import_failures_partial_4487_4521.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_config_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_guards_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_sweep.py::1  # order-dep-exempt
@@ -461,7 +462,7 @@ COMMIT_EXEMPT tests/test_invoice_price_list_2810.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_member_import_cleanup_engine.py::4  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_seed_leak_2053.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_notification_sender_keys_registered_1999.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/test_perf_edge_scenario_teardown_4381.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/test_perf_edge_scenario_teardown_4381.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/test_public_document_creator_setup.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_settings_named_service_users_locked_3544.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_system_alert_dedup_3774.py::2  # order-dep-exempt
