@@ -106,7 +106,7 @@ class EventContactCampaign(Document):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
-def get_contactable_members(chapter: str) -> list[dict]:
+def get_contactable_members(chapter: str, campaign: str | None = None) -> list[dict]:
     """
     Get all contactable members for a chapter.
 
@@ -114,6 +114,10 @@ def get_contactable_members(chapter: str) -> list[dict]:
     - Member is active in the chapter (Chapter Member.status = 'Active', enabled = 1)
     - Member's overall status is 'Active'
     - Member has accepted optional communications (accepts_optional_communications = 1 or NULL)
+
+    Only members the caller may read are listed (#965), except for one case (ruling 2026-12-22):
+    a caller on the TEAM that owns ``campaign`` gets that campaign's chapter members, with member,
+    name, email and phone and nothing else, even where they could not read those Member records.
     """
     if not chapter:
         frappe.throw(_("Please select a chapter first"))
@@ -121,6 +125,8 @@ def get_contactable_members(chapter: str) -> list[dict]:
     # Raw SQL never reaches permission_query_conditions: only members the caller may read (#965).
     # A chapter the caller has no seat on lists nobody, exactly like an unknown chapter.
     member_scope = scope_condition_for_alias("Member", "m")
+    if _caller_is_on_owning_team(campaign, chapter):
+        member_scope = ""
     scope_filter = f"AND {member_scope}" if member_scope else ""
 
     members = frappe.db.sql(
@@ -169,7 +175,7 @@ def import_contactable_members(docname: str) -> dict:
     existing_members = {row.member for row in doc.contact_list}
 
     # Get contactable members
-    members = get_contactable_members(doc.chapter)
+    members = get_contactable_members(doc.chapter, campaign=docname)
 
     # Filter out already existing members
     new_members = [m for m in members if m["member"] not in existing_members]
@@ -408,6 +414,23 @@ def _is_chapter_board_member(volunteer: str, chapter: str) -> bool:
     from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
 
     return volunteer_has_active_board_seat(volunteer, chapter)
+
+
+def _caller_is_on_owning_team(campaign: str | None, chapter: str) -> bool:
+    """Is the session user an ACTIVE member of the team that owns ``campaign``, for ``campaign``'s chapter?
+
+    Anything else (no campaign, an unknown one, a chapter- or unowned campaign, another chapter, a
+    user on no team or on another team) is False, so the caller falls back to the ordinary row scope.
+    """
+    if not campaign:
+        return False
+    row = frappe.db.get_value(
+        "Event Contact Campaign", campaign, ["owner_type", "owner_reference", "chapter"], as_dict=True
+    )
+    if not row or row.owner_type != "Team" or not row.owner_reference or row.chapter != chapter:
+        return False
+    volunteer = _get_user_volunteer(frappe.session.user)
+    return bool(volunteer) and _is_team_member(volunteer, row.owner_reference)
 
 
 def _is_team_member(volunteer: str, team: str) -> bool:

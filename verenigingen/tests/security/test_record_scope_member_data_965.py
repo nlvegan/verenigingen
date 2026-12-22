@@ -30,6 +30,7 @@ MEMBER_MOD = "verenigingen.verenigingen.doctype."
 class RecordScopeBase965(EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        self.last_error_965 = None
         self.chapter_a = self.create_test_chapter()  # the attacker's chapter
         self.chapter_b = self.create_test_chapter()  # the victim's chapter
         self.victim = self.create_test_member(
@@ -83,7 +84,8 @@ class RecordScopeBase965(EnhancedTestCase):
         with self.as_user(user):
             try:
                 return json.dumps(fn(**kwargs), default=str)
-            except Exception:
+            except Exception as exc:
+                self.last_error_965 = f"{type(exc).__name__}: {exc}"
                 return None
 
     def _assert_scoped_965(self, path, marker, attackers=None, control=None, **kwargs):
@@ -119,7 +121,9 @@ class RecordScopeBase965(EnhancedTestCase):
     def _seed_membership(self):
         """Active membership; submitting it creates the member's dues schedule."""
         self._seed_customer()
-        return self.create_test_membership(member_name=self.victim.name)
+        if not hasattr(self, "_membership_965"):
+            self._membership_965 = self.create_test_membership(member_name=self.victim.name)
+        return self._membership_965
 
     def _seed_schedule(self):
         self._seed_membership()
@@ -208,9 +212,9 @@ class RecordScopeBase965(EnhancedTestCase):
         self.track_doc("MijnRood Sync Event", event.name)
         return event
 
-    def _seed_donation(self, chapter=None):
+    def _seed_donation(self, chapter=None, amount=15.0):
         donor = self.create_test_donor(donor_name=f"Donor965 {self.uid[:6]}", donor_type="Individual")
-        donation = self.create_test_donation(donor=donor.name, amount=15.0)
+        donation = self.create_test_donation(donor=donor.name, amount=amount)
         if chapter:
             # Earmark after the build: the factory does not pass chapter_reference through.
             frappe.db.set_value(
@@ -228,6 +232,17 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         request = self._seed_termination()
         self._assert_scoped_965(
             MEMBER_MOD + "member.member_utils.get_member_termination_status",
+            request.name,
+            member=self.victim.name,
+        )
+
+    def test_get_member_termination_status_controller_twin(self):
+        # membership_termination_request.py defines a whitelisted function of the same name that
+        # forwards to member_utils; the forward must land on the guarded one.
+        request = self._seed_termination()
+        self._assert_scoped_965(
+            MEMBER_MOD + "membership_termination_request.membership_termination_request."
+            "get_member_termination_status",
             request.name,
             member=self.victim.name,
         )
@@ -373,10 +388,10 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         )
 
     def test_get_donor_summary(self):
-        donor, donation = self._seed_donation()
+        donor, donation = self._seed_donation(amount=4321.17)
         self._assert_scoped_965(
             "verenigingen.utils.donation_history_manager.get_donor_summary",
-            "total_amount",
+            "4321.17",
             control=self.admin_user,
             attackers=(
                 ("volunteer", self.volunteer_user),
@@ -385,31 +400,82 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
             donor_name=donor.name,
         )
 
-    # ---- donation reports (Donation is staff/admin-only, #1567) ----------------------------
-    def test_get_donations_by_chapter(self):
-        donor, donation = self._seed_donation(chapter=self.chapter_b.name)
-        self._assert_scoped_965(
-            "verenigingen.services.donation.reporting_service.get_donations_by_chapter",
-            donation.name,
-            control=self.admin_user,
-            attackers=(
-                ("board of another chapter", self.board_other.user),
-                ("board of the chapter itself", self.board_own.user),
-            ),
-            chapter=self.chapter_b.name,
-        )
+    # ---- donation reports (Donation is staff/admin-only, #1567; a board sees its OWN chapter's) ------
+    # Every report exists twice: in services/donation/reporting_service.py and as a whitelisted twin of
+    # the same name in the Donation controller. Both are exercised, because the controller twins never
+    # reach the service module's whitelisted functions.
+    DONATION_TWINS_965 = (
+        "verenigingen.services.donation.reporting_service.",
+        "verenigingen.verenigingen.doctype.donation.donation.",
+    )
+    ORG_WIDE_REPORTS_965 = (
+        ("get_anbi_donations_for_reporting", {"from_date": "2000-01-01", "to_date": "2100-01-01"}),
+        ("get_donations_by_campaign", {"campaign": "No such campaign 965"}),
+        ("get_donation_summary_by_purpose", {}),
+        ("get_donation_accounting_summary", {}),
+        ("create_donation_allocation_report", {}),
+    )
 
-    def test_create_donation_allocation_report(self):
+    def _permission_refused_965(self, user, path, **kwargs):
+        """True when the call was refused FOR PERMISSION: a PermissionError, or the runner's wrapped one."""
+        module, _, name = path.rpartition(".")
+        fn = getattr(importlib.import_module(module), name)
+        with self.as_user(user):
+            try:
+                result = fn(**kwargs)
+            except frappe.PermissionError:
+                return True
+            except Exception:
+                return False
+        return "permission to read donations" in json.dumps(result, default=str)
+
+    def test_get_donations_by_chapter_board_of_that_chapter_only(self):
         donor, donation = self._seed_donation(chapter=self.chapter_b.name)
-        self._assert_scoped_965(
-            "verenigingen.services.donation.reporting_service.create_donation_allocation_report",
-            donation.name,
-            control=self.admin_user,
-            attackers=(
-                ("board of another chapter", self.board_other.user),
+        for prefix in self.DONATION_TWINS_965:
+            path = prefix + "get_donations_by_chapter"
+            for label, user in (
                 ("board of the chapter itself", self.board_own.user),
-            ),
-        )
+                ("staff", self.staff_user),
+                ("administrator", self.admin_user),
+            ):
+                blob = self._blob(user, path, chapter=self.chapter_b.name)
+                self.assertIsNotNone(blob, f"{label} refused by {path}")
+                self.assertIn(donation.name, blob)
+            for label, user in (
+                ("board of another chapter", self.board_other.user),
+                ("volunteer", self.volunteer_user),
+            ):
+                self.assertTrue(
+                    self._permission_refused_965(user, path, chapter=self.chapter_b.name),
+                    f"{label} was not refused by {path}",
+                )
+
+    def test_get_donations_by_chapter_refuses_foreign_and_unknown_chapter_alike(self):
+        self._seed_donation(chapter=self.chapter_b.name)
+        for prefix in self.DONATION_TWINS_965:
+            path = prefix + "get_donations_by_chapter"
+            foreign = self._refusal_signature(self.board_other.user, path, chapter=self.chapter_b.name)
+            unknown = self._refusal_signature(self.board_other.user, path, chapter="No such chapter 965")
+            self.assertEqual(foreign, unknown, path)
+
+    def test_org_wide_donation_reports_stay_staff_only(self):
+        self._seed_donation(chapter=self.chapter_b.name)
+        for prefix in self.DONATION_TWINS_965:
+            for name, kwargs in self.ORG_WIDE_REPORTS_965:
+                path = prefix + name
+                for label, user in (("staff", self.staff_user), ("administrator", self.admin_user)):
+                    self.assertFalse(
+                        self._permission_refused_965(user, path, **kwargs),
+                        f"{label} was refused for permission by {path}",
+                    )
+                for label, user in (
+                    ("board of the victim's chapter", self.board_own.user),
+                    ("board of another chapter", self.board_other.user),
+                ):
+                    self.assertTrue(
+                        self._permission_refused_965(user, path, **kwargs),
+                        f"{label} was not refused by {path}",
+                    )
 
     # ---- chapter-keyed reads --------------------------------------------------------------
     def test_get_chapter_join_requests(self):
@@ -629,3 +695,157 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
                     unknown = self._refusal_signature(user, path, **{arg: "ZZ-NOPE-0001"}, **extra)
                     self.assertEqual(foreign[0][0], "raised", f"foreign id was not refused: {foreign}")
                     self.assertEqual(foreign, unknown)
+
+    # ---- a member reads their OWN record (the Member DocPerm is if_owner; owner is staff here) ------
+    def _member_user_965(self, member, tag):
+        """A plain member's login: Member+profile, linked through Member.user. The Member row was
+        created by Administrator, so ``owner`` differs from this user, as for staff-created members."""
+        email = f"own965-{tag}-{self.uid[:6]}0@example.com"
+        # A member who also volunteers: the plain member role is refused by the MEDIUM tier before any
+        # ownership logic, which is why the attacker persona above holds the Volunteer role as well.
+        self.create_test_user(email, roles=["Verenigingen Member", "Verenigingen Volunteer"])
+        member.db_set("user", email)
+        self.assertNotEqual(frappe.db.get_value("Member", member.name, "owner"), email)
+        return email
+
+    def test_member_reads_own_record_but_not_another_members(self):
+        """Each member-keyed endpoint a plain member can reach: own id answers, another member's id does not."""
+        self._seed_customer()
+        schedule = self._seed_schedule()
+        request = self._seed_termination()
+        amendment = self._seed_amendment()
+        join_request = self._seed_join_request(self.victim, self.create_test_chapter())
+        donor, _donation = self._seed_donation(amount=4321.17)
+        donor.db_set("member", self.victim.name)
+        owner = self._member_user_965(self.victim, "owner")
+        other = self._member_user_965(self.bystander, "other")
+        cases = [
+            (MEMBER_MOD + "member.member_utils.get_member_termination_status", {"member": self.victim.name}, request.name),
+            ("verenigingen.api.manual_invoice_generation.get_member_invoice_info", {"member_name": self.victim.name}, self.victim.customer),
+            ("verenigingen.api.member.financial_api.get_current_dues_schedule_details", {"member": self.victim.name}, schedule.name),
+            (MEMBER_MOD + "chapter_join_request.chapter_join_request.get_member_chapter_join_requests", {"member_name": self.victim.name}, join_request.name),
+            (MEMBER_MOD + "contribution_amendment_request.contribution_amendment_request.get_member_pending_contribution_amendments", {"member_name": self.victim.name}, amendment.name),
+            ("verenigingen.utils.donation_history_manager.get_donor_summary", {"donor_name": donor.name}, "4321.17"),
+        ]
+        for path, kwargs, marker in cases:
+            with self.subTest(endpoint=path.rsplit(".", 1)[1]):
+                got = self._blob(owner, path, **kwargs)
+                self.assertIsNotNone(got, f"the member was refused their own record: {self.last_error_965}")
+                self.assertIn(marker, got)
+                foreign = self._blob(other, path, **kwargs)
+                self.assertTrue(foreign is None or marker not in foreign, "another member read it")
+
+    def test_own_record_pass_is_read_only(self):
+        """Owning the Member record grants read through the shared helper, never write."""
+        from verenigingen.utils.security.permission_existence_guard import require_record_permission
+
+        owner = self._member_user_965(self.victim, "ro")
+        with self.as_user(owner):
+            require_record_permission("Member", self.victim.name)  # read: passes
+            with self.assertRaises(frappe.PermissionError):
+                require_record_permission("Member", self.victim.name, "write")
+
+    def test_member_reads_own_coverage_timeline(self):
+        self._seed_membership()
+        owner = self._member_user_965(self.victim, "cov")
+        path = (
+            "verenigingen.verenigingen.report.membership_dues_coverage_analysis."
+            "membership_dues_coverage_analysis.get_coverage_timeline_data"
+        )
+        self.assertIsNotNone(self._blob(owner, path, member=self.victim.name))
+
+    # ---- a % in a scope fragment (a member's login is free text) -----------------------------
+    def test_scoped_raw_sql_survives_a_percent_sign_in_the_callers_login(self):
+        """Control (green on the previous commit too): the own-record arm of the Member scope quotes the login.
+
+        Review round 1 asked for escaping of a literal % in a scope fragment. Measured: frappe.db.escape
+        already doubles it, so the fragment is correct for the params queries that use it, and doubling it
+        again would stop matching the own row, which this test would catch. Chapter names cannot hold a %
+        (Chapter validation refuses it), so the e-mail is the only way in."""
+        from verenigingen.utils.member_performance_optimizer import member_optimizer
+
+        email = f"pct%965-{self.uid[:6]}0@example.com"
+        self.create_test_user(email, roles=["Verenigingen Member"])
+        member = self.create_test_member(
+            first_name="Pct", last_name=f"Scope965{self.uid[:6]}", birth_date="1994-01-01"
+        )
+        member.db_set({"status": "Active", "user": email})
+        with self.as_user(email):
+            rows = member_optimizer.bulk_load_members_optimized({}, 500)
+        self.assertEqual([r["name"] for r in rows], [member.name], "the member sees their own row only")
+
+    # ---- team-owned contact campaigns (ruling 2026-12-22) --------------------------------------
+    def _campaign_965(self, owner_type, owner_reference):
+        campaign = frappe.get_doc(
+            {
+                "doctype": "Event Contact Campaign",
+                "campaign_name": f"Campaign965 {self.uid[:6]}",
+                "chapter": self.chapter_b.name,
+                "event_type": "Other",
+                "status": "Draft",
+                "owner_type": owner_type,
+                "owner_reference": owner_reference,
+            }
+        ).insert()
+        self.track_doc("Event Contact Campaign", campaign.name)
+        return campaign
+
+    def _team_with_member_965(self, user):
+        """A Team whose only active member is the volunteer behind ``user``."""
+        team = self.create_test_team()
+        volunteer = frappe.db.get_value(
+            "Volunteer", {"member": frappe.db.get_value("Member", {"user": user}, "name")}, "name"
+        )
+        self.create_test_team_member(team.name, volunteer)
+        return team
+
+    def test_owning_team_member_gets_name_email_phone_of_the_campaigns_contactable_members(self):
+        path = MEMBER_MOD + "event_contact_campaign.event_contact_campaign.get_contactable_members"
+        team = self._team_with_member_965(self.board_other.user)  # board of ANOTHER chapter, on the team
+        other_team = self._team_with_member_965(self.board_own.user)
+        campaign = self._campaign_965("Team", team.name)
+        got = json.loads(
+            self._blob(self.board_other.user, path, chapter=self.chapter_b.name, campaign=campaign.name)
+        )
+        row = next(r for r in got if r["member"] == self.victim.name)
+        self.assertEqual(set(row), {"member", "member_name", "email", "phone"})
+        self.assertEqual(row["email"], self.victim.email)
+        # Not on the owning team: a user on another team, and one on no team, get the ordinary scope.
+        self.assertNotIn(
+            self.victim.email, self._blob(self.volunteer_user, path, chapter=self.chapter_b.name, campaign=campaign.name) or ""
+        )
+        other_campaign = self._campaign_965("Team", other_team.name)
+        self.assertNotIn(
+            self.victim.email,
+            self._blob(self.board_other.user, path, chapter=self.chapter_b.name, campaign=other_campaign.name) or "",
+            "a member of ANOTHER team read this campaign's contactable members",
+        )
+        # No campaign named: the ordinary scope, team membership counts for nothing.
+        self.assertNotIn(
+            self.victim.email, self._blob(self.board_other.user, path, chapter=self.chapter_b.name) or ""
+        )
+
+    def test_chapter_owned_campaign_does_not_open_the_team_path(self):
+        path = MEMBER_MOD + "event_contact_campaign.event_contact_campaign.get_contactable_members"
+        team = self._team_with_member_965(self.board_other.user)
+        campaign = self._campaign_965("Chapter", self.chapter_b.name)
+        self.assertNotIn(
+            self.victim.email,
+            self._blob(self.board_other.user, path, chapter=self.chapter_b.name, campaign=campaign.name) or "",
+        )
+        self.assertIsNotNone(team)
+
+    def test_import_contactable_members_serves_the_owning_team_only(self):
+        path = MEMBER_MOD + "event_contact_campaign.event_contact_campaign.import_contactable_members"
+        team = self._team_with_member_965(self.board_other.user)
+        campaign = self._campaign_965("Team", team.name)
+        stranger_team = self._team_with_member_965(self.board_own.user)
+        stranger_campaign = self._campaign_965("Team", stranger_team.name)
+        self._blob(self.board_other.user, path, docname=campaign.name)
+        members = frappe.get_all("Event Contact Campaign Member", filters={"parent": campaign.name}, pluck="member") if frappe.db.exists("DocType", "Event Contact Campaign Member") else [r.member for r in frappe.get_doc("Event Contact Campaign", campaign.name).contact_list]
+        self.assertIn(self.victim.name, members)
+        self._blob(self.board_other.user, path, docname=stranger_campaign.name)
+        self.assertNotIn(
+            self.victim.name,
+            [r.member for r in frappe.get_doc("Event Contact Campaign", stranger_campaign.name).contact_list],
+        )
