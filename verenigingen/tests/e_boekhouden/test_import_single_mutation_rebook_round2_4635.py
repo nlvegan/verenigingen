@@ -290,6 +290,6 @@ class TestAFailedOverwriteLeavesNoDeferredCleanupBehind(_RebookBase):
         self.assertTrue(fired)
         self.assertFalse(result["success"], result)
 
-        frappe.db.commit()  # the next commit anyone issues
+        self._create_commit_point_4635()  # the next commit anyone issues
         for comment in comments:
             self.assertTrue(frappe.db.exists("Comment", comment), "a restored document lost its comment")
