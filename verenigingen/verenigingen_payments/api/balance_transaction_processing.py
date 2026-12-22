@@ -19,6 +19,7 @@ from frappe import _
 
 from verenigingen.utils.security.api_security_framework import critical_api
 from verenigingen.utils.security.types import OperationType
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.balance_transaction_processor import (
     BalanceTransactionProcessor,
 )
@@ -117,6 +118,8 @@ def process_balance_transactions(
         )
         return {"status": "error", "error": str(e)}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error in balance transaction processing: {str(e)}",
@@ -584,6 +587,10 @@ def fetch_recent_transactions_for_search(limit: int = 100) -> Dict:
                 else:
                     errors.append(f"{transaction.id}: {result.get('error', 'Unknown error')}")
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # Booking writes belong to the caller's transaction: a deadlock/lock timeout must reach
+                # its boundary owner, not become one transaction's error string (#4090).
+                raise
             except Exception as e:
                 # The processor logs its own failures; this catches the CALL SITE's (a wrong
                 # signature hid for months as a string in error_details, #4073/#4090).
@@ -603,6 +610,8 @@ def fetch_recent_transactions_for_search(limit: int = 100) -> Dict:
             "error_details": errors[:10] if errors else [],  # First 10 errors
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error fetching recent transactions for search: {str(e)}",
