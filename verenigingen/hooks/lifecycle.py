@@ -121,6 +121,10 @@ after_migrate = [
     # The stock Email Templates are no longer fixtures (the fixture sync overwrote staff edits on
     # every migrate, #1984); create the missing ones here. Create-only: existing rows are left alone.
     "verenigingen.setup.stock_email_templates_setup.ensure_stock_email_templates",
+    # Patches rewrite config rows with raw SQL and frappe clears the cache only BEFORE them, so a
+    # worker may have re-cached the pre-patch config; drop it so routing/cooldowns are not stale
+    # for the 3600 s TTL (#4306). Last, so it also follows the hooks above that may save the Single.
+    "verenigingen.setup.migrate_cache_setup.clear_patched_config_caches",
 ]
 
 # Run before test suite executes
