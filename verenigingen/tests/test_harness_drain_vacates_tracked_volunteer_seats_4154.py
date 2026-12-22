@@ -97,7 +97,7 @@ class TestDrainVacatesTrackedVolunteerSeats4154(EnhancedTestCase):
         return chapter.name, own_member, own_volunteer, other_volunteer
 
     def _cleanup_scenario(self, chapter_name, role_name, other_member, other_volunteer):
-        vacate_board_seats_of_chapters([chapter_name])
+        stuck_seats = vacate_board_seats_of_chapters([chapter_name])
         for doctype, name in (
             ("Volunteer", other_volunteer),
             ("Member", other_member),
@@ -106,6 +106,7 @@ class TestDrainVacatesTrackedVolunteerSeats4154(EnhancedTestCase):
         ):
             force_delete(doctype, name)
         frappe.db.commit()
+        self.assertEqual(stuck_seats, [], "#4392: a seat this scenario's cleanup could not vacate")
 
     def test_a_tracked_volunteer_seated_on_an_untracked_chapter_is_removed_with_no_leak(self):
         chapter_name, own_member, own_volunteer, _other = self._create_scenario()

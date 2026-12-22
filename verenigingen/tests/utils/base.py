@@ -52,6 +52,7 @@ from verenigingen.tests.utils.force_delete import (
     vacate_board_seats_of_chapters,
 )
 from verenigingen.tests.utils.form_dict_guard import guard_form_dict
+from verenigingen.tests.utils.leak_guard import format_leak_lines
 from verenigingen.tests.utils.mijnrood_alert_guard import discard_pending_mijnrood_alerts
 from verenigingen.tests.utils.outgoing_mail_guard import (
     deliver_to_reserved_test_domains,
@@ -353,7 +354,10 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         self._track_employees_of_tracked_users()
 
         # Clean up test docs with retry logic for lock timeouts
-        vacate_board_seats_of_chapters([d["name"] for d in self._test_docs if d["doctype"] == "Chapter"])  # #2471
+        # #4392: a seat that could not be vacated is a leak; `_finalize_leak_check` reports it.
+        self._vacate_leaks_4392 = vacate_board_seats_of_chapters(
+            [d["name"] for d in self._test_docs if d["doctype"] == "Chapter"]
+        )  # #2471
         for doc_info in chapters_last(reversed(self._test_docs)):
             self._cleanup_document_with_retry(doc_info)
 
@@ -398,7 +402,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             }
             for doc in getattr(self, "_test_docs", [])
             if doc.get("cleanup_status") == "failed"
-        ]
+        ] + list(getattr(self, "_vacate_leaks_4392", []))
         test_id = (
             f"{type(self).__module__}.{type(self).__name__}."
             f"{getattr(self, '_testMethodName', '?')}"
@@ -1068,9 +1072,13 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         the cancel when it says yes, and let the delete fail/report exactly
         as it did before this fix.
         """
-        vacate_board_seats_of_chapters(  # #2471
+        stuck_seats = vacate_board_seats_of_chapters(  # #2471
             [d["name"] for d in cls._track_created_docs if d["doctype"] == "Chapter"]
         )
+        # #4392: class teardown has no per-test leak check; print the same machine-readable lines
+        # (no raise: the drain below must still run).
+        for line in format_leak_lines(stuck_seats, f"{cls.__module__}.{cls.__name__}"):
+            print(line, flush=True)
         for doc_info in chapters_last(reversed(cls._track_created_docs)):
             try:
                 doctype, name = doc_info["doctype"], doc_info["name"]
