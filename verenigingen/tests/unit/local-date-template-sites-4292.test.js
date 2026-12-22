@@ -162,6 +162,8 @@ describe('mollie_payments_debug.html due-date bounds follow the SITE day (#4292)
 		onReady();
 		const due = document.getElementById('test-payment-due-date');
 		expect([due.min, due.max]).toEqual(['2026-12-15', '2027-03-24']);
+		// #4594: the bulk from-date default is also 30 days before the SITE day
+		expect(document.getElementById('bulk-from-date').value).toBe('2026-11-14');
 	});
 });
 
@@ -170,7 +172,7 @@ describe('templates no longer format a local-clock date as the UTC day (#4292)',
 	// [file, number of verenigingen.utils.localDateString( calls, server-day marker(s) it must read]
 	const sites = [
 		['templates/pages/chapter_dashboard.html', 1, []],
-		['templates/pages/mollie_payment_processing.html', 1, []],
+		['templates/pages/mollie_payment_processing.html', 1, ['parseLocalDate({{ frappe.utils.today()|tojson }})']],
 		['templates/pages/mollie_payments_debug.html', 5, ['const siteToday = {{ frappe.utils.today()|tojson }};']],
 		['templates/pages/membership_adjustment.html', 0, ["$('#effective-date').attr('min')"]],
 		['templates/pages/volunteer/expense_claim_new.html', 0, ['return {{ frappe.utils.today()|tojson }};']],

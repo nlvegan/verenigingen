@@ -4006,9 +4006,9 @@ function bulkRetrieveAllMemberPayments() {
 
     // Calculate days back from the selected date. Both ends are local midnights (#4513), so the
     // difference is whole calendar days give or take a clock-change hour: round, do not ceil.
+    // "Today" is the SITE day: mollie_debug_service turns days_back into a date with add_days(today(), ...) (#4594)
     const selectedDate = verenigingen.utils.parseLocalDate(fromDate);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = verenigingen.utils.parseLocalDate({{ frappe.utils.today()|tojson }});
     const diffTime = today - selectedDate;
     const daysBack = Math.round(diffTime / (1000 * 60 * 60 * 24));
 
@@ -4460,20 +4460,19 @@ function displayBulkProcessingResults(data) {
 // Initialize default date for bulk payment processor (30 days ago)
 document.addEventListener('DOMContentLoaded', function() {
     const bulkFromDate = document.getElementById('bulk-from-date');
+    // Measured against the SITE day by mollie_debug_service, so render it server-side (#4292)
+    const siteToday = {{ frappe.utils.today()|tojson }};
+    const [siteY, siteM, siteD] = siteToday.split('-').map(Number);
+    const siteDay = new Date(siteY, siteM - 1, siteD);
     if (bulkFromDate && !bulkFromDate.value) {
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        bulkFromDate.value = verenigingen.utils.localDateString(thirtyDaysAgo);
+        // 30 days before the SITE day, not the browser's (#4594)
+        bulkFromDate.value = verenigingen.utils.localDateString(siteDay, -30);
     }
 
     // Initialize due date constraints for test payment form
     const dueDateInput = document.getElementById('test-payment-due-date');
     if (dueDateInput) {
         // Set min to tomorrow
-        // Measured against the SITE day by mollie_debug_service, so render it server-side (#4292)
-        const siteToday = {{ frappe.utils.today()|tojson }};
-        const [siteY, siteM, siteD] = siteToday.split('-').map(Number);
-        const siteDay = new Date(siteY, siteM - 1, siteD);
         dueDateInput.min = verenigingen.utils.localDateString(siteDay, 1);
 
         // Set max to 100 days from now

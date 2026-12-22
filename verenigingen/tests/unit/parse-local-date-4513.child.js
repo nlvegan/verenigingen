@@ -111,7 +111,8 @@ function load(w, rel, ...names) {
 }
 
 // --- sites ---
-function bulkRetrieve(rel, fromYmd) {
+function bulkRetrieve(rel, fromYmd, siteYmd) {
+	siteDayOverride = siteYmd || null;
 	const w = pageWindow(`
 		<input id="bulk-from-date"><input id="bulk-max-payments" value="250">
 		<select id="bulk-payment-status"><option value="paid">paid</option></select>
@@ -126,8 +127,26 @@ function bulkRetrieve(rel, fromYmd) {
 	};
 	load(w, rel, 'bulkRetrieveAllMemberPayments');
 	w.bulkRetrieveAllMemberPayments();
+	siteDayOverride = null;
 	const shown = /\((-?\d+) days ago\)/.exec(confirms[0] || '');
 	return { alerts, daysBack: shown ? Number(shown[1]) : null };
+}
+
+// The bulk from-date the page pre-fills on DOMContentLoaded (#4594), by running the page's own handler.
+function bulkDefaultFromDate(rel, siteYmd) {
+	siteDayOverride = siteYmd || null;
+	const src = read(rel);
+	const start = src.indexOf(
+		"document.addEventListener('DOMContentLoaded'",
+		src.indexOf('bulk payment processor') - 200
+	);
+	const end = src.indexOf('\n});\n', start) + 5;
+	const w = pageWindow('<input id="bulk-from-date">');
+	w.console.log = () => {}; // the page logs its init; stdout carries the JSON result
+	w.eval(dejinja(src.slice(start, end)));
+	w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+	siteDayOverride = null;
+	return w.document.getElementById('bulk-from-date').value;
 }
 
 function testPaymentDueDate(dueYmd, siteYmd) {
@@ -173,6 +192,7 @@ function adjustmentIndicator(effectiveYmd) {
 	if (start < 0 || end < 0) {
 		throw new Error('updateFeeDisplay not found');
 	}
+	w.console.log = () => {}; // the page logs its init; stdout carries the JSON result
 	w.eval(dejinja(src.slice(start, end)));
 	w.updateFeeDisplay(20); // above the current fee (15), under the maximum: no approval, scheduled
 	return message;
@@ -336,6 +356,46 @@ async function main() {
 				alerts: [],
 				daysBack: thirtyOneOct.days
 			}
+		);
+	}
+
+	// #4594: the server measures days_back from the SITE day (add_days(today(), -days_back)), so the
+	// browser's day must not decide the count or the "not in the past" refusal.
+	const SITE_DAY_AHEAD = ymd(1);
+	const SITE_DAY_BEHIND = ymd(-1);
+	for (const rel of [
+		'templates/pages/mollie_payment_processing.html',
+		'templates/pages/mollie_payments_debug.html'
+	]) {
+		add(
+			`#4594 ${rel} site a day ahead: from-date 10 days before the browser day is 11 days back`,
+			bulkRetrieve(rel, ymd(-10), SITE_DAY_AHEAD),
+			{ alerts: [], daysBack: 11 }
+		);
+		add(
+			`#4594 ${rel} site a day ahead: the browser day is already in the past`,
+			bulkRetrieve(rel, ymd(0), SITE_DAY_AHEAD),
+			{ alerts: [], daysBack: 1 }
+		);
+		add(
+			`#4594 ${rel} site a day behind: from-date 10 days before the browser day is 9 days back`,
+			bulkRetrieve(rel, ymd(-10), SITE_DAY_BEHIND),
+			{ alerts: [], daysBack: 9 }
+		);
+		add(
+			`#4594 ${rel} site a day behind: the browser yesterday is the site day, refused`,
+			bulkRetrieve(rel, ymd(-1), SITE_DAY_BEHIND),
+			{ alerts: ['Please select a date in the past'], daysBack: null }
+		);
+		add(
+			`#4594 ${rel} default from-date is 30 days before the site day (site ahead)`,
+			bulkDefaultFromDate(rel, SITE_DAY_AHEAD),
+			ymd(-29)
+		);
+		add(
+			`#4594 ${rel} default from-date is 30 days before the site day (site behind)`,
+			bulkDefaultFromDate(rel, SITE_DAY_BEHIND),
+			ymd(-31)
 		);
 	}
 
