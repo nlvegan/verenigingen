@@ -23,8 +23,42 @@ import frappe
 from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.security.api_security_framework import high_security_api
 
 MEMBER_MOD = "verenigingen.verenigingen.doctype."
+
+
+def _admit_all_965(**_ignored):
+    return True
+
+
+def _admit_boom_965(**_ignored):
+    raise ValueError("predicate blew up")
+
+
+def _admit_deadlock_965(**_ignored):
+    raise frappe.QueryDeadlockError("predicate deadlocked")
+
+
+# Opt-in probes for the decorator's alternative admission: the tier is HIGH, which a Member-only user fails.
+@high_security_api(alternative_admission=_admit_all_965)
+def alt_admit_all_probe_965(x=None):
+    return "reached"
+
+
+@high_security_api(alternative_admission=_admit_boom_965)
+def alt_admit_boom_probe_965(x=None):
+    return "reached"
+
+
+@high_security_api(alternative_admission=_admit_deadlock_965)
+def alt_admit_deadlock_probe_965(x=None):
+    return "reached"
+
+
+@high_security_api()
+def alt_not_opted_in_probe_965(x=None):
+    return "reached"
 
 
 class RecordScopeBase965(EnhancedTestCase):
@@ -1151,3 +1185,70 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
                 with self.as_user(self.board_other.user):
                     with self.assertRaises(frappe.PermissionError, msg=path):
                         fn(**kwargs)
+
+    # ---- the alternative admission is not a back door (review of a2521dcbf) --------------------------
+    def _member_only_965(self, tag):
+        email, _vol = self._plain_member_user_965(tag, volunteer=False)
+        return email
+
+    def test_a_disabled_user_is_not_admitted_by_the_alternative_rule(self):
+        """PROBE SHORTCUT: the User row is disabled with a direct write; a real login would be refused before
+        this point, the point is that a direct call must not rely on that."""
+        email, team, _row = self._plain_team_volunteer_965()
+        campaign = self._campaign_965("Team", team.name)
+        self.assertIn(self.victim.email, self._list_965(email, campaign.name))  # control: admitted while enabled
+        frappe.db.set_value("User", email, "enabled", 0)
+        self.assertIsNone(self._list_965(email, campaign.name), "a disabled user was admitted")
+
+    def test_guest_is_not_admitted_by_the_alternative_rule(self):
+        user = self._member_only_965("GuestCtl")
+        with self.as_user(user):
+            self.assertEqual(alt_admit_all_probe_965(), "reached")  # control: the rule admits a plain user
+        with self.as_user("Guest"):
+            with self.assertRaises(frappe.PermissionError):
+                alt_admit_all_probe_965()
+
+    def test_a_predicate_that_raises_leaves_the_caller_with_the_tier_refusal(self):
+        user = self._member_only_965("Boom")
+        errors_before = frappe.db.count("Error Log", {"method": "API alternative admission check failed"})
+        with self.as_user(user):
+            with self.assertRaises(frappe.PermissionError):
+                alt_admit_boom_probe_965()
+        self.assertEqual(
+            frappe.db.count("Error Log", {"method": "API alternative admission check failed"}), errors_before + 1
+        )
+
+    def test_a_database_deadlock_in_the_predicate_propagates(self):
+        user = self._member_only_965("Dead")
+        with self.as_user(user):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                alt_admit_deadlock_probe_965()
+
+    def test_an_endpoint_that_did_not_opt_in_still_refuses_the_same_caller(self):
+        user = self._member_only_965("NoOptIn")
+        with self.as_user(user):
+            self.assertEqual(alt_admit_all_probe_965(), "reached")  # control: the opted-in sibling admits
+            with self.assertRaises(frappe.PermissionError):
+                alt_not_opted_in_probe_965()
+
+    def test_the_audit_row_of_an_admitted_call_says_how_it_was_admitted(self):
+        from unittest.mock import patch
+
+        from verenigingen.utils.security.api_security_framework import APISecurityFramework
+
+        user = self._member_only_965("Audit")
+        original = APISecurityFramework.log_audit_event
+        seen = []
+
+        def spy(framework, profile, func, success, *args, **kwargs):  # Mock justified: spy, forwards to the real call
+            seen.append((func.__name__, success, kwargs))
+            return original(framework, profile, func, success, *args, **kwargs)
+
+        with patch.object(APISecurityFramework, "log_audit_event", spy):
+            with self.as_user(user):
+                alt_admit_all_probe_965()
+            with self.as_user(self.board_other.user):
+                alt_not_opted_in_probe_965()
+        by_name = {name: kwargs for name, _ok, kwargs in seen}
+        self.assertEqual(by_name["alt_admit_all_probe_965"].get("admitted_via"), "alternative_admission")
+        self.assertNotIn("admitted_via", by_name["alt_not_opted_in_probe_965"])

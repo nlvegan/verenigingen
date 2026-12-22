@@ -1141,8 +1141,16 @@ def _is_api_request() -> bool:
 
 
 def _admitted_by_alternative(alternative_admission, func, args, kwargs) -> bool:
-    """True when ``alternative_admission`` (see ``api_security_framework``) admits this call."""
+    """True when ``alternative_admission`` (see ``api_security_framework``) admits this call.
+
+    Skipping the tier check also skips its login check, so it is made here: Guest and a disabled user
+    are never admitted. Fails closed: a predicate that raises counts as "not admitted" (the caller then
+    meets the ordinary tier check), except the non-resumable database errors, which must propagate.
+    """
     if alternative_admission is None:
+        return False
+    user = frappe.session.user
+    if user == "Guest" or not frappe.db.get_value("User", user, "enabled"):
         return False
     import inspect
 
@@ -1150,7 +1158,16 @@ def _admitted_by_alternative(alternative_admission, func, args, kwargs) -> bool:
         bound = inspect.signature(func).bind_partial(*args, **kwargs).arguments
     except TypeError:
         return False
-    return bool(alternative_admission(**bound))
+    try:
+        return bool(alternative_admission(**bound))
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:  # swallow-ok: caller-checks (the ordinary tier check follows; logged)
+        frappe.log_error(
+            title="API alternative admission check failed",
+            message=f"endpoint={func.__module__}.{func.__name__} user={user}\n{frappe.get_traceback()}",
+        )
+        return False
 
 
 def api_security_framework(
@@ -1230,12 +1247,14 @@ def api_security_framework(
             if max_request_size is not None:
                 profile.max_request_size = max_request_size
 
+            admitted_via_alternative = False
             try:
                 # Environment validation (first check - blocks early if environment not allowed)
                 framework.validate_environment_access(profile)
 
                 # Security validations
-                if not _admitted_by_alternative(alternative_admission, func, args, kwargs):
+                admitted_via_alternative = _admitted_by_alternative(alternative_admission, func, args, kwargs)
+                if not admitted_via_alternative:
                     framework.validate_authentication(profile)
                 framework.validate_request_method(profile)
                 operation_key = f"{func.__module__}.{func.__name__}"
@@ -1331,6 +1350,9 @@ def api_security_framework(
                         }
                     )
 
+                if admitted_via_alternative:
+                    audit_context["admitted_via"] = "alternative_admission"
+
                 framework.log_audit_event(profile, func, True, execution_time, **audit_context)
 
                 # Add security headers to response. They go on `response_headers`, the werkzeug
@@ -1380,6 +1402,7 @@ def api_security_framework(
                     user=frappe.session.user,
                     args_count=len(args),
                     kwargs_keys=list(kwargs.keys()),
+                    **({"admitted_via": "alternative_admission"} if admitted_via_alternative else {}),
                 )
 
                 # Re-raise the exception
