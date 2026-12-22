@@ -21,7 +21,6 @@ from verenigingen.verenigingen_payments.utils.mandate_candidates import (
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
-    ROW_RETURNED_CODE,
     batch_status_locks_invoices,
     non_locking_batch_sql_condition,
     stranded_batch_exclusion,
@@ -112,10 +111,11 @@ def get_open_batch_invoice_names(invoice=None):
     """Sales Invoice names already spoken for by an open Direct Debit Batch (#1217).
 
     An invoice is "already spoken for" while its `Direct Debit Batch Invoice`
-    child row is not itself cancelled (docstatus != 2) AND the parent batch's
-    status is not Cancelled or Rolled Back, nor a SUBMITTED Failed batch (#3055, #2946) --
-    such a batch collected nothing, so its invoice must remain collectable, not be locked
-    out forever. A DRAFT Failed batch (it failed validation) keeps its invoices locked.
+    child row is not itself cancelled (docstatus != 2) AND the parent batch is not Cancelled
+    or Rolled Back. A Failed batch STILL holds its invoices at every docstatus (#2946, ruling
+    2026-12-01): a submitted Failed batch's file already went to the bank, so re-offering the
+    invoice could collect it twice. Only a cancelled (docstatus 2) Failed batch releases.
+
     This is the same predicate `create_sepa_batch_validated` (below) already
     applies per-invoice; expressed here as one set query so both bulk loaders
     can exclude many candidates without an N+1 round trip per invoice.
@@ -168,9 +168,11 @@ def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
     copy. `invoices=None` means every invoice; `exclude_batch` leaves one batch's own rows
     out (a batch does not conflict with itself).
 
-    A row stops holding its invoice when it is cancelled (docstatus 2), left out of the
-    file (Failed + NOT_IN_FILE) or returned by the bank (Failed + RETURNED, #4005: eligible
-    again at once). A batch stops holding its invoices when Cancelled / Rolled Back / a
+    A row stops holding its invoice when it is cancelled (docstatus 2) or left out of the
+    file (Failed + NOT_IN_FILE). A row the bank RETURNED (Failed + RETURNED) still holds it:
+    releasing it is the #4005 unlock slice, which must flip every reader at once
+    (optimizer, monthly flow, retry, the pickers, `require_invoice_mandate_access`). A batch
+    stops holding its invoices when it is cancelled (docstatus 2 or status), Rolled Back or a
     stranded draft (see `get_open_batch_invoice_names`). A Failed batch still holds them
     (#2946 ruling 2026-12-01).
 
@@ -180,28 +182,31 @@ def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
     """
     if invoices is not None and not invoices:
         return []
-    return frappe.db.sql(
+    rows = frappe.db.sql(
         f"""
         SELECT ddi.invoice, ddi.parent
         FROM `tabDirect Debit Batch Invoice` ddi
         JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
         WHERE ddi.docstatus != 2
+          AND ddb.docstatus != 2
           AND NOT {non_locking_batch_sql_condition("ddb")}
-          AND NOT (ddi.status = 'Failed' AND ddi.result_code IN %(released_codes)s)
+          AND NOT (ddi.status = 'Failed' AND ddi.result_code = %(not_in_file)s)
           AND {stranded_batch_exclusion("ddb")}
           AND (%(no_filter)s = 1 OR ddi.invoice IN %(invoices)s)
-          AND (%(exclude_batch)s IS NULL OR ddi.parent != %(exclude_batch)s)
         {"LOCK IN SHARE MODE" if for_share else ""}
         """,
         {
             "today": getdate(today()),
-            "released_codes": (ROW_NOT_IN_FILE_CODE, ROW_RETURNED_CODE),
+            "not_in_file": ROW_NOT_IN_FILE_CODE,
             "no_filter": 1 if invoices is None else 0,
             "invoices": tuple(invoices) if invoices else ("",),
-            "exclude_batch": exclude_batch,
         },
         as_dict=True,
     )
+    # Filtered here, not as `ddi.parent != %s` in the SQL: that range predicate lets the
+    # optimizer pick the `parent` index on a small table, and a locking read then locks the
+    # rows of EVERY other batch (measured: an unrelated batch's UPDATE died with 1205).
+    return [row for row in rows if row.parent != exclude_batch] if exclude_batch else rows
 
 
 def set_membership_or_reason(row, membership):

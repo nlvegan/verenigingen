@@ -16,6 +16,7 @@ Fixture shortcuts, stated so nobody builds a claim on them:
 """
 
 import threading
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, today
@@ -39,6 +40,11 @@ class _CrossBatchBase1222(_DuplicateInvoiceBase):
         return frappe.db.get_value(
             "Direct Debit Batch Invoice", {"parent": batch.name, "invoice": invoice}, "name"
         )
+
+    def _staff_user_1222(self):
+        email = f"staff-1222-{frappe.generate_hash(length=6)}@example.com"
+        self.create_test_user(email, roles=["Verenigingen Staff"])
+        return email
 
     def _refused_message_1222(self, rows):
         with self.assertRaises(frappe.ValidationError) as ctx:
@@ -65,12 +71,13 @@ class TestSequentialCrossBatch1222(_CrossBatchBase1222):
         self.assertIn(first.name, self._refused_message_1222([row]))
 
     def test_refused_through_frappe_client_save_as_a_staff_user(self):
-        """The REST/form entry point, as a user that holds Direct Debit Batch write."""
+        """The REST/form entry point, as a real staff user (Direct Debit Batch write only)."""
         row = self._member_mandate_row()
         first = self._insert_batch_1222([row])
         doc = self._unsaved_batch([row]).as_dict()
 
-        frappe.set_user("Administrator")
+        self.addCleanup(frappe.set_user, "Administrator")
+        frappe.set_user(self._staff_user_1222())
         with self.assertRaises(frappe.ValidationError) as ctx:
             frappe.client.save(doc)
         self.assertIn(first.name, str(ctx.exception))
@@ -97,12 +104,17 @@ class TestSequentialCrossBatch1222(_CrossBatchBase1222):
         second = self._insert_batch_1222([row_b])
         self.assertEqual(len(second.invoices), 1)
 
-    def test_control_resaving_an_unchanged_batch_is_not_blocked_by_itself(self):
-        row = self._member_mandate_row()
-        batch = self._insert_batch_1222([row])
-        batch.batch_description = "edited"
+    def test_control_a_batch_is_not_blocked_by_its_own_rows(self):
+        """The holder of every row is the batch itself: adding a row, and submitting, must
+        pass. Both go through the predicate with exclude_batch set, so ignoring it reddens this."""
+        row_a = self._member_mandate_row()
+        row_b = self._member_mandate_row(35.0, "1991-02-02")
+        batch = self._insert_batch_1222([row_a])
+        batch.append("invoices", dict(row_b))
         batch.save()
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "batch_description"), "edited")
+        self.assertEqual(len(batch.invoices), 2)
+        batch.submit()
+        self.assertEqual(batch.docstatus, 1)
 
     def test_submit_is_refused_when_a_legacy_draft_pair_shares_an_invoice(self):
         """The two drafts exist (planted below the document layer, as pre-fix data does).
@@ -143,14 +155,25 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
         )
         self._assert_second_batch_accepted_1222(row)
 
-    def test_invoice_of_a_cancelled_batch_whose_rows_were_not_cascaded_is_batchable(self):
-        """Shortcut: parent set to docstatus 2 / Cancelled directly, rows left at 1, so the
-        PARENT-status half of the predicate is what releases the invoice."""
+    def test_cancelled_parent_docstatus_alone_releases_the_invoice(self):
+        """Shortcut: parent docstatus 2 with its status left as submission set it and rows left at 1, so
+        only the parent's docstatus clause can release the invoice."""
         row = self._member_mandate_row()
         first = self._insert_batch_1222([row])
         first.submit()
-        frappe.db.set_value("Direct Debit Batch", first.name, {"docstatus": 2, "status": "Cancelled"})
-        frappe.db.set_value("Direct Debit Batch Invoice", {"parent": first.name}, "docstatus", 1)
+        frappe.db.set_value("Direct Debit Batch", first.name, "docstatus", 2)
+        self.assertNotIn(
+            frappe.db.get_value("Direct Debit Batch", first.name, "status"), ("Cancelled", "Rolled Back")
+        )
+        self._assert_second_batch_accepted_1222(row)
+
+    def test_cancelled_parent_status_alone_releases_the_invoice(self):
+        """Shortcut: status 'Cancelled' written on a docstatus-1 parent whose rows are at 1,
+        so only the parent's status clause can release the invoice."""
+        row = self._member_mandate_row()
+        first = self._insert_batch_1222([row])
+        first.submit()
+        frappe.db.set_value("Direct Debit Batch", first.name, "status", "Cancelled")
         self._assert_second_batch_accepted_1222(row)
 
     def test_invoice_of_a_rolled_back_batch_is_batchable(self):
@@ -169,8 +192,12 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
         )
         self._assert_second_batch_accepted_1222(row)
 
-    def test_returned_invoice_is_batchable_again(self):
-        """#4005: once the row carries the return marker the invoice is eligible again."""
+    def test_returned_row_still_holds_the_invoice_until_the_4005_unlock_slice(self):
+        """A row the bank RETURNED (Failed + RETURNED, as record_returned_collection writes
+        it) keeps holding its invoice here: the optimizer, monthly flow and retry still refuse
+        it, so releasing it in `validate` alone would be the #4005 unlock arriving half done.
+        The slice that flips every reader must flip this test with it. Shortcut: row written
+        with set_value, the real return flow needs a booked Payment Entry."""
         row = self._member_mandate_row()
         first = self._insert_batch_1222([row])
         frappe.db.set_value(
@@ -178,7 +205,7 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
             self._first_batch_row_name_1222(first, row["invoice"]),
             {"status": "Failed", "result_code": ROW_RETURNED_CODE},
         )
-        self._assert_second_batch_accepted_1222(row)
+        self.assertIn(first.name, self._refused_message_1222([row]))
 
     def test_invoice_left_out_of_the_file_is_batchable_again(self):
         row = self._member_mandate_row()
@@ -210,6 +237,59 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
         self.assertIn(first.name, self._refused_message_1222([row]))
 
 
+class TestOptimizerRunSkipsARefusedGroup1222(_CrossBatchBase1222):
+    """One group whose invoice another run already batched is skipped, not the whole run."""
+
+    def _two_groups_1222(self):
+        stale = self._member_mandate_row()
+        good = self._member_mandate_row(35.0, "1991-02-02")
+        holder = self._insert_batch_1222([stale])
+        return stale, good, holder
+
+    def _run_optimizer_1222(self, groups):
+        from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
+
+        eligible = [dict(row) for group in groups for row in group]
+        with (
+            patch.object(opt, "get_eligible_invoices_for_batching", return_value=eligible),
+            patch.object(opt, "analyze_invoices_for_optimization", return_value={}),
+            patch.object(opt, "create_optimal_batch_groups", return_value=groups),
+        ):
+            return opt, opt.create_optimal_batches(target_date=add_days(today(), 1))
+
+    def test_a_refused_group_is_skipped_and_the_remaining_groups_are_built(self):
+        stale, good, holder = self._two_groups_1222()
+        _opt, result = self._run_optimizer_1222([[dict(stale)], [dict(good)]])
+        for name in result.get("batch_names", []):
+            self._track("Direct Debit Batch", name)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["batches_created"], 1)
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch Invoice", {"invoice": good["invoice"]}, "parent"), result["batch_names"][0])
+        skipped = result["already_batched_skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["invoices"], [stale["invoice"]])
+        self.assertEqual(skipped[0]["held_by"], [{"invoice": stale["invoice"], "batch": holder.name}])
+        self.assertEqual(frappe.db.count("Direct Debit Batch Invoice", {"invoice": stale["invoice"]}), 1)
+
+    def test_any_other_failure_still_ends_the_run(self):
+        """Control: only the cross-batch refusal is skipped. A lock wait, a deadlock and an
+        ordinary error end the run as before (nothing after the failing group is built)."""
+        good = self._member_mandate_row()
+        other = self._member_mandate_row(35.0, "1991-02-02")
+        self.expectErrorLog("DD Batch Optimization Error")
+        for error in (RuntimeError("boom"), frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+            before = frappe.db.count("Direct Debit Batch")
+            from verenigingen.verenigingen_payments.api import dd_batch_optimizer as opt
+
+            with patch.object(opt, "create_dd_batch_document", side_effect=error):
+                _opt, result = self._run_optimizer_1222([[dict(good)], [dict(other)]])
+            self.assertFalse(result["success"], error)
+            self.assertEqual(result["batches_created"], 0)
+            self.assertNotIn("already_batched_skipped", result)
+            self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
+
+
 class TestOptimizerStaleEligibility1222(_CrossBatchBase1222):
     """The optimizer reads eligibility once per run. A second run that read it before the
     first batch existed batches the invoice again; modelled here by handing the optimizer's
@@ -239,6 +319,194 @@ class TestOptimizerStaleEligibility1222(_CrossBatchBase1222):
         self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
         # the refused batch must not leave a second Pending usage row for the invoice
         self.assertEqual(frappe.db.count("SEPA Mandate Usage", usage_filters), usage_before)
+
+
+class TestDirectChildWrite1222(_CrossBatchBase1222):
+    """`POST /api/resource/Direct Debit Batch Invoice` is `new_doc(...).insert()` on the CHILD:
+    it never runs the parent's validate. Production never inserts a child row directly
+    (grep: no writer), so a direct insert, or a direct re-point of `invoice`, is refused."""
+
+    def _direct_row_1222(self, batch, row):
+        return frappe.get_doc(
+            {
+                **row,
+                "doctype": "Direct Debit Batch Invoice",
+                "parent": batch.name,
+                "parenttype": "Direct Debit Batch",
+                "parentfield": "invoices",
+            }
+        )
+
+    def _open_holders_1222(self, invoice):
+        return frappe.db.sql(
+            "select parent from `tabDirect Debit Batch Invoice` where invoice=%s and docstatus!=2", invoice
+        )
+
+    def _assert_direct_insert_refused_1222(self, user):
+        row_a = self._member_mandate_row()
+        row_b = self._member_mandate_row(35.0, "1991-02-02")
+        self._insert_batch_1222([row_a])
+        batch_b = self._insert_batch_1222([row_b])
+        self.addCleanup(frappe.set_user, "Administrator")
+        frappe.set_user(user)
+        with self.assertRaises(frappe.ValidationError):
+            self._direct_row_1222(batch_b, row_a).insert()
+        frappe.set_user("Administrator")
+        self.assertEqual(len(self._open_holders_1222(row_a["invoice"])), 1)
+
+    def test_direct_child_insert_as_a_staff_user_is_refused(self):
+        self._assert_direct_insert_refused_1222(self._staff_user_1222())
+
+    def test_direct_child_insert_as_administrator_is_refused(self):
+        self._assert_direct_insert_refused_1222("Administrator")
+
+    def test_direct_child_insert_duplicating_a_row_of_its_own_batch_is_refused(self):
+        row = self._member_mandate_row()
+        batch = self._insert_batch_1222([row])
+        with self.assertRaises(frappe.ValidationError):
+            self._direct_row_1222(batch, row).insert()
+        self.assertEqual(
+            frappe.db.count("Direct Debit Batch Invoice", {"parent": batch.name, "invoice": row["invoice"]}), 1
+        )
+
+    def test_direct_repoint_of_an_existing_row_to_a_held_invoice_is_refused(self):
+        row_a = self._member_mandate_row()
+        row_b = self._member_mandate_row(35.0, "1991-02-02")
+        self._insert_batch_1222([row_a])
+        batch_b = self._insert_batch_1222([row_b])
+        child = frappe.get_doc(
+            "Direct Debit Batch Invoice", self._first_batch_row_name_1222(batch_b, row_b["invoice"])
+        )
+        child.invoice = row_a["invoice"]
+        with self.assertRaises(frappe.ValidationError):
+            child.save()
+
+    def test_control_direct_save_of_a_row_that_keeps_its_invoice_is_allowed(self):
+        """dd_batch_api's update_mandate path loads a row and saves it standalone."""
+        row = self._member_mandate_row()
+        batch = self._insert_batch_1222([row])
+        child = frappe.get_doc(
+            "Direct Debit Batch Invoice", self._first_batch_row_name_1222(batch, row["invoice"])
+        )
+        child.result_message = "touched directly"
+        child.save()
+        self.assertEqual(
+            frappe.db.get_value("Direct Debit Batch Invoice", child.name, "result_message"),
+            "touched directly",
+        )
+
+    def test_control_a_row_saved_through_its_parent_is_not_refused_by_the_child_rule(self):
+        row = self._member_mandate_row()
+        batch = self._insert_batch_1222([row])
+        batch.invoices[0].result_message = "via parent"
+        batch.save()
+        self.assertEqual(
+            frappe.db.get_value("Direct Debit Batch Invoice", batch.invoices[0].name, "result_message"),
+            "via parent",
+        )
+
+
+class TestLockFootprint1222(_CrossBatchBase1222):
+    """What the check's locks do to OTHER batches, and the lock order against reconciliation."""
+
+    def _create_commit_1222(self):
+        frappe.db.commit()
+
+    def _create_on_second_connection_1222(self, site, work, outcome, ready):
+        frappe.init(site=site)
+        frappe.connect()
+        try:
+            frappe.set_user("Administrator")
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 4")
+            work(outcome, ready)
+            frappe.db.commit()
+        except Exception as exc:
+            frappe.db.rollback()
+            outcome["error"] = exc
+        finally:
+            ready.set()
+            frappe.destroy()
+
+    def _run_thread_1222(self, work, wait_ready=True):
+        outcome, ready = {}, threading.Event()
+        worker = threading.Thread(
+            target=self._create_on_second_connection_1222,
+            args=(frappe.local.site, work, outcome, ready),
+            daemon=True,
+        )
+        worker.start()
+        if wait_ready:
+            self.assertTrue(ready.wait(30))
+            worker.join(timeout=30)
+            self.assertFalse(worker.is_alive())
+        return worker, outcome, ready
+
+    def _unrelated_batch_1222(self):
+        batch = self._insert_batch_1222([self._member_mandate_row(45.0, "1992-03-03")])
+        self._create_commit_1222()
+        return batch
+
+    @staticmethod
+    def _touch_rows_of_1222(batch_name):
+        def work(outcome, ready):
+            frappe.db.sql(
+                "UPDATE `tabDirect Debit Batch Invoice` SET result_message = 'unrelated' WHERE parent = %s",
+                batch_name,
+            )
+
+        return work
+
+    def test_validating_a_new_batch_does_not_block_an_unrelated_batch(self):
+        unrelated = self._unrelated_batch_1222()
+        row = self._member_mandate_row()
+        self._create_commit_1222()
+        batch = self._unsaved_batch([row])
+        batch.validate_invoices_not_in_another_open_batch()  # locks held until rollback
+
+        _worker, outcome, _ready = self._run_thread_1222(self._touch_rows_of_1222(unrelated.name))
+        self.assertNotIn("error", outcome, "an unrelated batch's rows were locked by the check")
+
+    def test_validating_an_added_row_does_not_block_an_unrelated_batch(self):
+        unrelated = self._unrelated_batch_1222()
+        existing = self._insert_batch_1222([self._member_mandate_row(35.0, "1991-02-02")])
+        row = self._member_mandate_row()
+        self._create_commit_1222()
+        existing.append("invoices", dict(row))
+        existing.validate_invoices_not_in_another_open_batch()  # exclude_batch set: the other shape
+
+        _worker, outcome, _ready = self._run_thread_1222(self._touch_rows_of_1222(unrelated.name))
+        self.assertNotIn("error", outcome, "an unrelated batch's rows were locked by the check")
+
+    def test_adding_an_already_batched_invoice_never_deadlocks_with_reconciliation(self):
+        """Reconciliation locks the batch and its rows first, then the invoice (via the Payment
+        Entry). The save below must refuse the already-batched invoice WITHOUT waiting on that
+        batch, and the reconciliation must then finish without a deadlock."""
+        row = self._member_mandate_row()
+        holder = self._insert_batch_1222([row])
+        self._create_commit_1222()
+        other = self._unsaved_batch([row])
+        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 4")
+        release = threading.Event()
+
+        def reconcile(outcome, ready):
+            frappe.db.sql("SELECT name FROM `tabDirect Debit Batch` WHERE name = %s FOR UPDATE", holder.name)
+            frappe.db.sql(
+                "UPDATE `tabDirect Debit Batch Invoice` SET status = status WHERE parent = %s", holder.name
+            )
+            ready.set()
+            release.wait(30)
+            frappe.db.sql("SELECT name FROM `tabSales Invoice` WHERE name = %s FOR UPDATE", row["invoice"])
+
+        worker, outcome, ready = self._run_thread_1222(reconcile, wait_ready=False)
+        self.assertTrue(ready.wait(30))
+        try:
+            with self.assertRaises(frappe.ValidationError) as ctx:
+                other.validate_invoices_not_in_another_open_batch()
+            self.assertIn(holder.name, str(ctx.exception))
+        finally:
+            release.set()
+            worker.join(timeout=30)
+        self.assertNotIn("error", outcome, "reconciliation lost a deadlock to the check")
 
 
 class TestTwoConnectionOverlap1222(_CrossBatchBase1222):

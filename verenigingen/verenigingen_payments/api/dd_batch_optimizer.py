@@ -81,6 +81,7 @@ def create_optimal_batches(target_date=None, config=None):
     batch_groups = []
     created_batches = []
     undeterminable_invoices = []  # left out of every batch: sequence type undeterminable (#2716)
+    already_batched = []  # groups refused because an invoice is in another open batch (#1222)
 
     try:
         # Step 1: Get all eligible invoices
@@ -102,8 +103,13 @@ def create_optimal_batches(target_date=None, config=None):
 
         # Step 4: Create actual DD batch documents
         for group_index, batch_group in enumerate(batch_groups):
-            batch_doc = create_dd_batch_document(
-                batch_group, target_date, group_index + 1, batch_config, skipped=undeterminable_invoices
+            batch_doc = _create_group_batch_or_skip(
+                batch_group,
+                target_date,
+                group_index + 1,
+                batch_config,
+                undeterminable_invoices,
+                already_batched,
             )
             if batch_doc:  # None when every row's sequence type was undeterminable (#2716)
                 created_batches.append(batch_doc)
@@ -121,6 +127,7 @@ def create_optimal_batches(target_date=None, config=None):
             "total_invoices": len(eligible_invoices),
             "invoices_batched": sum(batch.entry_count for batch in created_batches),
             "undeterminable_skipped": undeterminable_invoices,
+            "already_batched_skipped": already_batched,
             "optimization_report": optimization_report,
         }
 
@@ -161,6 +168,39 @@ def create_optimal_batches(target_date=None, config=None):
             "batch_names": created_names,
             "batches_planned": len(batch_groups),
         }
+
+
+def _create_group_batch_or_skip(
+    batch_group, target_date, batch_number, config, undeterminable, already_batched
+):
+    """`create_dd_batch_document`, except that one group whose invoice is already in another
+    open batch is SKIPPED and recorded in `already_batched`, instead of ending the run (#1222).
+
+    That refusal is what an overlapping run (scheduler, "run now", the optimizer page) causes,
+    after eligibility was read once. Nothing was persisted for the group (the document builder
+    rolled its usage rows back), so the other groups are still safe to build, and the skipped
+    invoices stay eligible for the next run. This is the same choice #627 made one step
+    earlier (collection_rows: "drop the affected invoice instead of the month"). Only this
+    exception class is caught: a refusal for any other reason, and a lock wait or deadlock
+    (1205/1213), keep ending the run as before.
+    """
+    from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
+
+    log_length = len(frappe.local.message_log)
+    try:
+        return create_dd_batch_document(
+            batch_group, target_date, batch_number, config, skipped=undeterminable
+        )
+    except InvoiceInAnotherOpenBatch as refusal:
+        del frappe.local.message_log[log_length:]  # the refusal is reported in the result, not as a popup
+        already_batched.append(
+            {
+                "invoices": [row.get("invoice") for row in batch_group],
+                "held_by": [{"invoice": invoice, "batch": batch} for invoice, batch in refusal.holders],
+                "error": str(refusal),
+            }
+        )
+        return None
 
 
 def _describe_what_was_lost(created, planned):
