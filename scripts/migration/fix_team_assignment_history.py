@@ -97,7 +97,7 @@ def fix_team_assignment_history(team_name=None, volunteer_name=None):
                 # and a row lock lives until the transaction ends, so a single commit
                 # at the end would hold an X-lock on every volunteer in the site for
                 # the whole sweep. Same trade-off as
-                # team_admin_utilities.fix_all_missing_assignment_history (#411).
+                # the former team_admin_utilities.fix_all_missing_assignment_history (#411).
                 frappe.db.commit()
 
             return {"success": True, "message": f"Fixed {fixed_count} assignments"}

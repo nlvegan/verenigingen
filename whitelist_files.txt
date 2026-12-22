@@ -185,7 +185,6 @@
 ./verenigingen/api/simple_payment_history_check.py
 ./verenigingen/api/smart_mapping_deployment_guide.py
 ./verenigingen/api/suspension_api.py
-./verenigingen/api/team_admin_utilities.py
 ./verenigingen/api/team_management.py
 ./verenigingen/api/termination_api.py
 ./verenigingen/api/test_mollie_integration.py

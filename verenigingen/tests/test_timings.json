@@ -86,7 +86,6 @@
  "verenigingen.tests.api.test_sepa_startup_check": 1,
  "verenigingen.tests.api.test_skipped_mail_not_counted_sent": 2,
  "verenigingen.tests.api.test_skipped_mail_not_reported_sent_sweep": 4,
- "verenigingen.tests.api.test_team_admin_utilities": 3,
  "verenigingen.tests.api.test_team_management_permission_oracle": 3,
  "verenigingen.tests.api.test_unlink_donor_customer_remove_flag_2327": 9,
  "verenigingen.tests.api.test_unlink_donor_customer_staff_delete_2328": 16,
