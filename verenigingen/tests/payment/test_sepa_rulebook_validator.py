@@ -13,6 +13,7 @@ Target: verenigingen/verenigingen_payments/utils/sepa_rulebook_validator.py
 """
 
 from datetime import date, timedelta
+from unittest.mock import patch
 
 from frappe.tests.utils import FrappeTestCase
 
@@ -42,6 +43,20 @@ NS_08 = "urn:iso:std:iso:20022:tech:xsd:pain.008.001.08"
 NS_02 = "urn:iso:std:iso:20022:tech:xsd:pain.008.001.02"
 
 
+def _default_collection_date(today=None):
+    """today+10, rolled forward to a Mon-Fri.
+
+    NL002 (validate_dutch_business_days) flags a Saturday/Sunday collection date, so an
+    unrolled today+10 turns every "clean file" control red two days out of seven (#4683:
+    2027-01-02). The validator's holiday list covers 2025 only, so weekends are the whole
+    calendar surface for current dates.
+    """
+    collection_date = (today or getdate()) + timedelta(days=10)
+    while collection_date.weekday() >= 5:  # 5=Sat, 6=Sun, same test as the validator
+        collection_date += timedelta(days=1)
+    return collection_date
+
+
 def _build_xml(
     namespace=NS_08,
     msg_id="MSG-12345",
@@ -65,7 +80,7 @@ def _build_xml(
     if cre_dt_tm is None:
         cre_dt_tm = (now_datetime() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
     if collection_date is None:
-        collection_date = (getdate() + timedelta(days=10)).isoformat()
+        collection_date = _default_collection_date().isoformat()
     if transactions is None:
         transactions = [
             {
@@ -182,13 +197,7 @@ class TestValidateSepaXmlHappyPath(FrappeTestCase):
         self.validator = SEPARulebookValidator()
 
     def test_valid_xml_is_compliant(self):
-        # Use a collection date that is guaranteed to be a weekday: otherwise the
-        # NL002 "weekend" info rule fires whenever today()+10 lands on a Sat/Sun,
-        # dropping compliance_score to 99 (a calendar-dependent flake on CI).
-        collection_date = getdate() + timedelta(days=10)
-        while collection_date.weekday() >= 5:  # 5=Sat, 6=Sun
-            collection_date += timedelta(days=1)
-        result = self.validator.validate_sepa_xml(_build_xml(collection_date=collection_date.isoformat()))
+        result = self.validator.validate_sepa_xml(_build_xml())
         self.assertTrue(result["is_compliant"], msg=f"issues: {result['issues']}")
         self.assertEqual(result["compliance_score"], 100)
         self.assertEqual(result["total_issues"], 0)
@@ -730,13 +739,7 @@ class TestParityAfterRefactor(FrappeTestCase):
         self.validator = SEPARulebookValidator()
 
     def _compliant_xml(self, namespace=NS_08):
-        # Collection date guaranteed to be a weekday to avoid the NL002 weekend flake.
-        from datetime import timedelta
-
-        collection_date = getdate() + timedelta(days=10)
-        while collection_date.weekday() >= 5:
-            collection_date += timedelta(days=1)
-        return _build_xml(namespace=namespace, collection_date=collection_date.isoformat())
+        return _build_xml(namespace=namespace)
 
     # --- _extract_namespace parity ---
 
@@ -813,3 +816,33 @@ class TestParityAfterRefactor(FrappeTestCase):
         pmt_issues = [i for i in result["issues"] if i["rule_id"] == "PMT001"]
         # Default is CORE (5-day min), so 2-day lead time must still be flagged.
         self.assertTrue(any("too early" in i["message"] for i in pmt_issues))
+
+
+class TestDefaultCollectionDateIsABusinessDay(FrappeTestCase):
+    """The fixture default must never trip NL002, whatever "today" is (#4683 time-bomb)."""
+
+    # (today, why): today+10 lands on Sat / Sun / Mon / 1 Jan (a Friday in 2027)
+    CASES = [
+        (date(2026, 12, 23), "+10 = Sat 2027-01-02"),
+        (date(2026, 12, 24), "+10 = Sun 2027-01-03"),
+        (date(2026, 12, 25), "+10 = Mon 2027-01-04"),
+        (date(2026, 12, 22), "+10 = Fri 2027-01-01"),
+    ]
+
+    def test_default_is_never_a_weekend_and_passes_nl002(self):
+        validator = SEPARulebookValidator()
+        for today, why in self.CASES:
+            with self.subTest(why):
+                d = _default_collection_date(today)
+                self.assertLess(d.weekday(), 5, msg=f"{d} is a weekend ({why})")
+                self.assertGreaterEqual(d, today + timedelta(days=10))
+                with patch(f"{__name__}.getdate", return_value=today):
+                    xml = _build_xml()
+                result = validator.validate_sepa_xml(xml)
+                self.assertEqual([i for i in result["issues"] if i["rule_id"] == "NL002"], [])
+
+    def test_control_a_weekend_date_is_still_flagged(self):
+        # Control: the assertion above can only pass because the helper rolled forward.
+        xml = _build_xml(collection_date="2027-01-02")
+        result = SEPARulebookValidator().validate_sepa_xml(xml)
+        self.assertTrue(any(i["rule_id"] == "NL002" for i in result["issues"]))
