@@ -6,6 +6,11 @@ read, for any role that can open Ponto Settings, while every reader that needs t
 (certificate manager, Ponto client, OAuth service) still gets it through the protected
 read. The migration patch moves an existing stored value without ever logging it.
 
+Note: `tests/sepa/test_ponto_client.py` (the mTLS cases near lines 730-780) and
+`tests/sepa/test_ponto_betaalverzoek_client_unit.py` assign the key as an IN-MEMORY attribute of a
+settings document; they never go through stored data, so they are NOT guards for the reader path.
+The reader guards are in this module.
+
 Only sentinel strings and a throwaway self-signed certificate/key generated at run time
 are used. The transport is stubbed; nothing here contacts Ponto.
 
@@ -24,6 +29,7 @@ from unittest.mock import MagicMock
 
 import frappe
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
@@ -74,6 +80,10 @@ def _auth_ciphertext(fieldname):
     return rows[0][0] if rows else None
 
 
+def _version_text():
+    return " ".join(frappe.db.sql_list("SELECT data FROM `tabVersion`") or [""])
+
+
 class _PontoKeyTestBase(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
@@ -87,14 +97,15 @@ class _PontoKeyTestBase(FrappeTestCase):
         cls._snapshot.restore()
         super().tearDownClass()
 
-    def _save_settings(self, **fields):
+    def _save_settings(self, record_version=False, **fields):
         settings = frappe.get_single(DT)
         settings.sandbox_mode = 1
         settings.sandbox_client_id = "test_sandbox_client"
         settings.sandbox_client_secret = "test_sandbox_secret"
         for key, value in fields.items():
             setattr(settings, key, value)
-        settings.save()
+        # save() forces ignore_version while tests run; the change log is what is under test
+        settings.save(ignore_version=False if record_version else None)
         return settings
 
 
@@ -197,6 +208,44 @@ class TestKeysAreNotReturnedByReads(_PontoKeyTestBase):
         self.assertFalse(settings.get_password("ibanity_private_key", raise_exception=False))
 
 
+    def test_key_set_through_the_new_path_leaves_no_plaintext_in_the_change_log(self):
+        """Ponto Settings tracks changes: a key (and its replacement) must not land in Version."""
+        visible = f"visible-{uuid.uuid4().hex}"
+        self._save_settings(record_version=True, sandbox_client_id=visible)
+        self._save_settings(
+            record_version=True,
+            ibanity_private_key=self.sentinels["ibanity_private_key"] + "-rotated",
+            signature_private_key=self.sentinels["signature_private_key"] + "-rotated",
+        )
+        text = _version_text()
+        self.assertIn(visible, text, "control: the change log must record an ordinary changed field")
+        self.assertIn("ibanity_private_key", text, "control: the change log must see that the key field changed")
+        for sentinel in self.sentinels.values():
+            self.assertNotIn(sentinel, text)
+
+    def test_cleared_key_with_mtls_on_warns_and_the_client_runs_without_mtls(self):
+        self._save_settings(use_ibanity_mtls=1, ibanity_certificate=self.cert_pem)
+        frappe.local.message_log = []
+        self._save_settings(ibanity_private_key="")
+        messages = " ".join(str(m) for m in frappe.local.message_log)
+        self.assertIn("mTLS key missing", messages)
+        self.assertFalse(SecureCertManager().setup_from_settings())
+        token_manager = MagicMock()
+        client = PontoClient(token_manager=token_manager)
+        try:
+            self.assertFalse(client._use_mtls, "a cleared key must not leave mTLS active")
+        finally:
+            client.__del__()
+
+    def test_no_warning_when_the_key_is_set_or_mtls_is_off(self):
+        self._save_settings(use_ibanity_mtls=1, ibanity_certificate=self.cert_pem)  # key from setUp
+        frappe.local.message_log = []
+        self._save_settings(use_ibanity_mtls=1, ibanity_certificate=self.cert_pem)
+        self.assertNotIn("mTLS key missing", " ".join(str(m) for m in frappe.local.message_log))
+        self._save_settings(use_ibanity_mtls=0, ibanity_private_key="")
+        self.assertNotIn("mTLS key missing", " ".join(str(m) for m in frappe.local.message_log))
+
+
 class TestReadersUseTheProtectedStore(_PontoKeyTestBase):
     """Every consumer of the key still builds a working mTLS client from protected storage."""
 
@@ -230,6 +279,27 @@ class TestReadersUseTheProtectedStore(_PontoKeyTestBase):
         manager._cleanup()
         self.assertFalse(os.path.exists(key_path))
         self.assertFalse(os.path.exists(cert_path))
+
+    def test_4096_bit_and_crlf_keys_reach_the_key_file_unchanged(self):
+        big_key = (
+            rsa.generate_private_key(public_exponent=65537, key_size=4096)
+            .private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.TraditionalOpenSSL,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            .decode("utf-8")
+        )
+        for label, key in (("4096-bit", big_key), ("CRLF", self.key_pem.replace("\n", "\r\n"))):
+            with self.subTest(label):
+                self._save_settings(ibanity_private_key=key)
+                manager = self._manager()
+                self.assertTrue(manager.setup_from_settings())
+                with open(manager.get_cert_files()[1], "rb") as f:
+                    written = f.read()
+                self.assertEqual(written, key.encode("utf-8"))
+                serialization.load_pem_private_key(written, password=None)  # still a loadable key
+                manager._cleanup()
 
     def test_certificate_manager_refuses_when_the_key_is_missing(self):
         self._save_settings(ibanity_private_key="")
@@ -305,6 +375,11 @@ class TestMigrationPatch(_PontoKeyTestBase):
         for fieldname, value in self.sentinels.items():
             _store_raw_single_value(fieldname, value)
 
+    def tearDown(self):
+        for attr in ("v_first", "v_rotated", "v_mixed", "v_other"):
+            if getattr(self, attr, None):
+                frappe.db.sql("DELETE FROM `tabVersion` WHERE name = %s", getattr(self, attr))
+
     def _run_patch(self):
         import importlib
 
@@ -346,12 +421,26 @@ class TestMigrationPatch(_PontoKeyTestBase):
         self.assertEqual({f: _auth_ciphertext(f) for f in KEY_FIELDS}, cipher)
         self.assertEqual({f: _raw_single_value(f) for f in KEY_FIELDS}, raw)
 
-    def test_an_existing_protected_value_is_never_overwritten(self):
+    def test_a_raw_value_wins_over_a_stale_protected_row(self):
+        """Until the patch ran, a document read served the raw value, so that is what mTLS used."""
         fieldname = KEY_FIELDS[0]
-        set_encrypted_password(DT, DT, "SENTINEL-already-protected", fieldname)
+        set_encrypted_password(DT, DT, "SENTINEL-stale-protected", fieldname)
         self._run_patch()
-        self.assertEqual(get_decrypted_password(DT, DT, fieldname), "SENTINEL-already-protected")
-        self.assertNotIn(self.sentinels[fieldname], _raw_single_value(fieldname) or "")
+        self.assertEqual(get_decrypted_password(DT, DT, fieldname), self.sentinels[fieldname])
+
+    def test_a_masked_old_value_leaves_the_protected_value_alone(self):
+        fieldname = KEY_FIELDS[0]
+        _store_raw_single_value(fieldname, "*****")
+        set_encrypted_password(DT, DT, "SENTINEL-already-migrated", fieldname)
+        self._run_patch()
+        self.assertEqual(get_decrypted_password(DT, DT, fieldname), "SENTINEL-already-migrated")
+
+    def test_whitespace_only_old_value_is_not_migrated_as_a_key(self):
+        for fieldname in KEY_FIELDS:
+            _store_raw_single_value(fieldname, " \n\t ")
+        self._run_patch()
+        for fieldname in KEY_FIELDS:
+            self.assertIsNone(_auth_ciphertext(fieldname))
 
     def test_empty_old_storage_creates_nothing(self):
         for fieldname in KEY_FIELDS:
@@ -367,6 +456,56 @@ class TestMigrationPatch(_PontoKeyTestBase):
         self._run_patch()
         for fieldname in KEY_FIELDS:
             self.assertIsNone(_auth_ciphertext(fieldname))
+
+    def _seed_version(self, ref_doctype, changed, **extra):
+        data = {"added": [], "changed": changed, "data_import": None, "removed": [], "row_changed": []}
+        data.update(extra)
+        doc = frappe.get_doc(
+            {"doctype": "Version", "ref_doctype": ref_doctype, "docname": ref_doctype, "data": json.dumps(data)}
+        ).insert()
+        return doc.name
+
+    def _version_data(self, name):
+        rows = frappe.db.sql("SELECT data FROM `tabVersion` WHERE name = %s", name)
+        return json.loads(rows[0][0]) if rows else None
+
+    def _seed_old_schema_history(self):
+        new_key, old_key, other = (self.sentinels["ibanity_private_key"], "SENTINEL-old-key", "unrelated")
+        sig = self.sentinels["signature_private_key"]
+        self.v_first = self._seed_version(DT, [["ibanity_private_key", None, new_key]])
+        self.v_rotated = self._seed_version(DT, [["ibanity_private_key", old_key, new_key]])
+        self.v_mixed = self._seed_version(
+            DT,
+            [["sandbox_client_id", None, other], ["signature_private_key", None, sig], ["name", "a", "b"]],
+            row_changed=[["bank_account_mappings", 0, "row1", [["ibanity_private_key", old_key, new_key]]]],
+        )
+        # control: another doctype whose version data happens to name the same field
+        self.v_other = self._seed_version("User", [["ibanity_private_key", old_key, new_key]])
+
+    def test_version_history_loses_the_keys_and_keeps_everything_else(self):
+        self._seed_old_schema_history()
+        self._run_patch()
+        ponto_rows = " ".join(frappe.db.sql_list("SELECT data FROM `tabVersion` WHERE ref_doctype = %s", DT))
+        for sentinel in (*self.sentinels.values(), "SENTINEL-old-key"):
+            self.assertNotIn(sentinel, ponto_rows)
+        self.assertIsNone(self._version_data(self.v_first), "a row with only a key entry is deleted")
+        self.assertIsNone(self._version_data(self.v_rotated))
+        mixed = self._version_data(self.v_mixed)
+        self.assertEqual(mixed["changed"], [["sandbox_client_id", None, "unrelated"], ["name", "a", "b"]])
+        self.assertEqual(mixed["row_changed"], [])
+        self.assertNotIn("ibanity_private_key", json.dumps(mixed))
+        self.assertNotIn("signature_private_key", json.dumps(mixed))
+        control = self._version_data(self.v_other)
+        self.assertEqual(control["changed"], [["ibanity_private_key", "SENTINEL-old-key", self.sentinels["ibanity_private_key"]]])
+
+    def test_version_scrub_second_run_is_a_no_op(self):
+        self._seed_old_schema_history()
+        self._run_patch()
+        names = (self.v_first, self.v_rotated, self.v_mixed, self.v_other)
+        before = {n: frappe.db.sql("SELECT data, modified FROM `tabVersion` WHERE name = %s", n) for n in names}
+        self._run_patch()
+        after = {n: frappe.db.sql("SELECT data, modified FROM `tabVersion` WHERE name = %s", n) for n in names}
+        self.assertEqual(before, after)
 
     def test_patch_is_registered(self):
         from frappe.modules import patch_handler
