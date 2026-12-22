@@ -496,7 +496,7 @@ def validate_report_dates(*dates) -> None:
 def _report_operation_result(
     operation: str, params: Dict[str, Any], call, ok_message, failure_message: str
 ) -> OperationResult:
-    """Run one service report and wrap it in an OperationResult (never raises, except to refuse)."""
+    """Run one service report and wrap it in an OperationResult (never raises, except to refuse: a PermissionError propagates)."""
     context = {"operation": operation, "params": params}
     try:
         validate_report_dates(params.get("from_date"), params.get("to_date"))
@@ -511,6 +511,9 @@ def _report_operation_result(
     try:
         data = call(service)
         return OperationResult.ok(data, message=ok_message(data))
+    except frappe.PermissionError:
+        # The service methods hold the donation gate: a refusal is a refusal (403), not a failed result.
+        raise
     except Exception as e:
         service.logger.error(f"Error in donation report {operation}: {str(e)}")
         return OperationResult.fail(failure_message, errors=[str(e)], context=context)

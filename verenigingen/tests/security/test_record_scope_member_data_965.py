@@ -782,7 +782,7 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
                 "campaign_name": f"Campaign965 {self.uid[:6]}",
                 "chapter": self.chapter_b.name,
                 "event_type": "Other",
-                "status": "Draft",
+                "status": "Active",
                 "owner_type": owner_type,
                 "owner_reference": owner_reference,
             }
@@ -849,3 +849,305 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
             self.victim.name,
             [r.member for r in frappe.get_doc("Event Contact Campaign", stranger_campaign.name).contact_list],
         )
+
+    # ---- who may point a campaign at a chapter (review round 2, finding 1) -----------------------
+    ECC_MOD_965 = MEMBER_MOD + "event_contact_campaign.event_contact_campaign."
+
+    def _campaign_doc_965(self, chapter, owner_type, owner_reference, tag="x"):
+        return frappe.get_doc(
+            {
+                "doctype": "Event Contact Campaign",
+                "campaign_name": f"Campaign965{tag} {self.uid[:6]}",
+                "chapter": chapter,
+                "event_type": "Other",
+                "status": "Draft",
+                "owner_type": owner_type,
+                "owner_reference": owner_reference,
+            }
+        )
+
+    def _insert_as_user_965(self, user, doc):
+        """Insert ``doc`` as ``user`` through the normal permission path; tracks it for teardown."""
+        with self.as_user(user):
+            doc.insert()
+        self.track_doc("Event Contact Campaign", doc.name)
+        return doc
+
+    def test_a_team_member_cannot_create_a_team_campaign_naming_a_chapter_they_have_no_seat_on(self):
+        team = self._team_with_member_965(self.board_other.user)  # board of chapter A, on the team
+        doc = self._campaign_doc_965(self.chapter_b.name, "Team", team.name, "self")
+        with self.as_user(self.board_other.user):
+            with self.assertRaises(frappe.PermissionError):
+                doc.insert()
+        self.assertFalse(frappe.db.exists("Event Contact Campaign", {"campaign_name": doc.campaign_name}))
+
+    def test_a_team_member_cannot_repoint_a_legitimate_campaign_at_another_chapter(self):
+        team = self._team_with_member_965(self.board_other.user)
+        own = self._insert_as_user_965(
+            self.board_other.user, self._campaign_doc_965(self.chapter_a.name, "Team", team.name, "own")
+        )
+        self.assertTrue(own.name)
+        with self.as_user(self.board_other.user):
+            doc = frappe.get_doc("Event Contact Campaign", own.name)
+            doc.chapter = self.chapter_b.name
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+        self.assertEqual(frappe.db.get_value("Event Contact Campaign", own.name, "chapter"), self.chapter_a.name)
+        # ... and neither the read path nor the import serves the victim chapter through it.
+        self.assertNotIn(
+            self.victim.email,
+            self._blob(
+                self.board_other.user,
+                self.ECC_MOD_965 + "get_contactable_members",
+                chapter=self.chapter_b.name,
+                campaign=own.name,
+            )
+            or "",
+        )
+
+    def test_changing_owner_type_or_reference_is_checked_too(self):
+        """A team member who may write a campaign of a chapter they have no seat on (staff made it, their
+        team owns it) cannot hand it to ANOTHER team they sit on: the owner fields are checked like chapter.
+        The write stays allowed by the document rule (they are on the new team too), so only the owner
+        check can refuse it."""
+        team = self._team_with_member_965(self.board_other.user)
+        second_team = self._team_with_member_965(self.board_other.user)
+        campaign = self._campaign_965("Team", team.name)  # chapter B, staff-made
+        with self.as_user(self.board_other.user):
+            doc = frappe.get_doc("Event Contact Campaign", campaign.name)
+            doc.owner_reference = second_team.name
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+        self.assertEqual(frappe.db.get_value("Event Contact Campaign", campaign.name, "owner_reference"), team.name)
+
+    def test_legitimate_creators_still_create_and_edit_campaigns(self):
+        team_other = self._team_with_member_965(self.board_other.user)
+        # staff: any chapter, any owner
+        made = self._insert_as_user_965(
+            self.staff_user, self._campaign_doc_965(self.chapter_b.name, "Team", team_other.name, "staff")
+        )
+        self.assertEqual(made.chapter, self.chapter_b.name)
+        # a board member: their OWN chapter, owned by the chapter, by a team they sit on, or by themselves
+        for owner_type, ref in (
+            ("Chapter", self.chapter_a.name),
+            ("Team", team_other.name),
+            ("User", self.board_other.user),
+        ):
+            doc = self._insert_as_user_965(
+                self.board_other.user, self._campaign_doc_965(self.chapter_a.name, owner_type, ref, owner_type)
+            )
+            self.assertEqual(doc.chapter, self.chapter_a.name)
+        # the form's save path: a later edit that leaves chapter and owner alone is not re-checked
+        with self.as_user(self.board_other.user):
+            doc = frappe.get_doc("Event Contact Campaign", doc.name)
+            doc.campaign_name = f"Renamed965 {self.uid[:6]}"
+            doc.save()
+        # staff may re-point
+        with self.as_user(self.staff_user):
+            doc = frappe.get_doc("Event Contact Campaign", doc.name)
+            doc.chapter = self.chapter_b.name
+            doc.save()
+        # system saves are exempt
+        sys_doc = self._campaign_doc_965(self.chapter_b.name, "Team", team_other.name, "sys")
+        sys_doc.flags.ignore_permissions = True
+        with self.as_user(self.board_other.user):
+            sys_doc.insert()
+        self.track_doc("Event Contact Campaign", sys_doc.name)
+
+    def test_import_contactable_members_refuses_a_foreign_and_an_unknown_campaign_alike(self):
+        path = self.ECC_MOD_965 + "import_contactable_members"
+        foreign = self._campaign_965("Chapter", self.chapter_b.name)
+        self.assertTrue(frappe.db.exists("Event Contact Campaign", foreign.name))
+        for label, user in (("board of another chapter", self.board_other.user),):
+            with self.subTest(caller=label):
+                signature_foreign = self._refusal_signature(user, path, docname=foreign.name)
+                signature_unknown = self._refusal_signature(user, path, docname="ECC-NOPE-0001")
+                self.assertEqual(signature_foreign[0][0], "raised", signature_foreign)
+                self.assertEqual(signature_foreign, signature_unknown)
+
+    # ---- plain team volunteers and running campaigns (rulings 2026-12-22) ------------------------------
+    def _plain_member_user_965(self, tag, volunteer=True):
+        """A login with Member (+ Volunteer) roles, a linked Member, and (optionally) a Volunteer row.
+        No board or staff profile, so the HIGH tier refuses it on develop."""
+        member = self.create_test_member(
+            first_name=tag, last_name=f"Plain965{self.uid[:6]}", birth_date="1992-01-01"
+        )
+        email = f"plain965-{tag.lower()}-{frappe.generate_hash(length=6)}0@example.com"
+        roles = ["Verenigingen Member"] + (["Verenigingen Volunteer"] if volunteer else [])
+        self.create_test_user(email, roles=roles)
+        member.db_set({"status": "Active", "user": email})
+        vol = self.create_test_volunteer(member.name) if volunteer else None
+        return email, vol
+
+    def _plain_team_volunteer_965(self, team=None):
+        email, vol = self._plain_member_user_965("TeamVol")
+        team = team or self.create_test_team()
+        row = self.create_test_team_member(team.name, vol.name)
+        return email, team, row
+
+    def _list_965(self, user, campaign, chapter=None):
+        return self._blob(
+            user, self.ECC_MOD_965 + "get_contactable_members",
+            chapter=chapter or self.chapter_b.name, campaign=campaign,
+        )
+
+    def test_a_plain_team_volunteer_reads_the_running_campaigns_list_and_nothing_else(self):
+        email, team, _row = self._plain_team_volunteer_965()
+        campaign = self._campaign_965("Team", team.name)
+        campaign.db_set("status", "Active")
+        got = json.loads(self._list_965(email, campaign.name))
+        row = next(r for r in got if r["member"] == self.victim.name)
+        self.assertEqual(set(row), {"member", "member_name", "email", "phone"})
+        # Without the campaign, or for another chapter, the same login is refused as on develop.
+        module = importlib.import_module(self.ECC_MOD_965.rstrip("."))
+        with self.as_user(email):
+            with self.assertRaises(frappe.PermissionError):
+                module.get_contactable_members(chapter=self.chapter_b.name)
+            with self.assertRaises(frappe.PermissionError):
+                module.get_contactable_members(chapter=self.chapter_a.name, campaign=campaign.name)
+
+    def test_a_plain_team_volunteer_cannot_trigger_the_import_write(self):
+        """KEPT RULE: import writes the contact list onto the campaign, and a plain volunteer holds no
+        DocPerm on Event Contact Campaign, so the import stays refused for them; only the read opens."""
+        email, team, _row = self._plain_team_volunteer_965()
+        campaign = self._campaign_965("Team", team.name)
+        campaign.db_set("status", "Active")
+        module = importlib.import_module(self.ECC_MOD_965.rstrip("."))
+        with self.as_user(email):
+            with self.assertRaises(frappe.PermissionError):
+                module.import_contactable_members(docname=campaign.name)
+        self.assertEqual(frappe.get_doc("Event Contact Campaign", campaign.name).contact_list, [])
+
+    def test_only_a_running_campaign_serves_the_team_path(self):
+        email, team, _row = self._plain_team_volunteer_965()
+        outsider, _vol = self._plain_member_user_965("Outsider")
+        campaign = self._campaign_965("Team", team.name)
+        for status in ("Draft", "Completed", "Cancelled"):
+            campaign.db_set("status", status)
+            with self.subTest(status=status):
+                member_sig = self._refusal_signature(
+                    email, self.ECC_MOD_965 + "get_contactable_members",
+                    chapter=self.chapter_b.name, campaign=campaign.name,
+                )
+                outsider_sig = self._refusal_signature(
+                    outsider, self.ECC_MOD_965 + "get_contactable_members",
+                    chapter=self.chapter_b.name, campaign=campaign.name,
+                )
+                self.assertEqual(member_sig[0][0], "raised", member_sig)
+                self.assertEqual(member_sig, outsider_sig, "a non-running campaign must look like 'not on the team'")
+        campaign.db_set("status", "Active")
+        self.assertIn(self.victim.email, self._list_965(email, campaign.name))
+        campaign.db_set("status", "Cancelled")  # moved back: stops serving
+        self.assertIsNone(self._list_965(email, campaign.name))
+        # The ordinary path is untouched by the status: a board member of the chapter still reads it.
+        self.assertIn(self.victim.email, self._list_965(self.board_own.user, campaign.name))
+
+    def test_team_path_needs_an_active_row_on_the_owning_team(self):
+        email, team, row = self._plain_team_volunteer_965()
+        other_email, _other_team, _ = self._plain_team_volunteer_965()  # on ANOTHER team
+        campaign = self._campaign_965("Team", team.name)
+        campaign.db_set("status", "Active")
+        self.assertIsNone(self._list_965(other_email, campaign.name), "a member of another team was admitted")
+        frappe.db.set_value("Team Member", row.name, "is_active", 0)  # Mock justified: probe shortcut for leaving the team
+        self.assertIsNone(self._list_965(email, campaign.name), "an inactive Team Member row was admitted")
+
+    NON_TEAM_ADMISSION_965 = {
+        # caller -> does the call get past the HIGH tier (PermissionError means refused at the door)?
+        "member only": False,
+        "volunteer on no team": False,
+        "volunteer on another team": False,
+        "board of another chapter": True,
+        "basic seat of another chapter": True,
+        "staff": True,
+        "administrator": True,
+    }
+
+    def test_callers_outside_the_owning_team_are_admitted_exactly_as_before(self):
+        """The admission table of the endpoint for every caller who is NOT on the owning team. Run on the
+        branch and on the tree before the team rule (08573028d): identical rows, because the tier bypass
+        answers False for all of them."""
+        team = self.create_test_team()
+        self._plain_team_volunteer_965(team)
+        campaign = self._campaign_965("Team", team.name)
+        campaign.db_set("status", "Active")
+        member_only, _ = self._plain_member_user_965("MemberOnly", volunteer=False)
+        no_team, _ = self._plain_member_user_965("NoTeam")
+        other_team_user, _other_team, _ = self._plain_team_volunteer_965()
+        basic = self.create_test_board_member(self.chapter_a.name, "Basic", role_name=f"Test 965 basic {self.uid[:6]}")
+        callers = {
+            "member only": member_only,
+            "volunteer on no team": no_team,
+            "volunteer on another team": other_team_user,
+            "board of another chapter": self.board_other.user,
+            "basic seat of another chapter": basic.user,
+            "staff": self.staff_user,
+            "administrator": self.admin_user,
+        }
+        module = importlib.import_module(self.ECC_MOD_965.rstrip("."))
+        observed = {}
+        for label, user in callers.items():
+            with self.as_user(user):
+                try:
+                    module.get_contactable_members(chapter=self.chapter_b.name, campaign=campaign.name)
+                    observed[label] = True
+                except frappe.PermissionError:
+                    observed[label] = False
+        self.assertEqual(observed, self.NON_TEAM_ADMISSION_965)
+
+    def test_foreign_and_unknown_campaign_look_alike_to_callers_outside_the_team(self):
+        path = self.ECC_MOD_965 + "get_contactable_members"
+        no_team, _ = self._plain_member_user_965("NoTeam2")
+        team = self.create_test_team()
+        campaign = self._campaign_965("Team", team.name)
+        campaign.db_set("status", "Active")
+        for label, user in (("volunteer on no team", no_team), ("board of another chapter", self.board_other.user)):
+            with self.subTest(caller=label):
+                foreign = self._refusal_signature(user, path, chapter=self.chapter_b.name, campaign=campaign.name)
+                unknown = self._refusal_signature(user, path, chapter=self.chapter_b.name, campaign="ECC-NOPE-0001")
+                self.assertEqual(foreign, unknown)
+
+    def test_a_plain_team_volunteer_cannot_create_repoint_or_reactivate_a_campaign(self):
+        email, team, _row = self._plain_team_volunteer_965()
+        with self.as_user(email):
+            with self.assertRaises(frappe.PermissionError):
+                self._campaign_doc_965(self.chapter_b.name, "Team", team.name, "vol").insert()
+        campaign = self._campaign_965("Team", team.name)
+        campaign.db_set("status", "Cancelled")
+        for field, value in (("chapter", self.chapter_a.name), ("owner_type", "User"), ("status", "Active")):
+            with self.as_user(email):
+                try:
+                    doc = frappe.get_doc("Event Contact Campaign", campaign.name)
+                except frappe.PermissionError:
+                    continue  # cannot even open it: nothing to edit
+                setattr(doc, field, value)
+                with self.assertRaises(frappe.PermissionError, msg=field):
+                    doc.save()
+        stored = frappe.db.get_value("Event Contact Campaign", campaign.name, ["chapter", "owner_type", "status"], as_dict=True)
+        self.assertEqual(
+            (stored.chapter, stored.owner_type, stored.status), (self.chapter_b.name, "Team", "Cancelled")
+        )
+
+    def test_a_board_member_on_the_team_cannot_reactivate_a_campaign_of_a_foreign_chapter(self):
+        team = self._team_with_member_965(self.board_other.user)
+        campaign = self._campaign_965("Team", team.name)  # chapter B, staff-made
+        campaign.db_set("status", "Cancelled")
+        with self.as_user(self.board_other.user):
+            doc = frappe.get_doc("Event Contact Campaign", campaign.name)
+            doc.status = "Active"
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+            doc = frappe.get_doc("Event Contact Campaign", campaign.name)
+            doc.status = "Completed"  # closing it is not an opening: still allowed
+            doc.save()
+
+    # ---- the donation report runner: a refusal is a real PermissionError on both twins ----------------
+    def test_the_donation_runner_raises_the_refusal_on_both_entry_points(self):
+        self._seed_donation(chapter=self.chapter_b.name)
+        for prefix in self.DONATION_TWINS_965:
+            for name, kwargs in self.ORG_WIDE_REPORTS_965 + (("get_donations_by_chapter", {"chapter": self.chapter_b.name}),):
+                path = prefix + name
+                module, _, fn_name = path.rpartition(".")
+                fn = getattr(importlib.import_module(module), fn_name)
+                with self.as_user(self.board_other.user):
+                    with self.assertRaises(frappe.PermissionError, msg=path):
+                        fn(**kwargs)

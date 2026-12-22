@@ -1140,6 +1140,19 @@ def _is_api_request() -> bool:
     return isinstance(path, str) and path.startswith("/api/")
 
 
+def _admitted_by_alternative(alternative_admission, func, args, kwargs) -> bool:
+    """True when ``alternative_admission`` (see ``api_security_framework``) admits this call."""
+    if alternative_admission is None:
+        return False
+    import inspect
+
+    try:
+        bound = inspect.signature(func).bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        return False
+    return bool(alternative_admission(**bound))
+
+
 def api_security_framework(
     security_level: SecurityLevel = None,
     operation_type: OperationType = None,
@@ -1151,6 +1164,7 @@ def api_security_framework(
     self_service_only: bool = False,
     self_service_implicit_allowed: bool = False,
     max_request_size: int = None,
+    alternative_admission: Callable = None,
 ):
     """
     Comprehensive API Security Decorator
@@ -1180,6 +1194,13 @@ def api_security_framework(
         audit_level: Audit logging level (standard, detailed, minimal)
         custom_validators: Additional custom validation functions
         max_request_size: Override maximum request size in bytes (e.g., 10*1024*1024 for 10MB)
+        alternative_admission: Optional ``fn(**call_kwargs) -> bool``. When it returns True the ROLE-TIER
+            check is skipped for that one call; every other check (environment, rate limit, size, input
+            validation, audit, the endpoint's own record rules) still runs, and a False answer falls
+            through to the ordinary tier check, so no other caller is treated differently. For an
+            endpoint whose data is also owed to a caller the tier cannot name, such as the members of a
+            team that owns a record (#965). The function must be cheap, side-effect free and decide on the
+            record the call names; an exception it raises refuses the call.
         self_service_only: If True, users can only access their own data
         self_service_implicit_allowed: If True with self_service_only, allows operations
             without explicit member parameter (defaults to current user's member)
@@ -1214,7 +1235,8 @@ def api_security_framework(
                 framework.validate_environment_access(profile)
 
                 # Security validations
-                framework.validate_authentication(profile)
+                if not _admitted_by_alternative(alternative_admission, func, args, kwargs):
+                    framework.validate_authentication(profile)
                 framework.validate_request_method(profile)
                 operation_key = f"{func.__module__}.{func.__name__}"
                 framework.validate_request_size(profile, operation_key)
@@ -1473,7 +1495,9 @@ def critical_api(operation_type: OperationType = OperationType.FINANCIAL, self_s
 
 
 def high_security_api(
-    operation_type: OperationType = OperationType.MEMBER_DATA, self_service_only: bool = False
+    operation_type: OperationType = OperationType.MEMBER_DATA,
+    self_service_only: bool = False,
+    alternative_admission: Callable = None,
 ):
     """
     Decorator for high security APIs that need audit trails but allow read access.
@@ -1503,12 +1527,15 @@ def high_security_api(
     Args:
         operation_type: Classification for rate limiting (default: MEMBER_DATA)
         self_service_only: If True, users can only access their own data
+        alternative_admission: see ``api_security_framework``: lets one more kind of caller past the
+            tier for a call that names a record they own; everyone else is judged exactly as before
     """
     return api_security_framework(
         security_level=SecurityLevel.HIGH,
         operation_type=operation_type,
         audit_level="standard",
         self_service_only=self_service_only,
+        alternative_admission=alternative_admission,
     )
 
 
