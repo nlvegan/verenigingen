@@ -175,7 +175,7 @@ function show_termination_dialog(member_id, member_name) {
 					fieldname: 'cancel_outstanding_invoices',
 					fieldtype: 'Check',
 					label: __('Cancel Outstanding Invoices'),
-					default: 0,
+					default: 1,
 					description:
 						impact_data.outstanding_invoices > 0
 							? __('⚠️ Will cancel {0} outstanding invoice(s) - cannot be undone', [

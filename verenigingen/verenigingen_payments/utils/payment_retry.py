@@ -5,7 +5,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, flt, getdate, now_datetime, today
 
-from verenigingen.utils.constants import Roles
+from verenigingen.utils.constants import Roles, is_terminated_member_status
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
@@ -446,6 +446,16 @@ def execute_payment_retry(retry_record=None):
 
     # Check if already processed today
     if retry_doc.last_retry_date and getdate(retry_doc.last_retry_date) == getdate(today()):
+        return
+
+    # A member who has quit, died or been banned is not collected from, however the retry got
+    # scheduled (#4648). Same refusal shape as the no-mandate branch below.
+    if is_terminated_member_status(frappe.db.get_value("Member", retry_doc.member, "status")):
+        retry_doc.status = "Failed"
+        retry_doc.add_comment(
+            "Comment", "Member is terminated; the retry was not collected and no batch was created."
+        )
+        retry_doc.save()
         return
 
     try:

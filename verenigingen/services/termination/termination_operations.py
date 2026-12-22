@@ -473,7 +473,7 @@ class CancelOutstandingInvoicesOperation(TerminationOperation):
         )
 
         outstanding_cancel_results = cancel_outstanding_invoices_safe(
-            self.member_doc.customer, termination_reason
+            self.member_doc.customer, termination_reason, member_name=self.member_name
         )
 
         results.outstanding_invoices_cancelled = outstanding_cancel_results.get(
@@ -484,6 +484,11 @@ class CancelOutstandingInvoicesOperation(TerminationOperation):
             results.record_action(
                 f"Cancelled {results.outstanding_invoices_cancelled} outstanding invoice(s)"
             )
+
+        # Said on the request, as actions and not errors: leaving an invoice alone is the safe outcome
+        # and must not read as a failed termination (#4648)
+        for left in outstanding_cancel_results.get("left_alone", []):
+            results.record_action(f"Left invoice {left['invoice']} untouched: {left['reason']}")
 
         for error in outstanding_cancel_results.get("errors", []):
             results.record_error(error)

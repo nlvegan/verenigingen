@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.utils.constants import terminated_member_statuses_sql
 from verenigingen.utils.error_handling import SEPAError, handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -171,6 +172,29 @@ def get_open_batch_invoice_names(invoice=None):
     return {row.invoice for row in rows if row.invoice}
 
 
+def get_terminated_member_invoice_names():
+    """Unpaid invoices of members who have quit, died or been banned (#4648): never offered for batching.
+
+    The member is the one the invoice's own dues schedule names, as the collection queries resolve it
+    (`Sales Invoice.member` is a fetch_from field and unreliable, see `dd_batch_api`); only an invoice with
+    no schedule falls back to it. Like `get_open_batch_invoice_names`, callers must let an error raise: a
+    fallback to "exclude nothing" would re-offer a terminated member's invoice.
+    """
+    rows = frappe.db.sql(
+        f"""
+        SELECT DISTINCT si.name
+        FROM `tabSales Invoice` si
+        LEFT JOIN `tabMembership Dues Schedule` mds ON mds.name = si.membership_dues_schedule_display
+        JOIN `tabMember` mem ON mem.name = COALESCE(mds.member, NULLIF(si.member, ''))
+        WHERE si.docstatus = 1
+          AND si.status IN ('Unpaid', 'Overdue')
+          AND mem.status IN ({terminated_member_statuses_sql()})
+        """,
+        as_dict=True,
+    )
+    return {row.name for row in rows if row.name}
+
+
 def set_membership_or_reason(row, membership):
     """Put the real Membership on a loader row, or say why there isn't one (#1239).
 
@@ -274,7 +298,7 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
     # Not swallowed on error: an exclusion lookup that failed and fell back to
     # "exclude nothing" would silently re-offer an already-batched invoice, which
     # is exactly the double-collection risk this filter exists to close.
-    already_batched = get_open_batch_invoice_names()
+    already_batched = get_open_batch_invoice_names() | get_terminated_member_invoice_names()
     if already_batched:
         filters["name"] = ["not in", list(already_batched)]
 

@@ -9,6 +9,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, flt, getdate, now_datetime, today
 
+from verenigingen.utils.constants import Membership, terminated_member_statuses_sql
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -24,6 +25,10 @@ from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import stranded_batch_exclusion
+
+# Member statuses no batch may collect from: terminated (#4648; the old tuple named "Expelled", which is
+# not a Member status, and missed "Banned") plus Suspended, which batches have always left out.
+NON_BATCHABLE_MEMBER_STATUSES = (*Membership.TERMINATED_MEMBER_STATUSES, "Suspended")
 
 # Configuration constants
 DEFAULT_CONFIG = {
@@ -280,7 +285,7 @@ def get_eligible_invoices_for_batching():
             AND sm.iban IS NOT NULL
             AND sm.iban != ''
             -- ⚠️ CRITICAL VALIDATION: Exclude terminated/inactive members
-            AND mem.status NOT IN ('Quit', 'Expelled', 'Deceased', 'Suspended', 'Quit')
+            AND mem.status NOT IN ({non_batchable})
             -- The dues schedule's status, not a membership's (#616): it is what
             -- termination, pausing and payment plans actually flip, and it is
             -- what `validate_all_pending_invoices` below already reports as the
@@ -298,7 +303,8 @@ def get_eligible_invoices_for_batching():
             si.posting_date ASC,
             si.grand_total DESC
     """.format(
-            stranded=stranded_batch_exclusion("ddb")
+            stranded=stranded_batch_exclusion("ddb"),
+            non_batchable=terminated_member_statuses_sql(extra=("Suspended",)),
         ),
         {"today": getdate(today())},
         as_dict=True,
@@ -368,7 +374,7 @@ def validate_member_eligibility_for_billing(invoice_data):
     try:
         # Check member status
         member_status = invoice_data.get("member_status")
-        if member_status in ["Quit", "Expelled", "Deceased", "Suspended", "Quit"]:
+        if member_status in NON_BATCHABLE_MEMBER_STATUSES:
             frappe.log_error(
                 f"Attempted to bill terminated member: {member_name} (status: {member_status})",
                 "Member Status Validation",
@@ -479,7 +485,7 @@ def validate_all_pending_invoices():
 
         for invoice in pending_invoices:
             # Check for terminated members
-            if invoice["member_status"] in ["Quit", "Expelled", "Deceased", "Suspended", "Quit"]:
+            if invoice["member_status"] in NON_BATCHABLE_MEMBER_STATUSES:
                 results["terminated_members"].append(
                     {
                         "invoice": invoice["invoice"],
