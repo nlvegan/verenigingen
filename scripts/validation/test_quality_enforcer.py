@@ -313,6 +313,85 @@ def _patch_targets(content: str) -> List[Tuple[int, str]]:
     return out
 
 
+# The shared helpers in verenigingen/tests/support/attr_patching.py that stub a
+# `frappe.db.<name>` attribute: helper -> index of the argument naming it, or None
+# when the attribute is fixed. (#4588)
+_DB_ATTR_HELPERS = {"swap_db_attr": 0, "patch_db_attr": 0, "patch_db_rollback": None}
+_DB_ATTR_HELPER_MODULE = "attr_patching"
+
+
+def _db_attr_helper_names(tree) -> Tuple[Dict[str, str], set]:
+    """(local name -> helper name, local names bound to the attr_patching module).
+
+    Only names IMPORTED from a module called `attr_patching` count, so an unrelated
+    helper that merely shares a name (defined locally or imported elsewhere) is not
+    reported. `import ... as` aliases are followed; a star import is not (nothing in
+    the tree uses one, and it would make the name unprovable).
+    """
+    names: Dict[str, str] = {}
+    modules: set = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == _DB_ATTR_HELPER_MODULE:
+            for a in node.names:
+                if a.name in _DB_ATTR_HELPERS:
+                    names[a.asname or a.name] = a.name
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == _DB_ATTR_HELPER_MODULE:
+                    modules.add(a.asname or a.name)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[-1] == _DB_ATTR_HELPER_MODULE and a.asname:
+                    modules.add(a.asname)
+    return names, modules
+
+
+def _db_attr_helper_targets(content: str) -> List[Tuple[int, str]]:
+    """`frappe.db.<name>` stubs made through the attr_patching helpers (#4588).
+
+    `swap_db_attr("get_value", fake)` / `patch_db_attr("get_value", fake)` /
+    `patch_db_rollback(fake)` stub a live `frappe.db` method exactly as
+    `patch.object(frappe.db, "get_value", fake)` does, but contain no `patch` call
+    and no `frappe.db.x =` assignment, so neither detector saw them and the helper
+    was a route around the DATABASE MOCK rule.
+
+    Resolved only when the name argument is a string LITERAL (a variable or an
+    f-string is not statically knowable, same limit as `_patch_targets`) and the
+    helper is provably the attr_patching one (see `_db_attr_helper_names`).
+    """
+    out: List[Tuple[int, str]] = []
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError):
+        return out
+    names, modules = _db_attr_helper_names(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        helper = None
+        if isinstance(func, ast.Name):
+            helper = names.get(func.id)
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr in _DB_ATTR_HELPERS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in modules
+        ):
+            helper = func.attr
+        if helper is None:
+            continue
+        idx = _DB_ATTR_HELPERS[helper]
+        if idx is None:
+            attr = "rollback"
+        elif len(node.args) > idx and isinstance(node.args[idx], ast.Constant) and isinstance(node.args[idx].value, str):
+            attr = node.args[idx].value
+        else:
+            continue
+        out.append((node.lineno, f"frappe.db.{attr}"))
+    return out
+
+
 def _db_mock_justifications(content: str) -> dict:
     """line -> reason for every `# Mock justified: <reason>` comment that may
     exempt a Tier 2 DATABASE MOCK site (#1493).
@@ -973,7 +1052,9 @@ class TestQualityEnforcer:
         and why keeping a second line-regex detector alongside this was itself a
         defect.
         """
-        all_targets = _patch_targets(content) + _reassign_targets(content)
+        all_targets = (
+            _patch_targets(content) + _reassign_targets(content) + _db_attr_helper_targets(content)
+        )
         return [
             (lineno, target)
             for lineno, target in all_targets

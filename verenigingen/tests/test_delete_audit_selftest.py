@@ -156,6 +156,7 @@ class DeleteAuditControl(unittest.TestCase):
                 raise RuntimeError("planted: creation read failed")
             return real_get_value(*a, **kw)
 
+        # Mock justified: fault injection, raises for the one planted `creation` read and calls through otherwise
         with patch_db_attr("get_value", exploding_get_value):
             frappe.delete_doc("Territory", victim.name, force=True, ignore_permissions=True)
 
