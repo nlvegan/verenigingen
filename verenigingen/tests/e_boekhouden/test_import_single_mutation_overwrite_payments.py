@@ -146,7 +146,7 @@ class _OverwriteBase(_DispatchBase):
 
     # ---- payloads, per the provider's API description ----
 
-    _next_id = [int(nowdate().replace("-", "")) % 100000 * 100]
+    _next_id = [int(__import__("time").time()) % 1000000 * 100]  # unique per run: a killed run leaves rows
 
     def _new_id(self):
         self._next_id[0] += 1
@@ -389,6 +389,73 @@ class TestOverwriteOtherSettlements(_OverwriteBase):
         self.assertEqual((after.name, after.docstatus), (invoice.name, 1))
         self.assertEqual(frappe.db.get_value("Journal Entry", journal_entry, "docstatus"), 1)
 
+    def test_a_payment_carrying_the_invoices_own_mutation_number_is_refused_too(self):
+        """No payment is exempt. Probe shortcut: the importer never books an invoice and a payment under one
+        mutation number (every writer of eboekhouden_mutation_nr was grepped), so the shared number is
+        set by hand with db.set_value to prove that such a payment would still be refused."""
+        invoice_mutation, payment_mutation, doctype, invoice, payment = self._book_invoice_and_payment()
+        frappe.db.set_value(
+            "Payment Entry", payment.name, "eboekhouden_mutation_nr", str(invoice_mutation["id"])
+        )
+
+        result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertFalse(result["success"], result)
+        self.assertIn(payment.name, result["error"])
+        self.assertEqual(self._doc(doctype, invoice_mutation).name, invoice.name)
+        self.assertEqual(frappe.db.get_value("Payment Entry", payment.name, "docstatus"), 1)
+
+    def test_a_draft_payment_against_the_invoice_blocks_the_overwrite(self):
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        invoice_mutation = self._sales_invoice_mutation(f"EBOW-{self._new_id()}")
+        self.assertTrue(self._import(invoice_mutation, overwrite_existing=False)["success"])
+        invoice = self._doc("Sales Invoice", invoice_mutation)
+        draft = get_payment_entry("Sales Invoice", invoice.name, bank_account=self.bank)
+        draft.reference_no = "EBOW-DRAFT"
+        draft.reference_date = nowdate()
+        draft.insert()
+        self.addCleanup(self._safe_delete, "Payment Entry", draft.name)
+        self.assertEqual(
+            frappe.get_all("Payment Entry Reference", filters={"parent": draft.name}, pluck="reference_name"),
+            [invoice.name],
+            "precondition: the draft is allocated to the invoice",
+        )
+
+        result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertFalse(result["success"], result)
+        self.assertIn(draft.name, result["error"])
+        self.assertEqual(self._doc("Sales Invoice", invoice_mutation).name, invoice.name)
+        self.assertEqual(
+            frappe.get_all("Payment Entry Reference", filters={"parent": draft.name}, pluck="reference_name"),
+            [invoice.name],
+            "the draft keeps its allocation",
+        )
+
+    def test_the_recovery_the_refusal_describes_ends_with_the_invoice_paid(self):
+        """refused -> cancel the payment -> overwrite the invoice -> re-import the payment with overwrite."""
+        invoice_mutation, payment_mutation, doctype, invoice, payment = self._book_invoice_and_payment()
+        refused = self._import(invoice_mutation, overwrite_existing=True)
+        self.assertFalse(refused["success"])
+        self.assertIn("re-import each payment mutation", refused["error"])
+
+        frappe.get_doc("Payment Entry", payment.name).cancel()
+        self.assertTrue(self._import(invoice_mutation, overwrite_existing=True)["success"])
+        self.assertTrue(self._import(payment_mutation, overwrite_existing=True)["success"])
+
+        final = self._doc(doctype, invoice_mutation)
+        self.assertEqual(flt(final.outstanding_amount), 0.0)
+        self.assertEqual(
+            frappe.db.count(
+                "Payment Entry", {"eboekhouden_mutation_nr": str(payment_mutation["id"]), "docstatus": 1}
+            ),
+            1,
+        )
+        self.assertEqual(
+            frappe.db.count("Payment Entry", {"eboekhouden_mutation_nr": str(payment_mutation["id"])}), 1
+        )
+
     def _settle_with_journal_entry(self, invoice_name):
         je = frappe.new_doc("Journal Entry")
         je.company = self.company
@@ -440,6 +507,52 @@ class TestOverwriteFailureLeavesTheBooksAsTheyWere(_OverwriteBase):
         self.assertEqual((after.name, after.docstatus), (invoice.name, 1))
         self.assertEqual(
             frappe.db.count("GL Entry", {"voucher_no": invoice.name, "is_cancelled": 0}) > 0, True
+        )
+
+
+    def test_a_replacement_that_yields_only_a_log_row_keeps_the_old_invoice(self):
+        """A zero-amount type 7 memorial books an Error Log row, which used to count as the replacement:
+        the old invoice was deleted and the import reported success."""
+        from verenigingen.tests.e_boekhouden.test_migration_single_mutation_dispatch import EXPENSE_LEDGER
+
+        invoice_mutation = self._sales_invoice_mutation(f"EBOW-{self._new_id()}")
+        self.assertTrue(self._import(invoice_mutation, overwrite_existing=False)["success"])
+        invoice = self._doc("Sales Invoice", invoice_mutation)
+        self.mutations[str(invoice_mutation["id"])] = {
+            "id": invoice_mutation["id"],
+            "type": 7,
+            "date": nowdate(),
+            "description": "EBOW zero memorial",
+            "ledgerId": int(BANK_LEDGER),
+            "rows": [{"ledgerId": int(EXPENSE_LEDGER), "amount": 0, "description": "nil"}],
+        }
+
+        result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertFalse(result["success"], result)
+        self.assertIn("Error Log", result["error"])
+        after = self._doc("Sales Invoice", invoice_mutation)
+        self.assertIsNotNone(after, "the old invoice must be restored")
+        self.assertEqual((after.name, after.docstatus), (invoice.name, 1))
+
+    def test_a_rollback_that_could_not_restore_is_reported_not_hidden(self):
+        from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration
+
+        invoice_mutation = self._sales_invoice_mutation(f"EBOW-{self._new_id()}")
+        self.assertTrue(self._import(invoice_mutation, overwrite_existing=False)["success"])
+        invoice_mutation["date"] = "2026-13-45"
+
+        # Mock justified: the savepoint helper's False return (a nested commit cleared the savepoint) has
+        # no natural trigger inside this unit of work.
+        with patch.object(e_boekhouden_migration, "rollback_to_savepoint", return_value=False):
+            result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertFalse(result["success"])
+        self.assertIn("rollback could not be completed", result["error"])
+        self.assertTrue(
+            frappe.db.exists(
+                "Error Log", {"method": ["like", f"Overwrite of mutation {invoice_mutation['id']} could not%"]}
+            )
         )
 
 
