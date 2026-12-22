@@ -39,11 +39,21 @@ def _error_log_rows_4238():
     )
 
 
+def _create_alert_cause_rows_4238():
+    return frappe.get_all(
+        "Error Log",
+        filters={"error": ("like", "%injected System Alert insert failure 4238%")},
+        pluck="name",
+    )
+
+
 class TestPaymentHistoryAlertFailureLog4238(FrappeTestCase):
     def tearDown(self):
         frappe.db.rollback()
         for row in _error_log_rows_4238():
             frappe.db.delete("Error Log", {"name": row.name})
+        for name in _create_alert_cause_rows_4238():
+            frappe.db.delete("Error Log", {"name": name})
         super().tearDown()
 
     def test_failed_alert_insert_writes_an_error_log_row(self):
@@ -51,7 +61,14 @@ class TestPaymentHistoryAlertFailureLog4238(FrappeTestCase):
             _create_payment_history_alert(MARKER_COUNT_4238, 0, 0)
         rows = _error_log_rows_4238()
         self.assertEqual(len(rows), 1, "failed alert insert left no Error Log row (#4238)")
-        self.assertIn("injected System Alert insert failure 4238", rows[0].error)
+        # The cause is in create_alert's own row (it swallows the failure and returns None, #4331),
+        # which our row points at; the row we write must name that, not drop the cause silently.
+        self.assertIn("create_alert returned None", rows[0].error)
+        self.assertEqual(
+            len(_create_alert_cause_rows_4238()),
+            1,
+            "the injected cause is not in any Error Log row, so staff could not find why (#4238)",
+        )
 
     def test_successful_alert_insert_writes_no_error_log_row(self):
         """Control: the happy path logs nothing (a row here would mean the log fires always)."""
