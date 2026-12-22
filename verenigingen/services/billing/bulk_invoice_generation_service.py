@@ -1077,6 +1077,11 @@ def _safe_log_error(title: str, schedule_name: str, error: Exception):
             title=title,
             message=f"Schedule: {schedule_name}\n\n{str(error)}\n\n{frappe.get_traceback()}",
         )
+    except frappe.QueryDeadlockError:
+        # #4598 (rule #4329): a 1213 rolled back the whole transaction. Falling back to the file
+        # logger would let the loop run on and _commit_schedule_progress commit over the loss. A 1205
+        # undoes only this Error Log insert, so it keeps the fallback below.
+        raise
     except Exception:
         try:
             frappe.logger().error(f"{title} for {schedule_name}: {str(error)}")

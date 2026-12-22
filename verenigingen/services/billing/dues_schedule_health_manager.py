@@ -708,6 +708,11 @@ def comprehensive_dues_health_maintenance():
 
         return results
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4598: a single scheduled operation, so a 1213/1205 goes to whoever owns the transaction
+        # instead of becoming a {"success": False} dict the scheduler records as a normal run.
+        raise
+
     except Exception as e:
         frappe.log_error(
             f"Error in comprehensive dues health maintenance: {str(e)}", "Dues Health Maintenance Error"
