@@ -30,4 +30,3 @@
 # import_mt940_improved, etc.) all resolve and are whitelisted; only the
 # diagnostic buttons call a module that was never shipped.
 #
-

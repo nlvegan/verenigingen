@@ -204,6 +204,37 @@ class TestCreateMissingSepaMandatesForOneMember(_SepaMemberMixin, EnhancedTestCa
             frappe.db.exists("SEPA Mandate", {"member": member.name, "status": "Active", "is_active": 1})
         )
 
+    def test_member_with_an_active_membership_mandate_gets_nothing_new(self):
+        """The removed single-member wrapper refused 'already has an active mandate'; the sweep it
+        delegated to must select nobody for such a member (control: the happy path above)."""
+        member = self._make_sepa_member()
+        self.create_test_sepa_mandate(member=member.name, iban=member.iban)
+        before = frappe.db.count("SEPA Mandate", {"member": member.name})
+        self.assertTrue(
+            frappe.db.exists(
+                "SEPA Mandate",
+                {"member": member.name, "status": "Active", "is_active": 1, "used_for_memberships": 1},
+            ),
+            "fixture: the member must hold an active MEMBERSHIP mandate",
+        )
+
+        result = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)
+
+        self.assertEqual([row for row in result["results"]["mandates"] if row["member"] == member.name], [])
+        self.assertEqual(result["results"]["found"], 0)
+        self.assertEqual(frappe.db.count("SEPA Mandate", {"member": member.name}), before)
+
+    def test_member_not_paying_by_sepa_gets_no_mandate(self):
+        """Same guard for a member whose payment method is not SEPA Direct Debit, even with an IBAN."""
+        member = self._make_sepa_member(payment_method="Bank Transfer")
+        self.assertTrue(frappe.db.get_value("Member", member.name, "iban"), "fixture: the member has an IBAN")
+
+        result = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)
+
+        self.assertEqual(result["results"]["found"], 0)
+        self.assertEqual(result["results"]["mandates"], [])
+        self.assertFalse(frappe.db.exists("SEPA Mandate", {"member": member.name}))
+
 
 class TestPeriodicSepaMandateSync(EnhancedTestCase):
     """periodic_sepa_mandate_child_table_sync delegates to the real diagnostics
