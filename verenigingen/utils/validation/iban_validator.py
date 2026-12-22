@@ -228,6 +228,15 @@ def normalize_iban(iban: Optional[str]) -> str:
     return re.sub(r"\s+", "", iban or "").upper()
 
 
+def normalize_bic(bic: Optional[str]) -> str:
+    """The BIC counterpart of ``normalize_iban``: all whitespace removed, upper-cased (#4455).
+
+    pain.008 types every BIC as BICFIDec2014Identifier, which admits neither. Normalises
+    only; see ``validate_bic``. None / empty gives "".
+    """
+    return re.sub(r"\s+", "", bic or "").upper()
+
+
 @frappe.whitelist(methods=["POST"])
 def format_iban(iban: Optional[str]) -> Optional[str]:
     """

@@ -25,6 +25,8 @@ from verenigingen.utils.security.api_security_framework import OperationType, hi
 from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation.iban_validator import (
     derive_bic_from_iban,
+    normalize_bic,
+    normalize_iban,
     validate_bic as _canonical_validate_bic,
     validate_iban,
 )
@@ -445,7 +447,7 @@ class EnhancedSEPAXMLGenerator:
         """Validate BIC format — delegates to the canonical validator."""
         if not bic:
             return False
-        return _canonical_validate_bic(bic)["valid"]
+        return _canonical_validate_bic(normalize_bic(bic))["valid"]
 
     def _create_document_root(self) -> ET.Element:
         """Create document root element with proper namespaces"""
@@ -568,13 +570,13 @@ class EnhancedSEPAXMLGenerator:
         """Generate creditor account information"""
         cdtr_acct = ET.SubElement(parent, "CdtrAcct")
         id_elem = ET.SubElement(cdtr_acct, "Id")
-        ET.SubElement(id_elem, "IBAN").text = creditor.iban
+        ET.SubElement(id_elem, "IBAN").text = normalize_iban(creditor.iban)
 
     def _generate_creditor_agent(self, parent: ET.Element, creditor: SEPACreditor):
         """Generate creditor agent information"""
         cdtr_agt = ET.SubElement(parent, "CdtrAgt")
         fin_instn_id = ET.SubElement(cdtr_agt, "FinInstnId")
-        ET.SubElement(fin_instn_id, "BIC").text = creditor.bic
+        ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(creditor.bic)
 
     def _generate_creditor_scheme_id(self, parent: ET.Element, creditor: SEPACreditor):
         """Generate creditor scheme identification"""
@@ -614,14 +616,14 @@ class EnhancedSEPAXMLGenerator:
         if transaction.debtor.bic:
             dbtr_agt = ET.SubElement(drct_dbt_tx_inf, "DbtrAgt")
             fin_instn_id = ET.SubElement(dbtr_agt, "FinInstnId")
-            ET.SubElement(fin_instn_id, "BIC").text = transaction.debtor.bic
+            ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(transaction.debtor.bic)
         else:
             # Derive BIC from IBAN if possible
             derived_bic = derive_bic_from_iban(transaction.debtor.iban)
             if derived_bic:
                 dbtr_agt = ET.SubElement(drct_dbt_tx_inf, "DbtrAgt")
                 fin_instn_id = ET.SubElement(dbtr_agt, "FinInstnId")
-                ET.SubElement(fin_instn_id, "BIC").text = derived_bic
+                ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(derived_bic)
 
         # Debtor
         self._generate_debtor_info(drct_dbt_tx_inf, transaction.debtor)
@@ -629,7 +631,7 @@ class EnhancedSEPAXMLGenerator:
         # Debtor Account
         dbtr_acct = ET.SubElement(drct_dbt_tx_inf, "DbtrAcct")
         id_elem = ET.SubElement(dbtr_acct, "Id")
-        ET.SubElement(id_elem, "IBAN").text = transaction.debtor.iban
+        ET.SubElement(id_elem, "IBAN").text = normalize_iban(transaction.debtor.iban)
 
         # Purpose
         if transaction.purpose_code:
@@ -672,7 +674,7 @@ class EnhancedSEPAXMLGenerator:
             if mandate.original_debtor_agent:
                 orgnl_dbtr_agt = ET.SubElement(amdmnt_inf_dtls, "OrgnlDbtrAgt")
                 fin_instn_id = ET.SubElement(orgnl_dbtr_agt, "FinInstnId")
-                ET.SubElement(fin_instn_id, "BIC").text = mandate.original_debtor_agent
+                ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(mandate.original_debtor_agent)
 
     def _generate_debtor_info(self, parent: ET.Element, debtor: SEPADebtor):
         """Generate debtor information"""
