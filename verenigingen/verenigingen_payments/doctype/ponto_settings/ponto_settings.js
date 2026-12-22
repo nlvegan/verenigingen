@@ -16,6 +16,23 @@ frappe.ui.form.on('Ponto Settings', {
 			'signature_key_passphrase'
 		]);
 
+		// The two private keys are Password fields (stored encrypted, never returned by a read).
+		// They are hidden because a single-line password input cannot take a multi-line PEM, so
+		// they are set through a dialog with a multi-line field (as MijnRood Sync Settings does).
+		if (frm.doc.use_ibanity_mtls) {
+			[
+				['ibanity_private_key', __('Set Private Key')],
+				['signature_private_key', __('Set Signature Private Key')]
+			].forEach(([fieldname, label]) => {
+				const state = frm.doc[fieldname] ? __('set') : __('not set');
+				frm.add_custom_button(
+					`${label} (${state})`,
+					() => frm.events.open_private_key_dialog(frm, fieldname, label),
+					__('mTLS Keys')
+				);
+			});
+		}
+
 		// Add custom button for fetching accounts
 		if (!frm.is_new()) {
 			frm.add_custom_button(__('Test Connection'), () => {
@@ -59,6 +76,43 @@ frappe.ui.form.on('Ponto Settings', {
 		if (frm.doc && frm.doc.use_ibanity_mtls) {
 			frm.trigger('update_ibanity_authorization_status');
 		}
+	},
+
+	open_private_key_dialog(frm, fieldname, title) {
+		const d = new frappe.ui.Dialog({
+			title,
+			fields: [
+				{
+					fieldname: 'pem',
+					fieldtype: 'Code',
+					label: __('Private Key (PEM)'),
+					options: 'Text',
+					description: __(
+						'Paste the full key including the -----BEGIN ... KEY----- and -----END ... KEY----- lines'
+					)
+				}
+			],
+			primary_action_label: __('Set Key'),
+			primary_action(values) {
+				const pem = (values.pem || '').trim();
+				if (!pem.startsWith('-----BEGIN ')) {
+					frappe.msgprint({
+						title: __('Invalid Key'),
+						indicator: 'red',
+						message: __("Key must start with '-----BEGIN ... KEY-----'")
+					});
+					return;
+				}
+				frm.set_value(fieldname, pem);
+				frm.dirty();
+				d.hide();
+				frappe.show_alert({
+					message: __('Key set. Save the document to store it encrypted.'),
+					indicator: 'green'
+				});
+			}
+		});
+		d.show();
 	},
 
 	update_ibanity_authorization_status(frm) {
