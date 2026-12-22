@@ -421,6 +421,22 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
     def test_the_request_defaults_to_cancelling_open_invoices(self):
         self.assertEqual(frappe.new_doc("Membership Termination Request").cancel_outstanding_invoices, 1)
 
+    def test_the_shipped_json_carries_the_default(self):
+        """A site reads the default from its database copy of the DocType until reload-doctype / migrate, so
+        the test above cannot see the JSON; a fresh install (CI) takes it from this file."""
+        import json
+
+        path = frappe.get_app_path(
+            "verenigingen",
+            "verenigingen",
+            "doctype",
+            "membership_termination_request",
+            "membership_termination_request.json",
+        )
+        with open(path) as handle:
+            field = next(f for f in json.load(handle)["fields"] if f["fieldname"] == "cancel_outstanding_invoices")
+        self.assertEqual(field.get("default"), "1")
+
     def test_a_default_termination_cancels_the_open_dues_invoice_for_every_terminated_status(self):
         for reaches in TERMINATIONS_4648:
             with self.subTest(reaches):
