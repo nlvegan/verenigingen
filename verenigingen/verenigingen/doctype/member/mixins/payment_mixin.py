@@ -93,62 +93,86 @@ class PaymentMixin:
     @critical_api(operation_type=OperationType.FINANCIAL)
     def refresh_payment_entry(self, payment_entry_name: str):
         """
-        Update payment history for a specific payment entry instead of full rebuild
+        Update payment history for a specific payment entry instead of a full rebuild.
 
-        INCREMENTAL UPDATE: Only processes the affected payment entry and related invoices
-        for significant performance improvement
+        INCREMENTAL UPDATE (#4438): only the rows of the Sales Invoices this Payment Entry
+        references are updated, or inserted when they have no row yet. Every other row is left
+        alone. A Payment Entry that references none of this member's invoices changes nothing.
+        An ordinary failure of the incremental path falls back to the full refresh; a lock error
+        is re-raised (#4303).
         """
         try:
             if not self.customer:
                 return {"status": "skipped", "reason": "No customer record"}
 
-            # Import optimized functions
-            from verenigingen.utils.background_jobs import refresh_member_financial_history_optimized
-
-            # Invalidate specific cache entries
-            self.invalidate_payment_cache_for_entry(payment_entry_name)
-
-            # Get affected invoices for this payment entry
-            affected_invoices = self.get_invoices_for_payment(payment_entry_name)
-
-            if affected_invoices:
-                # Update only affected invoices in payment history
-                result = self.update_payment_history_for_invoices(affected_invoices)
-
-                # Save with optimized flags
-                self.flags.ignore_version = True
-                self.flags.ignore_links = True
-                self.flags.ignore_validate_update_after_submit = True
-
-                # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-                member_result = secure_document_operation(
-                    operation="save",
-                    doc=self,
-                    justification=f"Incremental member {self.name} payment history update for payment entry {payment_entry_name}",
-                    required_permissions=["Member:write"],
-                )
-
-                if not member_result.success:
-                    frappe.log_error(
-                        f"Failed to save incremental payment update: {'; '.join(member_result.errors)}",
-                        "Member Payment History Security",
-                    )
-                    return {"status": "error", "errors": member_result.errors}
-
+            invoice_names = self._invoices_paid_by_entry(payment_entry_name)
+            if not invoice_names:
                 return {
-                    "status": "incremental_update_completed",
-                    "invoices_updated": len(affected_invoices),
+                    "status": "skipped",
+                    "reason": "No Sales Invoice of this member is referenced",
                     "payment_entry": payment_entry_name,
                 }
-            else:
-                # If no specific invoices affected, do minimal refresh
-                result = refresh_member_financial_history_optimized(self, payment_entry_name)
-                return result
 
+            failed = self._refresh_history_rows_for_invoices(invoice_names)
+            if failed:
+                raise frappe.ValidationError(
+                    f"payment history rows could not be written for {', '.join(failed)}"
+                )
+
+            return {
+                "status": "incremental_update_completed",
+                "invoices_updated": len(invoice_names),
+                "payment_entry": payment_entry_name,
+            }
+
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
-            frappe.log_error(f"Incremental payment update failed for {self.name}: {e}")
+            frappe.log_error(
+                title="Incremental payment history update failed",
+                message=f"Incremental payment update failed for {self.name}: {e}",
+            )
             # Fallback to full refresh
             return self.load_payment_history()
+
+    def _invoices_paid_by_entry(self, payment_entry_name):
+        """Names of this member's live Sales Invoices that a Payment Entry references.
+
+        Same scope as the full rebuild (`PaymentHistoryService._fetch_invoices`): this customer's
+        draft and submitted invoices. Another customer's invoice never gets a row here.
+        """
+        references = frappe.get_all(
+            "Payment Entry Reference",
+            filters={"parent": payment_entry_name, "reference_doctype": "Sales Invoice"},
+            pluck="reference_name",
+        )
+        if not references:
+            return []
+        return frappe.get_all(
+            "Sales Invoice",
+            filters={"name": ["in", references], "customer": self.customer, "docstatus": ["in", [0, 1]]},
+            pluck="name",
+            order_by="name",
+        )
+
+    def _refresh_history_rows_for_invoices(self, invoice_names):
+        """Update-or-insert exactly these invoices' rows; returns the names that failed.
+
+        Goes through the history manager (row lock, entry builder, cap trim, child-table save)
+        the same way every single-invoice writer does, so it cannot drift from them.
+        """
+        from verenigingen.utils.member_financial_history_manager import get_payment_history_manager
+
+        manager = get_payment_history_manager(self)
+        failed = []
+        for invoice_name in invoice_names:
+
+            def build_invoice_entry(invoice_name=invoice_name):
+                return self._build_payment_history_entry(frappe.get_doc("Sales Invoice", invoice_name))
+
+            if not manager.add_or_update_entry(invoice_name, build_invoice_entry, "invoice"):
+                failed.append(invoice_name)
+        return failed
 
     def _load_payment_history_without_save(self):
         """
