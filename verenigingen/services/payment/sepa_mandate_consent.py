@@ -21,7 +21,7 @@ import hashlib
 
 import frappe
 from frappe import _
-from frappe.utils import get_datetime, now_datetime
+from frappe.utils import cint, cstr, flt, get_datetime, getdate, now_datetime
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
@@ -58,10 +58,12 @@ MANDATE_MONEY_FIELDS = (
 )
 
 # A service that changes MANDATE_MONEY_FIELDS in the session of a user who holds no authority over
-# them (a member's self-service replacement cancelling the old mandate, the IBAN-change flow
-# deactivating a stale one) sets this on the mandate it is about to save. Only server code can: a
-# client request never reaches ``doc.flags``. A writer that already saves with
-# ``ignore_permissions=True`` needs nothing.
+# them (a member's self-service replacement cancelling the old mandate, member termination, the
+# donation compensation under a non-staff system user) sets this on the mandate it is about to
+# save. Only server code can: a client request never reaches ``doc.flags``. A writer that already
+# saves with ``ignore_permissions=True`` needs nothing, and neither does one that only ever runs as
+# Administrator or staff (the discrepancy sweep and its IBAN-change helpers): every flag widens
+# the waiver, so none is set where it is not needed.
 LIFECYCLE_WRITE_FLAG = "sepa_lifecycle_write"
 
 DEFAULT_MANDATE_CONSENT_TEXT = (
@@ -195,7 +197,7 @@ def enforce_money_field_authority(mandate) -> None:
 
     ``frappe.client.set_value`` / ``frappe.client.save`` reach this through ``validate``, so it
     covers every generic write. The value change is judged against the stored row
-    (``has_value_changed``), so a client posting the whole document back with the locked fields
+    (type-normalised, see ``_money_fields_changed``), so a client posting the whole document back with the locked fields
     untouched still saves. This runs BEFORE ``validate`` derives anything (status from dates,
     ``is_active`` from status, the IBAN's spacing), so only what the CALLER changed counts.
 
@@ -210,7 +212,7 @@ def enforce_money_field_authority(mandate) -> None:
     """
     if mandate.is_new():
         return
-    if not any(mandate.has_value_changed(fieldname) for fieldname in MANDATE_MONEY_FIELDS):
+    if not _money_fields_changed(mandate):
         return
     if mandate.flags.get("ignore_permissions") or mandate.flags.get(LIFECYCLE_WRITE_FLAG):
         return
@@ -220,6 +222,37 @@ def enforce_money_field_authority(mandate) -> None:
         _("This SEPA mandate's bank and collection details cannot be edited directly."),
         frappe.PermissionError,
     )
+
+
+def _money_fields_changed(mandate) -> bool:
+    """Did the caller change any locked field? Both sides are normalised by field type first.
+
+    A client posts strings (``is_active "1"``, ``""`` for an empty date, ``"0.0"`` for a currency)
+    that Frappe only casts AFTER ``validate`` has started, so comparing the raw values would refuse a
+    save that changes nothing. A different value is still a change in any representation.
+    """
+    before = mandate.get_doc_before_save()
+    if before is None:
+        return True  # nothing to compare with: fail closed
+    return any(
+        _normalised_money_value(mandate, fieldname, mandate.get(fieldname))
+        != _normalised_money_value(mandate, fieldname, before.get(fieldname))
+        for fieldname in MANDATE_MONEY_FIELDS
+    )
+
+
+def _normalised_money_value(mandate, fieldname, value):
+    fieldtype = mandate.meta.get_field(fieldname).fieldtype
+    if fieldtype in ("Check", "Int"):
+        return cint(value)
+    if fieldtype in ("Currency", "Float", "Percent"):
+        return flt(value, mandate.precision(fieldname))
+    if fieldtype == "Date":
+        return str(getdate(value)) if value not in (None, "") else None
+    text = cstr(value).strip()
+    if fieldname in ("iban", "bic"):
+        text = text.replace(" ", "").upper()
+    return text
 
 
 def _caller_has_money_field_authority(mandate) -> bool:

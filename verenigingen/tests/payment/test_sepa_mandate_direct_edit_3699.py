@@ -22,7 +22,11 @@ import frappe
 from frappe.utils import add_days, today
 
 from verenigingen.services.payment import sepa_mandate_consent as consent_module
-from verenigingen.services.payment.sepa_mandate_consent import MANDATE_MONEY_FIELDS, hash_consent_text
+from verenigingen.services.payment.sepa_mandate_consent import (
+    MANDATE_MONEY_FIELDS,
+    enforce_money_field_authority,
+    hash_consent_text,
+)
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.portal_self_service_mixin import PortalSelfServiceTestMixin
 
@@ -70,7 +74,38 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
 
     @property
     def board_elsewhere(self):
-        return self._seat_3699("Admin", self._persona_3699("other_chapter", self.create_test_chapter))
+        return self._seat_3699("Admin", self.chapter_b)
+
+    @property
+    def chapter_b(self):
+        return self._persona_3699("other_chapter", self.create_test_chapter)
+
+    @property
+    def member_b(self):
+        """A member of chapter B (not of the chapter the main seats sit on)."""
+
+        def make():
+            member = self.create_test_member(birth_date="1992-01-01")
+            self.add_member_to_test_chapter(member.name, self.chapter_b.name)
+            return member
+
+        return self._persona_3699("member_b", make)
+
+    @property
+    def member_a2(self):
+        """A second member of the main chapter with NO mandate, so a mutant that lets the re-pointing
+        through reaches the end of the save instead of tripping the one-active-mandate rule."""
+
+        def make():
+            member = self.create_test_member(birth_date="1993-01-01")
+            self.add_member_to_test_chapter(member.name, self.chapter.name)
+            return member
+
+        return self._persona_3699("member_a2", make)
+
+    @property
+    def mandate_b(self):
+        return self._persona_3699("mandate_b", lambda: self._insert_mandate_3699(self.member_b))
 
     @property
     def foreign_member(self):
@@ -191,11 +226,77 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
     def test_member_cannot_change_a_collection_field_of_their_own_mandate(self):
         self._assert_refused_and_unchanged(self.member_user.name, self.mandate, "member")
 
-    def test_member_cannot_change_the_iban_through_client_save(self):
+    def test_member_cannot_change_a_collection_field_through_client_save(self):
+        """The whole-document route (frappe.client.save, REST PUT, desk save), not only set_value."""
+        values = {
+            "iban": IBAN_FORGED,
+            "mandate_id": f"FORGED-{self.uid}",
+            "status": "Suspended",
+            "maximum_amount": 99999,
+            "member": self.foreign_member.name,
+        }
+        for fieldname, value in values.items():
+            before = self._stored_3699(self.mandate, fieldname)
+            with self.subTest(field=fieldname):
+                with self.assertRaises(frappe.PermissionError):
+                    self._as_save_full(self.member_user.name, self.mandate, **{fieldname: value})
+                self.assertEqual(self._stored_3699(self.mandate, fieldname), before)
+
+    def test_member_cannot_smuggle_a_waiver_in_the_posted_document(self):
+        """A client controls the keys of the dict it posts. None of them may act as a waiver."""
         before = self._stored_3699(self.mandate, "iban")
+        smuggled = {
+            "iban": IBAN_FORGED,
+            "flags": {"sepa_lifecycle_write": True, "ignore_permissions": True},
+            "__flags": {"sepa_lifecycle_write": True, "ignore_permissions": True},
+            "sepa_lifecycle_write": 1,
+            "ignore_permissions": 1,
+        }
         with self.assertRaises(frappe.PermissionError):
-            self._as_save_full(self.member_user.name, self.mandate, iban=IBAN_FORGED)
+            self._as_save_full(self.member_user.name, self.mandate, **smuggled)
         self.assertEqual(self._stored_3699(self.mandate, "iban"), before)
+
+    def test_member_noop_save_with_string_values_is_not_refused(self):
+        """A client posts strings; Frappe casts them after validate starts. Nothing changes here, so
+        nothing may be refused (is_active "1", "" for an empty date/text, "0.0" currency, an IBAN
+        without its spaces and in lower case)."""
+        self._as_save_full(
+            self.member_user.name,
+            self.mandate,
+            notes="saved with string values",
+            is_active="1",
+            maximum_amount="0.0",
+            cancelled_date="",
+            cancellation_reason="",
+            first_collection_date="",
+            iban=IBAN_STORED.lower(),
+        )
+        self.assertEqual(self._stored_3699(self.mandate, "notes"), "saved with string values")
+
+    def test_member_different_value_in_another_representation_is_still_refused(self):
+        for fieldname, value in {
+            "is_active": "0",
+            "maximum_amount": "99999.0",
+            "iban": IBAN_FORGED.lower(),
+            "expiry_date": str(add_days(today(), 400)),
+            "cancellation_reason": " forged ",
+        }.items():
+            before = self._stored_3699(self.mandate, fieldname)
+            with self.subTest(field=fieldname):
+                with self.assertRaises(frappe.PermissionError):
+                    self._as_save_full(self.member_user.name, self.mandate, **{fieldname: value})
+                self.assertEqual(self._stored_3699(self.mandate, fieldname), before)
+
+    def test_derived_status_change_is_not_judged_as_the_callers_edit(self):
+        """The guard must run before validate derives anything. An Active mandate whose expiry date
+        has passed is derived to Expired on the next save; a member saving an unlocked field must not
+        be refused for that. Fixture shortcut: the past expiry_date is written with db.set_value
+        because validate would otherwise derive it away at the first save; it is safe here since the
+        only thing read back is what the NEXT save derives."""
+        frappe.db.set_value("SEPA Mandate", self.mandate, "expiry_date", add_days(today(), -1))
+        self._as_set_value(self.member_user.name, self.mandate, "notes", "saved while expired")
+        self.assertEqual(self._stored_3699(self.mandate, "notes"), "saved while expired")
+        self.assertEqual(self._stored_3699(self.mandate, "status"), "Expired")
 
     def test_member_cannot_self_activate_a_draft_mandate(self):
         """Draft -> Active is a legal transition for the system; for a member's direct write it is a
@@ -216,10 +317,14 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
         self._restore_admin_3699()
         self.assertEqual(frappe.db.get_value("Member", self.member.name, "iban"), before)
 
-    def test_member_cannot_reassign_the_mandate_to_another_member(self):
+    def test_admin_seat_cannot_pull_another_chapters_mandate_onto_its_own_member(self):
+        """Authority is judged on the STORED member. An Admin seat of chapter A re-points a
+        chapter-B member's mandate at a chapter-A member: after the edit the mandate looks like A's
+        (so the doc-level check passes), but the caller had no authority over it before."""
+        mandate_b = self.mandate_b
         with self.assertRaises(frappe.PermissionError):
-            self._as_set_value(self.member_user.name, self.mandate, "member", self.foreign_member.name)
-        self.assertEqual(self._stored_3699(self.mandate, "member"), self.member.name)
+            self._as_set_value(self.board_admin.user, mandate_b, "member", self.member_a2.name)
+        self.assertEqual(self._stored_3699(mandate_b, "member"), self.member_b.name)
 
     def test_member_can_still_save_a_field_that_collects_nothing(self):
         """Control: the guard is not a blanket refusal of the member's own mandate."""
@@ -272,12 +377,18 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
         self._as_set_value(self.board_fin.user, self.mandate, "maximum_amount", 123)
         self.assertEqual(float(self._stored_3699(self.mandate, "maximum_amount")), 123.0)
 
-    def test_admin_seat_of_another_chapter_is_refused(self):
-        """Control: an Admin seat elsewhere is no seat here (the guard checks the member's chapter)."""
-        before = self._stored_3699(self.mandate, "iban")
-        with self.assertRaises(frappe.PermissionError):
-            self._as_set_value(self.board_elsewhere.user, self.mandate, "iban", IBAN_FORGED)
-        self.assertEqual(self._stored_3699(self.mandate, "iban"), before)
+    def test_guard_itself_judges_the_chapter_of_the_seat(self):
+        """The controller guard is called directly, so the doc-level check cannot be what refuses:
+        another chapter's Admin seat has no authority over this member, this chapter's has."""
+        doc = frappe.get_doc("SEPA Mandate", self.mandate)
+        doc.load_doc_before_save()
+        doc.iban = IBAN_FORGED
+        with self._as_user(self.board_elsewhere.user):
+            with self.assertRaises(frappe.PermissionError):
+                enforce_money_field_authority(doc)
+        with self._as_user(self.board_admin.user):
+            self.assertIsNone(enforce_money_field_authority(doc))
+        self._restore_admin_3699()
 
     def test_staff_edit_on_the_desk_still_works(self):
         new_iban = IBAN_FORGED
@@ -306,24 +417,22 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
         self.assertEqual(self._stored_3699(self.mandate, "status"), "Cancelled")
         self.assertEqual(self._stored_3699(result["mandate_name"], "status"), "Active")
 
-    def test_writer_iban_change_flow_deactivates_the_mandate_in_a_member_session(self):
-        """SEPAMandateManager._deactivate_mandate_for_iban_change (the IBAN-change flow's mandate half)."""
-        from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
+    def test_discrepancy_sweep_is_not_reachable_by_a_member_or_a_basic_seat(self):
+        """The IBAN-change helpers (_deactivate_mandate_for_iban_change, _update_mandate_account_name)
+        carry NO waiver flag because their only callers are the scheduler (Administrator) and this
+        whitelisted wrapper, which sits behind the critical tier. Their behaviour as Administrator is
+        covered by test_sepa_mandate_deactivate_for_iban_change_persisted_3744 and
+        test_sepa_mandate_account_name_persisted_3744."""
+        from verenigingen.verenigingen.doctype.member.mixins.sepa_mixin import (
+            check_sepa_mandate_discrepancies,
+        )
 
-        manager = get_sepa_mandate_manager()
-        with self._as_user(self.member_user.name):
-            manager._deactivate_mandate_for_iban_change(self.mandate, "old", "new")
-        self._restore_admin_3699()
-        self.assertEqual(self._stored_3699(self.mandate, "status"), "Cancelled")
-
-    def test_writer_account_name_sync_updates_the_holder_in_a_member_session(self):
-        from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
-
-        manager = get_sepa_mandate_manager()
-        with self._as_user(self.member_user.name):
-            manager._update_mandate_account_name(self.mandate, "Renamed Holder")
-        self._restore_admin_3699()
-        self.assertEqual(self._stored_3699(self.mandate, "account_holder_name"), "Renamed Holder")
+        for who, user in (("member", self.member_user.name), ("basic seat", self.board_basic.user)):
+            with self.subTest(who=who):
+                with self._as_user(user):
+                    with self.assertRaises(frappe.PermissionError):
+                        check_sepa_mandate_discrepancies()
+                self._restore_admin_3699()
 
     def test_writer_termination_cancel_works_for_an_admin_seat(self):
         """cancel_sepa_mandate_safe (member termination), invoked by a non-staff Admin seat."""
@@ -382,8 +491,13 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
         self.assertEqual(self._stored_3699(result["mandate_name"], "status"), "Active")
 
     def test_writer_service_save_with_ignore_permissions_is_unaffected(self):
-        """The IBAN-change / mandate services that already write with ignore_permissions keep working
-        from ANY session, including a plain member's."""
+        """CHARACTERISATION, on purpose: ignore_permissions is waiver 2 of the guard and stays one.
+
+        The only production call sites that save an existing mandate with ignore_permissions are the
+        Procurios import (procurios_mandate_import.py sets flags.ignore_permissions on the doc it
+        updates) and the secure_document_operation path (cancel_sepa_mandate_safe's system-user
+        escalation). Neither takes client input. If a new caller ever passes a client-controlled doc
+        with ignore_permissions, this waiver is the thing to revisit."""
         with self._as_user(self.member_user.name):
             doc = frappe.get_doc("SEPA Mandate", self.mandate)
             doc.iban = IBAN_FORGED
@@ -391,8 +505,9 @@ class TestSepaMandateDirectEdit3699(PortalSelfServiceTestMixin, EnhancedTestCase
         self._restore_admin_3699()
         self.assertEqual(self._comparable_3699(self._stored_3699(self.mandate, "iban")), self._comparable_3699(doc.iban))
 
-    def test_writer_scheduled_expiry_style_save_as_administrator(self):
-        """Background jobs run as Administrator: a date-driven status change is not a direct edit."""
+    def test_administrator_save_of_a_locked_field_is_not_refused(self):
+        """Administrator (the scheduler's user) has authority. This does NOT prove an expiry job:
+        none exists; expiry is derived inside validate (see the derived-status test above)."""
         doc = frappe.get_doc("SEPA Mandate", self.mandate)
         doc.expiry_date = add_days(today(), 5)
         doc.save()

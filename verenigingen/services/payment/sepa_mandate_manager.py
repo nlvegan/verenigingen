@@ -45,7 +45,6 @@ from frappe import _
 from frappe.utils import today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
-from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.payment.validation_service import ValidationResult, get_payment_validation_service
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.operation_result import OperationResult
@@ -1034,7 +1033,6 @@ class SEPAMandateManager(StatelessService):
     def _deactivate_mandate_for_iban_change(self, mandate_name: str, old_iban: str, new_iban: str) -> None:
         """Deactivate a mandate due to IBAN change."""
         mandate = frappe.get_doc("SEPA Mandate", mandate_name)
-        mandate.flags[LIFECYCLE_WRITE_FLAG] = True  # the IBAN-change flow, not a direct edit (#3699)
         mandate.status = "Cancelled"
         mandate.is_active = 0
         mandate.cancelled_date = today()
@@ -1047,7 +1045,6 @@ class SEPAMandateManager(StatelessService):
         """Update mandate account holder name."""
         mandate = frappe.get_doc("SEPA Mandate", mandate_name)
         old_name = mandate.account_holder_name
-        mandate.flags[LIFECYCLE_WRITE_FLAG] = True  # the IBAN-change flow, not a direct edit (#3699)
         mandate.account_holder_name = new_account_name
         mandate.save()
 
