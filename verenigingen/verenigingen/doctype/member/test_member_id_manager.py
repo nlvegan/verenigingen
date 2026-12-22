@@ -2,7 +2,7 @@
 
 Covers MemberIDManager (atomic counter via tabSingles + FOR UPDATE), the
 validate_member_id_change hook, and the four whitelisted admin endpoints used by
-the Member Counter page (member_counter.js).
+the Member Counter admin tooling (its former JS caller, member_counter.js, was deleted in #4582).
 
 These tests assert real behaviour (monotonic assignment, uniqueness, self-heal,
 guard branches) against real Member documents and the live Verenigingen Settings
