@@ -23,8 +23,10 @@ fully-configured (production-like) site and is documented as live-only.
 from unittest.mock import patch
 
 import frappe
+import MySQLdb
 from frappe.utils import add_days, today
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.verenigingen_payments.api import balance_transaction_processing as api
@@ -522,6 +524,265 @@ class TestBalanceTransactionProcessingAPI(EnhancedTestCase):
         self.assertEqual(result["errors"], 0, result["error_details"])
         self.assertEqual(result["processed"], 1)
         self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": ref}))
+
+    def _fetch_recent_4090(self, transactions):
+        """Run the endpoint with the Mollie client stubbed to return ``transactions``."""
+        with patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+            return_value=_make_balance(balance_id="bal_PRIMARY"),
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=transactions,
+        ):
+            return api.fetch_recent_transactions_for_search(limit=50)
+
+    def test_fetch_recent_counts_skipped_fee_and_zero_amount_as_skipped_not_errors_4090(self):
+        """4009b's skipped_fee / skipped_zero_amount results are neither processed nor errors:
+        they get their own `skipped` count. Control: a real booking still counts as processed
+        and a real processor refusal still counts as an error, so the bucket split is exercised."""
+        fee = _make_balance_transaction(
+            tx_id="baltr_4090FEE", tx_type="payment-fee", initial_value="-0.30", result_value="-0.30",
+            context={"paymentId": "tr_4090FEE"},
+        )
+        zero = _make_balance_transaction(
+            tx_id="baltr_4090ZERO", tx_type="balance-correction", initial_value="0.00", result_value="0.00",
+            context={},
+        )
+        booked = _make_balance_transaction(tx_id="baltr_4090OK", context={})
+        result = self._fetch_recent_4090([fee, zero, booked])
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["skipped"], 2, result)
+        self.assertEqual(result["errors"], 0, result["error_details"])
+        self.assertEqual(result["processed"], 1, result)
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": ["like", "%4090FEE%"]}))
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": ["like", "%4090ZERO%"]}))
+        self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": "baltr_4090OK"}))
+
+    def test_fetch_recent_call_site_exception_leaves_an_error_log_row_4090(self):
+        """An exception raised at the endpoint's own call site (the shape of #4073's TypeError) is
+        still counted as an error for that transaction, the loop goes on, AND an Error Log row
+        names it. FAULT INJECTED below frappe.db.sql (shared driver_fault fixture, no business
+        method mocked): an ORDINARY (non-lock) 1064 ProgrammingError on the first SELECT issued under
+        find_mollie_bank_transaction, i.e. for the first transaction only; the second is processed
+        for real. A lock error is NOT this contract: see the propagation tests below (#4090 r2)."""
+        self.expectErrorLog("Fetch recent transactions: call-site error")
+        boom_id = "baltr_4090BOOM"
+        boom = _make_balance_transaction(tx_id=boom_id, context={})
+        ok = _make_balance_transaction(tx_id="baltr_4090AFTER", context={})
+        with driver_fault(
+            1064, frames={"find_mollie_bank_transaction"}, error_class=MySQLdb.ProgrammingError
+        ) as fired:
+            result = self._fetch_recent_4090([boom, ok])
+        self.assertTrue(fired, "the injected driver fault never fired")
+        self.assertEqual(result["errors"], 1, result)
+        self.assertEqual(result["processed"], 1, result)
+        self.assertTrue(result["error_details"][0].startswith(boom_id), result)
+        rows = frappe.get_all(
+            "Error Log",
+            filters={"method": ["like", "%Fetch recent transactions%"], "error": ["like", f"%{boom_id}%"]},
+            fields=["name", "error"],
+        )
+        self.assertEqual(len(rows), 1, rows)
+
+    def _process_balance_transactions_4090(self, transactions):
+        """Run the processor's own batch loop with the Mollie client stubbed to return ``transactions``."""
+        from verenigingen.verenigingen_payments.services.balance_transaction_processor import (
+            BalanceTransactionProcessor,
+        )
+
+        with patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=transactions,
+        ):
+            return BalanceTransactionProcessor().process_balance_transactions(balance_id="bal_PRIMARY")
+
+    def _api_and_historical_4090(self, transactions):
+        """The whitelisted process_balance_transactions wrapper and process_historical_data, both of
+        which sit above the processor's batch loop."""
+        from verenigingen.verenigingen_payments.services.balance_transaction_processor import (
+            BalanceTransactionProcessor,
+        )
+
+        with patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=transactions,
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+            return_value=_make_balance(balance_id="bal_PRIMARY"),
+        ):
+            if self._historical_4090:
+                return BalanceTransactionProcessor().process_historical_data(months_back=1)
+            return api.process_balance_transactions()
+
+    def _entry_points_4090(self):
+        return {
+            "fetch_recent_transactions_for_search": self._fetch_recent_4090,
+            "process_balance_transactions": self._process_balance_transactions_4090,
+        }
+
+    def _api_historical_4090(self, transactions):
+        """The WHITELISTED api.process_historical_data wrapper (its own broad handler, #4090 r3)."""
+        with patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+            return_value=transactions,
+        ), patch(
+            "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+            return_value=_make_balance(balance_id="bal_PRIMARY"),
+        ):
+            return api.process_historical_data(months_back=1)
+
+    def _wrapper_entry_points_4090(self):
+        """Entry points that only wrap the loop: lock errors must pass through them too."""
+
+        def _wrapper(txs):
+            self._historical_4090 = False
+            return self._api_and_historical_4090(txs)
+
+        def _historical(txs):
+            self._historical_4090 = True
+            return self._api_and_historical_4090(txs)
+
+        return {
+            "api.process_balance_transactions": _wrapper,
+            "process_historical_data": _historical,
+            "api.process_historical_data": self._api_historical_4090,
+        }
+
+    def test_booking_loops_propagate_lock_errors_instead_of_swallowing_them_4090(self):
+        """A deadlock (1213, with the server's rollback) or lock timeout (1205) while BOOKING a Bank
+        Transaction must reach the transaction-boundary owner, not be counted as one transaction's
+        error while the loop carries on against state the server threw away (#2983/#2700, #4343).
+        FAULT INJECTED below frappe.db.sql on the first write to tabBank Transaction (tx 1 of 2)."""
+        entries = {**self._entry_points_4090(), **self._wrapper_entry_points_4090()}
+        for entry_name, entry in entries.items():
+            for code, exc, rollback in ((1213, frappe.QueryDeadlockError, "ROLLBACK"), (1205, frappe.QueryTimeoutError, None)):
+                with self.subTest(entry=entry_name, code=code):
+                    txs = [
+                        _make_balance_transaction(tx_id=f"baltr_4090L{code}A", context={}),
+                        _make_balance_transaction(tx_id=f"baltr_4090L{code}B", context={}),
+                    ]
+                    with driver_fault(
+                        code, match="tabBank Transaction", write_only=True, rollback_sql=rollback
+                    ) as fired:
+                        with self.assertRaises(exc):
+                            entry(txs)
+                    self.assertTrue(fired, "the injected driver fault never fired")
+
+    def test_fetch_recent_propagates_lock_errors_raised_at_its_own_call_sites_4090(self):
+        """The endpoint's per-transaction handler (the Bank Transaction lookup) must let a lock error
+        through. (The outer handler's DB reader, get_mollie_bank_account_config, is pinned in setUp
+        and issues no SQL here, so the outer re-raise is not independently exercised by this module.)
+        FAULT INJECTED below frappe.db.sql, keyed on the frame that issues the SELECT."""
+        txs = [_make_balance_transaction(tx_id="baltr_4090SITE", context={})]
+        for frame in ("find_mollie_bank_transaction",):
+            for code, exc, rollback in ((1213, frappe.QueryDeadlockError, "ROLLBACK"), (1205, frappe.QueryTimeoutError, None)):
+                with self.subTest(frame=frame, code=code):
+                    with driver_fault(code, frames={frame}, rollback_sql=rollback) as fired:
+                        with self.assertRaises(exc):
+                            self._fetch_recent_4090(txs)
+                    self.assertTrue(fired, "the injected driver fault never fired")
+
+    def test_booking_loops_keep_counting_an_ordinary_write_error_as_one_errored_transaction_4090(self):
+        """Control for the propagation test: the SAME injection point with a NON-lock error (1064) is
+        still one errored transaction and the loop goes on to book the next one."""
+        for entry_name, entry in self._entry_points_4090().items():
+            with self.subTest(entry=entry_name):
+                txs = [
+                    _make_balance_transaction(tx_id=f"baltr_4090C{entry_name[:4]}A", context={}),
+                    _make_balance_transaction(tx_id=f"baltr_4090C{entry_name[:4]}B", context={}),
+                ]
+                self.expectErrorLog("Balance Transaction Processing Error", "call-site error")
+                with driver_fault(
+                    1064, match="tabBank Transaction", write_only=True, error_class=MySQLdb.ProgrammingError
+                ) as fired:
+                    result = entry(txs)
+                self.assertTrue(fired, "the injected driver fault never fired")
+                self.assertEqual(result["errors"] if isinstance(result["errors"], int) else len(result["errors"]), 1, result)
+                self.assertEqual(result["processed"], 1, result)
+
+    def _debug_wrapper_entry_points_4090(self):
+        """The four mollie_payments_debug page wrappers over the booking path (each has its own broad
+        handler returning {'error': ...}). Run as Administrator, who holds the payment-admin role."""
+        from verenigingen.templates.pages import mollie_payments_debug as debug_page
+
+        def _stubbed(call):
+            def run(txs):
+                with patch(
+                    "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.list_balance_transactions",
+                    return_value=txs,
+                ), patch(
+                    "verenigingen.verenigingen_payments.clients.balances_client.BalancesClient.get_primary_balance",
+                    return_value=_make_balance(balance_id="bal_PRIMARY"),
+                ):
+                    return call()
+
+            return run
+
+        return {
+            "process_recent_balance_transactions": _stubbed(
+                lambda: debug_page.process_recent_balance_transactions(days=7)
+            ),
+            "process_balance_date_range": _stubbed(
+                lambda: debug_page.process_balance_date_range(from_date=add_days(today(), -7), until_date=today())
+            ),
+            "process_balance_historical_data": _stubbed(
+                lambda: debug_page.process_balance_historical_data(months_back=1)
+            ),
+            "fetch_recent_for_search": _stubbed(lambda: debug_page.fetch_recent_for_search()),
+        }
+
+    def test_debug_page_wrappers_propagate_lock_errors_and_leave_no_partial_write_4090(self):
+        """Each debug-page wrapper must let a 1213/1205 raised while booking reach the request. A 1205
+        rolls back only the failing statement, so if the wrapper answered {'error': ...} the request would
+        end normally and Frappe's request-end commit would persist whatever the loop had written.
+        FAULT INJECTED below frappe.db.sql on the first write to tabBank Transaction; after the
+        propagated error the test rolls back (what the request owner does) and reads fresh: nothing of
+        the failing transaction may exist."""
+        for entry_name, entry in self._debug_wrapper_entry_points_4090().items():
+            for code, exc, rollback in (
+                (1213, frappe.QueryDeadlockError, "ROLLBACK"),
+                (1205, frappe.QueryTimeoutError, None),
+            ):
+                with self.subTest(entry=entry_name, code=code):
+                    ref = f"baltr_4090D{code}{entry_name[:6]}"
+                    txs = [_make_balance_transaction(tx_id=ref, context={})]
+                    with driver_fault(
+                        code, match="tabBank Transaction", write_only=True, rollback_sql=rollback
+                    ) as fired:
+                        with self.assertRaises(exc):
+                            entry(txs)
+                    self.assertTrue(fired, "the injected driver fault never fired")
+                    frappe.db.rollback()
+                    self.assertFalse(
+                        frappe.db.exists("Bank Transaction", {"reference_number": ref}),
+                        "a Bank Transaction of the failing booking survived the rollback",
+                    )
+
+    def test_process_single_transaction_counts_an_ordinary_dedupe_lookup_error_and_loop_goes_on_4090(self):
+        """_process_single_transaction's broad handler is still the ordinary-error path: a 1064 on the
+        dedupe SELECT (frame _find_matching_bank_transaction) is one errored transaction, the loop goes
+        on, and the second transaction is booked for real. FAULT INJECTED below frappe.db.sql, once."""
+        self.expectErrorLog("Balance Transaction Processing Error", "call-site error")
+        first = _make_balance_transaction(tx_id="baltr_4090DDA", context={})
+        second = _make_balance_transaction(tx_id="baltr_4090DDB", context={})
+        with driver_fault(
+            1064, frames={"_find_matching_bank_transaction"}, error_class=MySQLdb.ProgrammingError
+        ) as fired:
+            result = self._process_balance_transactions_4090([first, second])
+        self.assertTrue(fired, "the injected driver fault never fired")
+        self.assertEqual(result["errors"], 1, result)
+        self.assertEqual(result["processed"], 1, result)
+        # The error was caught by _process_single_transaction's OWN handler (it writes this Error Log
+        # row); were that handler to re-raise, the loop's outer handler would still count it as one
+        # error and carry on, so the counts alone cannot tell the two apart.
+        rows = frappe.get_all(
+            "Error Log",
+            filters={"method": "Balance Transaction Processing Error", "error": ["like", "%baltr_4090DDA%"]},
+            fields=["name"],
+        )
+        self.assertEqual(len(rows), 1, rows)
+        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": "baltr_4090DDA"}))
+        self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": "baltr_4090DDB"}))
 
     def test_fetch_recent_unresolvable_mollie_account_is_reported_as_error(self):
         """Control: when the processor itself refuses (no resolvable Mollie account), the
