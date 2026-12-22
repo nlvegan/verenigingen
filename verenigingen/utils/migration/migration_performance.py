@@ -14,8 +14,6 @@ from functools import partial
 import frappe
 from frappe.utils import cint, flt
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
-
 
 class PerformanceOptimizer:
     """Main performance optimization controller"""
@@ -408,26 +406,3 @@ def create_migration_index(doctype, fields):
             )
         except Exception as e:
             frappe.logger().warning(f"Could not create index {index_name}: {str(e)}")
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def get_migration_performance_report(migration_name: str):
-    """Get performance report for a migration"""
-    # This would fetch actual performance metrics from the migration
-    return {
-        "migration": migration_name,
-        "performance_metrics": {
-            "total_time": "2h 15m",
-            "records_processed": 15000,
-            "average_rate": "111 records/minute",
-            "peak_rate": "250 records/minute",
-            "memory_usage": {"peak": "512MB", "average": "256MB"},
-            "batch_performance": {"optimal_batch_size": 100, "average_batch_time": "5.4s"},
-        },
-        "recommendations": [
-            "Increase batch size to 200 for better throughput",
-            "Enable parallel processing with 8 workers",
-            "Create indexes on frequently queried fields",
-        ],
-    }

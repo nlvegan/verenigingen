@@ -9,7 +9,6 @@ from frappe.utils import cint
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
-    development_only_api,
     high_security_api,
     public_api,
     standard_api,
@@ -173,29 +172,3 @@ def setup_dutch_name_fields():
     else:
         frappe.log_error(f"Failed to create tussenvoegsel custom field: {'; '.join(result.errors)}")
         return {"error": f"Failed to create field: {'; '.join(result.errors)}"}
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_dutch_name_formatting():
-    """Test function for Dutch name formatting"""
-    test_cases = [
-        ("Jan", None, "van", "Berg"),
-        ("Marie", "Elisabeth", "de", "Vries"),
-        ("Pieter", None, "van der", "Meer"),
-        ("Anna", "Sophie", None, "Jansen"),
-    ]
-
-    results = []
-    for first, middle, tussen, last in test_cases:
-        formatted = format_dutch_full_name(first, middle, tussen, last)
-        full_last = get_full_last_name(last, tussen)
-        results.append(
-            {
-                "input": f"first='{first}', middle='{middle}', tussen='{tussen}', last='{last}'",
-                "full_name": formatted,
-                "combined_last_name": full_last,
-            }
-        )
-
-    return {"is_dutch": is_dutch_installation(), "test_results": results}

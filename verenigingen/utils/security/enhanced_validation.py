@@ -21,9 +21,7 @@ from frappe.utils import cstr, get_datetime, getdate
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import ValidationError as VValidationError
-from verenigingen.utils.security.api_security_framework import development_only_api
 from verenigingen.utils.security.audit_logging import AuditSeverity, get_audit_logger
-from verenigingen.utils.security.types import OperationType
 from verenigingen.utils.validation.api_validators import APIValidator
 
 
@@ -782,48 +780,6 @@ def validate_business_rules(*rule_functions):
         return wrapper
 
     return decorator
-
-
-# API endpoints for validation management
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def get_validation_schemas():
-    # Development-only utility operation: Get validation schemas
-    """Get list of available validation schemas"""
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Access denied"), frappe.PermissionError)
-
-    registry = get_schema_registry()
-
-    schemas = {}
-    for name, schema in registry.schemas.items():
-        schemas[name] = {
-            "name": schema.schema_name,
-            "description": schema.description,
-            "fields": list(schema.fields.keys()),
-            "global_rules": len(schema.global_rules),
-        }
-
-    return {"success": True, "schemas": schemas}
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def validate_data_with_schema(data: str, schema_name: str):
-    # Development-only utility operation: Test validation rule
-    """API endpoint to validate data against schema"""
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Access denied"), frappe.PermissionError)
-
-    try:
-        data_dict = json.loads(data) if isinstance(data, str) else data
-        validator = get_enhanced_validator()
-
-        result = validator.validate_with_schema(data_dict, schema_name)
-        return validator.create_secure_error_response(result, expose_details=True)
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
 
 
 def setup_enhanced_validation():

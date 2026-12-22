@@ -7,11 +7,7 @@ to provide better integration with the Verenigingen association management syste
 
 import frappe
 
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    standard_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 
 
 def setup_custom_document_links(bootinfo=None):
@@ -89,31 +85,3 @@ def get_member_from_expense_claim(expense_claim):
             f"Error getting member from expense claim {expense_claim}: {str(e)}", "Document Links Error"
         )
         return None
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_document_links():
-    """Test function to verify document links are working"""
-    try:
-        # Get an expense claim for testing
-        expense_claim = frappe.db.get_value("Expense Claim", {"employee": ["!=", ""]}, "name")
-        if not expense_claim:
-            return {"success": False, "message": "No expense claim with employee found"}
-
-        # Test the member lookup
-        member = get_member_from_expense_claim(expense_claim)
-
-        # Get expense claim details
-        expense_doc = frappe.get_doc("Expense Claim", expense_claim)
-
-        return {
-            "success": True,
-            "expense_claim": expense_claim,
-            "employee": expense_doc.employee,
-            "member_found": member,
-            "message": f"Document link test: Expense {expense_claim} -> Employee {expense_doc.employee} -> Member {member or 'None'}",
-        }
-
-    except Exception as e:
-        return {"success": False, "message": f"Error: {str(e)}"}

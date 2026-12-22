@@ -198,7 +198,6 @@ verenigingen/services/billing/invoice_error_handler_service.py::InvoiceErrorHand
 verenigingen/services/billing/invoice_generation_orchestrator.py::InvoiceGenerationOrchestrator._acquire_lock::2
 verenigingen/services/billing/invoice_generation_orchestrator.py::InvoiceGenerationOrchestrator._release_lock::1
 verenigingen/services/billing/invoice_generation_orchestrator.py::InvoiceGenerationOrchestrator.generate::1
-verenigingen/services/billing/invoice_management.py::cleanup_orphaned_member_references::1
 verenigingen/services/billing/invoice_management.py::cleanup_orphaned_membership_data::1
 verenigingen/services/billing/invoice_management.py::cleanup_orphaned_schedules::1
 verenigingen/services/billing/invoice_management.py::get_dues_schedules_summary::1
@@ -270,7 +269,6 @@ verenigingen/services/volunteer/expense_history_batch_processor.py::ExpenseHisto
 verenigingen/services/volunteer/expense_history_batch_processor.py::cleanup_orphaned_expense_history::1
 verenigingen/services/volunteer/expense_history_batch_processor.py::validate_expense_history_integrity::2
 verenigingen/services/volunteer/expense_history_entry_builder.py::ExpenseHistoryEntryBuilder.build_from_expense_doc::1
-verenigingen/services/volunteer/native_expense_helpers.py::fix_expense_approver_issues::1
 verenigingen/services/volunteer/native_expense_helpers.py::update_employee_approver::2
 verenigingen/services/volunteer/volunteer_expense_portal_utils.py::get_volunteer_expense_statistics::1
 verenigingen/services/volunteer/volunteer_expense_portal_utils.py::get_volunteer_expenses_from_claims::3
@@ -325,7 +323,6 @@ verenigingen/utils/admin_utilities/mandate_sync_utility.py::MandateSyncUtility._
 verenigingen/utils/alert_manager.py::get_alert_statistics::1
 verenigingen/utils/alert_manager.py::run_daily_checks::1
 verenigingen/utils/alert_manager.py::run_hourly_checks::1
-verenigingen/utils/alert_manager.py::test_alert_system::1
 verenigingen/utils/brand_css_generator.py::generate_brand_css_file::1
 verenigingen/utils/brand_css_generator.py::generate_email_css_file::1
 verenigingen/utils/brand_css_generator.py::write_css_file::1

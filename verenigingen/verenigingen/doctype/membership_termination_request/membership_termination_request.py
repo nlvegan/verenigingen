@@ -336,14 +336,6 @@ class MembershipTerminationRequest(Document):
 
         return validate_termination_readiness(self.member)
 
-    @frappe.whitelist()
-    @high_security_api(operation_type=OperationType.MEMBER_DATA)
-    def simulate_execution(self):
-        """Simulate what would happen if this termination were executed"""
-        from verenigingen.utils.termination_utils import get_termination_impact_summary
-
-        return get_termination_impact_summary(self.member)
-
 
 # Module-level function for workflow integration
 def on_workflow_action(doc, action):

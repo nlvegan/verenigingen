@@ -4,12 +4,11 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt, getdate
+from frappe.utils import cint, flt
 
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
-    development_only_api,
     high_security_api,
     standard_api,
 )
@@ -367,46 +366,6 @@ class DonationCampaign(Document):
             ],
             order_by="start_date desc",
         )
-
-    @staticmethod
-    @frappe.whitelist()
-    @development_only_api(operation_type=OperationType.UTILITY)
-    def test_enhancements():
-        """Test donation campaign enhancements"""
-        results = []
-
-        # Test 1: Create campaign with auto-dimension generation
-        try:
-            campaign = frappe.new_doc("Donation Campaign")
-            campaign.campaign_name = "Test Enhancement Campaign"
-            campaign.campaign_type = "Project Funding"
-            campaign.start_date = getdate()
-            campaign.status = "Draft"
-            campaign.monetary_goal = 5000
-
-            campaign.insert()
-
-            results.append(
-                {
-                    "test": "Campaign Creation",
-                    "status": "PASS",
-                    "details": f"Created campaign {campaign.name} with dimension value {campaign.accounting_dimension_value}",
-                }
-            )
-
-            # Test project creation
-            project = campaign.create_project()
-            results.append(
-                {"test": "Project Creation", "status": "PASS", "details": f"Created project {project.name}"}
-            )
-
-            # Clean up
-            campaign.delete()
-
-        except Exception as e:
-            results.append({"test": "Campaign Creation", "status": "FAIL", "details": str(e)})
-
-        return results
 
 
 def apply_campaign_totals(campaign):

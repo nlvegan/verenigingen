@@ -7,7 +7,6 @@ Covers the whitelisted dues-invoice generation and orphan-cleanup endpoints:
     - get_dues_schedules_summary
     - cleanup_orphaned_schedules
     - validate_invoice_generation_readiness
-    - cleanup_orphaned_member_references
     - cleanup_orphaned_membership_data
 
 IMPORTANT — return shape:
@@ -449,28 +448,6 @@ class TestInvoiceManagement(EnhancedTestCase):
         )
         self.assertIsNotNone(my_item)
         self.assertEqual(my_item["action"], "deleted")
-
-    # ------------------------------------------------------------------
-    # cleanup_orphaned_member_references
-    # ------------------------------------------------------------------
-    def test_cleanup_references_dry_run(self):
-        sched_name = self._make_orphaned_schedule()
-        data = im.cleanup_orphaned_member_references(dry_run=True)["data"]
-        self.assertTrue(data["dry_run"])
-        self.assertGreaterEqual(data["orphaned_references_found"], 1)
-        self.assertEqual(data["references_cleared"], 0)
-        # Dry run: schedule still references the (missing) member.
-        self.assertTrue(frappe.db.exists("Membership Dues Schedule", sched_name))
-        self.assertTrue(frappe.db.get_value("Membership Dues Schedule", sched_name, "member"))
-
-    def test_cleanup_references_real_clears_member(self):
-        sched_name = self._make_orphaned_schedule()
-        data = im.cleanup_orphaned_member_references(dry_run=False)["data"]
-        self.assertGreaterEqual(data["references_cleared"], 1)
-        # Schedule preserved, but member reference cleared.
-        self.assertTrue(frappe.db.exists("Membership Dues Schedule", sched_name))
-        member_ref = frappe.db.get_value("Membership Dues Schedule", sched_name, "member")
-        self.assertFalse(member_ref)
 
     # ------------------------------------------------------------------
     # cleanup_orphaned_membership_data
@@ -1034,21 +1011,6 @@ class TestInvoiceManagement(EnhancedTestCase):
             self.assertIn(ds.name, sample_names)
 
     # ------------------------------------------------------------------
-    # cleanup_orphaned_member_references - clear-failed branch is hard to hit;
-    # cover the empty-result early return and processed-row shape instead.
-    # ------------------------------------------------------------------
-    def test_cleanup_references_processed_row_shape_dry_run(self):
-        """Each processed row in a reference-cleanup dry run carries the expected
-        keys and the 'would_clear_reference' action (invoice_management.py:742)."""
-        sched_name = self._make_orphaned_schedule()
-        data = im.cleanup_orphaned_member_references(dry_run=True)["data"]
-        mine = next((p for p in data["processed_schedules"] if p["schedule"] == sched_name), None)
-        self.assertIsNotNone(mine, "our orphan schedule should be in the processed list")
-        self.assertEqual(mine["action"], "would_clear_reference")
-        self.assertIn("member", mine)
-        self.assertIn("status", mine)
-
-    # ------------------------------------------------------------------
     # cleanup_orphaned_membership_data - orphaned amendment branch (dry run)
     # ------------------------------------------------------------------
     def _make_orphaned_amendment(self):
@@ -1141,7 +1103,7 @@ class TestInvoiceManagement(EnhancedTestCase):
     # ------------------------------------------------------------------
     # Permission guards — cleanup_* endpoints reject non-admin callers.
     #
-    # These three cleanup endpoints are decorated @development_only_api (allowed
+    # These cleanup endpoints are decorated @development_only_api (allowed
     # here because setUp forces developer_mode=1), which — unlike @critical_api /
     # @high_security_api — does NOT gate on a security level, so a non-admin
     # caller reaches the endpoint body and hits its internal role guard:
@@ -1157,13 +1119,6 @@ class TestInvoiceManagement(EnhancedTestCase):
             with self.assertRaises(frappe.PermissionError) as cm:
                 im.cleanup_orphaned_schedules(dry_run=True)
         self.assertIn("Access denied. Required: critical", str(cm.exception))
-
-    def test_cleanup_member_references_denied_for_non_admin(self):
-        email = self._make_limited_user()
-        with self.set_user(email):
-            with self.assertRaises(frappe.ValidationError) as cm:
-                im.cleanup_orphaned_member_references(dry_run=True)
-        self.assertIn("Insufficient permissions for member reference cleanup", str(cm.exception))
 
     def test_cleanup_membership_data_denied_for_non_admin(self):
         email = self._make_limited_user()

@@ -94,7 +94,7 @@ class TestMemberScheduler(VereningingenTestCase):
         self.assertFalse(result["success"])
         self.assertIn("No valid members", result["message"])
 
-    # ------------------------------------------------------------------ status / single-member test
+    # ------------------------------------------------------------------ status
 
     def test_get_member_history_refresh_status(self):
         status = scheduler.get_member_history_refresh_status()
@@ -107,22 +107,6 @@ class TestMemberScheduler(VereningingenTestCase):
         ):
             self.assertIn(key, status)
         self.assertGreaterEqual(status["total_members_with_customers"], 1)
-
-    def test_test_member_history_refresh_with_member(self):
-        result = scheduler.test_member_history_refresh(self.member.name)
-        self.assertEqual(result["member_name"], self.member.name)
-        self.assertIn("initial_payment_history_count", result)
-        self.assertIn("final_payment_history_count", result)
-        self.assertIn("history_updated", result)
-
-    def test_test_member_history_refresh_autoselect(self):
-        # setUp guarantees at least one member-with-customer exists, so autoselect
-        # must resolve a member and return the structured result (not the
-        # no-members-found branch).
-        result = scheduler.test_member_history_refresh()
-        self.assertIn("success", result)
-        self.assertTrue(result.get("member_name"), "autoselect should resolve a member")
-        self.assertIn("final_payment_history_count", result)
 
     # ------------------------------------------------------------------ duration helpers
 

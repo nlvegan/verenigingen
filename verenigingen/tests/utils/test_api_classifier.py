@@ -7,22 +7,17 @@ Tests for verenigingen.utils.security.api_classifier.
 The APIClassifier scans the real verenigingen/api/ source tree, parses each file
 with AST, and classifies @frappe.whitelist endpoints by security level / operation
 type / risk. These tests drive the classifier on real source and assert the
-classification logic and report structure, plus the whitelisted API wrappers.
+classification logic and report structure.
 """
 
 import ast
-
-import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.security.api_classifier import (
     APIClassifier,
     APIEndpoint,
     ClassificationConfidence,
-    classify_all_api_endpoints,
-    generate_migration_report,
     get_api_classifier,
-    get_implementation_code,
     setup_api_classifier,
 )
 from verenigingen.utils.security.types import OperationType, SecurityLevel
@@ -347,78 +342,6 @@ class TestClassifierFullScan(EnhancedTestCase):
         report = self._clf.generate_migration_report()
         total = report["summary"]["total_endpoints"]
         self.assertEqual(sum(report["security_level_breakdown"].values()), total)
-
-
-class TestClassifierWhitelistedAPIs(EnhancedTestCase):
-    """The whitelisted wrapper endpoints (require System Manager).
-
-    EnhancedTestCase.setUp grants the test user System Manager, so the role
-    gate passes here.
-    """
-
-    _orig_developer_mode = False  # sentinel: "not set"
-
-    def setUp(self):
-        super().setUp()
-        # Reset the global classifier so each test starts clean.
-        import verenigingen.utils.security.api_classifier as mod
-
-        mod._api_classifier = None
-        # The wrapper endpoints are @development_only_api, blocked unless the
-        # environment resolves to DEVELOPMENT. CI runs without developer_mode
-        # (→ PRODUCTION), so enable it for the test and restore it in tearDown.
-        self._orig_developer_mode = frappe.conf.get("developer_mode")
-        frappe.conf["developer_mode"] = 1
-
-    def tearDown(self):
-        if self._orig_developer_mode is not False:
-            if self._orig_developer_mode is None:
-                frappe.conf.pop("developer_mode", None)
-            else:
-                frappe.conf["developer_mode"] = self._orig_developer_mode
-            self._orig_developer_mode = False
-        super().tearDown()
-
-    def test_classify_all_api_endpoints_success(self):
-        result = classify_all_api_endpoints()
-        self.assertTrue(result["success"])
-        self.assertGreater(result["total_endpoints"], 0)
-        self.assertEqual(len(result["endpoints"]), result["total_endpoints"])
-        # Endpoints are serialised dataclasses
-        sample = result["endpoints"][0]
-        self.assertIn("function_name", sample)
-        self.assertIn("recommended_security_level", sample)
-
-    def test_generate_migration_report_success(self):
-        result = generate_migration_report()
-        self.assertTrue(result["success"])
-        self.assertIn("summary", result["report"])
-
-    def test_get_implementation_code_for_real_endpoint(self):
-        # First classify to find a real endpoint, then request its code.
-        clf = get_api_classifier()
-        endpoints = clf.classify_all_endpoints()
-        target = endpoints[0]
-        result = get_implementation_code(target.module_path, target.function_name)
-        self.assertTrue(result["success"])
-        self.assertIn("implementation_code", result)
-        self.assertIn("api_security_framework", result["implementation_code"])
-
-    def test_get_implementation_code_unknown_endpoint(self):
-        result = get_implementation_code("verenigingen.api.nope", "no_such_function_xyz")
-        self.assertFalse(result["success"])
-        self.assertEqual(result["error"], "Endpoint not found")
-
-    def test_classify_requires_system_manager(self):
-        # Drop privileged roles and confirm the gate throws.
-        self._strip_admin_roles()
-        with self.assertRaises(frappe.PermissionError):
-            classify_all_api_endpoints()
-
-    def _strip_admin_roles(self):
-        # Helper (allowed to manipulate roles/user): run as a plain user.
-        frappe.set_user("Guest")
-        self.addCleanup(lambda: frappe.set_user("Administrator"))
 
 
 class TestClassifierSetupAndSingleton(EnhancedTestCase):

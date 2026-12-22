@@ -69,7 +69,6 @@ verenigingen/setup/public_document_creator_setup.py::verify_public_document_crea
 verenigingen/setup/webhook_user_setup.py::setup_webhook_user_manual::high_security_api(ADMIN)
 verenigingen/setup/webhook_user_setup.py::verify_webhook_user_setup_manual::high_security_api(ADMIN)
 verenigingen/templates/pages/dues_schedule_admin.py::trigger_auto_creation::high_security_api(ADMIN)
-verenigingen/utils/__init__.py::fix_workspace_order::high_security_api(ADMIN)
 verenigingen/utils/api_doc_generator.py::generate_api_documentation::high_security_api(ADMIN)
 verenigingen/utils/api_doc_generator.py::get_api_endpoints_summary::high_security_api(ADMIN)
 verenigingen/utils/deleted_document_cleanup.py::get_deleted_document_statistics::high_security_api(ADMIN)

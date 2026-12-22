@@ -26,11 +26,7 @@ import frappe
 from frappe.utils import now
 
 from verenigingen.utils.optimized_queries import QueryCache
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    standard_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -490,62 +486,3 @@ def get_cache_status():
 
     except Exception as e:
         return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def manual_cache_invalidation(pattern: str = None, member_name: str = None):
-    """Manual cache invalidation for testing and troubleshooting"""
-
-    try:
-        if member_name:
-            # Invalidate specific member
-            CacheInvalidationManager._invalidate_member_cache(member_name)
-            message = f"Cache invalidated for member: {member_name}"
-
-        elif pattern:
-            # Bulk invalidation by pattern
-            CacheInvalidationManager.bulk_invalidate_pattern(pattern)
-            message = f"Bulk cache invalidation completed for pattern: {pattern}"
-
-        else:
-            # Clear all optimization caches
-            frappe.cache().delete_value("cache_stats:hits")
-            frappe.cache().delete_value("cache_stats:misses")
-            CacheInvalidationManager.bulk_invalidate_pattern("member_*")
-            CacheInvalidationManager.bulk_invalidate_pattern("volunteer_*")
-            message = "All optimization caches cleared"
-
-        frappe.msgprint(message, title="Cache Invalidation", indicator="green")
-
-        return {"success": True, "message": message}
-
-    except Exception as e:
-        error_msg = f"Manual cache invalidation failed: {str(e)}"
-        frappe.msgprint(error_msg, title="Cache Error", indicator="red")
-        return {"success": False, "error": error_msg}
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def warm_cache_manually(member_names: str = None):
-    """Manual cache warming for testing"""
-
-    try:
-        if member_names:
-            names = [name.strip() for name in member_names.split(",")]
-            for name in names:
-                CacheInvalidationManager.warm_cache_for_member(name)
-            message = f"Cache warmed for {len(names)} members"
-        else:
-            CacheWarmingManager.warm_frequently_accessed_data()
-            message = "Cache warmed for frequently accessed data"
-
-        frappe.msgprint(message, title="Cache Warming", indicator="green")
-
-        return {"success": True, "message": message}
-
-    except Exception as e:
-        error_msg = f"Manual cache warming failed: {str(e)}"
-        frappe.msgprint(error_msg, title="Cache Error", indicator="red")
-        return {"success": False, "error": error_msg}

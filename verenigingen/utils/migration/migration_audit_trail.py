@@ -13,8 +13,6 @@ from datetime import datetime
 import frappe
 from frappe.utils import cstr, now_datetime
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
-
 
 class MigrationAuditTrail:
     """Comprehensive audit trail for migration operations"""
@@ -528,53 +526,3 @@ class AuditedMigrationOperation:
     def set_result(self, result):
         """Set operation result"""
         self.result = result
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def get_migration_audit_summary(migration_name: str):
-    """Get audit summary for a migration"""
-    migration_doc = frappe.get_doc("E-Boekhouden Migration", migration_name)
-    audit_trail = MigrationAuditTrail(migration_doc)
-
-    return audit_trail.generate_summary_report()
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def get_migration_audit_details(migration_name: str, event_type=None, severity=None):
-    """Get detailed audit entries with filters"""
-    # Find the latest audit file for this migration
-    audit_dir = frappe.get_site_path("private", "files", "migration_audit_trails")
-
-    audit_files = []
-    if os.path.exists(audit_dir):
-        for file in os.listdir(audit_dir):
-            if file.startswith(f"audit_{migration_name}_") and file.endswith(".json"):
-                audit_files.append(os.path.join(audit_dir, file))
-
-    if not audit_files:
-        return {"error": "No audit trail found for this migration"}
-
-    # Get the latest file
-    latest_file = max(audit_files, key=os.path.getmtime)
-
-    with open(latest_file, "r") as f:
-        audit_data = json.load(f)
-
-    # Filter entries
-    entries = audit_data.get("entries", [])
-
-    if event_type:
-        entries = [e for e in entries if e.get("event_type") == event_type]
-
-    if severity:
-        entries = [e for e in entries if e.get("severity") == severity]
-
-    return {
-        "audit_file": latest_file,
-        "total_entries": len(audit_data.get("entries", [])),
-        "filtered_entries": len(entries),
-        "entries": entries[:1000],  # Limit to prevent large responses
-        "statistics": audit_data.get("statistics", {}),
-    }

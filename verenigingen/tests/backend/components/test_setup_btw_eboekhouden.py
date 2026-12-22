@@ -4,7 +4,6 @@
 # These exercise install-time idempotent functions against a real site database:
 #   - install_missing_btw_fields()  -> creates BTW Custom Fields
 #   - verify_btw_installation()     -> read-only status verifier
-#   - fix_btw_installation()        -> reinstall fields + optional tax templates
 #   - create_default_eboekhouden_settings() -> seeds the E-Boekhouden Settings single
 #   - setup_tax_exemption_on_install()      -> conditional tax-template setup
 #
@@ -108,40 +107,6 @@ class TestVerifyBtwInstallation(FrappeTestCase):
             frappe.db.commit()
         # After restore the verifier must be green again.
         self.assertEqual(setup_mod.verify_btw_installation()["status"], "All Good")
-
-
-class TestFixBtwInstallation(FrappeTestCase):
-    """fix_btw_installation() reinstalls BTW fields (and optional templates)."""
-
-    def test_fix_reinstalls_missing_field(self):
-        """fix_btw_installation should repair a deleted BTW field so that the
-        verifier reports All Good afterwards."""
-        setup_mod.install_missing_btw_fields()
-        cf_name = frappe.db.get_value(
-            "Custom Field", {"dt": "Membership", "fieldname": "btw_exemption_type"}, "name"
-        )
-        self.assertIsNotNone(cf_name)
-        frappe.delete_doc("Custom Field", cf_name, force=True, ignore_permissions=True)
-        frappe.db.commit()
-        self.assertFalse(
-            frappe.db.exists("Custom Field", {"dt": "Membership", "fieldname": "btw_exemption_type"})
-        )
-
-        result = setup_mod.fix_btw_installation()
-        self.assertTrue(result, "fix_btw_installation should return True on success")
-        self.assertTrue(
-            frappe.db.exists("Custom Field", {"dt": "Membership", "fieldname": "btw_exemption_type"}),
-            "fix_btw_installation must recreate the deleted BTW field",
-        )
-        self.assertEqual(setup_mod.verify_btw_installation()["status"], "All Good")
-
-    def test_fix_is_idempotent(self):
-        setup_mod.fix_btw_installation()
-        before = frappe.db.count("Custom Field")
-        result = setup_mod.fix_btw_installation()
-        after = frappe.db.count("Custom Field")
-        self.assertTrue(result)
-        self.assertEqual(before, after, "fix_btw_installation must be idempotent")
 
 
 class TestCreateDefaultEboekhoudenSettings(FrappeTestCase):
